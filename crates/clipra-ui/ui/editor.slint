@@ -132,6 +132,8 @@ export global EditorState {
     callback next-frame();
     callback preview-zoom-clicked();
     callback full-screen();
+    // The preview fills the screen (F; Esc leaves it).
+    in property <bool> full-screen-shown;
 
     // Timeline toolbar.
     // Clip tools (Split to Detach audio) need a selected clip.
@@ -799,6 +801,55 @@ component TimelineToolbar inherits Rectangle {
     }
 }
 
+// The preview over the whole screen (F; Esc or the button leaves it): the frame, and play and
+// the timecode under it. A click on the picture plays or pauses.
+component FullScreenPreview inherits Rectangle {
+    background: #000000;
+    accessible-role: groupbox;
+    accessible-label: @tr("Full-screen preview");
+
+    TouchArea {
+        clicked => {
+            EditorState.play-pause();
+        }
+    }
+    Image {
+        width: parent.width;
+        height: parent.height - 64px;
+        y: 0;
+        source: EditorState.frame;
+        image-fit: contain;
+        accessible-role: image;
+        accessible-label: @tr("Preview at {}", EditorState.timecode);
+    }
+    HorizontalLayout {
+        y: parent.height - 56px;
+        height: 48px;
+        alignment: center;
+        spacing: Theme.space-5;
+        IconButton {
+            icon: EditorState.playing ? Icons.pause : Icons.play;
+            accessible-label: EditorState.playing ? @tr("Pause") : @tr("Play");
+            clicked => {
+                EditorState.play-pause();
+            }
+        }
+        Text {
+            text: EditorState.timecode + " / " + EditorState.duration;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            vertical-alignment: center;
+        }
+        IconButton {
+            icon: Icons.full-screen;
+            accessible-label: @tr("Leave full screen");
+            clicked => {
+                EditorState.full-screen();
+            }
+        }
+    }
+}
+
 // A dimmed backdrop that closes what it holds when clicked outside it.
 component Scrim inherits Rectangle {
     callback dismissed();
@@ -1201,6 +1252,11 @@ export component EditorScreen inherits Rectangle {
             image-fit: cover;
             accessible-role: none;
         }
+    }
+
+    if EditorState.full-screen-shown: FullScreenPreview {
+        width: root.width;
+        height: root.height;
     }
 
     if StabilizeState.shown: StabilizePanel {

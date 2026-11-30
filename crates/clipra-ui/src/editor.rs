@@ -698,6 +698,8 @@ impl EditorVm {
                 let snap = !state.get_snap();
                 state.set_snap(snap);
             }
+            _ if is(Key::Escape) && state.get_full_screen_shown() => self.toggle_full_screen(ui),
+            _ if lower == "f" => self.toggle_full_screen(ui),
             _ if is(Key::Escape) => {
                 self.linking = None;
                 self.selection.clear();
@@ -706,6 +708,15 @@ impl EditorVm {
             _ => return false,
         }
         true
+    }
+
+    /// The preview over the whole screen, or back (F, Esc; spec section 3.1).
+    fn toggle_full_screen(&mut self, ui: &Rc<Ui>) {
+        let state = ui.window.global::<EditorState>();
+        let on = !state.get_full_screen_shown();
+        state.set_full_screen_shown(on);
+        ui.window.window().set_fullscreen(on);
+        ui.window.invoke_focus_shortcuts();
     }
 
     fn play_pause(&mut self) {
@@ -1440,7 +1451,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_previous_frame(|| with_editor(|e, _| e.seek(e.playhead() - e.frame_us())));
     state.on_next_frame(|| with_editor(|e, _| e.seek(e.playhead() + e.frame_us())));
     state.on_preview_zoom_clicked(|| {});
-    state.on_full_screen(|| log::info!("full-screen preview: not built yet"));
+    state.on_full_screen(|| with_editor(|e, ui| e.toggle_full_screen(ui)));
     state.on_timeline_tool(|tool| with_editor(|e, ui| e.tool(ui, tool)));
     state.on_snap_changed(|on| with_ui(|ui| ui.window.global::<EditorState>().set_snap(on)));
     state.on_ripple_changed(|on| with_ui(|ui| ui.window.global::<EditorState>().set_ripple(on)));
