@@ -35,6 +35,8 @@ fn group_title(group: ModelGroup) -> String {
         ModelGroup::Captions => tr("Captions · Whisper"),
         ModelGroup::VoiceCleanup => tr("Voice cleanup"),
         ModelGroup::Translation => tr("Caption translation · offline, per language pair"),
+        // OpenH264 is a codec, shown in Settings and Export, never on this screen.
+        ModelGroup::Codec => String::new(),
     }
 }
 

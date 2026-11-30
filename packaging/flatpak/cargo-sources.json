@@ -860,6 +860,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/bzip2-rs/bzip2-rs-0.1.2.crate",
+        "sha256": "beeb59e7e4c811ab37cc73680c798c7a5da77fc9989c62b09138e31ee740f735",
+        "dest": "cargo/vendor/bzip2-rs-0.1.2"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"beeb59e7e4c811ab37cc73680c798c7a5da77fc9989c62b09138e31ee740f735\", \"files\": {}}",
+        "dest": "cargo/vendor/bzip2-rs-0.1.2",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/calloop/calloop-0.13.0.crate",
         "sha256": "b99da2f8558ca23c71f4fd15dc57c906239752dd27ff3c00a1d56b685b7cbfec",
         "dest": "cargo/vendor/calloop-0.13.0"
