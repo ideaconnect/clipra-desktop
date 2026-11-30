@@ -1,1 +1,25 @@
-//! OS integration: directories, portals, notifications, network state.
+//! OS integration: directories, file dialogs, opening files and folders (docs/architecture.md,
+//! section 10). Everything OS-specific lives here, behind portable functions, so the rest of
+//! the app builds and runs unchanged on Windows later (CLAUDE.md, coding rules).
+
+mod dialogs;
+mod dirs_;
+
+pub use dialogs::{FileKind, pick_files, pick_save_path};
+pub use dirs_::AppDirs;
+
+/// Opens a file with the system's default app (Saved screen: "Open").
+pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {
+    open::that_detached(path)
+}
+
+/// Shows a file or folder in the file manager ("Show in folder", "Show in file manager"). The
+/// folder opens; selecting the file in it is not portable, so the folder is enough.
+pub fn show_in_folder(path: &std::path::Path) -> std::io::Result<()> {
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    open::that_detached(folder)
+}

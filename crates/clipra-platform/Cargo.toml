@@ -13,3 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
+rfd.workspace = true
+dirs.workspace = true
+open.workspace = true
+log.workspace = true
