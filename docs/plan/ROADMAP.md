@@ -11,7 +11,7 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 7 |
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
-| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 6 |
+| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 7 |
 | M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 6 |
 | M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 4 |
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
@@ -143,7 +143,7 @@ The desktop editor from the tablet boards: Home, New project, the editor panes, 
   - Select, move, trim, split, ripple, snap, layers with hide, mute and lock, drag between layers, new layer above, linked clips, zoom.
   - Done when: Every edit is one undoable command
   - Done when: Matches the timeline geometry of TabletEditor
-- [~] `M3-input` Keyboard shortcuts, menus and drag and drop - depends on M3-timeline
+- [x] `M3-input` Keyboard shortcuts, menus and drag and drop - depends on M3-timeline
   - The shortcut table of the spec, right-click menus, focus rings, drag and drop from the file manager.
   - Done when: Every shortcut in spec section 3.1 works
   - Done when: Every control is reachable with Tab
@@ -284,7 +284,7 @@ Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the
 
 Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates.
 
-- [ ] `M10-budgets` Meet the budgets on both machines - depends on M6-export, M8-whisper, M9-cutout
+- [~] `M10-budgets` Meet the budgets on both machines - depends on M6-export, M8-whisper, M9-cutout
   - cargo xtask budgets on the reference and minimum machines; profile and fix.
   - Done when: Every budget of ADR 0006 holds
 - [ ] `M10-a11y` Accessibility - depends on M3-input
