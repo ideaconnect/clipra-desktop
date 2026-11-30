@@ -70,23 +70,13 @@ fn rust_tr_strings(source: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// The files with extension `ext` in `dir` and its folders.
+fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-fn slint_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            slint_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "slint") {
+            files(&path, ext, out);
+        } else if path.extension().is_some_and(|e| e == ext) {
             out.push(path);
         }
     }
@@ -127,16 +117,16 @@ fn po_entries(po: &str) -> Vec<(String, bool)> {
 #[test]
 fn every_string_has_a_polish_translation() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    slint_files(&root.join("ui"), &mut files);
+    let mut slint = Vec::new();
+    files(&root.join("ui"), "slint", &mut slint);
     let mut used = BTreeSet::new();
-    for file in &files {
+    for file in &slint {
         tr_strings(&std::fs::read_to_string(file).unwrap(), &mut used);
     }
     assert!(used.len() > 50, "found only {} @tr strings", used.len());
-    let mut sources = Vec::new();
-    rust_files(&root.join("src"), &mut sources);
-    for path in sources.iter().filter(|p| !p.ends_with("tr.rs")) {
+    let mut rust = Vec::new();
+    files(&root.join("src"), "rs", &mut rust);
+    for path in rust.iter().filter(|p| !p.ends_with("src/tr.rs")) {
         rust_tr_strings(&std::fs::read_to_string(path).unwrap(), &mut used);
     }
 

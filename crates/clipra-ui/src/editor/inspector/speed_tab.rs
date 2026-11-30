@@ -1,0 +1,259 @@
+//! The Speed tab (mobile `SpeedControls`; spec section 5): a constant speed, a ramp (Custom
+//! with its own three speeds) and reverse. The clip's length follows, and later clips move with
+//! it; pitch is kept.
+
+use std::rc::Rc;
+
+use clipra_model::{Clip, SetSpeed, Speed, SpeedCurve};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use super::{EditorVm, format};
+use crate::app::Ui;
+use crate::tr::tr;
+use crate::{ChoiceView, InspectorSlider, InspectorState, SegmentItem, SpeedTabView};
+
+/// The ramps offered, presets first, then Custom.
+fn ramps() -> Vec<&'static str> {
+    SpeedCurve::RAMPS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain([SpeedCurve::CUSTOM])
+        .collect()
+}
+
+fn ramp_label(ramp: &str) -> String {
+    match ramp {
+        "montage" => tr("Montage"),
+        "hero" => tr("Hero"),
+        "bullet" => tr("Bullet"),
+        "flash_in" => tr("Flash in"),
+        "flash_out" => tr("Flash out"),
+        _ => tr("Custom"),
+    }
+}
+
+/// A constant speed, reverse kept (mobile).
+pub(super) fn constant(speed: &Speed, index: usize) -> Option<Speed> {
+    Some(Speed {
+        rate: *SpeedCurve::CONSTANTS.get(index)?,
+        reverse: speed.reverse,
+        ..Speed::default()
+    })
+}
+
+/// A ramp over the whole clip, reverse kept (mobile).
+pub(super) fn ramp(speed: &Speed, index: usize) -> Option<Speed> {
+    Some(Speed {
+        ramp: Some(ramps().get(index)?.to_string()),
+        reverse: speed.reverse,
+        ..Speed::default()
+    })
+}
+
+/// A Custom ramp's speeds (start, middle, end).
+fn custom(speed: &Speed) -> Vec<f32> {
+    speed
+        .custom
+        .clone()
+        .filter(|c| c.len() == 3)
+        .unwrap_or_else(|| SpeedCurve::CUSTOM_DEFAULT.to_vec())
+}
+
+/// `speed` with one of the Custom ramp's speeds changed.
+pub(super) fn with_custom(speed: &Speed, slider: InspectorSlider, value: f32) -> Speed {
+    let index = match slider {
+        InspectorSlider::RampStart => 0,
+        InspectorSlider::RampMiddle => 1,
+        InspectorSlider::RampEnd => 2,
+        _ => return speed.clone(),
+    };
+    let mut points = custom(speed);
+    points[index] = value.clamp(SpeedCurve::MIN_SPEED, SpeedCurve::MAX_SPEED);
+    Speed {
+        custom: Some(points),
+        ..speed.clone()
+    }
+}
+
+impl EditorVm {
+    fn shown_speed(&self, clip: &Clip) -> Speed {
+        match self.inspector.slider {
+            Some((slider, value)) => with_custom(&clip.speed, slider, value),
+            None => clip.speed.clone(),
+        }
+    }
+
+    pub(super) fn speed_view(&self, clip: &Clip) -> SpeedTabView {
+        let speed = self.shown_speed(clip);
+        let points = custom(&speed);
+        let label = |v: f32| SharedString::from(format::speed(v as f64));
+        SpeedTabView {
+            constants: ModelRc::new(VecModel::from(
+                SpeedCurve::CONSTANTS
+                    .iter()
+                    .map(|&c| SegmentItem {
+                        label: format::speed(c).into(),
+                        detail: SharedString::new(),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+            constant: match speed.ramp {
+                None => SpeedCurve::CONSTANTS
+                    .iter()
+                    .position(|&c| c == speed.rate)
+                    .map_or(-1, |i| i as i32),
+                Some(_) => -1,
+            },
+            ramps: ModelRc::new(VecModel::from(
+                ramps()
+                    .into_iter()
+                    .map(|r| ChoiceView {
+                        label: ramp_label(r).into(),
+                        selected: speed.ramp.as_deref() == Some(r),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+            custom: speed.ramp.as_deref() == Some(SpeedCurve::CUSTOM),
+            ramp_start: points[0],
+            ramp_start_text: label(points[0]),
+            ramp_middle: points[1],
+            ramp_middle_text: label(points[1]),
+            ramp_end: points[2],
+            ramp_end_text: label(points[2]),
+            reverse: speed.reverse,
+        }
+    }
+
+    fn set_speed_of(&mut self, ui: &Rc<Ui>, clip: &Clip, speed: Speed) {
+        if speed != clip.speed {
+            self.edit(ui, SetSpeed::new(clip.id.clone(), speed));
+        } else {
+            self.refresh_inspector(ui);
+        }
+    }
+
+    pub(super) fn constant_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        if let Some(speed) = usize::try_from(index)
+            .ok()
+            .and_then(|i| constant(&clip.speed, i))
+        {
+            self.set_speed_of(ui, &clip, speed);
+        }
+    }
+
+    pub(super) fn ramp_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        if let Some(speed) = usize::try_from(index)
+            .ok()
+            .and_then(|i| ramp(&clip.speed, i))
+        {
+            self.set_speed_of(ui, &clip, speed);
+        }
+    }
+
+    pub(super) fn reverse_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        let speed = Speed {
+            reverse: on,
+            ..clip.speed.clone()
+        };
+        self.set_speed_of(ui, &clip, speed);
+    }
+
+    /// A Custom speed moved: the tab shows it; the clip changes when it is let go.
+    pub(super) fn ramp_moved(&mut self, ui: &Rc<Ui>) {
+        if let Some((_, clip)) = self.selected_clip() {
+            ui.window
+                .global::<InspectorState>()
+                .set_speed(self.speed_view(&clip));
+        }
+    }
+
+    pub(super) fn commit_ramp(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        let speed = with_custom(&clip.speed, slider, value);
+        self.set_speed_of(ui, &clip, speed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mobile `SpeedScreenTest.constantSpeeds`: 2×, then Hero, then reverse, each from 1×.
+    #[test]
+    fn picks_make_the_speeds_mobile_makes() {
+        let one = Speed::default();
+        assert_eq!(
+            constant(&one, 4),
+            Some(Speed {
+                rate: 2.0,
+                ..Speed::default()
+            })
+        );
+        assert_eq!(
+            ramp(&one, 1),
+            Some(Speed {
+                ramp: Some("hero".into()),
+                ..Speed::default()
+            })
+        );
+        assert_eq!(constant(&one, 6), None);
+        assert_eq!(ramp(&one, 6), None);
+        // A constant from a reversed ramp keeps reverse and drops the ramp.
+        let reversed = Speed {
+            ramp: Some(SpeedCurve::CUSTOM.into()),
+            custom: Some(vec![1.0, 0.2, 1.0]),
+            reverse: true,
+            ..Speed::default()
+        };
+        assert_eq!(
+            constant(&reversed, 0),
+            Some(Speed {
+                rate: 0.25,
+                reverse: true,
+                ..Speed::default()
+            })
+        );
+    }
+
+    #[test]
+    fn the_ramps_are_the_presets_then_custom() {
+        assert_eq!(
+            ramps(),
+            [
+                "montage",
+                "hero",
+                "bullet",
+                "flash_in",
+                "flash_out",
+                "custom"
+            ]
+        );
+        assert_eq!(ramp_label("flash_in"), "Flash in");
+        assert_eq!(ramp_label("custom"), "Custom");
+    }
+
+    #[test]
+    fn custom_speeds_start_from_the_default_and_stay_in_range() {
+        let custom = Speed {
+            ramp: Some(SpeedCurve::CUSTOM.into()),
+            ..Speed::default()
+        };
+        let set = with_custom(&custom, InspectorSlider::RampMiddle, 0.25);
+        assert_eq!(set.custom, Some(vec![1.0, 0.25, 1.0]));
+        let fast = with_custom(&set, InspectorSlider::RampEnd, 9.0);
+        assert_eq!(fast.custom, Some(vec![1.0, 0.25, 4.0]));
+        let slow = with_custom(&set, InspectorSlider::RampStart, 0.0);
+        assert_eq!(slow.custom, Some(vec![0.1, 0.25, 1.0]));
+    }
+}

@@ -7,11 +7,13 @@
 import { Theme } from "theme.slint";
 import { Divider, Icons, Metrics, Pressable } from "components/base.slint";
 import { GhostButton, IconButton, PrimaryButton, SecondaryButton, TogglePill } from "components/buttons.slint";
-import { AddChip, EffectChip, MonoBadge } from "components/chips.slint";
+import { MonoBadge } from "components/chips.slint";
 import { TabStrip } from "components/segmented.slint";
-import { DropdownField, NumericField, SectionLabel, Slider } from "components/controls.slint";
+import { Slider } from "components/controls.slint";
 import { ToolRailItem } from "components/cards.slint";
 import { ClipKind, ClipMenu, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
+import { Inspector } from "inspector/inspector.slint";
+import { TransformOverlay } from "inspector/overlay.slint";
 
 // The tool rail: which panel the library column shows.
 export enum EditorTool { media, audio, text, effects, transitions, captions }
@@ -19,11 +21,7 @@ export enum EditorTool { media, audio, text, effects, transitions, captions }
 // The media library tabs. Desktop: "Files" instead of mobile's "Gallery" (native file dialogs).
 export enum MediaSource { project, files }
 
-export enum InspectorTab { clip, color, audio, speed, animate }
-
 export enum TimelineTool { split, delete, duplicate, speed, freeze, stabilize, detach-audio, linked, add-layer }
-
-export enum TransformField { x, y, scale, rotation }
 
 // What the editor tells the user in a toast (mobile `EditorMessage`).
 export enum EditorMessage {
@@ -58,7 +56,6 @@ export struct MediaItemView {
     used: bool,
 }
 
-// The selection frame over the preview, as fractions of the frame (0..1).
 // A file in the Missing media sheet (#216).
 export struct MissingFileView {
     name: string,
@@ -67,33 +64,6 @@ export struct MissingFileView {
     details: string,
     // "Taken Nov 5, 2026 · 3 clips", or "Not on the timeline".
     usage: string,
-}
-export struct PreviewSelection {
-    visible: bool,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-}
-
-// The selected clip in the inspector. Transform values are formatted numbers without units.
-export struct ClipInspectorView {
-    name: string,
-    kind: ClipKind,
-    // 0 = L1.
-    layer: int,
-    // "9.2 s"
-    length: string,
-    x: string,
-    y: string,
-    scale: string,
-    rotation: string,
-    // 0..1
-    opacity: float,
-    // The blend mode's name ("Normal").
-    blend: string,
-    // The clip's effect stack ("Cinematic", "Mosaic + mask").
-    effects: [string],
 }
 
 export global EditorState {
@@ -126,7 +96,6 @@ export global EditorState {
     in property <image> frame;
     // The project's width / height, which sizes the preview frame.
     in property <float> frame-aspect: 16 / 9;
-    in property <PreviewSelection> selection;
     // "00:07.12" and "00:42.00"
     in property <string> timecode;
     in property <string> duration;
@@ -138,22 +107,6 @@ export global EditorState {
     callback next-frame();
     callback preview-zoom-clicked();
     callback full-screen();
-
-    // Inspector.
-    in property <bool> has-selection;
-    in property <ClipInspectorView> clip;
-    in-out property <InspectorTab> inspector-tab: InspectorTab.clip;
-    callback inspector-tab-changed(tab: InspectorTab);
-    // The typed text of a transform field, on Enter or when focus leaves it.
-    callback transform-edited(field: TransformField, text: string);
-    callback opacity-changed(opacity: float);
-    callback blend-clicked();
-    callback crop();
-    callback flip();
-    callback fit-to-frame();
-    callback add-keyframe();
-    callback effect-clicked(index: int);
-    callback add-effect();
 
     // Timeline toolbar.
     // Clip tools (Split to Detach audio) need a selected clip.
@@ -518,29 +471,19 @@ component PreviewPane inherits Rectangle {
             accessible-role: image;
             accessible-label: @tr("Preview at {}", EditorState.timecode);
         }
+    }
 
-        // The selected clip's frame with corner handles.
-        if EditorState.selection.visible: Rectangle {
-            property <length> sx: EditorState.selection.x * frame.width;
-            property <length> sy: EditorState.selection.y * frame.height;
-            property <length> sw: EditorState.selection.width * frame.width;
-            property <length> sh: EditorState.selection.height * frame.height;
-            Rectangle {
-                x: parent.sx + 1px;
-                y: parent.sy + 1px;
-                width: parent.sw - 2px;
-                height: parent.sh - 2px;
-                border-width: 1.5px;
-                border-color: Theme.accent;
-            }
-            for corner in [{ cx: 0, cy: 0 }, { cx: 1, cy: 0 }, { cx: 0, cy: 1 }, { cx: 1, cy: 1 }]: Rectangle {
-                x: parent.sx + corner.cx * (parent.sw - self.width);
-                y: parent.sy + corner.cy * (parent.sh - self.height);
-                width: 10px;
-                height: 10px;
-                background: Theme.accent;
-            }
-        }
+    // The selected clip's handles (src/editor/inspector/overlay.rs), over the preview above the
+    // transport.
+    TransformOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: transport.y;
+        frame-x: frame.x;
+        frame-y: frame.y;
+        frame-width: frame.width;
+        frame-height: frame.height;
     }
 
     // Transport: timecode, previous frame, play, next frame, zoom, full screen.
@@ -631,271 +574,6 @@ component PreviewPane inherits Rectangle {
                     EditorState.full-screen();
                 }
             }
-        }
-    }
-}
-
-component ClipTab inherits VerticalLayout {
-    spacing: Theme.space-4;
-
-    HorizontalLayout {
-        cross-axis-alignment: center;
-        height: 28px;
-        SectionLabel {
-            text: @tr("Transform");
-            small: true;
-            horizontal-stretch: 1;
-        }
-        IconButton {
-            width: 32px;
-            height: 28px;
-            icon: Icons.keyframe;
-            icon-size: 16px;
-            icon-color: Theme.accent;
-            label: @tr("Add keyframe");
-            clicked => {
-                EditorState.add-keyframe();
-            }
-        }
-    }
-
-    GridLayout {
-        spacing: Theme.space-2;
-        Row {
-            NumericField {
-                // Two equal columns.
-                horizontal-stretch: 1;
-                min-width: 0;
-                preferred-width: 0;
-                label: "X";
-                value: EditorState.clip.x;
-                unit: "px";
-                edited(text) => {
-                    EditorState.transform-edited(TransformField.x, text);
-                }
-            }
-            NumericField {
-                // Two equal columns.
-                horizontal-stretch: 1;
-                min-width: 0;
-                preferred-width: 0;
-                label: "Y";
-                value: EditorState.clip.y;
-                unit: "px";
-                edited(text) => {
-                    EditorState.transform-edited(TransformField.y, text);
-                }
-            }
-        }
-        Row {
-            NumericField {
-                // Two equal columns.
-                horizontal-stretch: 1;
-                min-width: 0;
-                preferred-width: 0;
-                label: @tr("Scale");
-                value: EditorState.clip.scale;
-                unit: "%";
-                edited(text) => {
-                    EditorState.transform-edited(TransformField.scale, text);
-                }
-            }
-            NumericField {
-                // Two equal columns.
-                horizontal-stretch: 1;
-                min-width: 0;
-                preferred-width: 0;
-                label: @tr("Rotate");
-                value: EditorState.clip.rotation;
-                unit: "°";
-                edited(text) => {
-                    EditorState.transform-edited(TransformField.rotation, text);
-                }
-            }
-        }
-    }
-
-    HorizontalLayout {
-        height: 36px;
-        spacing: Theme.space-4;
-        cross-axis-alignment: center;
-        Text {
-            width: 52px;
-            text: @tr("Opacity");
-            color: Theme.text-secondary;
-            font-size: Theme.caption-size;
-            accessible-role: none;
-        }
-        Slider {
-            horizontal-stretch: 1;
-            height: 24px;
-            value: EditorState.clip.opacity;
-            label: @tr("Opacity");
-            changed(v) => {
-                EditorState.opacity-changed(v);
-            }
-        }
-        Text {
-            width: 36px;
-            text: round(EditorState.clip.opacity * 100) + "%";
-            color: Theme.text-primary;
-            font-family: Theme.meta-family;
-            font-size: Theme.caption-size;
-            horizontal-alignment: right;
-            accessible-role: none;
-        }
-    }
-
-    HorizontalLayout {
-        spacing: Theme.space-2;
-        DropdownField {
-            horizontal-stretch: 1;
-            min-width: 0;
-            preferred-width: 0;
-            label: @tr("Blend");
-            value: EditorState.clip.blend;
-            clicked => {
-                EditorState.blend-clicked();
-            }
-        }
-        HorizontalLayout {
-            horizontal-stretch: 1;
-            min-width: 0;
-            preferred-width: 0;
-            spacing: Theme.space-1;
-            IconButton {
-                height: Theme.size-segment-height;
-                fill: Theme.surface;
-                icon: Icons.crop;
-                icon-size: 18px;
-                label: @tr("Crop");
-                clicked => {
-                    EditorState.crop();
-                }
-            }
-            IconButton {
-                height: Theme.size-segment-height;
-                fill: Theme.surface;
-                icon: Icons.flip;
-                icon-size: 18px;
-                label: @tr("Flip horizontally");
-                clicked => {
-                    EditorState.flip();
-                }
-            }
-            IconButton {
-                height: Theme.size-segment-height;
-                fill: Theme.surface;
-                icon: Icons.fit;
-                icon-size: 18px;
-                label: @tr("Fit to frame");
-                clicked => {
-                    EditorState.fit-to-frame();
-                }
-            }
-        }
-    }
-
-    VerticalLayout {
-        spacing: Theme.space-2;
-        SectionLabel {
-            text: @tr("Effects on this clip");
-            small: true;
-        }
-        FlexboxLayout {
-            spacing: Theme.space-2;
-            for effect[i] in EditorState.clip.effects: EffectChip {
-                text: effect;
-                clicked => {
-                    EditorState.effect-clicked(i);
-                }
-            }
-            AddChip {
-                label: @tr("Add effect");
-                clicked => {
-                    EditorState.add-effect();
-                }
-            }
-        }
-    }
-}
-
-component Inspector inherits Rectangle {
-    width: Metrics.inspector-width;
-    private property <color> swatch: EditorState.clip.kind == ClipKind.voice ? Theme.clip-voice-wave : EditorState.clip.kind == ClipKind.audio ? Theme.clip-music-wave : EditorState.clip.kind == ClipKind.caption ? Theme.clip-caption-text : Theme.text-primary;
-    accessible-role: groupbox;
-    accessible-label: @tr("Inspector");
-
-    Divider {
-        x: 0;
-        width: Metrics.divider;
-    }
-
-    if !EditorState.has-selection: Text {
-        x: Theme.space-7;
-        width: parent.width - 2 * Theme.space-7;
-        text: @tr("Select a clip on the timeline to change it here.");
-        color: Theme.text-tertiary;
-        font-size: Theme.caption-size;
-        horizontal-alignment: center;
-        wrap: word-wrap;
-    }
-
-    // The panel scrolls when the window is too short for its content.
-    if EditorState.has-selection: Flickable {
-        x: Metrics.divider;
-        width: parent.width - Metrics.divider;
-        content-height: body.preferred-height;
-        mouse-drag-pan-enabled: false;
-        body := VerticalLayout {
-            width: root.width - Metrics.divider;
-            height: self.preferred-height;
-            padding-top: Theme.space-4;
-            padding-left: Theme.space-7;
-            padding-right: Theme.space-7;
-            spacing: Theme.space-4;
-            padding-bottom: Theme.space-4;
-
-            HorizontalLayout {
-                spacing: Theme.space-3;
-                cross-axis-alignment: center;
-                Rectangle {
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 3px;
-                    background: root.swatch;
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: EditorState.clip.name;
-                    color: Theme.text-primary;
-                    font-size: Theme.header-title-size;
-                    font-weight: Theme.button-weight;
-                    overflow: elide;
-                }
-                Text {
-                    text: "L" + (EditorState.clip.layer + 1) + " · " + EditorState.clip.length;
-                    color: Theme.text-secondary;
-                    font-family: Theme.meta-family;
-                    font-size: Theme.meta-size;
-                    accessible-label: @tr("Layer L{}, {}", EditorState.clip.layer + 1, EditorState.clip.length);
-                }
-            }
-
-            TabStrip {
-                items: [{ label: @tr("Clip") }, { label: @tr("Color") }, { label: @tr("Audio") }, { label: @tr("Speed") }, { label: @tr("Animate") }];
-                current: EditorState.inspector-tab == InspectorTab.clip ? 0 : EditorState.inspector-tab == InspectorTab.color ? 1 : EditorState.inspector-tab == InspectorTab.audio ? 2 : EditorState.inspector-tab == InspectorTab.speed ? 3 : 4;
-                segment-height: 34px;
-                inset: 3px;
-                container-radius: Theme.radius-segment;
-                label: @tr("Clip settings");
-                changed(i) => {
-                    EditorState.inspector-tab = i == 0 ? InspectorTab.clip : i == 1 ? InspectorTab.color : i == 2 ? InspectorTab.audio : i == 3 ? InspectorTab.speed : InspectorTab.animate;
-                    EditorState.inspector-tab-changed(EditorState.inspector-tab);
-                }
-            }
-
-            if EditorState.inspector-tab == InspectorTab.clip: ClipTab { }
         }
     }
 }

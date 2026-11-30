@@ -1,0 +1,163 @@
+// The Audio tab (TabletEditor--audio-tab; mobile `AudioTab`; spec section 11): volume in dB
+// and mute, fades, normalize to -14 LUFS, AI voice cleanup, and detach to a free layer.
+
+import { Theme } from "../theme.slint";
+import { Icons } from "../components/base.slint";
+import { IconButton, SecondaryButton } from "../components/buttons.slint";
+import { NumericField } from "../components/controls.slint";
+import { SegmentedControl } from "../components/segmented.slint";
+import { InspectorSlider, InspectorState } from "state.slint";
+import { SliderRow, SwitchRow } from "parts.slint";
+
+export component AudioTab inherits VerticalLayout {
+    spacing: Theme.space-4;
+
+    HorizontalLayout {
+        height: 40px;
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        SliderRow {
+            horizontal-stretch: 1;
+            label: @tr("Volume");
+            value: InspectorState.audio.volume;
+            minimum: 0;
+            maximum: 2;
+            step: 0.01;
+            text: InspectorState.audio.volume-text;
+            revision: InspectorState.revision;
+            label-width: 52px;
+            value-width: 56px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.volume, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.volume, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.volume, t);
+            }
+        }
+        IconButton {
+            width: 32px;
+            height: 32px;
+            icon: InspectorState.audio.muted ? Icons.muted : Icons.volume;
+            icon-size: 18px;
+            label: InspectorState.audio.muted ? @tr("Unmute clip") : @tr("Mute clip");
+            checked: InspectorState.audio.muted;
+            clicked => {
+                InspectorState.mute-toggled();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-2;
+        NumericField {
+            // Two equal columns.
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            height: 44px;
+            label: @tr("Fade in");
+            value: InspectorState.audio.fade-in;
+            unit: "s";
+            edited(text) => {
+                InspectorState.fade-edited(false, text);
+            }
+        }
+        NumericField {
+            // Two equal columns.
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            height: 44px;
+            label: @tr("Fade out");
+            value: InspectorState.audio.fade-out;
+            unit: "s";
+            edited(text) => {
+                InspectorState.fade-edited(true, text);
+            }
+        }
+    }
+
+    SwitchRow {
+        title: @tr("Normalize this clip");
+        detail: InspectorState.audio.measuring ? @tr("Measuring…") : InspectorState.audio.target;
+        checked: InspectorState.audio.normalize;
+        enabled: !InspectorState.audio.measuring;
+        toggled(on) => {
+            InspectorState.normalize-toggled(on);
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: @tr("AI voice cleanup");
+            subtitle: @tr("Cuts wind, traffic and room noise");
+            checked: InspectorState.audio.cleanup;
+            toggled(on) => {
+                InspectorState.cleanup-toggled(on);
+            }
+        }
+        if InspectorState.audio.cleanup: SegmentedControl {
+            // The model's choice; a click asks for another.
+            property <int> chosen: InspectorState.audio.engine;
+            property <int> revision: InspectorState.revision;
+            items: [{ label: "DeepFilterNet 3", detail: @tr("Best · 8 MB") }, { label: "RNNoise", detail: @tr("Lite, built in") }];
+            current: self.chosen;
+            segment-height: 44px;
+            inset: 3px;
+            container-radius: Theme.radius-segment;
+            label: @tr("Voice cleanup engine");
+            changed chosen => {
+                self.current = self.chosen;
+            }
+            changed revision => {
+                self.current = self.chosen;
+            }
+            changed(i) => {
+                InspectorState.engine-picked(i);
+                self.current = self.chosen;
+            }
+        }
+        if InspectorState.audio.cleanup: SliderRow {
+            height: 32px;
+            label: @tr("Strength");
+            value: InspectorState.audio.cleanup-strength;
+            text: InspectorState.audio.cleanup-strength-text;
+            revision: InspectorState.revision;
+            label-width: 78px;
+            value-width: 44px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.cleanup-strength, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.cleanup-strength, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.cleanup-strength, t);
+            }
+        }
+        if InspectorState.audio.cleanup: SecondaryButton {
+            height: 40px;
+            border-radius: Theme.radius-segment;
+            outline: true;
+            icon: @image-url("../icons/copy.svg");
+            icon-size: 16px;
+            text: @tr("Apply to all clips with speech");
+            clicked => {
+                InspectorState.cleanup-to-all();
+            }
+        }
+    }
+
+    if InspectorState.audio.can-detach: SecondaryButton {
+        height: 44px;
+        border-radius: Theme.radius-segment + 2px;
+        text: @tr("Detach audio to a free layer");
+        clicked => {
+            InspectorState.detach-audio();
+        }
+    }
+}

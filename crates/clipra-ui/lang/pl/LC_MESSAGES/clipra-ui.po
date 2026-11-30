@@ -764,6 +764,46 @@ msgstr "Systemowy"
 msgid "Proxies"
 msgstr "Proxy"
 
+# Inspector tabs and the preview's handles (ui/inspector, src/editor/inspector)
+msgid "Keyframes"
+msgstr "Klatki kluczowe"
+
+msgid "Keyframe"
+msgstr "Klatka kluczowa"
+
+msgid "Reset"
+msgstr "Resetuj"
+
+msgid "Reset transform"
+msgstr "Resetuj przekształcenie"
+
+msgid "Delete keyframe"
+msgstr "Usuń klatkę kluczową"
+
+msgid "Previous keyframe"
+msgstr "Poprzednia klatka kluczowa"
+
+msgid "Next keyframe"
+msgstr "Następna klatka kluczowa"
+
+msgid "Ease in-out"
+msgstr "Łagodnie"
+
+msgid "Linear"
+msgstr "Liniowo"
+
+msgid "Easing"
+msgstr "Wygładzanie ruchu"
+
+msgid "Fill the frame"
+msgstr "Wypełnij kadr"
+
+msgid "Drag the corners to crop"
+msgstr "Przeciągnij narożniki, aby wykadrować"
+
+msgid "Grade this clip"
+msgstr "Kolor tego klipu"
+
 msgid "Auto"
 msgstr "Auto"
 
@@ -956,3 +996,192 @@ msgstr "Brak sprzętowego dekodowania {}"
 
 msgid "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or use the Flathub build, which includes them."
 msgstr "Takie filmy dekoduje procesor, co jest wolniejsze, a Clipra tworzy dla nich proxy. Aby to naprawić, zainstaluj kodeki wideo sterownika grafiki (w Fedorze sterowniki Mesa freeworld z RPM Fusion) albo użyj wersji z Flathuba, która je zawiera."
+
+msgid "Reset grade"
+msgstr "Resetuj kolor"
+
+msgid "Exposure"
+msgstr "Ekspozycja"
+
+msgid "Contrast"
+msgstr "Kontrast"
+
+msgid "Saturation"
+msgstr "Nasycenie"
+
+msgid "Temperature"
+msgstr "Temperatura"
+
+msgid "LUT"
+msgstr "LUT"
+
+msgid "Import a .cube LUT"
+msgstr "Importuj tabelę LUT .cube"
+
+msgid "Strength"
+msgstr "Siła"
+
+msgid "None"
+msgstr "Brak"
+
+msgid "Teal and orange"
+msgstr "Morski i pomarańcz"
+
+msgid "Warm film"
+msgstr "Ciepły film"
+
+msgid "Cool night"
+msgstr "Chłodna noc"
+
+msgid "Silver mono"
+msgstr "Srebrny mono"
+
+msgid "Faded"
+msgstr "Wyblakły"
+
+msgid "Paste grade to {n} clip"
+msgid_plural "Paste grade to {n} clips"
+msgstr[0] "Wklej kolor do {n} klipu"
+msgstr[1] "Wklej kolor do {n} klipów"
+msgstr[2] "Wklej kolor do {n} klipów"
+
+msgid "Volume"
+msgstr "Głośność"
+
+msgid "Mute clip"
+msgstr "Wycisz klip"
+
+msgid "Unmute clip"
+msgstr "Włącz dźwięk klipu"
+
+msgid "Fade in"
+msgstr "Wejście"
+
+msgid "Fade out"
+msgstr "Wyjście"
+
+msgid "Normalize this clip"
+msgstr "Normalizuj ten klip"
+
+msgid "Measuring…"
+msgstr "Mierzenie…"
+
+msgid "AI voice cleanup"
+msgstr "Czyszczenie głosu AI"
+
+msgid "Cuts wind, traffic and room noise"
+msgstr "Usuwa szum wiatru, ulicy i pomieszczenia"
+
+msgid "Best · 8 MB"
+msgstr "Najlepszy · 8 MB"
+
+msgid "Lite, built in"
+msgstr "Lekki, wbudowany"
+
+msgid "Voice cleanup engine"
+msgstr "Silnik czyszczenia głosu"
+
+msgid "Apply to all clips with speech"
+msgstr "Zastosuj do wszystkich klipów z mową"
+
+msgid "Detach audio to a free layer"
+msgstr "Odłącz dźwięk na wolną warstwę"
+
+msgid "Constant"
+msgstr "Stała"
+
+msgid "Speed ramp"
+msgstr "Rampa prędkości"
+
+msgid "Montage"
+msgstr "Montaż"
+
+msgid "Hero"
+msgstr "Bohater"
+
+msgid "Bullet"
+msgstr "Pocisk"
+
+msgid "Flash in"
+msgstr "Szybkie wejście"
+
+msgid "Flash out"
+msgstr "Szybkie wyjście"
+
+msgid "Custom"
+msgstr "Własna"
+
+msgid "Start"
+msgstr "Początek"
+
+msgid "Middle"
+msgstr "Środek"
+
+msgid "End"
+msgstr "Koniec"
+
+msgid "Reverse"
+msgstr "Odwróć"
+
+msgid "Plays the clip backwards, its sound too."
+msgstr "Odtwarza klip od końca, razem z dźwiękiem."
+
+msgid "Pitch is kept when speed changes."
+msgstr "Wysokość dźwięku nie zmienia się przy zmianie prędkości."
+
+msgid "In"
+msgstr "Wejście"
+
+msgid "Out"
+msgstr "Wyjście"
+
+msgid "Loop"
+msgstr "Pętla"
+
+msgid "Fade"
+msgstr "Przenikanie"
+
+msgid "Zoom in"
+msgstr "Przybliżenie"
+
+msgid "Slide up"
+msgstr "Wsuń w górę"
+
+msgid "Spin"
+msgstr "Obrót"
+
+msgid "Zoom out"
+msgstr "Oddalenie"
+
+msgid "Slide down"
+msgstr "Wysuń w dół"
+
+msgid "Ken Burns"
+msgstr "Ken Burns"
+
+msgid "Shake"
+msgstr "Drżenie"
+
+msgid "Pulse"
+msgstr "Puls"
+
+msgid "Typewriter"
+msgstr "Maszynopis"
+
+msgid "Fade up"
+msgstr "Uniesienie"
+
+msgid "Pop"
+msgstr "Wyskok"
+
+msgid "Slide"
+msgstr "Wsunięcie"
+
+msgid "Bounce"
+msgstr "Odbicie"
+
+msgid "Wave"
+msgstr "Fala"
+
+msgid "Glitch in"
+msgstr "Glitch"

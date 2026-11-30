@@ -1,0 +1,137 @@
+// The selected clip's handles on the preview (spec section 3; mobile `TransformOverlay`): an
+// outline with a handle on each corner that scales the clip, and a knob that turns it; dragging
+// the picture moves it. A click on another clip's picture selects it. While cropping, the
+// corners trim the picture instead, over the whole picture's outline.
+//
+// The overlay covers the preview above the transport, so handles beyond the frame can still be
+// reached. Rust (src/editor/inspector/overlay.rs) works out where everything is and what a
+// drag does; this draws it and reports the pointer.
+
+import { Theme } from "../theme.slint";
+import { InspectorState, OverlayCursor } from "state.slint";
+
+// An outline around a centre (turned where it is used).
+component Outline inherits Rectangle {
+    in property <length> cx;
+    in property <length> cy;
+    in property <color> line;
+
+    x: self.cx - self.width / 2;
+    y: self.cy - self.height / 2;
+    border-width: 1.5px;
+    border-color: root.line;
+}
+
+export component TransformOverlay inherits Rectangle {
+    // Where the frame is in the overlay.
+    in property <length> frame-x;
+    in property <length> frame-y;
+    in property <length> frame-width;
+    in property <length> frame-height;
+    private property <float> degrees: InspectorState.overlay.rotation;
+
+    // Handles past the preview would cover the header and the transport, where they can't be
+    // grabbed.
+    clip: true;
+    accessible-role: none;
+
+    function report() {
+        InspectorState.overlay-resized(root.width, root.height, root.frame-x, root.frame-y, root.frame-width, root.frame-height);
+    }
+
+    init => {
+        root.report();
+    }
+    changed width => {
+        root.report();
+    }
+    changed height => {
+        root.report();
+    }
+    changed frame-width => {
+        root.report();
+    }
+    changed frame-height => {
+        root.report();
+    }
+
+    if InspectorState.overlay.visible && InspectorState.overlay.cropping: Outline {
+        cx: InspectorState.overlay.whole.x;
+        cy: InspectorState.overlay.whole.y;
+        width: InspectorState.overlay.whole.width;
+        height: InspectorState.overlay.whole.height;
+        line: Theme.text-tertiary;
+        transform-rotation: root.degrees * 1deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+
+    if InspectorState.overlay.visible: Outline {
+        cx: InspectorState.overlay.outline.x;
+        cy: InspectorState.overlay.outline.y;
+        width: InspectorState.overlay.outline.width;
+        height: InspectorState.overlay.outline.height;
+        line: Theme.accent;
+        transform-rotation: root.degrees * 1deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+
+    if InspectorState.overlay.visible && InspectorState.overlay.show-knob && InspectorState.overlay.stem.height > 0: Rectangle {
+        // The stem from the outline to the knob.
+        x: InspectorState.overlay.stem.x - self.width / 2;
+        y: InspectorState.overlay.stem.y - self.height / 2;
+        width: InspectorState.overlay.stem.width;
+        height: InspectorState.overlay.stem.height;
+        background: Theme.accent;
+        transform-rotation: root.degrees * 1deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+
+    if InspectorState.overlay.visible && InspectorState.overlay.show-knob: Rectangle {
+        x: InspectorState.overlay.knob.x - self.width / 2;
+        y: InspectorState.overlay.knob.y - self.height / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.accent;
+        Image {
+            width: 10px;
+            height: 10px;
+            source: @image-url("../icons/reset.svg");
+            colorize: Theme.on-accent;
+        }
+    }
+
+    // Square handles turned with the clip: filled while transforming, hollow while cropping.
+    if InspectorState.overlay.visible: Rectangle {
+        for corner in InspectorState.overlay.corners: Rectangle {
+            x: corner.x - self.width / 2;
+            y: corner.y - self.height / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: 2px;
+            background: InspectorState.overlay.cropping ? Theme.text-primary : Theme.accent;
+            border-width: InspectorState.overlay.cropping ? 1.5px : 0;
+            border-color: Theme.accent;
+            transform-rotation: root.degrees * 1deg;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: InspectorState.overlay-cursor == OverlayCursor.move ? MouseCursor.move : InspectorState.overlay-cursor == OverlayCursor.resize-nwse ? MouseCursor.nwse-resize : InspectorState.overlay-cursor == OverlayCursor.resize-nesw ? MouseCursor.nesw-resize : InspectorState.overlay-cursor == OverlayCursor.rotate ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : InspectorState.overlay-cursor == OverlayCursor.crop ? MouseCursor.crosshair : MouseCursor.default;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                InspectorState.overlay-pressed(self.mouse-x, self.mouse-y);
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                InspectorState.overlay-released(self.mouse-x, self.mouse-y);
+            } else if event.kind == PointerEventKind.move && !self.pressed {
+                InspectorState.overlay-hovered(self.mouse-x, self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                InspectorState.overlay-moved(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+}

@@ -1,6 +1,8 @@
 import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView } from "timeline.slint";
-import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage, MissingFileView } from "editor.slint";
+import { EditorScreen, EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView } from "editor.slint";
+import { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor } from "inspector/state.slint";
+import { SegmentItem } from "components/segmented.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
 import { ModelsScreen, ModelsState, MeteredPrompt, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice } from "models.slint";
 import { SettingsScreen, SettingsState, UpdateCheck, FolderView } from "settings.slint";
@@ -8,7 +10,8 @@ import { LicensesScreen, LicensesState, LicenseRow } from "licenses.slint";
 import { OnboardingScreen, OnboardingState, ModelChoice, FirstRunNotice } from "onboarding.slint";
 
 export { TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView }
-export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage, MissingFileView }
+export { EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView }
+export { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor, SegmentItem }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
 export { ModelsState, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice }
 export { SettingsState, UpdateCheck, FolderView, LicensesState, LicenseRow, OnboardingState, ModelChoice, FirstRunNotice }

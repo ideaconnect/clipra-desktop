@@ -1,0 +1,64 @@
+// The Animate tab (TabletEditor--animate-tab; mobile `AnimateControls`; spec sections 5 and
+// 10): how the clip comes in and goes out and, for clips that aren't text, a loop.
+
+import { Theme } from "../theme.slint";
+import { Chip, ChipLook } from "../components/chips.slint";
+import { SectionLabel } from "../components/controls.slint";
+import { ChoiceView, InspectorState } from "state.slint";
+
+// A title and its chips, None first; the picked one is filled.
+component ChoiceRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <[ChoiceView]> choices;
+    callback picked(index: int);
+
+    spacing: Theme.space-3;
+
+    SectionLabel {
+        text: root.title;
+        detail: root.detail;
+        small: true;
+    }
+    FlexboxLayout {
+        spacing: Theme.space-2;
+        accessible-role: radio-group;
+        accessible-label: root.title;
+        for choice[i] in root.choices: Chip {
+            text: choice.label;
+            selected: choice.selected;
+            look: ChipLook.light;
+            clicked => {
+                root.picked(i);
+            }
+        }
+    }
+}
+
+export component AnimateTab inherits VerticalLayout {
+    spacing: Theme.space-6;
+
+    ChoiceRow {
+        title: @tr("In");
+        detail: InspectorState.animate.length;
+        choices: InspectorState.animate.enter;
+        picked(i) => {
+            InspectorState.animation-picked(0, i);
+        }
+    }
+    ChoiceRow {
+        title: @tr("Out");
+        detail: InspectorState.animate.length;
+        choices: InspectorState.animate.exit;
+        picked(i) => {
+            InspectorState.animation-picked(1, i);
+        }
+    }
+    if !InspectorState.animate.text: ChoiceRow {
+        title: @tr("Loop");
+        choices: InspectorState.animate.loop;
+        picked(i) => {
+            InspectorState.animation-picked(2, i);
+        }
+    }
+}

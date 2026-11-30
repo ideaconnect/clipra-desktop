@@ -4,16 +4,22 @@
 import { Theme } from "../theme.slint";
 import { FocusRing, Icons, Pressable } from "base.slint";
 
-// A slider with the accent active track. Arrow keys step, Home and End jump to the ends.
+// A slider with the accent active track. Arrow keys step, Home and End jump to the ends, and
+// the mouse wheel moves it (spec 3.1).
 export component Slider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
     in property <float> step: 0.01;
+    // How far one notch of the mouse wheel moves it.
+    in property <float> wheel-step: (root.maximum - root.minimum) / 50;
     in-out property <float> value;
     in property <bool> enabled: true;
     // The accessible name ("Opacity", "Timeline zoom").
     in property <string> label;
     callback changed(value: float);
+    // A change is finished: the pointer let go, or a moment after the last key or wheel step.
+    // Edits made with a slider become one undo step here.
+    callback released(value: float);
 
     private property <length> knob-size: 18px;
     private property <float> fraction: (root.value - root.minimum) / max(0.000001, root.maximum - root.minimum);
@@ -40,6 +46,22 @@ export component Slider inherits Rectangle {
 
     pure function value-at(x: length) -> float {
         root.minimum + (x - root.knob-size / 2) / max(1px, root.width - root.knob-size) * (root.maximum - root.minimum)
+    }
+
+    // A key or wheel step: `released` follows once the steps pause.
+    function stepped(v: float) {
+        root.set-value(v);
+        settle.running = true;
+        settle.restart();
+    }
+
+    settle := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.released(root.value);
+        }
     }
 
     Rectangle {
@@ -81,11 +103,23 @@ export component Slider inherits Rectangle {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.set-value(root.value-at(self.mouse-x));
             }
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                root.released(root.value);
+            }
         }
         moved => {
             if self.pressed {
                 root.set-value(root.value-at(self.mouse-x));
             }
+        }
+        scroll-event(event) => {
+            // Up or right raises the value.
+            let delta = event.delta-y != 0px ? event.delta-y : -event.delta-x;
+            if delta == 0px {
+                return reject;
+            }
+            root.stepped(root.value + (delta > 0px ? root.wheel-step : -root.wheel-step));
+            accept
         }
     }
 
@@ -97,19 +131,19 @@ export component Slider inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             if event.text == Key.RightArrow || event.text == Key.UpArrow {
-                root.set-value(root.value + root.step);
+                root.stepped(root.value + root.step);
                 return accept;
             }
             if event.text == Key.LeftArrow || event.text == Key.DownArrow {
-                root.set-value(root.value - root.step);
+                root.stepped(root.value - root.step);
                 return accept;
             }
             if event.text == Key.Home {
-                root.set-value(root.minimum);
+                root.stepped(root.minimum);
                 return accept;
             }
             if event.text == Key.End {
-                root.set-value(root.maximum);
+                root.stepped(root.maximum);
                 return accept;
             }
             reject

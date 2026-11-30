@@ -1,0 +1,262 @@
+// The inspector's data and actions (TabletEditor board and its tab states; spec sections 4, 5,
+// 9 and 11; mobile tablet `Inspector.kt`), and the transform handles on the preview.
+//
+// The Rust view model (src/editor/inspector) fills `InspectorState` and handles its callbacks;
+// the panels hold no project state of their own.
+
+import { ClipKind } from "../timeline.slint";
+import { SegmentItem } from "../components/segmented.slint";
+
+export enum InspectorTab { clip, color, audio, speed, animate }
+
+export enum TransformField { x, y, scale, rotation }
+
+// What an inspector slider changes.
+export enum InspectorSlider {
+    opacity,
+    exposure,
+    contrast,
+    saturation,
+    temperature,
+    lut-strength,
+    volume,
+    cleanup-strength,
+    ramp-start,
+    ramp-middle,
+    ramp-end,
+}
+
+// One choice of a row of chips or buttons (LUTs, ramps, animations).
+export struct ChoiceView {
+    label: string,
+    selected: bool,
+}
+
+// A keyframe on the clip strip: where it is (0 at the clip's start, 1 at its end) and whether
+// the playhead is on it.
+export struct KeyframeMarkView {
+    at: float,
+    current: bool,
+}
+
+// The selected clip in the inspector, at the playhead. Transform values are formatted numbers
+// without units.
+export struct ClipInspectorView {
+    name: string,
+    kind: ClipKind,
+    // 0 = L1.
+    layer: int,
+    // "9.2 s"
+    length: string,
+    x: string,
+    y: string,
+    scale: string,
+    rotation: string,
+    // 0..1, and "100%".
+    opacity: float,
+    opacity-text: string,
+    // The blend mode's name ("Normal") and its place in `InspectorState.blends`.
+    blend: string,
+    blend-index: int,
+    // The clip's enabled effects ("Cinematic", "Mosaic + mask").
+    effects: [string],
+    // Videos, photos and adjustment clips take effects.
+    takes-effects: bool,
+    // A keyframe at the playhead: the keyframe button deletes it, and its easing shows.
+    keyed: bool,
+    // The easing of the keyframe at the playhead: 0 ease in-out, 1 linear.
+    easing: int,
+    // The playhead is on the clip, where keyframes can be added.
+    can-key: bool,
+    // The clip's keyframes, and the playhead along the clip (0..1, outside it when off the clip).
+    keyframes: [KeyframeMarkView],
+    playhead: float,
+    has-previous-keyframe: bool,
+    has-next-keyframe: bool,
+    flipped: bool,
+    // Fit (whole picture inside the frame) rather than Fill.
+    fitted: bool,
+    // The preview's handles crop instead of moving.
+    cropping: bool,
+}
+
+export struct ColorTabView {
+    // -100..100, and "+10".
+    exposure: float,
+    exposure-text: string,
+    contrast: float,
+    contrast-text: string,
+    saturation: float,
+    saturation-text: string,
+    temperature: float,
+    temperature-text: string,
+    // None, the built-in LUTs, then the imported ones.
+    luts: [ChoiceView],
+    has-lut: bool,
+    // 0..1, and "100%".
+    lut-strength: float,
+    lut-strength-text: string,
+    // "Paste grade to 4 clips"; empty without other clips or a grade.
+    paste: string,
+    // Auto is looking at the frame.
+    busy: bool,
+}
+
+export struct AudioTabView {
+    // 0..2 (1 is as recorded), and "0.0 dB".
+    volume: float,
+    volume-text: string,
+    muted: bool,
+    // "0.5": seconds.
+    fade-in: string,
+    fade-out: string,
+    normalize: bool,
+    // The clip's loudness is being measured.
+    measuring: bool,
+    // "-14 LUFS"
+    target: string,
+    cleanup: bool,
+    // 0: DeepFilterNet 3, 1: RNNoise.
+    engine: int,
+    // 0..1, and "70".
+    cleanup-strength: float,
+    cleanup-strength-text: string,
+    // A video's own sound can be detached to a free layer.
+    can-detach: bool,
+}
+
+export struct SpeedTabView {
+    // "0.25×" to "4×", and the one playing (-1: a ramp).
+    constants: [SegmentItem],
+    constant: int,
+    // Montage, Hero, Bullet, Flash in, Flash out, Custom.
+    ramps: [ChoiceView],
+    custom: bool,
+    // A Custom ramp's three speeds (0.1..4), and "0.5×".
+    ramp-start: float,
+    ramp-start-text: string,
+    ramp-middle: float,
+    ramp-middle-text: string,
+    ramp-end: float,
+    ramp-end-text: string,
+    reverse: bool,
+}
+
+export struct AnimateTabView {
+    // None first in each row.
+    enter: [ChoiceView],
+    exit: [ChoiceView],
+    loop: [ChoiceView],
+    // Text has its own animations in and out, and no loop.
+    text: bool,
+    // "0.6 s": how long In and Out take on this clip.
+    length: string,
+}
+
+// A point over the preview, from the overlay's top-left corner.
+export struct OverlayPoint {
+    x: length,
+    y: length,
+}
+
+// A box over the preview: its centre and size, before it is turned.
+export struct OverlayBox {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// The selected clip's handles on the preview (mobile `TransformOverlay`): its outline, a corner
+// handle each, and the knob that turns it. While cropping, the whole picture's outline too.
+export struct TransformOverlayView {
+    visible: bool,
+    cropping: bool,
+    // Degrees, clockwise.
+    rotation: float,
+    outline: OverlayBox,
+    whole: OverlayBox,
+    corners: [OverlayPoint],
+    show-knob: bool,
+    knob: OverlayPoint,
+    stem: OverlayBox,
+}
+
+// The pointer's shape over the preview's handles.
+export enum OverlayCursor { none, move, resize-nwse, resize-nesw, rotate, crop }
+
+export global InspectorState {
+    in property <bool> has-selection;
+    in property <ClipInspectorView> clip;
+    // The tabs the clip has (mobile `tabsFor`), the one shown and its place among them.
+    in property <[SegmentItem]> tabs: [{ label: @tr("Clip") }, { label: @tr("Color") }, { label: @tr("Audio") }, { label: @tr("Speed") }, { label: @tr("Animate") }];
+    in-out property <int> tab-index;
+    in property <InspectorTab> tab: InspectorTab.clip;
+    callback tab-picked(index: int);
+    // Changes on every refresh, so a control a gesture moved follows the project again.
+    in property <int> revision;
+
+    // Sliders of every tab: moving shows the change on the preview, letting go makes it one
+    // undo step; a typed value is one step too.
+    callback slider-moved(slider: InspectorSlider, value: float);
+    callback slider-released(slider: InspectorSlider, value: float);
+    callback slider-typed(slider: InspectorSlider, text: string);
+
+    // Clip.
+    // The blend modes, in the order of the menu.
+    in property <[string]> blends;
+    // The typed text of a transform field, on Enter or when focus leaves it.
+    callback transform-edited(field: TransformField, text: string);
+    callback blend-picked(index: int);
+    callback crop();
+    callback flip();
+    callback fit-to-frame();
+    callback reset-transform();
+    callback toggle-keyframe();
+    callback previous-keyframe();
+    callback next-keyframe();
+    callback keyframe-clicked(index: int);
+    // A keyframe dragged along the strip to `at` (0..1 of the clip).
+    callback keyframe-moved(index: int, at: float);
+    callback easing-picked(index: int);
+    callback effect-clicked(index: int);
+    callback add-effect();
+
+    // Color.
+    in property <ColorTabView> color;
+    callback auto-color();
+    callback reset-color();
+    callback lut-picked(index: int);
+    callback import-lut();
+    callback paste-color();
+
+    // Audio.
+    in property <AudioTabView> audio;
+    callback mute-toggled();
+    // The typed seconds of Fade in (`out` false) or Fade out.
+    callback fade-edited(out: bool, text: string);
+    callback normalize-toggled(on: bool);
+    callback cleanup-toggled(on: bool);
+    callback engine-picked(index: int);
+    callback cleanup-to-all();
+    callback detach-audio();
+
+    // Speed.
+    in property <SpeedTabView> speed;
+    callback constant-picked(index: int);
+    callback ramp-picked(index: int);
+    callback reverse-toggled(on: bool);
+
+    // Animate: `row` 0 is In, 1 Out, 2 Loop.
+    in property <AnimateTabView> animate;
+    callback animation-picked(row: int, index: int);
+
+    // The handles on the preview. Positions are from the overlay's top-left corner.
+    in property <TransformOverlayView> overlay;
+    in property <OverlayCursor> overlay-cursor;
+    callback overlay-resized(width: length, height: length, frame-x: length, frame-y: length, frame-width: length, frame-height: length);
+    callback overlay-pressed(x: length, y: length);
+    callback overlay-moved(x: length, y: length);
+    callback overlay-released(x: length, y: length);
+    callback overlay-hovered(x: length, y: length);
+}
