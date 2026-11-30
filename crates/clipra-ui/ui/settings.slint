@@ -1,7 +1,8 @@
 // Settings (spec section 21; mobile `SettingsScreen`, built from the design system as there is
-// no board): language, proxies, storage and folders, the AI model options, privacy and About
-// with Check for updates (spec section 22), the open-source licenses and Slint's attribution
-// (ADR 0002). Desktop: no Clipra Pro, no ads; changes save at once and apply live.
+// no board): language, proxies, storage and folders, the AI model options, H.264 encoding with
+// Cisco's OpenH264 (ADR 0002), privacy and About with Check for updates (spec section 22), the
+// open-source licenses and Slint's attribution (ADR 0002). Desktop: no Clipra Pro, no ads;
+// changes save at once and apply live.
 //
 // The Rust view model (src/settings_vm.rs) fills `SettingsState` and handles its callbacks.
 
@@ -10,6 +11,7 @@ import { Icons } from "components/base.slint";
 import { SegmentedControl } from "components/segmented.slint";
 import { SectionLabel } from "components/controls.slint";
 import { ConfirmDialog, InfoRow, NavRow, Note, ScreenHeader, SwitchRow, TextAction } from "components/rows.slint";
+import { DownloadBar, OpenH264State, OpenH264Status } from "openh264.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 
 // Where a click on Check for updates got to.
@@ -190,6 +192,54 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
 
+                // Cisco's OpenH264 (ADR 0002): its license asks for the user's control over it,
+                // with Cisco's text, here.
+                Section {
+                    title: @tr("H.264 encoding");
+                    SwitchRow {
+                        title: @tr("OpenH264 Video Codec provided by Cisco Systems, Inc.");
+                        detail: @tr("Encodes H.264 in software when the GPU can't. When this is off, Clipra never uses it.");
+                        checked: OpenH264State.enabled;
+                        toggled(on) => {
+                            OpenH264State.enabled-changed(on);
+                        }
+                    }
+                    InfoRow {
+                        title: OpenH264State.status == OpenH264Status.downloaded ? @tr("Downloaded from Cisco") : OpenH264State.status == OpenH264Status.downloading ? @tr("Downloading from Cisco") : OpenH264State.status == OpenH264Status.failed ? @tr("Download failed") : OpenH264State.status == OpenH264Status.not-offered ? @tr("No download for this computer") : @tr("Not downloaded");
+                        detail: OpenH264State.detail;
+                        value: OpenH264State.size;
+                        if OpenH264State.status == OpenH264Status.missing || OpenH264State.status == OpenH264Status.failed: TextAction {
+                            text: OpenH264State.status == OpenH264Status.failed ? @tr("Retry") : @tr("Download");
+                            accessible-label: @tr("Download OpenH264, {}", OpenH264State.size);
+                            clicked => {
+                                OpenH264State.download();
+                            }
+                        }
+                        if OpenH264State.status == OpenH264Status.downloading: TextAction {
+                            text: @tr("Cancel");
+                            text-color: Theme.text-primary;
+                            accessible-label: @tr("Cancel the OpenH264 download");
+                            clicked => {
+                                OpenH264State.cancel();
+                            }
+                        }
+                        if OpenH264State.status == OpenH264Status.downloaded: TextAction {
+                            text: @tr("Remove");
+                            text-color: Theme.text-primary;
+                            accessible-label: @tr("Remove OpenH264");
+                            clicked => {
+                                OpenH264State.remove();
+                            }
+                        }
+                    }
+                    if OpenH264State.status == OpenH264Status.downloading: DownloadBar {
+                        progress: OpenH264State.progress;
+                    }
+                    Note {
+                        text: @tr("Clipra downloads OpenH264 from Cisco only when you ask, and keeps it on this computer. Turning it off keeps the file; Remove deletes it.");
+                    }
+                }
+
                 Section {
                     title: @tr("Privacy");
                     // The on-device card (mobile `OnDeviceCard`).
@@ -243,7 +293,7 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
                     Note {
-                        text: @tr("No account and no telemetry. Clipra goes online only to download AI models and when you click Check for updates.");
+                        text: @tr("No account and no telemetry. Clipra goes online only to download AI models and OpenH264 when you ask, and when you click Check for updates.");
                     }
                 }
 

@@ -1,7 +1,9 @@
 //! Open-source licenses (mobile `LicensesScreen`, spec section 21, ADR 0002): every component
 //! Clipra ships and its license, and a click shows the license text. The components that are not
 //! Rust crates are listed here, as in `docs/third-party.md`; the Rust crates are generated from
-//! the dependency tree by `cargo xtask licenses` (`licenses/crates.rs`).
+//! the dependency tree by `cargo xtask licenses` (`licenses/crates.rs`). Cisco's OpenH264 is
+//! never shipped, but Cisco's license asks for its text wherever licensing information is shown,
+//! so its row is always there.
 
 use std::rc::Rc;
 
@@ -49,13 +51,17 @@ pub struct Component {
 
 const APACHE: &str = include_str!("../licenses/Apache-2.0.txt");
 const LGPL_FFMPEG: &str = include_str!("../licenses/LGPL-2.1-FFmpeg.txt");
+/// Cisco's license of its OpenH264 binary (BINARY_LICENSE.txt from openh264.org), verbatim.
+const OPENH264_LICENSE: &str = include_str!("../licenses/OpenH264-BINARY_LICENSE.txt");
 
 /// FFmpeg's row, which carries the source offer (ADR 0002), and the libraries inside our
 /// FFmpeg build, whose texts come with that source.
 const FFMPEG: usize = 0;
 const FFMPEG_LIBRARIES: usize = 1;
+/// Cisco's OpenH264, downloaded on request (ADR 0002).
+const OPENH264: usize = 2;
 /// Slint's row: its text is the `slint` crate's.
-const SLINT: usize = 2;
+const SLINT: usize = 3;
 
 /// A component's name or license in the interface language: the words around the products'
 /// names are translated, the names stay as they are.
@@ -66,8 +72,15 @@ fn translated(text: &'static str) -> String {
                 "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linked dynamically",
             )
         }
-        "dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build" => {
-            tr("dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build")
+        "dav1d, SVT-AV1 and libopus, inside our FFmpeg build" => {
+            tr("dav1d, SVT-AV1 and libopus, inside our FFmpeg build")
+        }
+        // Cisco's text, which stays as it is in every language.
+        "OpenH264 Video Codec provided by Cisco Systems, Inc." => {
+            tr("OpenH264 Video Codec provided by Cisco Systems, Inc.")
+        }
+        "BSD-2-Clause, with Cisco's AVC/H.264 patent license" => {
+            tr("BSD-2-Clause, with Cisco's AVC/H.264 patent license")
         }
         "BSD-2-Clause, BSD-3-Clause with the AOM patent license" => {
             tr("BSD-2-Clause, BSD-3-Clause with the AOM patent license")
@@ -103,9 +116,14 @@ pub const COMPONENTS: &[Component] = &[
         text: Some(LGPL_FFMPEG),
     },
     Component {
-        name: "dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build",
+        name: "dav1d, SVT-AV1 and libopus, inside our FFmpeg build",
         license: "BSD-2-Clause, BSD-3-Clause with the AOM patent license",
         text: None,
+    },
+    Component {
+        name: "OpenH264 Video Codec provided by Cisco Systems, Inc.",
+        license: "BSD-2-Clause, with Cisco's AVC/H.264 patent license",
+        text: Some(OPENH264_LICENSE),
     },
     Component {
         name: "Slint",
@@ -280,6 +298,10 @@ fn select(ui: &Rc<Ui>, index: usize) {
                 )
             } else if i == FFMPEG_LIBRARIES {
                 tr("Their license texts come with the FFmpeg source of each release.")
+            } else if i == OPENH264 {
+                tr(
+                    "Not part of Clipra: Clipra downloads Cisco's binary from Cisco only when you ask, to encode H.264 when the GPU can't. Cisco's license follows.",
+                )
             } else {
                 String::new()
             };
@@ -343,6 +365,26 @@ mod tests {
         for c in crates() {
             assert!(c.text().len() > 200, "{} {}", c.name, c.version);
         }
+    }
+
+    /// Cisco's license of OpenH264, as its fourth condition asks: the whole text, verbatim (as
+    /// openh264.org publishes BINARY_LICENSE.txt, 4,612 bytes), on the licenses screen.
+    #[test]
+    fn openh264_shows_cisco_s_license_verbatim() {
+        assert_eq!(4_612, OPENH264_LICENSE.len());
+        for part in [
+            "About The Cisco-Provided Binary of OpenH264 Video Codec",
+            "Copyright © 2014 Cisco Systems, Inc.",
+            "AVC/H.264 Patent Portfolio License Notice",
+            "AVC/H.264 Patent Portfolio License Conditions",
+            "\"OpenH264 Video Codec provided by Cisco Systems, Inc.\"",
+            "4.  Any third-party software that makes use of the Cisco-provided binary",
+            "v1.0",
+        ] {
+            assert!(OPENH264_LICENSE.contains(part), "{part}");
+        }
+        assert_eq!(text_of(Row::Component(OPENH264)), Some(OPENH264_LICENSE));
+        assert!(rows().contains(&Row::Component(OPENH264)));
     }
 
     #[test]
@@ -422,6 +464,10 @@ mod tests {
         }
         assert_eq!(COMPONENTS[FFMPEG].license, "LGPL-2.1-or-later");
         assert_eq!(COMPONENTS[SLINT].name, "Slint");
+        assert_eq!(
+            COMPONENTS[OPENH264].name,
+            clipra_ml::codecs::OPENH264_NOTICE
+        );
         let slint = text_of(Row::Component(SLINT)).unwrap();
         assert!(slint.contains("Slint Royalty-free"));
     }

@@ -979,6 +979,62 @@ msgstr "Niedostępny"
 msgid "This GPU can't encode {}: Clipra uses a slower software encoder."
 msgstr "Ta karta graficzna nie koduje {}: Clipra użyje wolniejszego kodera programowego."
 
+# OpenH264 (openh264.slint, openh264_vm.rs): Cisco's sentence stays as it is, as Cisco's license
+# asks.
+msgid "Needs OpenH264"
+msgstr "Wymaga OpenH264"
+
+msgid "H.264 needs OpenH264"
+msgstr "H.264 wymaga OpenH264"
+
+msgid "OpenH264 Video Codec provided by Cisco Systems, Inc."
+msgstr "OpenH264 Video Codec provided by Cisco Systems, Inc."
+
+msgid "This GPU can't encode H.264. OpenH264 from Cisco can, in software."
+msgstr "Ta karta graficzna nie koduje H.264. OpenH264 od Cisco zrobi to programowo."
+
+msgid "This GPU can't encode H.264, and there is no OpenH264 download for this computer."
+msgstr "Ta karta graficzna nie koduje H.264, a dla tego komputera nie ma OpenH264 do pobrania."
+
+msgid "OpenH264 is off. Turn it on to encode H.264 in software."
+msgstr "OpenH264 jest wyłączony. Włącz go, by kodować H.264 programowo."
+
+msgid "OpenH264 doesn't work on this computer, so H.264 can't be encoded."
+msgstr "OpenH264 nie działa na tym komputerze, więc nie można zakodować H.264."
+
+msgid "Download · {}"
+msgstr "Pobierz · {}"
+
+msgid "Download OpenH264, {}"
+msgstr "Pobierz OpenH264, {}"
+
+msgid "Cancel the OpenH264 download"
+msgstr "Anuluj pobieranie OpenH264"
+
+msgid "Turn on OpenH264"
+msgstr "Włącz OpenH264"
+
+msgid "OpenH264 download"
+msgstr "Pobieranie OpenH264"
+
+msgid "Off: Clipra doesn't use OpenH264."
+msgstr "Wyłączony: Clipra nie używa OpenH264."
+
+msgid "Clipra uses it for H.264 when the GPU can't."
+msgstr "Clipra używa go do H.264, gdy karta graficzna tego nie potrafi."
+
+msgid "Clipra uses the OpenH264 installed on this computer."
+msgstr "Clipra używa OpenH264 zainstalowanego na tym komputerze."
+
+msgid "This GPU encodes H.264, so exports don't need it."
+msgstr "Ta karta graficzna koduje H.264, więc eksport go nie potrzebuje."
+
+msgid "H.264 exports need it on this computer."
+msgstr "Na tym komputerze eksport do H.264 go potrzebuje."
+
+msgid "It doesn't open on this computer."
+msgstr "Nie da się go uruchomić na tym komputerze."
+
 msgid "Quality"
 msgstr "Jakość"
 
@@ -1052,6 +1108,33 @@ msgstr "Modele są duże. Przy hotspocie w telefonie lub pakiecie z limitem Clip
 msgid "Runs AI models on the graphics card where that is faster."
 msgstr "Uruchamia modele AI na karcie graficznej, gdy tak jest szybciej."
 
+msgid "H.264 encoding"
+msgstr "Kodowanie H.264"
+
+msgid "Encodes H.264 in software when the GPU can't. When this is off, Clipra never uses it."
+msgstr "Koduje H.264 programowo, gdy karta graficzna tego nie potrafi. Gdy jest wyłączony, Clipra nigdy go nie używa."
+
+msgid "Downloaded from Cisco"
+msgstr "Pobrany z serwera Cisco"
+
+msgid "Downloading from Cisco"
+msgstr "Pobieranie z serwera Cisco"
+
+msgid "Download failed"
+msgstr "Pobieranie nie powiodło się"
+
+msgid "No download for this computer"
+msgstr "Brak wersji do pobrania dla tego komputera"
+
+msgid "Not downloaded"
+msgstr "Nie pobrano"
+
+msgid "Remove OpenH264"
+msgstr "Usuń OpenH264"
+
+msgid "Clipra downloads OpenH264 from Cisco only when you ask, and keeps it on this computer. Turning it off keeps the file; Remove deletes it."
+msgstr "Clipra pobiera OpenH264 z serwera Cisco tylko na Twoją prośbę i przechowuje go na tym komputerze. Wyłączenie zostawia plik, a Usuń go kasuje."
+
 msgid "Privacy"
 msgstr "Prywatność"
 
@@ -1061,8 +1144,8 @@ msgstr "Na tym komputerze"
 msgid "Your media, transcripts and edits never leave this computer."
 msgstr "Twoje nagrania, transkrypcje i zmiany nigdy nie opuszczają tego komputera."
 
-msgid "No account and no telemetry. Clipra goes online only to download AI models and when you click Check for updates."
-msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by pobrać modele AI, i wtedy, gdy klikniesz Sprawdź aktualizacje."
+msgid "No account and no telemetry. Clipra goes online only to download AI models and OpenH264 when you ask, and when you click Check for updates."
+msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by na Twoją prośbę pobrać modele AI i OpenH264, i wtedy, gdy klikniesz Sprawdź aktualizacje."
 
 msgid "About"
 msgstr "O aplikacji"
@@ -1152,6 +1235,9 @@ msgstr "Clipra używa FFmpeg na licencji LGPL, w wersji zbudowanej bez części 
 msgid "Their license texts come with the FFmpeg source of each release."
 msgstr "Ich teksty licencji są dołączone do kodu źródłowego FFmpeg każdego wydania."
 
+msgid "Not part of Clipra: Clipra downloads Cisco's binary from Cisco only when you ask, to encode H.264 when the GPU can't. Cisco's license follows."
+msgstr "Nie jest częścią Clipry: Clipra pobiera plik binarny Cisco z serwera Cisco tylko na Twoją prośbę, by kodować H.264, gdy karta graficzna tego nie potrafi. Poniżej licencja Cisco."
+
 msgid "Used under {}"
 msgstr "Używana na licencji {}"
 
@@ -1159,11 +1245,14 @@ msgstr "Używana na licencji {}"
 msgid "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linked dynamically"
 msgstr "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linkowany dynamicznie"
 
-msgid "dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build"
-msgstr "dav1d, SVT-AV1, openh264 i libopus, w naszej kompilacji FFmpeg"
+msgid "dav1d, SVT-AV1 and libopus, inside our FFmpeg build"
+msgstr "dav1d, SVT-AV1 i libopus, w naszej kompilacji FFmpeg"
 
 msgid "BSD-2-Clause, BSD-3-Clause with the AOM patent license"
 msgstr "BSD-2-Clause, BSD-3-Clause z licencją patentową AOM"
+
+msgid "BSD-2-Clause, with Cisco's AVC/H.264 patent license"
+msgstr "BSD-2-Clause, z licencją patentową AVC/H.264 firmy Cisco"
 
 msgid "whisper.cpp and ggml"
 msgstr "whisper.cpp i ggml"

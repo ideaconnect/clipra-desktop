@@ -205,6 +205,7 @@ pub fn refresh(ui: &Rc<Ui>) {
     state.set_version(version().into());
     state.set_flatpak(clipra_platform::is_flatpak());
     show_update(ui);
+    crate::openh264_vm::refresh(ui);
 }
 
 fn show_update(ui: &Rc<Ui>) {

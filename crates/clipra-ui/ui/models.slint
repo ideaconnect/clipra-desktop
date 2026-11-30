@@ -363,8 +363,14 @@ component Question inherits Rectangle {
     }
 }
 
-// Before a download on a metered connection (spec section 18), over whatever screen is open.
+// Before a download on a metered connection (spec section 18), over whatever screen is open:
+// the models' downloads, or OpenH264's.
 export component MeteredPrompt inherits Rectangle {
+    // What it would download: "488 MB".
+    in property <string> size;
+    callback allow();
+    callback decline();
+
     init => {
         popup.show();
     }
@@ -380,19 +386,19 @@ export component MeteredPrompt inherits Rectangle {
             // The answers are explicit: a click outside does nothing.
             click-outside-dismisses: false;
             dismissed => {
-                ModelsState.metered-decline();
+                root.decline();
             }
 
             Question {
                 title: @tr("Download on a metered connection?");
-                body: @tr("This connection is metered, so downloading {} may cost you data.", ModelsState.metered-size);
+                body: @tr("This connection is metered, so downloading {} may cost you data.", root.size);
                 dismiss-text: @tr("Not now");
                 confirm-text: @tr("Download");
                 dismissed => {
-                    ModelsState.metered-decline();
+                    root.decline();
                 }
                 confirmed => {
-                    ModelsState.metered-allow();
+                    root.allow();
                 }
             }
         }
