@@ -1,0 +1,143 @@
+// Cisco's OpenH264, the software H.264 encoder (ADR 0002, spec section 16): downloaded from Cisco
+// only when the user asks, turned on and off in Settings. Cisco's license asks for the text
+// "OpenH264 Video Codec provided by Cisco Systems, Inc." wherever the user controls it: Settings
+// and the export's offer show it.
+//
+// The Rust view model (src/openh264_vm.rs) fills `OpenH264State` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { PrimaryButton, SecondaryButton } from "components/buttons.slint";
+
+// Where Cisco's binary stands on this computer.
+export enum OpenH264Status {
+    // Not downloaded: Download, with its size.
+    missing,
+    // Queued, waiting for a connection, or downloading.
+    downloading,
+    // The last download failed for good (its check, or the source is gone): Retry.
+    failed,
+    // Downloaded: Remove.
+    downloaded,
+    // Clipra has no download for this computer's system.
+    not-offered,
+}
+
+export global OpenH264State {
+    // The user's switch. Off, Clipra never uses OpenH264, downloaded or not.
+    in property <bool> enabled: true;
+    callback enabled-changed(on: bool);
+    in property <OpenH264Status> status;
+    // The size: of the download ("629 kB"), or on disk once downloaded.
+    in property <string> size;
+    // What it is doing, why it failed, or what Clipra uses: "42% of 629 kB".
+    in property <string> detail;
+    // 0..1 while downloading.
+    in property <float> progress;
+    callback download();
+    callback cancel();
+    callback remove();
+
+    // Asked before the download on a metered connection, with its size.
+    in property <bool> metered-prompt;
+    in property <string> metered-size;
+    callback metered-allow();
+    callback metered-decline();
+}
+
+// The download's progress.
+export component DownloadBar inherits Rectangle {
+    in property <float> progress;
+
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface-raised;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: @tr("OpenH264 download");
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: round(root.progress * 100);
+
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.progress, 0, 1);
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+// Export, when the GPU can't encode H.264 and no OpenH264 is there to: what it takes, with the
+// download (its size, progress and Cancel) or the switch to turn it back on. It sits under the
+// codecs like the software encoder's notice, and as compact, so the options still fit at 800 px.
+export component OpenH264Offer inherits Rectangle {
+    private property <bool> off-with-file: !OpenH264State.enabled && OpenH264State.status == OpenH264Status.downloaded;
+    private property <string> body: root.off-with-file ? @tr("OpenH264 is off. Turn it on to encode H.264 in software.") : OpenH264State.status == OpenH264Status.downloaded ? @tr("OpenH264 doesn't work on this computer, so H.264 can't be encoded.") : OpenH264State.status == OpenH264Status.not-offered ? @tr("This GPU can't encode H.264, and there is no OpenH264 download for this computer.") : @tr("This GPU can't encode H.264. OpenH264 from Cisco can, in software.");
+
+    accessible-role: groupbox;
+    accessible-label: @tr("H.264 needs OpenH264");
+    accessible-description: root.body;
+
+    VerticalLayout {
+        spacing: Theme.space-2;
+        Text {
+            text: root.body;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        if OpenH264State.status == OpenH264Status.downloading || OpenH264State.status == OpenH264Status.failed: HorizontalLayout {
+            spacing: Theme.space-4;
+            if OpenH264State.status == OpenH264Status.downloading: VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                DownloadBar {
+                    progress: OpenH264State.progress;
+                }
+            }
+            Text {
+                horizontal-stretch: OpenH264State.status == OpenH264Status.failed ? 1 : 0;
+                text: OpenH264State.detail;
+                color: OpenH264State.status == OpenH264Status.failed ? Theme.danger : Theme.text-secondary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-4;
+            if OpenH264State.status == OpenH264Status.missing || OpenH264State.status == OpenH264Status.failed: PrimaryButton {
+                text: OpenH264State.status == OpenH264Status.failed ? @tr("Retry") : @tr("Download · {}", OpenH264State.size);
+                compact: true;
+                accessible-label: @tr("Download OpenH264, {}", OpenH264State.size);
+                clicked => {
+                    OpenH264State.download();
+                }
+            }
+            if OpenH264State.status == OpenH264Status.downloading: SecondaryButton {
+                height: 40px;
+                text: @tr("Cancel");
+                accessible-label: @tr("Cancel the OpenH264 download");
+                clicked => {
+                    OpenH264State.cancel();
+                }
+            }
+            if root.off-with-file: PrimaryButton {
+                text: @tr("Turn on OpenH264");
+                compact: true;
+                clicked => {
+                    OpenH264State.enabled-changed(true);
+                }
+            }
+            // Cisco's license: shown where the user controls OpenH264.
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("OpenH264 Video Codec provided by Cisco Systems, Inc.");
+                color: Theme.text-tertiary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

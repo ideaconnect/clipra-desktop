@@ -13,7 +13,7 @@
 //! The media are made once into the developer cache (`bench-media`) with the `ffmpeg` program.
 //! With `--remote HOST` the bundle and the media are copied with rsync into `~/clipra-bench` on
 //! HOST and run there: it needs no Rust, compiler or root, only glibc 2.44 or newer, Vulkan, the
-//! system libraries of the .deb (libopenh264, libva, ...) and, for the start and timeline runs,
+//! system libraries of the .deb (libva, libvulkan, ...) and, for the start and timeline runs,
 //! `kwin_wayland` or `sway`.
 
 use std::collections::BTreeMap;

@@ -48,6 +48,11 @@ pub struct Settings {
     /// The Whisper model Auto captions last used, by catalog id (mobile `captionModel`).
     #[serde(rename = "captionModel", skip_serializing_if = "Option::is_none")]
     pub caption_model: Option<String>,
+    /// Desktop: "Use OpenH264", Cisco's software H.264 encoder (ADR 0002). On by default, so a
+    /// system library is used where there is one; downloading turns it on. Off, it is never
+    /// loaded, and a downloaded one stays on disk.
+    #[serde(rename = "useOpenH264")]
+    pub use_openh264: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +64,7 @@ impl Default for Settings {
             use_gpu: yes(),
             onboarded: false,
             caption_model: None,
+            use_openh264: yes(),
         }
     }
 }
@@ -110,7 +116,30 @@ mod tests {
         std::fs::write(&path, r#"{"language":"English","future":1}"#).unwrap();
         let read = Settings::load(&path);
         assert_eq!(read.language, Language::English);
-        assert!(read.use_gpu && read.ask_on_metered);
+        assert!(read.use_gpu && read.ask_on_metered && read.use_openh264);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The OpenH264 switch is kept, and a file of an older build (or mobile's) without it reads
+    /// as on.
+    #[test]
+    fn the_openh264_switch_round_trips() {
+        let dir =
+            std::env::temp_dir().join(format!("clipra-settings-{}", crate::library::new_id()));
+        let path = dir.join("settings.json");
+        let off = Settings {
+            use_openh264: false,
+            ..Settings::default()
+        };
+        off.save(&path).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"useOpenH264\": false")
+        );
+        assert_eq!(Settings::load(&path), off);
+        std::fs::write(&path, r#"{"askOnMetered":false}"#).unwrap();
+        assert!(Settings::load(&path).use_openh264);
         std::fs::remove_dir_all(dir).ok();
     }
 }

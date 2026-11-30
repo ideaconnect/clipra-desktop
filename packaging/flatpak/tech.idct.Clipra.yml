@@ -8,7 +8,9 @@
 # `cargo test -p xtask`), the app from the vendored crates of cargo-sources.json
 # (`cargo xtask flatpak-sources`). Hardware decode and encode come from the runtime's Mesa,
 # and from its "Mesa Extra" GL extension (org.freedesktop.Platform.GL.default//26.08-extra)
-# for H.264 and HEVC where the host's Mesa ships without those codecs.
+# for H.264 and HEVC where the host's Mesa ships without those codecs. Software H.264 encoding
+# uses Cisco's OpenH264 binary, which the app downloads only when the user asks (ADR 0002):
+# FFmpeg loads it at run time, so nothing here ships or links OpenH264.
 id: tech.idct.Clipra
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
@@ -24,7 +26,7 @@ finish-args:
   - --device=dri
   # Playback and voiceover recording (PipeWire through its PulseAudio interface).
   - --socket=pulseaudio
-  # Model downloads and "Check for updates", both only on request.
+  # Model downloads, the OpenH264 download and "Check for updates", all only on request.
   - --share=network
   # Media is read where it is; exports go to Videos. Anything else goes through the portal.
   - --filesystem=home:ro
@@ -40,13 +42,17 @@ cleanup:
 
 modules:
   # Build-time stand-in for OpenH264 (BSD-2-Clause and LGPL-2.1-or-later), as in Fedora and
-  # the freedesktop SDK: it provides libopenh264.so.8 so that FFmpeg links, and fails cleanly
-  # when asked to encode. The OpenH264 binary itself is never built or shipped by us: Cisco's
-  # patent license covers only the binaries Cisco distributes. H.264 export uses the GPU.
+  # the freedesktop SDK: its headers and pkg-config file let FFmpeg build its OpenH264 encoder,
+  # which loads the library at run time (patch 0002). Nothing of it is shipped: the cleanup
+  # removes every file it installed. OpenH264 itself is never built or shipped by us: Cisco's
+  # patent license covers only the binaries Cisco distributes, which the app downloads on
+  # request.
   - name: noopenh264
     buildsystem: meson
     config-opts:
       - -Dbuildtype=release
+    cleanup:
+      - '*'
     sources:
       - type: archive
         url: https://codeberg.org/distro-openh264/noopenh264/archive/v2.6.0.tar.gz
@@ -73,6 +79,7 @@ modules:
       - --enable-libdav1d
       - --enable-libsvtav1
       - --enable-libopenh264
+      - --disable-decoder=libopenh264
       - --enable-libopus
       - --extra-version=clipra
     # FFmpeg's tree also has the GPL texts, which do not apply to this build.
@@ -85,18 +92,25 @@ modules:
         sha256: 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
       - type: patch
         path: ../ffmpeg/patches/0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
-      # The patch again as a file, to ship it with the configure line.
+      - type: patch
+        path: ../ffmpeg/patches/0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
+      # The patches again as files, to ship them with the configure line.
       - type: file
         path: ../ffmpeg/patches/0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
+      - type: file
+        path: ../ffmpeg/patches/0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
     post-install:
       # Refuse a build that is not LGPL version 2.1 or later.
       - grep -qx '#define CONFIG_GPL 0' config.h
       - grep -qx '#define CONFIG_VERSION3 0' config.h
       - grep -qx '#define CONFIG_NONFREE 0' config.h
       - grep -qx '#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h
+      # OpenH264 is loaded at run time (patch 0002), never linked.
+      - if readelf -d /app/lib/libavcodec.so.63 | grep -q 'NEEDED.*libopenh264'; then echo 'libavcodec must not link OpenH264'; exit 1; fi
       - mkdir -p /app/share/licenses/tech.idct.Clipra/ffmpeg
       - sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/.\/configure \1/p' config.h > /app/share/licenses/tech.idct.Clipra/ffmpeg/configure-line.txt
       - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/ffmpeg/patches 0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/ffmpeg/patches 0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
 
   - name: clipra
     buildsystem: simple

@@ -33,6 +33,8 @@ pkg-config = "0.3"
 pollster = "0.4"
 sha2 = "0.10"
 flate2 = "1"
+# Pure Rust bzip2 decompression, for Cisco's OpenH264 binary (MIT OR Apache-2.0).
+bzip2-rs = "0.1.2"
 jiff = "1"
 sys-locale = "0.3"
 # Model downloads: rustls with ring and the webpki roots, no gzip (the files are fetched as

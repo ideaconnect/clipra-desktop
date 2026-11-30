@@ -493,6 +493,38 @@ fn export_sample(app: &AppWindow) {
     x.set_saved_extras(strings(&["Captions burned in"]));
 }
 
+/// The states of OpenH264 the screens show: status, the switch, and a name for the report.
+const OPENH264_STATES: [(OpenH264Status, bool, &str); 5] = [
+    (OpenH264Status::Missing, true, "not downloaded"),
+    (OpenH264Status::Downloading, true, "downloading"),
+    (OpenH264Status::Failed, true, "failed"),
+    (OpenH264Status::Downloaded, true, "downloaded"),
+    (OpenH264Status::Downloaded, false, "turned off"),
+];
+
+fn openh264_sample(app: &AppWindow, status: OpenH264Status, enabled: bool) {
+    let o = app.global::<OpenH264State>();
+    o.set_status(status);
+    o.set_enabled(enabled);
+    let size = if status == OpenH264Status::Downloaded {
+        "1.7 MB"
+    } else {
+        "629 kB"
+    };
+    o.set_size(size.into());
+    o.set_detail(
+        match status {
+            OpenH264Status::Downloading => "42% of 629 kB",
+            OpenH264Status::Failed => "Download failed its check",
+            _ => "H.264 exports need it on this computer.",
+        }
+        .into(),
+    );
+    o.set_progress(0.42);
+    o.set_metered_size("629 kB".into());
+    settle(app);
+}
+
 fn models_sample(app: &AppWindow) {
     app.set_screen(Screen::Models);
     let m = app.global::<ModelsState>();
@@ -646,6 +678,12 @@ fn every_control_has_a_role_and_a_name() {
     x.set_question(ExportQuestion::Quit);
     audit(&app, "Quit and cancel export", &mut problems);
     x.set_question(ExportQuestion::None);
+    x.set_codec_needs_openh264(true);
+    for (status, enabled, name) in OPENH264_STATES {
+        openh264_sample(&app, status, enabled);
+        audit(&app, &format!("Export, OpenH264 {name}"), &mut problems);
+    }
+    x.set_codec_needs_openh264(false);
 
     models_sample(&app);
     audit(&app, "AI models", &mut problems);
@@ -660,6 +698,13 @@ fn every_control_has_a_role_and_a_name() {
             path: "/home/me/Videos/Clipra".into(),
         }]));
     audit(&app, "Settings", &mut problems);
+    for (status, enabled, name) in OPENH264_STATES {
+        openh264_sample(&app, status, enabled);
+        audit(&app, &format!("Settings, OpenH264 {name}"), &mut problems);
+    }
+    app.global::<OpenH264State>().set_metered_prompt(true);
+    audit(&app, "OpenH264 metered prompt", &mut problems);
+    app.global::<OpenH264State>().set_metered_prompt(false);
     app.set_screen(Screen::Licenses);
     app.global::<LicensesState>().set_rows(model(vec![
         LicenseRow {
@@ -1262,6 +1307,13 @@ fn every_screen_works_with_the_keyboard() {
     );
     x.set_question(ExportQuestion::None);
     settle(&app);
+    x.set_codec_needs_openh264(true);
+    for (status, enabled, name) in OPENH264_STATES {
+        openh264_sample(&app, status, enabled);
+        check_tab_stops(&app, &format!("Export, OpenH264 {name}"), &mut problems);
+    }
+    x.set_codec_needs_openh264(false);
+    settle(&app);
 
     models_sample(&app);
     check_tab_stops(&app, "AI models", &mut problems);
@@ -1283,6 +1335,20 @@ fn every_screen_works_with_the_keyboard() {
             path: "/home/me/Videos/Clipra".into(),
         }]));
     check_tab_stops(&app, "Settings", &mut problems);
+    for (status, enabled, name) in OPENH264_STATES {
+        openh264_sample(&app, status, enabled);
+        check_tab_stops(&app, &format!("Settings, OpenH264 {name}"), &mut problems);
+    }
+    app.invoke_focus_shortcuts();
+    app.global::<OpenH264State>().set_metered_prompt(true);
+    settle(&app);
+    check_stops(
+        &dialog_stops(&app, &["Back"]),
+        "OpenH264 metered prompt",
+        &mut problems,
+    );
+    app.global::<OpenH264State>().set_metered_prompt(false);
+    settle(&app);
     app.set_screen(Screen::Licenses);
     app.global::<LicensesState>()
         .set_rows(model(vec![LicenseRow {
@@ -1382,4 +1448,115 @@ fn polish_names_follow_their_context() {
             .any(|e| e.accessible_label().is_some_and(|l| l == "Eksport")),
         "the Export screen's title"
     );
+}
+
+/// OpenH264 (ADR 0002): Cisco's text names the switch where the user controls it, in Settings
+/// and on Export's offer; the download, its progress, Cancel and Remove are named controls that
+/// Tab reaches; the switch says its state and Space flips it; the metered prompt keeps the
+/// keyboard and Esc answers Not now.
+#[test]
+fn openh264_controls_say_what_they_are_and_work_from_the_keyboard() {
+    const CISCO: &str = "OpenH264 Video Codec provided by Cisco Systems, Inc.";
+    let (app, keys) = window();
+    let o = app.global::<OpenH264State>();
+    let toggles = Rc::new(RefCell::new(Vec::new()));
+    let log = toggles.clone();
+    o.on_enabled_changed(move |on| log.borrow_mut().push(on));
+    let downloads = Rc::new(RefCell::new(0));
+    let count = downloads.clone();
+    o.on_download(move || *count.borrow_mut() += 1);
+    let declined = Rc::new(RefCell::new(0));
+    let count = declined.clone();
+    let weak = app.as_weak();
+    o.on_metered_decline(move || {
+        *count.borrow_mut() += 1;
+        weak.unwrap()
+            .global::<OpenH264State>()
+            .set_metered_prompt(false);
+    });
+
+    // Settings: the switch carries Cisco's text and its state; Download names what it fetches.
+    app.set_screen(Screen::Settings);
+    openh264_sample(&app, OpenH264Status::Missing, true);
+    let switch = ElementHandle::find_by_accessible_label(&app, CISCO)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+        .expect("the OpenH264 switch, named with Cisco's text");
+    assert_eq!(switch.accessible_checked(), Some(true));
+    let mut problems = Vec::new();
+    let stops = check_tab_stops(&app, "Settings", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let at = |label: &str| {
+        stops
+            .iter()
+            .position(|s| s == label)
+            .unwrap_or_else(|| panic!("Tab never reaches {label:?}: {stops:?}"))
+    };
+    assert!(at(CISCO) < at("Download OpenH264, 629 kB"));
+    // Space on the switch turns it off.
+    app.invoke_focus_shortcuts();
+    for _ in 0..=at(CISCO) {
+        press(&app, Key::Tab);
+    }
+    assert_eq!(focused_label(&app), CISCO);
+    press(&app, " ");
+    assert_eq!(*toggles.borrow(), [false]);
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Download OpenH264, 629 kB");
+    press(&app, Key::Return);
+    assert_eq!(*downloads.borrow(), 1);
+
+    // Downloading: Cancel is reachable. (The element search of the testing backend does not
+    // reach this far down Settings' scroll view; the offer below shows the same progress.)
+    openh264_sample(&app, OpenH264Status::Downloading, true);
+    let reaches = |label: &str| tab_stops(&app).iter().any(|(f, _)| f.label == label);
+    assert!(reaches("Cancel the OpenH264 download"));
+    // Downloaded: Remove.
+    openh264_sample(&app, OpenH264Status::Downloaded, true);
+    assert!(reaches("Remove OpenH264"));
+
+    // Export, when H.264 needs OpenH264: the offer shows Cisco's text and the download.
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    x.set_codec_needs_openh264(true);
+    openh264_sample(&app, OpenH264Status::Missing, true);
+    assert!(
+        ElementHandle::find_by_accessible_label(&app, "H.264 needs OpenH264")
+            .next()
+            .is_some()
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&app, CISCO)
+            .next()
+            .is_some(),
+        "the offer shows Cisco's text"
+    );
+    assert!(reaches("Download OpenH264, 629 kB"));
+    // Downloading: the progress says how far it is, and Cancel stops it.
+    openh264_sample(&app, OpenH264Status::Downloading, true);
+    let bar = ElementHandle::find_by_accessible_label(&app, "OpenH264 download")
+        .next()
+        .expect("the download's progress");
+    assert_eq!(
+        bar.accessible_role(),
+        Some(AccessibleRole::ProgressIndicator)
+    );
+    assert_eq!(bar.accessible_value().as_deref(), Some("42"));
+    assert!(reaches("Cancel the OpenH264 download"));
+    // Turned off with the file there: the offer turns it back on.
+    openh264_sample(&app, OpenH264Status::Downloaded, false);
+    assert!(reaches("Turn on OpenH264"));
+
+    // The metered prompt keeps the keyboard; Esc is Not now.
+    app.invoke_focus_shortcuts();
+    o.set_metered_prompt(true);
+    settle(&app);
+    let stops = dialog_stops(&app, &["Back to editor", "Export"]);
+    let labels: Vec<&str> = stops.iter().map(|(f, _)| f.label.as_str()).collect();
+    assert!(labels.contains(&"Download"), "{labels:?}");
+    press(&app, Key::Escape);
+    assert_eq!(*declined.borrow(), 1);
+    settle(&app);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
 }

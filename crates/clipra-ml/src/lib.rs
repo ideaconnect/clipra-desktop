@@ -2,6 +2,8 @@
 //!
 //! - [`catalog`], [`store`], [`download`], [`status`] and [`manager`]: the models, ported from
 //!   the mobile `core:models` (docs/architecture.md, section 9).
+//! - [`codecs`]: Cisco's OpenH264 binary, downloaded with the same machinery when the user
+//!   asks (ADR 0002).
 //! - [`whisper`]: whisper.cpp built with the Vulkan backend, through our own FFI (ADR 0005),
 //!   with the mobile word timing and language choice.
 //! - [`translate`]: Marian NMT on the CPU for offline caption translation, through our own FFI
@@ -12,6 +14,7 @@
 //! - [`rnnoise`]: RNNoise, the lite engine of AI voice cleanup, built in from vendored C.
 
 pub mod catalog;
+pub mod codecs;
 pub mod deep_filter_net;
 pub mod download;
 pub mod manager;

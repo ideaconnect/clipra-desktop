@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use clipra_engine::export::{ExportControl, ExportError, ExportResult};
 use clipra_engine::resolver::DesktopResolver;
 use clipra_gpu::VideoCodecOps;
-use clipra_media::{EncoderBackend, VideoCodecKind, VideoEncoder};
+use clipra_media::{EncoderBackend, VideoCodecKind, VideoEncoder, openh264};
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::export::work::{ExportWork, TimeLeft};
 use clipra_model::export::{
@@ -62,13 +62,30 @@ pub enum Encoding {
     Hardware,
     /// With an allowed software encoder: slower, so the screen says so.
     Software,
+    /// H.264 that the GPU can't encode, without a working OpenH264 the user allows: Cisco's
+    /// binary can be downloaded (or turned back on), and the screen offers it (ADR 0002).
+    NeedsOpenH264,
     /// Not at all: the codec is shown, disabled, with the reason.
     Missing,
 }
 
-/// How `codec` encodes, from the allowed encoders FFmpeg has (`backends`) and the GPU's video
-/// encode operations (`ops`). A Vulkan encoder needs the GPU to encode that very codec.
-pub fn encoding(codec: VideoCodec, backends: &[EncoderBackend], ops: VideoCodecOps) -> Encoding {
+impl Encoding {
+    /// Whether an export can start with it.
+    pub fn encodes(self) -> bool {
+        matches!(self, Encoding::Hardware | Encoding::Software)
+    }
+}
+
+/// How `codec` encodes, from the allowed encoders FFmpeg has (`backends`, where OpenH264 counts
+/// only when the user allows it and it opens), the GPU's video encode operations (`ops`), and
+/// whether OpenH264 could be downloaded for this machine (`openh264`). A Vulkan encoder needs
+/// the GPU to encode that very codec. OpenH264 is never offered when the GPU encodes H.264.
+pub fn encoding(
+    codec: VideoCodec,
+    backends: &[EncoderBackend],
+    ops: VideoCodecOps,
+    openh264: bool,
+) -> Encoding {
     let op = match codec {
         VideoCodec::H264 => VideoCodecOps::ENCODE_H264,
         VideoCodec::Hevc => VideoCodecOps::ENCODE_H265,
@@ -78,6 +95,8 @@ pub fn encoding(codec: VideoCodec, backends: &[EncoderBackend], ops: VideoCodecO
         Encoding::Hardware
     } else if backends.contains(&EncoderBackend::Software) {
         Encoding::Software
+    } else if codec == VideoCodec::H264 && openh264 {
+        Encoding::NeedsOpenH264
     } else {
         Encoding::Missing
     }
@@ -86,6 +105,8 @@ pub fn encoding(codec: VideoCodec, backends: &[EncoderBackend], ops: VideoCodecO
 /// How each of [`VideoCodec::ALL`] encodes here.
 fn encodings(ui: &Rc<Ui>) -> [Encoding; 3] {
     let hw = ui.ctx.hw.as_deref();
+    // FFmpeg has the OpenH264 encoder and Clipra a download of Cisco's binary for this system.
+    let openh264 = openh264::supported() && clipra_ml::codecs::openh264().is_some();
     VideoCodec::ALL.map(|codec| {
         let kind = match codec {
             VideoCodec::H264 => VideoCodecKind::H264,
@@ -96,7 +117,7 @@ fn encodings(ui: &Rc<Ui>) -> [Encoding; 3] {
             .into_iter()
             .map(|(_, backend)| backend)
             .collect();
-        encoding(codec, &backends, ui.ctx.gpu.caps.video)
+        encoding(codec, &backends, ui.ctx.gpu.caps.video, openh264)
     })
 }
 
@@ -141,6 +162,7 @@ pub fn codec_label(codec: VideoCodec) -> &'static str {
 fn codec_note(codec: VideoCodec, encoding: Encoding) -> String {
     match (encoding, codec) {
         (Encoding::Missing, _) => tr("Not on this GPU"),
+        (Encoding::NeedsOpenH264, _) => tr("Needs OpenH264"),
         (_, VideoCodec::H264) => tr("Plays everywhere"),
         (_, VideoCodec::Hevc) => tr("Smaller files"),
         (_, VideoCodec::Av1) => tr("Smallest files"),
@@ -894,6 +916,7 @@ impl ExportVm {
             }
             .into(),
         );
+        state.set_codec_needs_openh264(self.encodings[codec] == Encoding::NeedsOpenH264);
         state.set_quality(index(QUALITIES.iter().position(|q| *q == settings.quality)));
         state.set_captions(index(
             CAPTION_MODES.iter().position(|c| *c == settings.captions),
@@ -922,9 +945,7 @@ impl ExportVm {
         );
         state.set_estimate(estimate_text(settings, duration, decimal).into());
         state.set_rate(rate_text(settings, decimal).into());
-        state.set_can_export(
-            duration > 0 && self.encodings[codec] != Encoding::Missing && self.run.is_none(),
-        );
+        state.set_can_export(duration > 0 && self.encodings[codec].encodes() && self.run.is_none());
         state.set_left_out(model(self.left_out.iter().map(|clip| LeftOutView {
             title: left_out_title(clip).into(),
             file: clip.file_name.clone().into(),
@@ -1174,6 +1195,22 @@ fn open(ui: &Rc<Ui>) {
     with_export(|x| x.open(ui, project, playhead));
 }
 
+/// What OpenH264 may encode with changed (a download finished, a removal, the switch): Export's
+/// settings, if they are on screen, offer the codecs again.
+pub fn codecs_changed(ui: &Rc<Ui>) {
+    with_export(|x| {
+        if x.project.is_none()
+            || ui.window.get_screen() != Screen::Export
+            || ui.window.global::<ExportState>().get_page() != ExportPage::Settings
+        {
+            return;
+        }
+        x.encodings = encodings(ui);
+        x.settings = fit(x.settings.clone(), &x.encodings);
+        x.show_settings(ui);
+    });
+}
+
 /// Whether an export is running (it reads the cache, so Settings doesn't clear it then).
 pub fn is_exporting() -> bool {
     with_export(|x| x.exporting())
@@ -1397,27 +1434,87 @@ mod tests {
         let h264_hevc = VideoCodecOps(VideoCodecOps::ENCODE_H264 | VideoCodecOps::ENCODE_H265);
         let none = VideoCodecOps::default();
         assert_eq!(
-            encoding(VideoCodec::H264, &[Vulkan, Software], h264_hevc),
+            encoding(VideoCodec::H264, &[Vulkan, Software], h264_hevc, true),
             Encoding::Hardware
         );
         assert_eq!(
-            encoding(VideoCodec::Hevc, &[Vulkan], h264_hevc),
+            encoding(VideoCodec::Hevc, &[Vulkan], h264_hevc, true),
             Encoding::Hardware
         );
         // The GPU encodes video, but not AV1: SVT-AV1 does, slower.
         assert_eq!(
-            encoding(VideoCodec::Av1, &[Vulkan, Software], h264_hevc),
+            encoding(VideoCodec::Av1, &[Vulkan, Software], h264_hevc, true),
             Encoding::Software
         );
-        // No Vulkan Video: H.264 falls back to openh264, HEVC has no allowed software encoder.
+        // No Vulkan Video: H.264 falls back to OpenH264, HEVC has no allowed software encoder.
         assert_eq!(
-            encoding(VideoCodec::H264, &[Software], none),
+            encoding(VideoCodec::H264, &[Software], none, true),
             Encoding::Software
         );
-        assert_eq!(encoding(VideoCodec::Hevc, &[], none), Encoding::Missing);
         assert_eq!(
-            encoding(VideoCodec::Hevc, &[Vulkan], none),
+            encoding(VideoCodec::Hevc, &[], none, true),
             Encoding::Missing
+        );
+        assert_eq!(
+            encoding(VideoCodec::Hevc, &[Vulkan], none, true),
+            Encoding::Missing
+        );
+    }
+
+    /// H.264 and OpenH264 (ADR 0002): the download is offered only when the GPU can't encode
+    /// H.264 and no OpenH264 that the user allows opens.
+    #[test]
+    fn h264_needs_openh264_only_without_the_gpu_and_a_working_openh264() {
+        use EncoderBackend::{Software, Vulkan};
+        let h264 = VideoCodecOps(VideoCodecOps::ENCODE_H264);
+        let none = VideoCodecOps::default();
+        // The GPU encodes H.264: no download, even with OpenH264 missing or off.
+        assert_eq!(
+            encoding(VideoCodec::H264, &[Vulkan], h264, true),
+            Encoding::Hardware
+        );
+        // No GPU encoder; OpenH264 on, downloaded (or the system's) and it opens: software.
+        assert_eq!(
+            encoding(VideoCodec::H264, &[Software], none, true),
+            Encoding::Software
+        );
+        // No GPU encoder and no OpenH264: the download is offered.
+        assert_eq!(
+            encoding(VideoCodec::H264, &[], none, true),
+            Encoding::NeedsOpenH264
+        );
+        // A Vulkan encoder that does not do H.264 is no help either.
+        assert_eq!(
+            encoding(VideoCodec::H264, &[Vulkan], none, true),
+            Encoding::NeedsOpenH264
+        );
+        // Turned off, OpenH264 is not among the encoders: it needs OpenH264 again, or is
+        // missing where FFmpeg has no OpenH264 encoder or Clipra no download for the system.
+        assert_eq!(
+            encoding(VideoCodec::H264, &[], none, false),
+            Encoding::Missing
+        );
+        // Only H.264 is offered OpenH264.
+        assert_eq!(
+            encoding(VideoCodec::Av1, &[], none, true),
+            Encoding::Missing
+        );
+        assert!(!Encoding::NeedsOpenH264.encodes());
+        assert!(!Encoding::Missing.encodes());
+        assert!(Encoding::Software.encodes() && Encoding::Hardware.encodes());
+        assert_eq!(
+            codec_note(VideoCodec::H264, Encoding::NeedsOpenH264),
+            "Needs OpenH264"
+        );
+        // A codec that needs OpenH264 stays chosen: the screen offers the download.
+        let encodings = [
+            Encoding::NeedsOpenH264,
+            Encoding::Missing,
+            Encoding::Software,
+        ];
+        assert_eq!(
+            fit(ExportSettings::default(), &encodings).codec,
+            VideoCodec::H264
         );
     }
 

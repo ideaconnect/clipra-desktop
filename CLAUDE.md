@@ -29,7 +29,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 
 ## Product rules that must not break
 
-- **On-device only.** Media, transcripts and edits never leave the machine. No telemetry, no crash upload. The network is used only for model downloads (official sources, pinned, SHA-256 checked, never mirrored; ask first on a metered connection) and for the "Check for updates" button, which runs only when clicked.
+- **On-device only.** Media, transcripts and edits never leave the machine. No telemetry, no crash upload. The network is used only for model downloads (official sources, pinned, SHA-256 checked, never mirrored; ask first on a metered connection), for downloading the OpenH264 codec from Cisco, only when the user asks (pinned, SHA-256 checked, never shipped or mirrored), and for the "Check for updates" button, which runs only when clicked.
 - **Generic layers.** L1 is the bottom layer. Any content can go on any layer; higher layers cover lower ones; every layer plays sound. Layers have only hide, mute and lock. Everything else is per clip.
 - **The mobile project format** (ADR 0003): read every mobile project; desktop-only fields are optional and never change `version`.
 - **Export from originals.** Proxies only where the GPU cannot decode in real time (Auto, Always, Off).

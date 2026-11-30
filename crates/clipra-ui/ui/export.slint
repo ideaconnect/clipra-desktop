@@ -12,6 +12,7 @@ import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.s
 import { SegmentedControl, SegmentItem } from "components/segmented.slint";
 import { ChoiceCard } from "components/cards.slint";
 import { MonoBadge } from "components/chips.slint";
+import { OpenH264Offer } from "openh264.slint";
 
 export enum ExportPage { settings, progress, saved }
 
@@ -59,6 +60,9 @@ export global ExportState {
     in property <int> codec;
     // That the codec encodes in software here, slower; empty with a hardware encoder.
     in property <string> codec-notice;
+    // The codec is H.264, which the GPU can't encode and no OpenH264 is there to: the offer to
+    // download it (or turn it back on) shows under the codecs.
+    in property <bool> codec-needs-openh264;
     in property <int> quality;
     in property <int> captions;
     in property <[ExportExtraView]> extras;
@@ -667,6 +671,7 @@ component SettingsPage inherits Rectangle {
                         font-size: Theme.caption-size;
                         wrap: word-wrap;
                     }
+                    if ExportState.codec-needs-openh264: OpenH264Offer { }
                 }
                 HorizontalLayout {
                     vertical-stretch: 0;

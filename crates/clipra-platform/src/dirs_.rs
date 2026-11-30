@@ -1,5 +1,6 @@
-//! Where Clipra keeps things (ADR 0003, ADR 0006): the project library and the models under the
-//! data directory, rebuildable caches under the cache directory, exports in the videos folder.
+//! Where Clipra keeps things (ADR 0003, ADR 0006): the project library, the models and the
+//! downloaded codecs under the data directory, rebuildable caches under the cache directory,
+//! exports in the videos folder.
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,11 @@ impl AppDirs {
 
     pub fn models(&self) -> PathBuf {
         self.data.join("models")
+    }
+
+    /// Codecs downloaded at the user's request (Cisco's OpenH264 binary, ADR 0002).
+    pub fn codecs(&self) -> PathBuf {
+        self.data.join("codecs")
     }
 
     pub fn luts(&self) -> PathBuf {
@@ -143,6 +149,7 @@ mod tests {
             Path::new("/tmp/x/data/projects/abc/project.json")
         );
         assert_eq!(dirs.cache_of("proxies"), Path::new("/tmp/x/cache/proxies"));
+        assert_eq!(dirs.codecs(), Path::new("/tmp/x/data/codecs"));
         let system = AppDirs::system();
         assert!(system.data.ends_with("clipra"));
         assert!(system.videos.ends_with("Clipra"));

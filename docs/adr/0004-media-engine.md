@@ -20,7 +20,7 @@ Hardware acceleration of decode, compositing and encode is a must. The research 
 3. Fallbacks, chosen per codec at run time from the device's capabilities:
    - Linux: VA-API, with surfaces imported as dmabuf.
    - Windows (after v1): D3D12VA decode, and D3D12, AMF or NVENC encode.
-   - Software: FFmpeg's own decoders, dav1d for AV1; openh264 for H.264 and SVT-AV1 for AV1 encode. There is no software HEVC encoder, so HEVC export needs hardware.
+   - Software: FFmpeg's own decoders, dav1d for AV1; SVT-AV1 for AV1 encode, and for H.264 Cisco's OpenH264 binary, which our FFmpeg loads at run time when the user allows it: the one the app downloads from Cisco on request, or the system's (ADR 0002). There is no software HEVC encoder, so HEVC export needs hardware.
    - A visible notice names the missing hardware codec and how to get it (for example `mesa-va-drivers-freeworld`, or the Flathub build).
 4. The export screen disables what the machine cannot do and says why, like mobile's "Not on this phone".
 

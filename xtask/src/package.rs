@@ -16,8 +16,10 @@
 //! that would leak into the programs it starts (a browser opened from "Check for updates"
 //! would otherwise load our FFmpeg). The .rpm uses Fedora's dav1d, SVT-AV1 and Opus; the .deb
 //! and the .tar.gz carry them, since their sonames differ between distributions. OpenH264 is
-//! never shipped: Cisco's patent license covers only the binaries Cisco distributes, so it
-//! comes from the system (Fedora's `openh264` or `noopenh264`, Ubuntu's `libopenh264-8`).
+//! never shipped or linked: Cisco's patent license covers only the binaries Cisco distributes,
+//! downloaded separately, so our FFmpeg loads it at run time (patch 0002), from the binary the
+//! app downloads from Cisco when the user asks, or the system's (the .rpm suggests Fedora's
+//! `openh264`, Cisco's build). A library that needs `libopenh264` stops the build.
 //!
 //! It runs on Fedora (like the release workflow): it reads the versions, licenses and license
 //! files of the bundled system libraries from rpm, and needs `rpmbuild` and `dpkg-deb`.
@@ -79,7 +81,6 @@ const SYSTEM_LIBS: &[(&str, &str)] = &[
     ("libva.so.2", "libva2"),
     ("libva-drm.so.2", "libva-drm2"),
     ("libdrm.so.2", "libdrm2"),
-    ("libopenh264.so.8", "libopenh264-8"),
     ("libz.so.1", "zlib1g"),
     ("libbz2.so.1", "libbz2-1.0"),
     ("liblzma.so.5", "liblzma5"),
@@ -93,7 +94,9 @@ const SYSTEM_LIBS: &[(&str, &str)] = &[
     ("libudev.so.1", "libudev1"),
 ];
 
-/// Dependencies that are loaded at run time (dlopen) and so never show up as NEEDED.
+/// Dependencies that are loaded at run time (dlopen) and so never show up as NEEDED. Fedora's
+/// `openh264` is Cisco's binary from Cisco's repository: our FFmpeg loads it when the user
+/// allows OpenH264 and has not downloaded Cisco's binary in the app.
 const RPM_REQUIRES: &[&str] = &["vulkan-loader", "hicolor-icon-theme"];
 const RPM_RECOMMENDS: &[&str] = &["mesa-vulkan-drivers", "mesa-va-drivers"];
 const RPM_SUGGESTS: &[&str] = &["openh264"];
@@ -347,16 +350,7 @@ fn check_rpath(binary: &Path) -> Result<()> {
 }
 
 fn needed(file: &Path) -> Result<Vec<String>> {
-    let dynamic = util::output(Command::new("readelf").arg("-d").arg(file))?;
-    Ok(dynamic
-        .lines()
-        .filter(|l| l.contains("(NEEDED)"))
-        .filter_map(|l| {
-            let start = l.find('[')? + 1;
-            let end = l.rfind(']')?;
-            Some(l[start..end].to_string())
-        })
-        .collect())
+    ffmpeg::needed(file)
 }
 
 /// Where a shipped library comes from.
@@ -406,6 +400,12 @@ fn resolve_libraries(binary: &Path, prefix: &Path, root: &Path) -> Result<Librar
     while let Some((soname, by)) = queue.pop() {
         if !seen.insert(soname.clone()) {
             continue;
+        }
+        if ffmpeg::links_openh264(&soname) {
+            bail!(
+                "{by} needs {soname}: OpenH264 must be loaded at run time, never linked or \
+                 shipped (ADR 0002); build FFmpeg with `cargo xtask ffmpeg` (patch 0002)"
+            );
         }
         let ffmpeg_lib = prefix.join("lib").join(&soname);
         let (path, origin) = if ffmpeg::LIBS
@@ -653,13 +653,6 @@ const TAR_LAUNCHER: &str = r#"#!/bin/sh
 # Starts Clipra from this folder. bin/clipra finds FFmpeg and the codecs in lib/ through its
 # RPATH ($ORIGIN/../lib), so no library path is exported to the programs Clipra opens.
 here=$(dirname "$(readlink -f "$0")")
-ldconfig=$(command -v ldconfig || echo /sbin/ldconfig)
-if [ -x "$ldconfig" ] && ! "$ldconfig" -p 2>/dev/null | grep -q 'libopenh264\.so\.8 '; then
-    echo "Clipra needs OpenH264 (libopenh264.so.8), which it cannot ship. Install it:" >&2
-    echo "  Fedora: sudo dnf install openh264 (or noopenh264, without H.264 software encoding)" >&2
-    echo "  Ubuntu and Debian: sudo apt install libopenh264-8" >&2
-    exit 1
-fi
 exec "$here/bin/clipra" "$@"
 "#;
 
@@ -690,8 +683,9 @@ on your machine, on the GPU. {HOMEPAGE}
 
 Clipra needs Linux on x86_64 with Wayland, glibc {glibc} or newer, a GPU with Vulkan 1.3 and
 its driver (Mesa 25.2 or newer for AMD and Intel), the Vulkan loader (`libvulkan.so.1`) and
-these system libraries: {system}. OpenH264 cannot be shipped with Clipra: install your
-distribution's `openh264` (Fedora) or `libopenh264-8` (Ubuntu, Debian). In `lib/`: {shipped}.
+these system libraries: {system}. In `lib/`: {shipped}. Where the GPU cannot encode H.264,
+Clipra offers to download Cisco's OpenH264 binary from Cisco (Settings, or Export); it is never
+shipped with Clipra.
 
 To add Clipra to the application menu:
 
@@ -1078,5 +1072,19 @@ mod tests {
         assert!(TAR_LAUNCHER.starts_with("#!/bin/sh\n"));
         assert!(!TAR_LAUNCHER.contains("LD_LIBRARY_PATH"));
         assert!(USR_LAUNCHER.contains("/usr/lib/clipra/bin/clipra"));
+    }
+
+    /// OpenH264 is a download in the app (ADR 0002): no package depends on it or checks for
+    /// it, and only the .rpm suggests Fedora's Cisco-built `openh264`.
+    #[test]
+    fn no_package_needs_openh264() {
+        assert!(!TAR_LAUNCHER.contains("openh264"));
+        assert!(SYSTEM_LIBS.iter().all(|(soname, package)| {
+            !ffmpeg::links_openh264(soname) && !package.contains("openh264")
+        }));
+        assert!(!DEB_DEPENDS.iter().any(|d| d.contains("openh264")));
+        assert!(!RPM_REQUIRES.iter().any(|d| d.contains("openh264")));
+        assert_eq!(RPM_SUGGESTS, ["openh264"]);
+        assert!(!tar_readme("1.0.0", "2.39", &Libraries::default()).contains("libopenh264-8"));
     }
 }

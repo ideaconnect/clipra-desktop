@@ -11,17 +11,22 @@ pub enum ModelGroup {
     Captions,
     VoiceCleanup,
     Translation,
+    /// Not an AI model: a codec downloaded the same way (OpenH264, see `codecs`), never on the
+    /// AI models screen.
+    Codec,
 }
 
 /// A file as its official source publishes it: `url` pinned to a revision, its size in `bytes`
-/// and its `sha256`. Clipra downloads it from there and nowhere else. A gzipped file with
-/// `unpacked_bytes` is unpacked after its check, to its name without ".gz".
+/// and its `sha256`. Clipra downloads it from there and nowhere else. A compressed file with
+/// `unpacked_bytes` (gzip, or bzip2 for a ".bz2") is unpacked after its check, to its name
+/// without the extension, and checked again: its size, and `unpacked_sha256` when given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFile {
     pub url: String,
     pub bytes: u64,
     pub sha256: String,
     pub unpacked_bytes: Option<u64>,
+    pub unpacked_sha256: Option<String>,
 }
 
 impl ModelFile {
@@ -31,6 +36,7 @@ impl ModelFile {
             bytes,
             sha256: sha256.into(),
             unpacked_bytes: None,
+            unpacked_sha256: None,
         }
     }
 
@@ -47,15 +53,38 @@ impl ModelFile {
         }
     }
 
+    /// A bzip2-compressed file that unpacks to `unpacked_bytes` with the SHA-256
+    /// `unpacked_sha256`.
+    pub fn bzipped(
+        url: impl Into<String>,
+        bytes: u64,
+        sha256: impl Into<String>,
+        unpacked_bytes: u64,
+        unpacked_sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            unpacked_bytes: Some(unpacked_bytes),
+            unpacked_sha256: Some(unpacked_sha256.into()),
+            ..Self::new(url, bytes, sha256)
+        }
+    }
+
     /// The file's name in its URL.
     pub fn name(&self) -> &str {
         self.url.rsplit('/').next().unwrap_or(&self.url)
+    }
+
+    /// Whether the file is bzip2-compressed (a ".bz2" that unpacks); otherwise a file that
+    /// unpacks is gzipped.
+    pub fn is_bzip2(&self) -> bool {
+        self.unpacked_bytes.is_some() && self.name().ends_with(".bz2")
     }
 
     /// The file's name once installed.
     pub fn installed_name(&self) -> &str {
         let name = self.name();
         match self.unpacked_bytes {
+            Some(_) if self.is_bzip2() => name.strip_suffix(".bz2").unwrap_or(name),
             Some(_) => name.strip_suffix(".gz").unwrap_or(name),
             None => name,
         }

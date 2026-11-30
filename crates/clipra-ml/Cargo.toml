@@ -14,6 +14,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+bzip2-rs.workspace = true
 clipra-audio.workspace = true
 clipra-model.workspace = true
 flate2.workspace = true

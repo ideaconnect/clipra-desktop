@@ -1,7 +1,8 @@
 //! Downloads a model from its official source into a [`ModelStore`], ported from the mobile
 //! `ModelDownloader.kt` (#43): resumes a partial file with a range request, checks the size
 //! and SHA-256, unpacks archives and installs the files. Network errors keep the partial file
-//! for the next attempt; a failed check deletes it.
+//! for the next attempt; a failed check deletes it. The codecs Clipra downloads on request
+//! (OpenH264, [`crate::codecs`]) come the same way.
 //!
 //! Mobile waits for Wi-Fi unless the user allows mobile data. On the desktop the caller asks
 //! the platform whether the connection is metered and, if it is, asks the user before calling
@@ -199,7 +200,7 @@ impl<'a, F: Fetcher> ModelDownloader<'a, F> {
             if index == 0 && !model.unpacked.is_empty() {
                 unpack(model, &partial, &staged)?;
             } else if file.unpacked_bytes.is_some() {
-                gunzip(file, &partial, &staged)?;
+                decompress(file, &partial, &staged)?;
             } else {
                 fs::rename(&partial, staged.join(file.name()))?;
             }
@@ -210,15 +211,29 @@ impl<'a, F: Fetcher> ModelDownloader<'a, F> {
     }
 }
 
-/// Unpacks a gzipped `file` and checks its size.
-fn gunzip(file: &ModelFile, gz: &Path, into: &Path) -> Result<(), DownloadError> {
+/// Unpacks a gzipped or bzip2-compressed `file` and checks its size, and its SHA-256 when the
+/// catalog has it.
+fn decompress(file: &ModelFile, packed: &Path, into: &Path) -> Result<(), DownloadError> {
     let out = into.join(file.installed_name());
-    let mut input = GzDecoder::new(BufReader::new(File::open(gz)?));
+    let input = BufReader::new(File::open(packed)?);
+    let mut input: Box<dyn Read> = if file.is_bzip2() {
+        Box::new(bzip2_rs::DecoderReader::new(input))
+    } else {
+        Box::new(GzDecoder::new(input))
+    };
     io::copy(&mut input, &mut File::create(&out)?)?;
     let size = length(&out);
     if Some(size) != file.unpacked_bytes {
         return Err(DownloadError::Corrupt(format!(
             "{} unpacks to {size} bytes",
+            file.name()
+        )));
+    }
+    if let Some(want) = &file.unpacked_sha256
+        && sha256(&out)? != *want
+    {
+        return Err(DownloadError::Corrupt(format!(
+            "{} unpacks to a file that does not match its SHA-256",
             file.name()
         )));
     }

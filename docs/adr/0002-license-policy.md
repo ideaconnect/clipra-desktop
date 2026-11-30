@@ -27,6 +27,6 @@ Rust crates also carry a few permissive licenses that the mobile list does not n
 ## Consequences
 
 - `cargo deny check licenses` runs on every pull request and fails the build for anything outside the list.
-- No H.264 or HEVC software encoder is available: HEVC export needs a hardware encoder; H.264 falls back to openh264 (BSD-2-Clause) and AV1 to SVT-AV1 (BSD-3-Clause with the AOM patent license) through FFmpeg.
+- The GPL H.264 and HEVC software encoders (x264, x265) are not used: HEVC export needs a hardware encoder, and AV1 falls back to SVT-AV1 (BSD-3-Clause with the AOM patent license) through FFmpeg. H.264 falls back to Cisco's OpenH264 binary (BSD-2-Clause, covered by Cisco's AVC/H.264 patent license only as Cisco distributes it), which Clipra never ships or links: the app downloads it from Cisco only when the user asks (pinned, SHA-256 checked), the user turns it on and off in Settings, and our FFmpeg loads it at run time (`packaging/ffmpeg/patches/0002`). The app shows "OpenH264 Video Codec provided by Cisco Systems, Inc." where the user controls it and Cisco's `BINARY_LICENSE.txt` in full on the Open source licenses screen. Without the download, a system OpenH264 (Fedora's Cisco-built `openh264`) is used when the user allows it.
 - Crates under WTFPL or the Unlicense (`ffmpeg-next`, `whisper-rs`) are not used; we write our own thin bindings.
 - Symphonia (MPL-2.0) is not used: FFmpeg decodes audio.

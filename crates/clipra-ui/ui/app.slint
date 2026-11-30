@@ -11,6 +11,7 @@ import { SettingsScreen, SettingsState, UpdateCheck, FolderView } from "settings
 import { LicensesScreen, LicensesState, LicenseRow } from "licenses.slint";
 import { OnboardingScreen, OnboardingState, ModelChoice, FirstRunNotice } from "onboarding.slint";
 import { ExportScreen, ExportQuestionDialog, ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView } from "export.slint";
+import { OpenH264State, OpenH264Status } from "openh264.slint";
 import { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView } from "captions/captions.slint";
 import { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView, EffectView, SoundView, TextClipView, CutView } from "library/state.slint";
 import { StackMaskState } from "library/mask.slint";
@@ -25,6 +26,7 @@ export { HomeState, HomeDialog, ProjectRatio, MosaicLayout, ProjectResolution, P
 export { ModelsState, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice }
 export { SettingsState, UpdateCheck, FolderView, LicensesState, LicenseRow, OnboardingState, ModelChoice, FirstRunNotice }
 export { ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView }
+export { OpenH264State, OpenH264Status }
 export { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView }
 export { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView, EffectView, SoundView, TextClipView, CutView }
 export { StackMaskState, ReframeState, FrameBox }
@@ -129,6 +131,25 @@ export component AppWindow inherits Window {
     if ModelsState.metered-prompt: MeteredPrompt {
         width: parent.width;
         height: parent.height;
+        size: ModelsState.metered-size;
+        allow => {
+            ModelsState.metered-allow();
+        }
+        decline => {
+            ModelsState.metered-decline();
+        }
+    }
+    // The same for OpenH264's download, once no model download is asking.
+    if OpenH264State.metered-prompt && !ModelsState.metered-prompt: MeteredPrompt {
+        width: parent.width;
+        height: parent.height;
+        size: OpenH264State.metered-size;
+        allow => {
+            OpenH264State.metered-allow();
+        }
+        decline => {
+            OpenH264State.metered-decline();
+        }
     }
 
     // Gives the keyboard back to the shortcuts (after a dialog, or a click on the preview).
