@@ -1,0 +1,68 @@
+# clipra-desktop
+
+Guidance for Claude (and any contributor) working in this repository.
+
+## What Clipra Desktop is
+
+The desktop version of Clipra, the Android video editor in `ideaconnect/clipra`, competing with CapCut and Filmora. Promise: **no account, no upload, no watermark**; every AI feature runs on the machine, on the GPU where that is faster. Free, with no ads and nothing to buy. v1 is released for Linux (Wayland); the code stays portable to Windows and to NVIDIA GPUs.
+
+On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-30). After that each app evolves at its own pace.
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| `docs/product/spec.md` | What every feature does, with the design's numbers and the desktop differences |
+| `docs/architecture.md` | Crates, threads, engine, audio, text, AI, platform, testing |
+| `docs/adr/` | Decisions: stack, license policy, project format, media engine, AI runtimes, support tiers and packaging |
+| `docs/research/` | The research behind the ADRs (mobile inventory, desktop stack) |
+| `docs/plan/ROADMAP.md` | Milestones M0 to M11 and their tasks, with status |
+| `scripts/plan/` | `issues.json` (the plan as data) and `publish.py` (creates the issues and the project) |
+| `design/` | The visual spec copied from mobile: tablet boards, states, static HTML, canvas sources, tokens, icons, fonts, logo |
+| `GLOSSARY.md` | The domain words. Use them in code, docs and UI |
+| `crates/` | The Cargo workspace (see `docs/architecture.md`, section 2) |
+| `xtask/` | Developer tasks (`cargo xtask <task>`) |
+| `docs/third-party.md` | Every dependency and its license |
+
+## Product rules that must not break
+
+- **On-device only.** Media, transcripts and edits never leave the machine. No telemetry, no crash upload. The network is used only for model downloads (official sources, pinned, SHA-256 checked, never mirrored; ask first on a metered connection) and for the "Check for updates" button, which runs only when clicked.
+- **Generic layers.** L1 is the bottom layer. Any content can go on any layer; higher layers cover lower ones; every layer plays sound. Layers have only hide, mute and lock. Everything else is per clip.
+- **The mobile project format** (ADR 0003): read every mobile project; desktop-only fields are optional and never change `version`.
+- **Export from originals.** Proxies only where the GPU cannot decode in real time (Auto, Always, Off).
+- **License policy** (ADR 0002): only the allowlisted licenses; FFmpeg (LGPL, dynamic, no GPL parts), Slint (royalty-free license, attribution in About) and downloaded MPL model data are the only exceptions. `cargo deny check` must pass. Add every dependency to `docs/third-party.md`.
+
+## Coding rules
+
+- **Portable to Windows.** OS-specific code lives only in `clipra-platform`, behind traits; everything else uses `std`, `directories`-style helpers and portable crates. No hardcoded `/` paths, no Linux-only syscalls outside `clipra-platform`. CI builds the workspace on Windows.
+- **Portable to NVIDIA and Intel.** Query GPU capabilities at run time (`GpuCaps`); never branch on a vendor or driver name to choose behaviour. Prefer core Vulkan and KHR extensions.
+- **Crate boundaries.** `clipra-model` is pure (no I/O, threads or GPU). Only `clipra-ui` uses Slint. `clipra-engine` never depends on the UI.
+- **Hardware acceleration first.** Decode, compositing and encode on the GPU; software fallbacks exist but are never the default when hardware works. AI runs on the GPU unless a benchmark shows the CPU is faster (ADR 0005).
+- Times on the timeline are microseconds (`i64`).
+- Port mobile logic faithfully: port the Kotlin tests with the code and keep the numbers and names.
+- `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass before a pull request.
+- User-visible strings go through `@tr()` (Slint) with English and Polish translations. Sentence case. Feature names as in `GLOSSARY.md`.
+- In code comments, docs, commit messages and UI copy, use a regular hyphen (-), never an em dash.
+- Commit messages: imperative mood, reference the issue or roadmap task (`M2-compositor`).
+
+## Build
+
+- Rust stable from `rust-toolchain.toml` (rustup).
+- System packages for development on Fedora: `ffmpeg-devel` (RPM Fusion), `clang-devel`, `cmake`, `gcc-c++`, `vulkan-headers`, `vulkan-loader-devel`, `libva-devel`, `wayland-devel`, `libxkbcommon-devel`, `fontconfig-devel`, `alsa-lib-devel`. On Ubuntu the matching `-dev` packages.
+- `cargo build` builds the app against the system FFmpeg; `cargo run -p clipra` starts it.
+- `cargo test --workspace` runs the unit and golden tests (set `WGPU_ADAPTER_NAME=llvmpipe` or use `VK_DRIVER_FILES` with lavapipe to test without a GPU).
+- `cargo xtask` lists the developer tasks (FFmpeg build, model conversion, goldens, hardware tests, budgets, packaging).
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues for `ideaconnect/clipra-desktop`, using the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels are used as they are: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and one `docs/adr/` at the repo root. See `docs/agents/domain.md`.

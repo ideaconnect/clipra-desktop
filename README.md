@@ -1,0 +1,54 @@
+# Clipra Desktop
+
+A desktop video editor for Linux. No account, no upload, no watermark: every AI feature (Whisper captions, edit by text, voice cleanup, cutout, face tracking, auto-reframe) runs on your machine, on the GPU.
+
+Clipra Desktop is the desktop version of [Clipra for Android](https://github.com/ideaconnect/clipra): the same features, the same project files, the tablet layout in a resizable window, with mouse and keyboard.
+
+<p>
+<img src="design/screens/tablet/TabletEditor.png" width="816" alt="Editor">
+</p>
+
+## Features (v1)
+
+- Projects in 9:16, 16:9, 1:1, 4:5, 4:3, 21:9 and split-screen layouts, HD to 4K, 24 to 60 fps
+- A layered timeline where anything can go on any layer, with 16 blend modes, keyframes and speed ramps
+- 24 filters, 24 transitions, rectangle and oval masks with face following, colour grading with LUTs
+- Text cards and titles with 12 effects and animations
+- Per-clip loudness normalization, noise reduction, AI voice cleanup, ducking and beat markers
+- Offline Whisper captions with styles, `.srt` and offline translation; edit the video by deleting words and pauses
+- Person cutout, chroma key, auto-reframe and stabilization
+- Hardware-accelerated decode, effects and export (Vulkan Video): H.264, HEVC or AV1
+- Free. No ads, nothing to buy
+
+## Status
+
+In development. The plan is in [docs/plan/ROADMAP.md](docs/plan/ROADMAP.md).
+
+## Requirements
+
+Linux on x86_64 with Wayland, a GPU with Vulkan 1.3. Supported: AMD Radeon RX 6000 or newer and Ryzen 6000 or newer APUs, Mesa 25.2 or newer. NVIDIA (GTX 16 or newer) and Intel Arc are expected to work but are not tested yet. Windows support comes after v1.
+
+## Build
+
+On Fedora (RPM Fusion enabled):
+
+```sh
+sudo dnf install ffmpeg-devel clang-devel cmake gcc-c++ vulkan-headers vulkan-loader-devel \
+  libva-devel wayland-devel libxkbcommon-devel fontconfig-devel alsa-lib-devel
+cargo run -p clipra
+```
+
+`cargo test --workspace` runs the tests. [CLAUDE.md](CLAUDE.md) has the details.
+
+## Documentation
+
+- [Product spec](docs/product/spec.md)
+- [Architecture](docs/architecture.md) and [decisions](docs/adr/README.md)
+- [Design](design/README.md)
+- [Glossary](GLOSSARY.md)
+- [Roadmap](docs/plan/ROADMAP.md)
+- [Third-party components](docs/third-party.md)
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE). FFmpeg is used as a separately loaded library under the LGPL; Slint is used under its royalty-free license. Third-party components are listed in [docs/third-party.md](docs/third-party.md).

@@ -1,0 +1,30 @@
+# 0002 - License policy: permissive allowlist, three reviewed exceptions
+
+Status: accepted, 2026-11-30. Extends mobile ADR 0006 for the Rust ecosystem.
+
+## Context
+
+Clipra Desktop is Apache-2.0, like the mobile app. Mobile ADR 0006 allows only permissive dependencies (Apache-2.0, MIT, BSD, ISC, Zlib, OFL for fonts), bans GPL and AGPL, and allows LGPL only as a separately loaded library after review.
+
+A desktop video editor has to open whatever users bring (HEVC in MOV from phones, MKV, AC-3 and AAC audio, ProRes from cameras). In practice that means FFmpeg, which is LGPL-2.1-or-later when built without `--enable-gpl`. There is no permissive AAC encoder, no permissive software HEVC decoder and no mature pure-Rust MKV muxer (`docs/research/desktop-stack-research.md`, section 3.6).
+
+Rust crates also carry a few permissive licenses that the mobile list does not name.
+
+## Decision
+
+1. **Allowed licenses** (checked by `cargo-deny`, `deny.toml`): Apache-2.0, Apache-2.0 WITH LLVM-exception, MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, OFL-1.1 (fonts), Unicode-3.0, BSL-1.0, CC0-1.0, 0BSD, CDLA-Permissive-2.0. A crate offered under several licenses is used under one of these.
+2. **Banned:** GPL, AGPL, LGPL for anything linked statically, SSPL, any "non-commercial" or source-available license, and every license not on the list unless it is an exception below.
+3. **Reviewed exceptions:**
+   - **FFmpeg** (LGPL-2.1-or-later). Built by us from the official release (`xtask ffmpeg`), configured **without** `--enable-gpl`, `--enable-version3` or `--enable-nonfree`, so no x264, x265 or fdk-aac. Linked **dynamically** as shared libraries shipped next to the app. The exact source and configure line of every shipped build are published with the release. The app's About screen names FFmpeg and its license and offers the source.
+   - **Slint** (`slint` and its own crates) under the **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0**. Conditions we accept: the About screen shows Slint's attribution (the `AboutSlint` element); Clipra is never shipped on embedded devices; Clipra never ships a product that exposes Slint's APIs (no plugin SDK built on Slint).
+   - **MPL-2.0 model data** (the Firefox Translations models), as in mobile ADR 0007: downloaded at run time from Mozilla's storage, unmodified, never bundled.
+4. Not crates, and outside this policy: the GPU drivers, the Vulkan loader and the operating system's libraries, which are never shipped by us.
+5. Every dependency, its license and its version are listed in `docs/third-party.md` and on the app's Open source licenses screen, which is generated from the dependency tree at build time.
+6. Build tools follow the same policy where we redistribute their output; installer tools whose binaries carry fees (for example WiX 6+) are not used.
+
+## Consequences
+
+- `cargo deny check licenses` runs on every pull request and fails the build for anything outside the list.
+- No H.264 or HEVC software encoder is available: HEVC export needs a hardware encoder; H.264 falls back to openh264 (BSD-2-Clause) and AV1 to SVT-AV1 (BSD-3-Clause with the AOM patent license) through FFmpeg.
+- Crates under WTFPL or the Unlicense (`ffmpeg-next`, `whisper-rs`) are not used; we write our own thin bindings.
+- Symphonia (MPL-2.0) is not used: FFmpeg decodes audio.
