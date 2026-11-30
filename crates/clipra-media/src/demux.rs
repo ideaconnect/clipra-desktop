@@ -127,6 +127,27 @@ impl Demuxer {
                 _ => StreamKind::Other,
             };
             let codec = cstr(sys::avcodec_get_name((*par).codec_id));
+            // The container's crop of the coded pictures (an MP4 `clap` box): top, bottom,
+            // left, right.
+            let crop = {
+                let sd = sys::av_packet_side_data_get(
+                    (*par).coded_side_data,
+                    (*par).nb_coded_side_data,
+                    sys::AVPacketSideDataType::AV_PKT_DATA_FRAME_CROPPING,
+                );
+                if sd.is_null() || (*sd).size < 16 {
+                    [0i32; 4]
+                } else {
+                    let data = std::slice::from_raw_parts((*sd).data, 16);
+                    let at = |i: usize| {
+                        i32::try_from(u32::from_le_bytes(
+                            data[i * 4..i * 4 + 4].try_into().unwrap(),
+                        ))
+                        .unwrap_or(0)
+                    };
+                    [at(0), at(1), at(2), at(3)]
+                }
+            };
             let tb = (*stream).time_base;
             let duration_us = if (*stream).duration > 0 && (*stream).duration != sys::AV_NOPTS_VALUE
             {
@@ -166,8 +187,8 @@ impl Demuxer {
                 kind,
                 codec,
                 profile: (*par).profile,
-                width: (*par).width,
-                height: (*par).height,
+                width: (*par).width - crop[2] - crop[3],
+                height: (*par).height - crop[0] - crop[1],
                 rotation,
                 duration_us,
                 time_base: (tb.num, tb.den),

@@ -130,20 +130,10 @@ fn check_file(gpu: &SharedDevice, path: &std::path::Path, codec: VideoCodecKind)
         .best_stream(StreamKind::Audio)
         .expect("a sound track");
     let info = demuxer.stream_info(vs);
-    if codec == VideoCodecKind::Av1 && info.height != H as i32 {
-        // FFmpeg 9.0's av1_vulkan writes the 16-aligned surface size as the render size; our
-        // FFmpeg build fixes it (roadmap M11-ffmpeg-build). Accept the padding until then.
-        eprintln!(
-            "AV1: {}x{} (padded), known FFmpeg issue",
-            info.width, info.height
-        );
-        assert_eq!(
-            (info.width, info.height),
-            (W as i32, H.next_multiple_of(16) as i32)
-        );
-    } else {
-        assert_eq!((info.width, info.height), (W as i32, H as i32));
-    }
+    // Hardware AV1 encoders may code in larger blocks (RADV: 16 lines); the file then crops the
+    // padding, so the stream reads at its own size.
+    assert_eq!((info.width, info.height), (W as i32, H as i32));
+
     let mut decoder = VideoDecoder::new(&demuxer, vs, None).unwrap();
     let mut audio = AudioDecoder::new(&demuxer, as_).unwrap();
     let (mut frames, mut samples) = (0i64, 0usize);

@@ -5,6 +5,7 @@
 //! has a hardware decoder for the stream, and in software otherwise (ADR 0004).
 
 mod audio;
+pub mod av1;
 mod decode;
 mod demux;
 mod encode;

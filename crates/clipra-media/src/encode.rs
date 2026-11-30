@@ -464,6 +464,7 @@ impl Muxer {
                 "stream parameters",
                 sys::avcodec_parameters_from_context((*st).codecpar, enc),
             )?;
+            crop_coded_padding((*st).codecpar);
             (*st).time_base = (*enc).time_base;
             self.streams.push(((*st).index, (*enc).time_base, duration));
             Ok(self.streams.len() - 1)
@@ -586,4 +587,46 @@ pub fn copy_sound(input: &Path, output: &Path) -> Result<bool, MediaError> {
         muxer.finish()?;
     }
     Ok(true)
+}
+
+/// An AV1 stream whose coded pictures are larger than its pictures (hardware encoders code in
+/// blocks of their own size, see `av1`): the file gets the coded size and a crop of the padding,
+/// which MP4 writes as a `clap` box and players apply.
+///
+/// # Safety
+/// `par` must be a stream's valid codec parameters.
+unsafe fn crop_coded_padding(par: *mut sys::AVCodecParameters) {
+    unsafe {
+        if (*par).codec_id != sys::AVCodecID::AV_CODEC_ID_AV1 || (*par).extradata.is_null() {
+            return;
+        }
+        let extradata =
+            std::slice::from_raw_parts((*par).extradata, (*par).extradata_size.max(0) as usize);
+        let Some((coded_w, coded_h)) = crate::av1::coded_size(extradata) else {
+            return;
+        };
+        let (w, h) = ((*par).width.max(0) as u32, (*par).height.max(0) as u32);
+        if (coded_w, coded_h) == (w, h) || coded_w < w || coded_h < h {
+            return;
+        }
+        let sd = sys::av_packet_side_data_new(
+            &mut (*par).coded_side_data,
+            &mut (*par).nb_coded_side_data,
+            sys::AVPacketSideDataType::AV_PKT_DATA_FRAME_CROPPING,
+            16,
+            0,
+        );
+        if sd.is_null() {
+            return;
+        }
+        // Top, bottom, left, right, little-endian 32-bit.
+        let crop = [0u32, coded_h - h, 0, coded_w - w];
+        let data = std::slice::from_raw_parts_mut((*sd).data, 16);
+        for (i, value) in crop.iter().enumerate() {
+            data[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        (*par).width = coded_w as i32;
+        (*par).height = coded_h as i32;
+        log::info!("AV1 coded at {coded_w}x{coded_h}: cropped to {w}x{h} in the file");
+    }
 }
