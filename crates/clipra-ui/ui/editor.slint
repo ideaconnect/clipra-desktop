@@ -59,6 +59,15 @@ export struct MediaItemView {
 }
 
 // The selection frame over the preview, as fractions of the frame (0..1).
+// A file in the Missing media sheet (#216).
+export struct MissingFileView {
+    name: string,
+    kind: ClipKind,
+    // "Video · 0:42 · 120 MB"
+    details: string,
+    // "Taken Nov 5, 2026 · 3 clips", or "Not on the timeline".
+    usage: string,
+}
 export struct PreviewSelection {
     visible: bool,
     x: float,
@@ -186,6 +195,17 @@ export global EditorState {
     callback clip-menu(index: int, action: ClipMenu);
     // The width of the timeline's lanes on screen.
     in-out property <length> timeline-view-width;
+
+    // Missing media (#213, #216): the sheet with the files to find, and the question when a
+    // picked file isn't the one the project used.
+    in property <[MissingFileView]> missing-files;
+    in-out property <bool> missing-shown;
+    callback missing-clicked(index: int);
+    callback find-missing(index: int);
+    in property <bool> relink-shown;
+    in property <string> relink-body;
+    callback relink-use();
+    callback relink-cancel();
 
     // The toast; `none` hides it.
     in property <EditorMessage> message: EditorMessage.none;
@@ -1003,6 +1023,175 @@ component TimelineToolbar inherits Rectangle {
     }
 }
 
+// A dimmed backdrop that closes what it holds when clicked outside it.
+component Scrim inherits Rectangle {
+    callback dismissed();
+    background: #000000a0;
+    TouchArea {
+        clicked => {
+            root.dismissed();
+        }
+    }
+    @children
+}
+
+// The Missing media sheet (#216), opened from a missing clip's label: one row per missing file
+// with what describes it, and Find file, which relinks the media and so every clip of it.
+component MissingMediaSheet inherits Scrim {
+    dismissed => {
+        EditorState.missing-shown = false;
+    }
+    Rectangle {
+        width: 520px;
+        height: min(parent.height - 120px, list.preferred-height + 2 * Theme.space-6);
+        background: Theme.surface-sunken;
+        border-radius: Theme.radius-card-large;
+        border-color: Theme.border;
+        border-width: 1px;
+        accessible-role: groupbox;
+        accessible-label: @tr("Missing media");
+        // Clicks inside the sheet stay in it.
+        TouchArea { }
+        Flickable {
+            x: Theme.space-6;
+            y: Theme.space-6;
+            width: parent.width - 2 * Theme.space-6;
+            height: parent.height - 2 * Theme.space-6;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: Theme.space-3;
+                HorizontalLayout {
+                    Text {
+                        text: @tr("Missing media");
+                        color: Theme.text-primary;
+                        font-family: Theme.screen-title-family;
+                        font-size: Theme.screen-title-size;
+                        font-weight: Theme.screen-title-weight;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        icon: Icons.close;
+                        accessible-label: @tr("Close");
+                        clicked => {
+                            EditorState.missing-shown = false;
+                        }
+                    }
+                }
+                Text {
+                    text: @tr("Clipra can't open these files. Find each one again and all its clips come back with their cuts, speed and effects.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                }
+                for f[i] in EditorState.missing-files: Rectangle {
+                    background: Theme.surface;
+                    border-radius: Theme.radius-button;
+                    HorizontalLayout {
+                        padding: Theme.space-4;
+                        spacing: Theme.space-4;
+                        alignment: start;
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: Theme.radius-thumb;
+                            background: Theme.surface-raised;
+                            Image {
+                                width: 18px;
+                                height: 18px;
+                                source: f.kind == ClipKind.photo ? Icons.image : f.kind == ClipKind.video ? Icons.video : Icons.music;
+                                colorize: Theme.danger;
+                                accessible-role: none;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: f.name;
+                                color: Theme.text-primary;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: f.details;
+                                color: Theme.text-secondary;
+                                font-size: Theme.meta-size;
+                            }
+                            Text {
+                                text: f.usage;
+                                color: Theme.text-tertiary;
+                                font-size: Theme.meta-size;
+                            }
+                            HorizontalLayout {
+                                padding-top: Theme.space-2;
+                                alignment: start;
+                                SecondaryButton {
+                                    text: @tr("Find file");
+                                    icon: Icons.search;
+                                    clicked => {
+                                        EditorState.find-missing(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Asks before another file takes the place of missing media (#216): it isn't the file the
+// project used, and a shorter one moves the clips that don't fit in it.
+component RelinkDialog inherits Scrim {
+    dismissed => {
+        EditorState.relink-cancel();
+    }
+    Rectangle {
+        width: 440px;
+        height: body.preferred-height + 2 * Theme.space-6;
+        background: Theme.surface-raised;
+        border-radius: Theme.radius-card-large;
+        accessible-role: groupbox;
+        accessible-label: @tr("Not the same file");
+        TouchArea { }
+        body := VerticalLayout {
+            x: Theme.space-6;
+            y: Theme.space-6;
+            width: parent.width - 2 * Theme.space-6;
+            spacing: Theme.space-4;
+            Text {
+                text: @tr("Not the same file");
+                color: Theme.text-primary;
+                font-family: Theme.screen-title-family;
+                font-size: Theme.screen-title-size;
+                font-weight: Theme.screen-title-weight;
+            }
+            Text {
+                text: EditorState.relink-body;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: Theme.space-3;
+                SecondaryButton {
+                    text: @tr("Cancel");
+                    clicked => {
+                        EditorState.relink-cancel();
+                    }
+                }
+                PrimaryButton {
+                    text: @tr("Use it");
+                    clicked => {
+                        EditorState.relink-use();
+                    }
+                }
+            }
+        }
+    }
+}
+
 // A short message over the bottom of the preview.
 component Toast inherits Rectangle {
     in property <EditorMessage> message;
@@ -1118,6 +1307,9 @@ export component EditorScreen inherits Rectangle {
                     clip-menu(i, action) => {
                         EditorState.clip-menu(i, action);
                     }
+                    missing-clicked(i) => {
+                        EditorState.missing-clicked(i);
+                    }
                     changed view-width => {
                         EditorState.timeline-view-width = self.view-width;
                     }
@@ -1128,6 +1320,9 @@ export component EditorScreen inherits Rectangle {
             }
         }
     }
+
+    if EditorState.missing-shown: MissingMediaSheet { }
+    if EditorState.relink-shown: RelinkDialog { }
 
     if EditorState.message != EditorMessage.none: Toast {
         x: (root.width - self.width) / 2;

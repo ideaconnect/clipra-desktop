@@ -502,6 +502,7 @@ fn editor_sample(app: &AppWindow) {
                 .unwrap_or_default(),
             wave,
             beats,
+            missing: false,
         }
     })
     .collect::<Vec<_>>();

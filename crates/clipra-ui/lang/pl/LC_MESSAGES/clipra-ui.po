@@ -704,3 +704,49 @@ msgstr "Pobierz"
 # Home's AI card: a captions model ("Whisper Base").
 msgid "Whisper {}"
 msgstr "Whisper {}"
+
+# Missing media (editor.slint, timeline.slint, src/editor/missing.rs)
+msgid "Missing media"
+msgstr "Brakujące pliki"
+
+msgid "Clipra can't open these files. Find each one again and all its clips come back with their cuts, speed and effects."
+msgstr "Clipra nie może otworzyć tych plików. Wskaż każdy z nich ponownie, a wszystkie jego klipy wrócą z cięciami, prędkością i efektami."
+
+msgid "Find file"
+msgstr "Znajdź plik"
+
+msgid "Taken {}"
+msgstr "Z dnia {}"
+
+msgid "Not on the timeline"
+msgstr "Nie ma go na osi czasu"
+
+msgid "{n} clip"
+msgid_plural "{n} clips"
+msgstr[0] "{n} klip"
+msgstr[1] "{n} klipy"
+msgstr[2] "{n} klipów"
+
+msgid "Sound"
+msgstr "Dźwięk"
+
+msgid "Not the same file"
+msgstr "To nie ten sam plik"
+
+msgid "This file"
+msgstr "Ten plik"
+
+msgid "{} isn't the file the project used. Use it anyway?"
+msgstr "{} to nie plik, którego używał projekt. Użyć go mimo to?"
+
+msgid "Its clip doesn't fit in it and will play another part of it."
+msgstr "Jego klip się w nim nie mieści i zagra inną jego część."
+
+msgid "Clips that don't fit in it will play another part of it: {} of {}."
+msgstr "Klipy, które się w nim nie mieszczą, zagrają inną jego część: {} z {}."
+
+msgid "Use it"
+msgstr "Użyj"
+
+msgid "Close"
+msgstr "Zamknij"

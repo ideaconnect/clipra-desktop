@@ -32,6 +32,8 @@ export struct TimelineClipView {
     wave: [float],
     // Beat markers of a music clip, as offsets from the clip start (timeline pixels).
     beats: [length],
+    // Its media's file is gone (#213): marked, and its label finds the file.
+    missing: bool,
 }
 
 export struct LayerView {
@@ -112,6 +114,8 @@ export component Timeline inherits Rectangle {
     callback zoomed(steps: float, at: length);
     // An entry of a clip's menu.
     callback clip-menu(index: int, action: ClipMenu);
+    // The "Missing media" label of a clip whose file is gone.
+    callback missing-clicked(index: int);
     // The width of the lanes on screen, for the view model to keep the playhead in view.
     out property <length> view-width: root.lanes-width;
 
@@ -495,6 +499,38 @@ export component Timeline inherits Rectangle {
                             clip.drag-dx += self.mouse-x - self.pressed-x;
                             clip.drag-lane = root.lane-at(clip.y + self.mouse-y);
                         }
+                    }
+                }
+            }
+
+            // Media whose file is gone: a danger veil and a label that finds the file (#213).
+            if c.missing: Rectangle {
+                background: Theme.danger.with-alpha(0.28);
+            }
+            if c.missing: missing := Rectangle {
+                x: clip.label-left;
+                y: clip.height - self.height - 3px;
+                width: min(missing-text.preferred-width + 10px, max(0px, clip.width - 22px));
+                height: missing-text.preferred-height + 2px;
+                border-radius: Theme.radius-clip - 2px;
+                background: missing-touch.has-hover ? Theme.danger : Theme.danger.with-alpha(0.85);
+                missing-text := Text {
+                    x: 5px;
+                    width: parent.width - 10px;
+                    text: @tr("Missing media");
+                    color: Theme.text-primary;
+                    font-family: Theme.clip-label-family;
+                    font-size: Theme.clip-label-size;
+                    font-weight: Theme.clip-label-weight;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                missing-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    accessible-role: button;
+                    accessible-label: @tr("Missing media");
+                    clicked => {
+                        root.missing-clicked(i);
                     }
                 }
             }

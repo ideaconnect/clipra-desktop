@@ -39,6 +39,7 @@ use crate::{
     MediaItemView, MediaSource, TimelineClipView, TimelineTool, TransformField, TransitionView,
 };
 
+mod missing;
 mod proxies;
 
 /// A photo lasts 3 s on the timeline (mobile `PHOTO_DURATION_US`).
@@ -155,6 +156,11 @@ pub struct EditorVm {
     exporting: Option<Exporting>,
     /// Media whose camera motion is being analysed, and when that was last checked.
     stabilizing: HashSet<String>,
+    /// Media whose file is gone, the Missing media sheet's rows (media ids), and a file picked
+    /// for one that waits for the user's answer.
+    missing: HashSet<String>,
+    missing_rows: Vec<String>,
+    relink_candidate: Option<missing::RelinkCandidate>,
     /// Videos whose need for a proxy was checked, and the proxies being made.
     proxies_checked: HashSet<String>,
     proxies_making: HashSet<String>,
@@ -216,6 +222,9 @@ impl EditorVm {
             waves: HashMap::new(),
             exporting: None,
             stabilizing: HashSet::new(),
+            missing: HashSet::new(),
+            missing_rows: Vec::new(),
+            relink_candidate: None,
             proxies_checked: HashSet::new(),
             proxies_making: HashSet::new(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -317,7 +326,18 @@ impl EditorVm {
     }
 
     pub(crate) fn select(&mut self, ui: &Rc<Ui>, id: String) {
+        // A clip whose original is gone says what that means once it is picked, while its
+        // proxy plays it (mobile #213).
+        let newly = self.selection.first() != Some(&id);
+        let project = self.project();
+        let media = project.find_clip(&id).and_then(|(_, c)| c.source.as_ref());
+        let preview_only = media.is_some_and(|m| {
+            self.missing.contains(&m.media_id) && ui.ctx.cache.proxy(&m.media_id).is_file()
+        });
         self.selection = vec![id];
+        if newly && preview_only {
+            self.say(ui, EditorMessage::OriginalMissing);
+        }
         self.refresh(ui);
     }
 
@@ -1060,6 +1080,11 @@ impl EditorVm {
             .into(),
         );
 
+        self.missing = self.find_missing_media();
+        if state.get_missing_shown() {
+            self.refresh_missing(ui);
+        }
+
         // The library.
         let used: HashSet<&str> = project
             .layers
@@ -1134,6 +1159,7 @@ impl EditorVm {
                     filmstrip: self.filmstrip(ui, clip, asset).unwrap_or_default(),
                     wave: ModelRc::new(VecModel::from(self.wave(ui, clip, asset, width))),
                     beats: ModelRc::default(),
+                    missing: asset.is_some_and(|a| self.missing.contains(&a.id)),
                 });
                 self.clip_ids.push(clip.id.clone());
             }
@@ -1492,6 +1518,7 @@ fn with_ui_value<T: Default>(f: impl FnOnce(&Rc<Ui>) -> T) -> T {
 /// Connects the editor's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
+    missing::bind(&state);
     state.on_close(|| with_ui(|ui| ui.show_home()));
     state.on_undo(|| with_editor(|e, ui| e.undo(ui)));
     state.on_redo(|| with_editor(|e, ui| e.redo(ui)));

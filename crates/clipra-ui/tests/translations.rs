@@ -70,6 +70,17 @@ fn rust_tr_strings(source: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
 fn slint_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -123,11 +134,10 @@ fn every_string_has_a_polish_translation() {
         tr_strings(&std::fs::read_to_string(file).unwrap(), &mut used);
     }
     assert!(used.len() > 50, "found only {} @tr strings", used.len());
-    for entry in std::fs::read_dir(root.join("src")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tr.rs") {
-            rust_tr_strings(&std::fs::read_to_string(&path).unwrap(), &mut used);
-        }
+    let mut sources = Vec::new();
+    rust_files(&root.join("src"), &mut sources);
+    for path in sources.iter().filter(|p| !p.ends_with("tr.rs")) {
+        rust_tr_strings(&std::fs::read_to_string(path).unwrap(), &mut used);
     }
 
     let po = std::fs::read_to_string(root.join("lang/pl/LC_MESSAGES/clipra-ui.po")).unwrap();

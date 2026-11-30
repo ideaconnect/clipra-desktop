@@ -287,7 +287,12 @@ pub fn bind(ui: &Rc<Ui>) {
                 for file in files {
                     match ui.ctx.library.import(&file, &new_id()) {
                         // Its media are relinked in the editor (spec section 2).
-                        Ok(project) => ui.open_editor(project),
+                        Ok(project) => {
+                            ui.open_editor(project);
+                            if let Some(e) = ui.editor.borrow_mut().as_mut() {
+                                e.show_missing(ui);
+                            }
+                        }
                         Err(e) => log::warn!("can't import {}: {e}", file.display()),
                     }
                 }
