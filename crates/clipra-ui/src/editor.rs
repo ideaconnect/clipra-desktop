@@ -163,6 +163,9 @@ pub struct EditorVm {
     pub(crate) library: crate::library::Library,
     /// Voice cleanup, speech and beats in the background (`sound`).
     sound: sound::SoundWork,
+    /// The Mask and Cutout panels (src/masks, src/cutout).
+    pub(crate) masks: crate::masks::MasksVm,
+    pub(crate) cutout: crate::cutout::CutoutVm,
 }
 
 impl EditorVm {
@@ -229,6 +232,8 @@ impl EditorVm {
             captions: crate::captions::CaptionsVm::new(ui),
             library: crate::library::Library::new(ui),
             sound: sound::SoundWork::new(ctx.cache.voice_version()),
+            masks: crate::masks::MasksVm::new(ui),
+            cutout: crate::cutout::CutoutVm::new(ui),
         }
     }
 
@@ -888,6 +893,8 @@ impl EditorVm {
             ClipMenu::Copy => self.copy(false, ui),
             ClipMenu::Paste => self.paste(ui),
             ClipMenu::Delete => self.tool(ui, TimelineTool::Delete),
+            ClipMenu::Mask => self.open_masks(ui, -1),
+            ClipMenu::Cutout => self.open_cutout(ui),
         }
     }
 
@@ -1114,6 +1121,8 @@ impl EditorVm {
         self.refresh_inspector(ui);
         self.refresh_captions(ui);
         self.refresh_library(ui);
+        self.refresh_masks(ui);
+        self.refresh_cutout(ui);
     }
 
     /// The filmstrip frame of a video clip (its first frame), or a photo's thumbnail.
@@ -1433,6 +1442,8 @@ pub fn bind(ui: &Rc<Ui>) {
     crate::captions::bind(ui);
     crate::library::bind(ui);
     crate::reframe::bind(ui);
+    crate::masks::bind(ui);
+    crate::cutout::bind(ui);
 }
 
 #[cfg(test)]

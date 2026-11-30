@@ -5,22 +5,32 @@
 //! - stopped: no file is left;
 //! - a photo of MediaPipe's test portrait (from the dev cache, `mediapipe/portrait.jpg`, where
 //!   `cargo xtask models` and the `clipra-ml` vision test put it): the person is found where
-//!   they are; a flat wall shows nobody.
+//!   they are; a flat wall shows nobody;
+//! - the masks a job made reach an export: the portrait exported with a colour behind the
+//!   person keeps the person and shows the colour where the curtain was.
 //!
-//! Without ONNX Runtime (`cargo xtask onnxruntime`) the tests skip with a message.
+//! Without ONNX Runtime (`cargo xtask onnxruntime`) the tests skip with a message, and the
+//! export without a GPU or an H.264 encoder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clipra_engine::cache::MediaCache;
-use clipra_engine::cutouts::Cutouts;
+use clipra_engine::cutouts::{CutoutError, CutoutFailure, Cutouts};
+use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
 use clipra_engine::jobs::Jobs;
 use clipra_engine::render::media::{CutoutMasks, MASK_SIZE};
-use clipra_engine::render::project_render::MediaResolver;
+use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
-use clipra_ml::onnx::{ModelOptions, OnnxRuntime, dev_caches};
+use clipra_engine::{FrameImporter, TimelineCompositor};
+use clipra_gpu::SharedDevice;
+use clipra_media::{HwDevice, RgbaImage};
+use clipra_ml::onnx::{ModelOptions, OnnxError, OnnxRuntime, dev_caches};
 use clipra_ml::vision::DEFAULT_DEVICE;
-use clipra_model::{MediaAsset, MediaKind};
+use clipra_model::export::VideoCodec;
+use clipra_model::{
+    Behind, Clip, ClipType, Cutout, Layer, MediaAsset, MediaKind, MediaRef, Project, TextColors,
+};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -165,5 +175,165 @@ fn a_photo_shows_the_person_where_they_are_and_a_wall_nobody() {
     );
     assert!(at(400, 200) > 230 && at(360, 520) > 230);
     assert!(at(160, 160) < 25 && at(760, 300) < 25);
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+/// MediaPipe's test portrait, where the dev cache has it.
+fn portrait() -> Option<PathBuf> {
+    dev_caches()
+        .into_iter()
+        .map(|c| c.join("mediapipe").join("portrait.jpg"))
+        .find(|p| p.is_file())
+}
+
+/// Without ONNX Runtime the masks can't be made, and the failure says so; the media is left
+/// alone until it is asked for again.
+#[test]
+fn a_missing_runtime_is_a_failure_of_its_own() {
+    let missing = CutoutError::Model(OnnxError::Unavailable("no library".into()));
+    assert_eq!(CutoutFailure::Unavailable, missing.failure());
+    let broken = CutoutError::Picture("no picture".into());
+    assert_eq!(CutoutFailure::Failed, broken.failure());
+
+    let cache = cache("unreadable");
+    let cutouts = cutouts(&cache);
+    let nowhere = cache.root().join("nowhere.mp4");
+    let media = asset("unreadable", &nowhere, MediaKind::Video);
+    assert!(cutouts.prepare(&media, &nowhere, &|| false).is_err());
+    assert!(cutouts.failure("unreadable").is_some());
+    let jobs = Jobs::new(1);
+    assert!(cutouts.request(&jobs, &media, nowhere));
+    // Asking again forgets the failure until the job fails again.
+    jobs.wait_idle();
+    assert!(cutouts.failure("unreadable").is_some());
+    assert!(cutouts.masks("unreadable").is_none());
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+/// The first frame of an export of `project`, 320 x 400, with the masks the cache has then;
+/// `None` without an H.264 encoder.
+fn exported(
+    gpu: &Arc<SharedDevice>,
+    cache: &MediaCache,
+    project: &Project,
+    name: &str,
+) -> Option<RgbaImage> {
+    let hw = HwDevice::vulkan(gpu.clone()).ok().map(Arc::new);
+    let importer = Arc::new(FrameImporter::new(gpu.clone()).unwrap());
+    let resolver = DesktopResolver::new(cache.clone(), cache.root().join("luts"), Purpose::Export);
+    let out = cache.root().join(format!("{name}.mp4"));
+    let request = ExportRequest {
+        timeline: Arc::new(ProjectRender::timeline_with(
+            project, &resolver, 320, 400, 30,
+        )),
+        codec: VideoCodec::H264,
+        bitrate: 8_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras: Default::default(),
+        project: None,
+        cover_us: 0,
+    };
+    match export(
+        gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &ExportControl::default(),
+        &mut |_| {},
+    ) {
+        Ok(_) => {}
+        Err(ExportError::Media(e)) => {
+            eprintln!("no H.264 encoder here: {e}");
+            return None;
+        }
+        Err(e) => panic!("{e}"),
+    }
+    Some(clipra_engine::cache::still(&out, 0, 400).unwrap())
+}
+
+fn pixel(image: &RgbaImage, x: u32, y: u32) -> [i32; 3] {
+    let i = ((y * image.width + x) * 4) as usize;
+    [0, 1, 2].map(|k| image.pixels[i + k] as i32)
+}
+
+fn near(a: [i32; 3], b: [i32; 3], tolerance: i32) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tolerance)
+}
+
+#[test]
+fn the_masks_a_job_made_reach_the_export() {
+    if !available() {
+        return;
+    }
+    let Some(portrait) = portrait() else {
+        println!("Skipped: no portrait in the dev cache (cargo xtask models)");
+        return;
+    };
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => return eprintln!("no GPU to test on: {e}"),
+    };
+    let cache = cache("export");
+    std::fs::create_dir_all(cache.root()).unwrap();
+    let mut media = asset("portrait", &portrait, MediaKind::Photo);
+    (media.width, media.height) = (820, 1024);
+    // The portrait on L1, the person cut out with blue behind.
+    let mut clip = Clip::new("person", ClipType::Photo, 0, 400_000);
+    clip.source = Some(MediaRef::new("portrait", 0, 400_000));
+    clip.cutout = Some(Cutout {
+        behind: Behind::Color,
+        color: TextColors::BLUE,
+        ..Cutout::default()
+    });
+    let mut project = Project::new("cutout", "Cutout");
+    project.media = vec![media.clone()];
+    let mut layer = Layer::new("L1");
+    layer.clips = vec![clip];
+    project.layers = vec![layer];
+
+    // The 820 x 1024 portrait's face, tie and curtain, in the 320 x 400 export.
+    let at = |x: u32, y: u32| (x * 320 / 820, y * 400 / 1024);
+    let (face, tie, curtain) = (at(400, 200), at(360, 520), at(160, 160));
+    let blue = [0x2F, 0x4F, 0xE0];
+
+    // Before the masks are made the whole picture shows.
+    let Some(before) = exported(&gpu, &cache, &project, "before") else {
+        return;
+    };
+    assert!(!near(pixel(&before, curtain.0, curtain.1), blue, 40));
+
+    let cutouts = cutouts(&cache);
+    let jobs = Jobs::new(1);
+    assert!(cutouts.request(&jobs, &media, portrait.clone()));
+    jobs.wait_idle();
+    assert!(
+        cutouts
+            .masks("portrait")
+            .expect("the masks are made")
+            .found()
+    );
+
+    let after = exported(&gpu, &cache, &project, "after").unwrap();
+    let shown = |image: &RgbaImage, (x, y): (u32, u32)| pixel(image, x, y);
+    println!(
+        "face {:?} tie {:?} curtain {:?}",
+        shown(&after, face),
+        shown(&after, tie),
+        shown(&after, curtain)
+    );
+    assert!(
+        near(shown(&after, curtain), blue, 30),
+        "the curtain is blue"
+    );
+    assert!(
+        near(shown(&after, face), shown(&before, face), 30),
+        "the face stays"
+    );
+    assert!(
+        near(shown(&after, tie), shown(&before, tie), 30),
+        "the tie stays"
+    );
     std::fs::remove_dir_all(cache.root()).ok();
 }

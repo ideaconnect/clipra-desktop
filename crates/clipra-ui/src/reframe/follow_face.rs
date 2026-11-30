@@ -20,7 +20,7 @@ use crate::app::Ui;
 use crate::editor::{EditorVm, with_editor};
 use crate::labels;
 use crate::tr::{tr, trf};
-use crate::{EditorTool, MaskState};
+use crate::{EditorTool, StackMaskState};
 
 /// How often a running Follow face is looked at.
 const TICK: Duration = Duration::from_millis(100);
@@ -107,9 +107,9 @@ impl EditorVm {
             .filter(|c| c.takes_filters())
     }
 
-    /// Fills `MaskState` from the selected clip: its mask at the playhead and Follow face.
+    /// Fills `StackMaskState` from the selected clip: its mask at the playhead and Follow face.
     pub(crate) fn refresh_mask(&mut self, ui: &Rc<Ui>) {
-        let state = ui.window.global::<MaskState>();
+        let state = ui.window.global::<StackMaskState>();
         let Some(clip) = self.mask_clip(ui) else {
             state.set_card(-1);
             state.set_can_follow(false);
@@ -216,7 +216,7 @@ impl EditorVm {
     }
 
     /// Adds a mask keyframe at the playhead, or deletes the one there (#21).
-    fn mask_keyframe(&mut self, ui: &Rc<Ui>) {
+    fn stack_mask_keyframe(&mut self, ui: &Rc<Ui>) {
         let Some(clip) = self.mask_clip(ui) else {
             return;
         };
@@ -230,7 +230,7 @@ impl EditorVm {
     /// Follow face (#52): finds the face along the clip in the background (with progress) and
     /// makes the mask follow it as keyframes, in one step; off stops following, leaving the
     /// mask where it is (mobile `followFace`).
-    fn follow_face(&mut self, ui: &Rc<Ui>, on: bool) {
+    pub(crate) fn follow_face(&mut self, ui: &Rc<Ui>, on: bool) {
         let Some(clip) = self.mask_clip(ui) else {
             return;
         };
@@ -345,14 +345,14 @@ fn stop_without_editor(ui: &Rc<Ui>) {
 
 /// Connects the mask controls and Follow face, and looks at running tracking as it goes.
 pub(crate) fn bind(ui: &Rc<Ui>) {
-    let state = ui.window.global::<MaskState>();
+    let state = ui.window.global::<StackMaskState>();
     state.on_shape_picked(|i| with_editor(|e, ui| e.mask_shape(ui, i)));
     state.on_feather_changed(|v| {
         with_editor(|e, ui| e.change_mask(ui, |m| m.feather = v.clamp(0.0, 0.15)))
     });
     state.on_invert_toggled(|on| with_editor(|e, ui| e.change_mask(ui, |m| m.invert = on)));
     state.on_follow_face(|on| with_editor(|e, ui| e.follow_face(ui, on)));
-    state.on_keyframe(|| with_editor(|e, ui| e.mask_keyframe(ui)));
+    state.on_keyframe(|| with_editor(|e, ui| e.stack_mask_keyframe(ui)));
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, TICK, || {
         crate::app::with_ui(|ui| {

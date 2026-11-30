@@ -12,12 +12,12 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
 | M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 6 |
-| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 5 |
+| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 6 |
 | M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 4 |
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 5 |
 | M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 5 |
-| M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 3 |
+| M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 4 |
 | M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
 | M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 1 |
 
@@ -174,7 +174,7 @@ Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filter
 - [x] `M4-transitions` 24 transitions - depends on M2-compositor
   - Port the TRANSITION shader; durations, easing, apply to all.
   - Done when: All 72 transition goldens match
-- [~] `M4-masks-color` Masks, colour grading, LUTs and adjustment clips - depends on M2-compositor
+- [x] `M4-masks-color` Masks, colour grading, LUTs and adjustment clips - depends on M2-compositor
   - Rectangle and oval masks with feather and invert; grade with HSL and LUT; imported .cube; adjustment clips; mosaic layouts.
   - Done when: Mask and colour goldens match
   - Done when: Imported .cube files from 2 to 129 points load
@@ -269,7 +269,7 @@ Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the
   - xtask models converts the pinned .tflite files to ONNX with provenance; ONNX Runtime WebGPU execution.
   - Done when: Converted outputs match the TFLite outputs within tolerance
   - Done when: CI checks the conversion is reproducible
-- [~] `M9-cutout` Cutout and chroma key - depends on M9-onnx-models, M4-masks-color
+- [x] `M9-cutout` Cutout and chroma key - depends on M9-onnx-models, M4-masks-color
   - Person masks per frame cached by media id; edge refine and hair detail; behind modes; chroma key with eyedropper.
   - Done when: Cutout goldens match
   - Done when: Cutout runs in real time on a 1080p preview on the reference machine

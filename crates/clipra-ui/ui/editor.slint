@@ -22,6 +22,12 @@ import { CutBands, EditByTextPanel, EditByTextToolbar } from "transcript.slint";
 import { LibraryInspector, LibraryState, VoiceoverStage } from "library/state.slint";
 import { SafeAreaGuide, TextInspector, TextLibrary } from "library/text.slint";
 import { EffectStack, FiltersLibrary } from "library/effects.slint";
+import { MaskState } from "masks/state.slint";
+import { MaskPanel } from "masks/panel.slint";
+import { MaskOverlay } from "masks/overlay.slint";
+import { CutoutState } from "cutout/state.slint";
+import { CutoutPanel } from "cutout/panel.slint";
+import { CutoutOverlay } from "cutout/overlay.slint";
 import { TransitionInspector, TransitionsLibrary } from "library/transitions.slint";
 import { AudioLibrary, VoiceoverPanel } from "library/audio.slint";
 import { StabilizePanel, StabilizeState } from "stabilize.slint";
@@ -504,6 +510,9 @@ component PreviewPane inherits Rectangle {
     private property <length> avail-height: max(0px, root.height - root.pad-top - Theme.space-3 - root.transport-height);
     private property <length> frame-width: min(root.avail-width, root.avail-height * EditorState.frame-aspect);
     private property <length> frame-height: root.frame-width / max(0.01, EditorState.frame-aspect);
+    // The Mask and Cutout panels put their own marks on the preview instead of the handles.
+    private property <bool> masking: MaskState.open && EditorState.tool != EditorTool.captions;
+    private property <bool> cutting: CutoutState.open && EditorState.tool != EditorTool.captions;
     accessible-role: groupbox;
     accessible-label: @tr("Preview");
 
@@ -527,7 +536,29 @@ component PreviewPane inherits Rectangle {
 
     // The selected clip's handles (src/editor/inspector/overlay.rs), over the preview above the
     // transport.
-    TransformOverlay {
+    if !root.masking && !root.cutting: TransformOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: transport.y;
+        frame-x: frame.x;
+        frame-y: frame.y;
+        frame-width: frame.width;
+        frame-height: frame.height;
+    }
+
+    // The mask's outline and handles (src/masks/), and the cutout's marks (src/cutout/).
+    if root.masking: MaskOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: transport.y;
+        frame-x: frame.x;
+        frame-y: frame.y;
+        frame-width: frame.width;
+        frame-height: frame.height;
+    }
+    if root.cutting: CutoutOverlay {
         x: 0;
         y: 0;
         width: root.width;
@@ -974,6 +1005,8 @@ export component EditorScreen inherits Rectangle {
     // Captions has its own panels (ui/captions/, ui/transcript.slint).
     private property <bool> captions: EditorState.tool == EditorTool.captions;
     private property <bool> edit-by-text: root.captions && CaptionsState.edit-by-text;
+    // The Mask or Cutout panel takes the inspector's place (ui/masks/, ui/cutout/).
+    private property <bool> tool-panel: !root.captions && (MaskState.open || CutoutState.open);
 
     background: Theme.background;
 
@@ -993,9 +1026,24 @@ export component EditorScreen inherits Rectangle {
             PreviewPane {
                 horizontal-stretch: 1;
             }
-            if !root.captions && LibraryState.inspector == LibraryInspector.none: Inspector { }
+            if !root.captions && !root.tool-panel && LibraryState.inspector == LibraryInspector.none: Inspector { }
             if root.captions && !root.edit-by-text: CaptionsInspector { }
-            if !root.captions && LibraryState.inspector != LibraryInspector.none: Rectangle {
+            if root.tool-panel: Rectangle {
+                width: Metrics.inspector-width;
+                Divider {
+                    x: 0;
+                    width: Metrics.divider;
+                }
+                if MaskState.open: MaskPanel {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+                if CutoutState.open: CutoutPanel {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+            }
+            if !root.captions && !root.tool-panel && LibraryState.inspector != LibraryInspector.none: Rectangle {
                 width: Metrics.inspector-width;
                 Divider {
                     x: 0;

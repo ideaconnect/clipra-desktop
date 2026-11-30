@@ -314,7 +314,7 @@ impl EditorVm {
     // Live edits.
 
     /// Draws `edit`'s values instead of the clips' own until the gesture lands.
-    pub(super) fn set_live(&mut self, edit: impl FnOnce(&mut LiveEdits)) {
+    pub(crate) fn set_live(&mut self, edit: impl FnOnce(&mut LiveEdits)) {
         let mut live = self.inspector.live.take().unwrap_or_default();
         edit(&mut live);
         self.player.set_live_edits(Some(Arc::new(live.clone())));
@@ -323,7 +323,7 @@ impl EditorVm {
     }
 
     /// The gesture landed or was given up: the clips draw their own values again.
-    pub(super) fn clear_live(&mut self) {
+    pub(crate) fn clear_live(&mut self) {
         if self.inspector.live.take().is_some() {
             self.player.set_live_edits(None);
             self.settle();

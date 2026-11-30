@@ -4,14 +4,14 @@
 // keyframe below the cards. Follow face finds the face along the clip on this computer and makes
 // the mask follow it as keyframes (#52).
 //
-// The Rust view model (src/reframe/follow_face.rs) fills `MaskState` and handles its callbacks.
+// The Rust view model (src/reframe/follow_face.rs) fills `StackMaskState` and handles its callbacks.
 
 import { Theme } from "../theme.slint";
 import { Icons, Pressable } from "../components/base.slint";
 import { TabStrip } from "../components/segmented.slint";
 import { LabelledSlider, ProjectSwitch } from "parts.slint";
 
-export global MaskState {
+export global StackMaskState {
     // The stack's card (an index) whose effect the mask limits, or would: -1 for none.
     in property <int> card: -1;
     // 0 None, 1 Rectangle, 2 Oval.
@@ -50,27 +50,27 @@ export component MaskControls inherits VerticalLayout {
 
     TabStrip {
         items: [{ label: @tr("None") }, { label: @tr("Rectangle") }, { label: @tr("Oval") }];
-        current: MaskState.shape;
+        current: StackMaskState.shape;
         segment-height: 38px;
         font-size: Theme.caption-size;
         label: @tr("Mask shape");
         changed(i) => {
-            MaskState.shape-picked(i);
+            StackMaskState.shape-picked(i);
         }
     }
-    if MaskState.shape != 0: LabelledSlider {
+    if StackMaskState.shape != 0: LabelledSlider {
         label: @tr("Feather");
         minimum: 0;
         maximum: 0.15;
         step: 0.005;
-        value: MaskState.feather;
-        value-text: @tr("{} px", round(self.shown * MaskState.short-side));
+        value: StackMaskState.feather;
+        value-text: @tr("{} px", round(self.shown * StackMaskState.short-side));
         label-width: 72px;
         released(v) => {
-            MaskState.feather-changed(v);
+            StackMaskState.feather-changed(v);
         }
     }
-    if MaskState.shape != 0: HorizontalLayout {
+    if StackMaskState.shape != 0: HorizontalLayout {
         height: 36px;
         spacing: Theme.space-4;
         Text {
@@ -84,10 +84,10 @@ export component MaskControls inherits VerticalLayout {
         }
         ProjectSwitch {
             y: (parent.height - self.height) / 2;
-            checked: MaskState.invert;
+            checked: StackMaskState.invert;
             label: @tr("Invert mask");
             toggled(on) => {
-                MaskState.invert-toggled(on);
+                StackMaskState.invert-toggled(on);
             }
         }
     }
@@ -118,14 +118,14 @@ export component FollowFaceRow inherits HorizontalLayout {
         min-height: 40px;
         border-radius: Theme.radius-button;
         background: self.hovered && self.enabled ? Theme.surface-raised : Theme.surface;
-        enabled: MaskState.available;
+        enabled: StackMaskState.available;
         accessible-role: switch;
         accessible-label: @tr("Follow face");
-        accessible-description: MaskState.note;
+        accessible-description: StackMaskState.note;
         accessible-checkable: true;
-        accessible-checked: MaskState.following;
+        accessible-checked: StackMaskState.following;
         clicked => {
-            MaskState.follow-face(!MaskState.following);
+            StackMaskState.follow-face(!StackMaskState.following);
         }
 
         HorizontalLayout {
@@ -142,7 +142,7 @@ export component FollowFaceRow inherits HorizontalLayout {
                     alignment: start;
                     Text {
                         text: @tr("Follow face");
-                        color: MaskState.available ? Theme.text-primary : Theme.text-disabled;
+                        color: StackMaskState.available ? Theme.text-primary : Theme.text-disabled;
                         font-size: Theme.body-size;
                         font-weight: Theme.button-weight;
                         vertical-alignment: center;
@@ -153,9 +153,9 @@ export component FollowFaceRow inherits HorizontalLayout {
                         OnDeviceBadge { }
                     }
                 }
-                if MaskState.note != "": Text {
-                    text: MaskState.note;
-                    color: MaskState.warning ? Theme.danger : Theme.text-secondary;
+                if StackMaskState.note != "": Text {
+                    text: StackMaskState.note;
+                    color: StackMaskState.warning ? Theme.danger : Theme.text-secondary;
                     font-size: Theme.caption-size;
                     wrap: word-wrap;
                     accessible-role: none;
@@ -168,13 +168,13 @@ export component FollowFaceRow inherits HorizontalLayout {
                     width: 40px;
                     height: 24px;
                     border-radius: self.height / 2;
-                    background: MaskState.following ? Theme.accent : Theme.border;
+                    background: StackMaskState.following ? Theme.accent : Theme.border;
                     Rectangle {
-                        x: MaskState.following ? parent.width - self.width - 3px : 3px;
+                        x: StackMaskState.following ? parent.width - self.width - 3px : 3px;
                         width: 18px;
                         height: 18px;
                         border-radius: self.height / 2;
-                        background: MaskState.following ? Theme.on-accent : Theme.text-secondary-alt;
+                        background: StackMaskState.following ? Theme.on-accent : Theme.text-secondary-alt;
                     }
                 }
             }
@@ -188,12 +188,12 @@ export component FollowFaceRow inherits HorizontalLayout {
         border-radius: Theme.radius-button;
         border-width: 1.5px;
         border-color: self.enabled ? Theme.accent : Theme.border;
-        background: MaskState.keyed ? Theme.accent-selected-background : self.hovered && self.enabled ? Theme.surface-raised : transparent;
-        enabled: MaskState.can-key;
+        background: StackMaskState.keyed ? Theme.accent-selected-background : self.hovered && self.enabled ? Theme.surface-raised : transparent;
+        enabled: StackMaskState.can-key;
         accessible-role: button;
-        accessible-label: MaskState.keyframe-label;
+        accessible-label: StackMaskState.keyframe-label;
         clicked => {
-            MaskState.keyframe();
+            StackMaskState.keyframe();
         }
 
         Image {

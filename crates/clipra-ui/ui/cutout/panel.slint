@@ -1,0 +1,324 @@
+// The Cutout panel (spec section 14; the Cutout board and its chroma key state; mobile
+// `CutoutScreen`): in the inspector's place while it is open, the result live on the preview.
+// Remove background (AI) or Chroma key; what shows behind the subject (the layer below, a blur
+// of the clip, nothing, or a colour); then Edge refine and Hair detail, or the key colour
+// (picked from the clip's Original with the eyedropper), Similarity, Smoothness and Spill
+// removal.
+
+import { Theme } from "../theme.slint";
+import { Pressable } from "../components/base.slint";
+import { IconButton } from "../components/buttons.slint";
+import { SectionLabel } from "../components/controls.slint";
+import { LabelledSlider, Swatch } from "../library/parts.slint";
+import { ToolHeader, ToolIcons } from "../masks/parts.slint";
+import { CutoutSlider, CutoutState } from "state.slint";
+
+// Remove background (AI) or Chroma key: tabs as wide as their names need, so the longer one
+// fits the inspector (mobile `SegmentedStyle.Tabs`). The choice comes from the project, so undo
+// moves it: `picked` reports a click.
+component ModeRow inherits Rectangle {
+    in property <int> selected;
+    callback picked(index: int);
+
+    height: 36px + 6px;
+    border-radius: Theme.radius-segment;
+    background: Theme.surface;
+    accessible-role: tab-list;
+    accessible-label: @tr("Cutout");
+
+    HorizontalLayout {
+        padding: 3px;
+        for item[i] in [@tr("Remove background (AI)"), @tr("Chroma key")]: Pressable {
+            min-width: name.preferred-width + 2 * Theme.space-3;
+            horizontal-stretch: 1;
+            border-radius: Theme.radius-segment - 3px;
+            background: i == root.selected ? Theme.text-primary : self.hovered ? Theme.surface-raised : transparent;
+            accessible-role: tab;
+            accessible-label: item;
+            accessible-item-selectable: true;
+            accessible-item-selected: i == root.selected;
+            clicked => {
+                root.picked(i);
+            }
+            name := Text {
+                text: item;
+                color: i == root.selected ? Theme.background : Theme.text-secondary-alt;
+                font-size: Theme.caption-size;
+                font-weight: Theme.chip-weight;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// One of the things that can show behind the subject.
+component BehindOption inherits Pressable {
+    in property <string> text;
+    in property <bool> selected;
+
+    height: 40px;
+    border-radius: Theme.radius-button;
+    background: root.selected ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: 1.5px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    Text {
+        x: Theme.space-1;
+        width: parent.width - 2 * Theme.space-1;
+        text: root.text;
+        color: root.selected ? Theme.accent : Theme.text-primary;
+        font-size: Theme.chip-size;
+        font-weight: Theme.chip-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component CutoutPanel inherits Rectangle {
+    private property <length> label-width: 96px;
+    private property <[{ text: string, fill: color }]> swatches: [
+        { text: @tr("Green"), fill: #17795A },
+        { text: @tr("Blue"), fill: #2F4FE0 },
+        { text: @tr("Black"), fill: #000000 },
+        { text: @tr("White"), fill: #FFFFFF },
+        { text: @tr("Yellow"), fill: #FFD23F },
+        { text: @tr("Red"), fill: #E5482E },
+    ];
+
+    accessible-role: groupbox;
+    accessible-label: @tr("Cutout");
+
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-7;
+        spacing: Theme.space-5;
+
+        ToolHeader {
+            title: @tr("Cutout");
+            subtitle: CutoutState.panel.subtitle;
+            done => {
+                CutoutState.done();
+            }
+        }
+
+        ModeRow {
+            selected: CutoutState.panel.chroma ? 1 : 0;
+            picked(i) => {
+                CutoutState.mode-picked(i);
+            }
+        }
+
+        Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                spacing: Theme.space-5;
+
+                SectionLabel {
+                    text: @tr("Show behind the subject");
+                    small: true;
+                }
+                GridLayout {
+                    spacing: Theme.space-3;
+                    accessible-role: radio-group;
+                    accessible-label: @tr("Show behind the subject");
+                    Row {
+                        BehindOption {
+                            text: @tr("Layer below");
+                            selected: CutoutState.panel.behind == 0;
+                            clicked => {
+                                CutoutState.behind-picked(0);
+                            }
+                        }
+                        BehindOption {
+                            text: @tr("Blur");
+                            selected: CutoutState.panel.behind == 1;
+                            clicked => {
+                                CutoutState.behind-picked(1);
+                            }
+                        }
+                    }
+                    Row {
+                        BehindOption {
+                            text: @tr("Transparent");
+                            selected: CutoutState.panel.behind == 2;
+                            clicked => {
+                                CutoutState.behind-picked(2);
+                            }
+                        }
+                        BehindOption {
+                            text: @tr("Color");
+                            selected: CutoutState.panel.behind == 3;
+                            clicked => {
+                                CutoutState.behind-picked(3);
+                            }
+                        }
+                    }
+                }
+
+                if CutoutState.panel.behind == 3: HorizontalLayout {
+                    spacing: Theme.space-3;
+                    alignment: start;
+                    accessible-role: radio-group;
+                    accessible-label: @tr("Color");
+                    for swatch[i] in root.swatches: Swatch {
+                        fill: swatch.fill;
+                        label: swatch.text;
+                        selected: CutoutState.panel.swatch == i;
+                        clicked => {
+                            CutoutState.swatch-picked(i);
+                        }
+                    }
+                }
+
+                // The person cutout: Edge refine and Hair detail.
+                if !CutoutState.panel.chroma: LabelledSlider {
+                    label: @tr("Edge refine");
+                    value: CutoutState.panel.edge;
+                    value-text: round(self.shown * 100);
+                    label-width: root.label-width;
+                    moved(v) => {
+                        CutoutState.slider-moved(CutoutSlider.edge, v);
+                    }
+                    released(v) => {
+                        CutoutState.slider-released(CutoutSlider.edge, v);
+                    }
+                }
+                if !CutoutState.panel.chroma: LabelledSlider {
+                    label: @tr("Hair detail");
+                    value: CutoutState.panel.hair;
+                    value-text: round(self.shown * 100);
+                    label-width: root.label-width;
+                    moved(v) => {
+                        CutoutState.slider-moved(CutoutSlider.hair, v);
+                    }
+                    released(v) => {
+                        CutoutState.slider-released(CutoutSlider.hair, v);
+                    }
+                }
+                if !CutoutState.panel.chroma: Text {
+                    text: CutoutState.panel.note;
+                    color: CutoutState.panel.note-warn ? Theme.danger : Theme.text-tertiary;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                }
+
+                // The chroma key: its colour with the eyedropper, then its three sliders.
+                if CutoutState.panel.chroma: HorizontalLayout {
+                    height: 44px;
+                    spacing: Theme.space-4;
+                    Text {
+                        width: root.label-width;
+                        text: @tr("Key color");
+                        color: Theme.text-primary;
+                        font-size: Theme.caption-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 32px;
+                        height: 32px;
+                        border-radius: Theme.radius-segment;
+                        background: CutoutState.panel.key-color;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: CutoutState.panel.key-hex;
+                        color: Theme.text-secondary;
+                        font-family: Theme.meta-family;
+                        font-size: Theme.meta-size;
+                        vertical-alignment: center;
+                        accessible-label: @tr("Key color {}", CutoutState.panel.key-hex);
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: ToolIcons.eyedropper;
+                        icon-size: 18px;
+                        label: @tr("Pick key color from the preview");
+                        fill: Theme.surface-raised;
+                        checked: CutoutState.picking;
+                        enabled: CutoutState.has-original;
+                        clicked => {
+                            CutoutState.picking = !CutoutState.picking;
+                        }
+                    }
+                }
+                if CutoutState.panel.chroma: LabelledSlider {
+                    label: @tr("Similarity");
+                    value: CutoutState.panel.similarity;
+                    value-text: round(self.shown * 100);
+                    label-width: root.label-width;
+                    moved(v) => {
+                        CutoutState.slider-moved(CutoutSlider.similarity, v);
+                    }
+                    released(v) => {
+                        CutoutState.slider-released(CutoutSlider.similarity, v);
+                    }
+                }
+                if CutoutState.panel.chroma: LabelledSlider {
+                    label: @tr("Smoothness");
+                    value: CutoutState.panel.smoothness;
+                    value-text: round(self.shown * 100);
+                    label-width: root.label-width;
+                    moved(v) => {
+                        CutoutState.slider-moved(CutoutSlider.smoothness, v);
+                    }
+                    released(v) => {
+                        CutoutState.slider-released(CutoutSlider.smoothness, v);
+                    }
+                }
+                if CutoutState.panel.chroma: LabelledSlider {
+                    label: @tr("Spill removal");
+                    value: CutoutState.panel.spill;
+                    value-text: round(self.shown * 100);
+                    label-width: root.label-width;
+                    moved(v) => {
+                        CutoutState.slider-moved(CutoutSlider.spill, v);
+                    }
+                    released(v) => {
+                        CutoutState.slider-released(CutoutSlider.spill, v);
+                    }
+                }
+
+                // Remove cutout, as a text action.
+                HorizontalLayout {
+                    alignment: start;
+                    Pressable {
+                        height: 36px;
+                        width: remove.preferred-width + 2 * Theme.space-2;
+                        border-radius: Theme.radius-segment;
+                        background: self.hovered ? Theme.surface-raised : transparent;
+                        accessible-label: remove.text;
+                        clicked => {
+                            CutoutState.remove();
+                        }
+                        remove := Text {
+                            text: @tr("Remove cutout");
+                            color: Theme.text-secondary;
+                            font-size: Theme.body-size;
+                            font-weight: Theme.chip-weight;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -4,11 +4,15 @@
 import { Theme } from "../theme.slint";
 import { Icons, Pressable } from "../components/base.slint";
 import { IconButton } from "../components/buttons.slint";
-import { AddChip, EffectChip } from "../components/chips.slint";
+import { AddChip, Chip, EffectChip } from "../components/chips.slint";
 import { DropdownField, NumericField, SectionLabel } from "../components/controls.slint";
 import { TabStrip } from "../components/segmented.slint";
 import { InspectorSlider, InspectorState, TransformField } from "state.slint";
 import { SliderRow, SmallButton, SquareButton } from "parts.slint";
+import { ClipKind } from "../timeline.slint";
+import { MaskState } from "../masks/state.slint";
+import { CutoutState } from "../cutout/state.slint";
+import { ToolIcons } from "../masks/parts.slint";
 
 // The clip from start to end, its keyframes as diamonds and the playhead: a click on a diamond
 // goes to it, a drag moves it.
@@ -321,6 +325,27 @@ export component ClipTab inherits VerticalLayout {
                 label: @tr("Add effect");
                 clicked => {
                     InspectorState.add-effect();
+                }
+            }
+            // The Mask and Cutout panels (src/masks/, src/cutout/).
+            Chip {
+                height: 32px;
+                text: @tr("Mask");
+                icon: ToolIcons.mask;
+                accessible-role: button;
+                accessible-checkable: false;
+                clicked => {
+                    MaskState.open-requested(-1);
+                }
+            }
+            if InspectorState.clip.kind == ClipKind.video || InspectorState.clip.kind == ClipKind.photo: Chip {
+                height: 32px;
+                text: @tr("Cutout");
+                icon: ToolIcons.cutout;
+                accessible-role: button;
+                accessible-checkable: false;
+                clicked => {
+                    CutoutState.open-requested();
                 }
             }
         }

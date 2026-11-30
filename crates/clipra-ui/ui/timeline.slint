@@ -45,7 +45,7 @@ export struct LayerView {
 }
 
 // What the clip menu (right click) does.
-export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete }
+export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete, mask, cutout }
 
 // A transition on a cut.
 export struct TransitionView {
@@ -460,6 +460,14 @@ export component Timeline inherits Rectangle {
                     MenuItem {
                         title: @tr("Linked");
                         activated => { root.clip-menu(i, ClipMenu.linked); }
+                    }
+                    MenuItem {
+                        title: @tr("Mask");
+                        activated => { root.clip-menu(i, ClipMenu.mask); }
+                    }
+                    MenuItem {
+                        title: @tr("Cutout");
+                        activated => { root.clip-menu(i, ClipMenu.cutout); }
                     }
                     MenuSeparator { }
                     MenuItem {

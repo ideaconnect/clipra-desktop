@@ -1,0 +1,54 @@
+// What the Cutout panel and its marks on the preview show (spec section 14; mobile
+// `CutoutScreen`). The view model is src/cutout/.
+
+// The sliders of the Cutout panel.
+export enum CutoutSlider { edge, hair, similarity, smoothness, spill }
+
+export struct CutoutPanelView {
+    // "sunset.mp4 · L3 · AI person cutout", "studio-take.mp4 · L3 · chroma key"
+    subtitle: string,
+    // A chroma key (#51) rather than the person cutout.
+    chroma: bool,
+    // How the search for people stands, over the preview ("Person found", "Finding people
+    // 40%", "Keyed"); `search-dim` when nothing was found.
+    search: string,
+    search-dim: bool,
+    // What shows behind: 0 Layer below, 1 Blur, 2 Transparent, 3 Color; the colour's swatch
+    // (-1: none of them).
+    behind: int,
+    swatch: int,
+    edge: float,
+    hair: float,
+    // Under the person cutout's sliders: what it does, or why it can't (`note-warn`).
+    note: string,
+    note-warn: bool,
+    // The key colour, as "#3BB34A" too.
+    key-color: color,
+    key-hex: string,
+    similarity: float,
+    smoothness: float,
+    spill: float,
+}
+
+export global CutoutState {
+    // The Cutout panel is open, in the inspector's place.
+    in property <bool> open;
+    in property <CutoutPanelView> panel;
+    // The clip's own picture at the playhead, for the chroma key's Original and eyedropper.
+    in property <image> original;
+    in property <bool> has-original;
+    // The eyedropper is out: the Original covers the preview until a colour is clicked.
+    in-out property <bool> picking;
+
+    // Opens the panel on the selected clip (Cutout in the clip's menu and the Clip tab).
+    callback open-requested();
+    callback done();
+    callback mode-picked(index: int);
+    callback behind-picked(index: int);
+    callback swatch-picked(index: int);
+    callback slider-moved(slider: CutoutSlider, value: float);
+    callback slider-released(slider: CutoutSlider, value: float);
+    // A click on the Original while picking, 0 to 1 across and down it.
+    callback picked(x: float, y: float);
+    callback remove();
+}

@@ -11,6 +11,8 @@ mod effects;
 mod text;
 mod transitions;
 
+pub(crate) use effects::filter_name;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -196,7 +198,7 @@ fn tenths(value: f64) -> String {
 
 /// What a panel calls a clip: its media's file name, "Adjustment clip" for one with no media of
 /// its own, or its words (mobile `clipLabel` and the transition's `name`).
-fn clip_name(project: &Project, clip: &Clip) -> String {
+pub(crate) fn clip_name(project: &Project, clip: &Clip) -> String {
     if clip.r#type == ClipType::Adjustment {
         return tr("Adjustment clip");
     }

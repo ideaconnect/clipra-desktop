@@ -1,0 +1,325 @@
+// The Mask panel (spec section 8; the Masks board and the mask of the TabletEffects board;
+// mobile `MasksScreen`): in the inspector's place while it is open, with the mask's outline and
+// handles on the preview (overlay.slint). The shape, the effect the mask limits, Invert, that
+// effect's strength (#239), Mosaic's block size, the feather and, for rectangles, the corner
+// radius; Follow face and a keyframe at the playhead.
+
+import { Theme } from "../theme.slint";
+import { Icons, Pressable } from "../components/base.slint";
+import { ChoiceRow, LabelledSlider, ProjectSwitch } from "../library/parts.slint";
+import { MaskSlider, MaskState } from "state.slint";
+import { ToolHeader } from "parts.slint";
+
+// "Applies to  Mosaic effect ⌄": the effect the mask limits, the clip's other filters below.
+component AppliesTo inherits Pressable {
+    height: 44px;
+    border-radius: Theme.radius-button;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: 1.5px;
+    border-color: Theme.border;
+    accessible-role: combobox;
+    accessible-label: @tr("Applies to");
+    accessible-value: MaskState.panel.effect;
+    clicked => {
+        menu.show();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-4;
+        Text {
+            text: @tr("Applies to");
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: MaskState.panel.effect;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.button-weight;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: Icons.chevron-down;
+            colorize: Theme.text-primary;
+            accessible-role: none;
+        }
+    }
+
+    menu := PopupWindow {
+        private property <length> row-height: 32px;
+        y: root.height + Theme.space-1;
+        width: root.width;
+        height: MaskState.effects.length * self.row-height + 2 * Theme.space-1;
+        Rectangle {
+            background: Theme.surface-raised;
+            border-radius: Theme.radius-segment;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            accessible-role: list;
+            accessible-label: @tr("Applies to");
+        }
+        for effect[i] in MaskState.effects: Pressable {
+            x: Theme.space-1;
+            y: Theme.space-1 + i * menu.row-height;
+            width: menu.width - 2 * Theme.space-1;
+            height: menu.row-height;
+            border-radius: Theme.radius-thumb;
+            background: self.hovered ? Theme.border : transparent;
+            accessible-role: list-item;
+            accessible-label: effect;
+            accessible-item-selected: effect == MaskState.panel.effect;
+            clicked => {
+                MaskState.effect-picked(i);
+                menu.close();
+            }
+            Text {
+                x: Theme.space-4;
+                width: parent.width - 2 * Theme.space-4;
+                text: effect;
+                color: effect == MaskState.panel.effect ? Theme.accent : Theme.text-primary;
+                font-size: Theme.caption-size;
+                font-weight: Theme.chip-weight;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Follow face (#52): the whole card is the switch, with how it stands under its name.
+component FollowFace inherits Pressable {
+    height: 52px;
+    border-radius: Theme.radius-button;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-role: switch;
+    accessible-label: @tr("Follow face");
+    accessible-description: MaskState.panel.follow-note;
+    accessible-checkable: true;
+    accessible-checked: MaskState.panel.following;
+    clicked => {
+        MaskState.follow-face(!MaskState.panel.following);
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-4;
+        spacing: Theme.space-3;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: @tr("Follow face");
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                font-weight: Theme.button-weight;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: MaskState.panel.follow-note;
+                color: MaskState.panel.no-face ? Theme.danger : Theme.text-secondary;
+                font-size: Theme.meta-size;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        // Shows the state; the card takes the click.
+        Rectangle {
+            width: 44px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height / 2;
+            background: MaskState.panel.following ? Theme.accent : Theme.border;
+            Rectangle {
+                private property <length> size: Theme.size-switch-knob - 2px;
+                x: MaskState.panel.following ? parent.width - self.size - (parent.height - self.size) / 2 : (parent.height - self.size) / 2;
+                width: self.size;
+                height: self.size;
+                border-radius: self.size / 2;
+                background: MaskState.panel.following ? Theme.on-accent : Theme.text-secondary-alt;
+            }
+        }
+    }
+}
+
+// A mask keyframe at the playhead: adds one, or deletes the one there (#21).
+component KeyframeButton inherits Pressable {
+    width: 52px;
+    height: 52px;
+    enabled: MaskState.panel.can-key;
+    border-radius: Theme.radius-button;
+    background: MaskState.panel.keyed ? Theme.accent-selected-background : root.hovered && root.enabled ? Theme.surface-raised : transparent;
+    border-width: 1.5px;
+    border-color: root.enabled ? Theme.accent : Theme.border;
+    accessible-label: MaskState.panel.keyframe-label;
+    clicked => {
+        MaskState.keyframe();
+    }
+
+    Image {
+        width: 20px;
+        height: 20px;
+        source: Icons.keyframe;
+        colorize: root.enabled ? Theme.accent : Theme.text-disabled;
+        accessible-role: none;
+    }
+}
+
+export component MaskPanel inherits Rectangle {
+    private property <bool> has-mask: MaskState.panel.shape != 0;
+    private property <length> label-width: 96px;
+
+    accessible-role: groupbox;
+    accessible-label: @tr("Mask");
+
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-7;
+        spacing: Theme.space-5;
+
+        ToolHeader {
+            title: @tr("Mask");
+            subtitle: MaskState.panel.subtitle;
+            done => {
+                MaskState.done();
+            }
+        }
+
+        Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                spacing: Theme.space-5;
+
+                ChoiceRow {
+                    items: [@tr("None"), @tr("Rectangle"), @tr("Oval")];
+                    selected: MaskState.panel.shape;
+                    label: @tr("Mask shape");
+                    picked(i) => {
+                        MaskState.shape-picked(i);
+                    }
+                }
+
+                if root.has-mask: AppliesTo { }
+
+                if root.has-mask: HorizontalLayout {
+                    height: 36px;
+                    spacing: Theme.space-3;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Invert");
+                        color: Theme.text-primary;
+                        font-size: Theme.body-size;
+                        font-weight: Theme.chip-weight;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    ProjectSwitch {
+                        y: (parent.height - self.height) / 2;
+                        checked: MaskState.panel.invert;
+                        label: @tr("Invert");
+                        toggled(on) => {
+                            MaskState.invert-toggled(on);
+                        }
+                    }
+                }
+
+                // The strength of the effect inside the mask, so whether the mask hides what it
+                // covers shows here (#239).
+                if MaskState.panel.has-strength: LabelledSlider {
+                    label: @tr("Strength");
+                    value: MaskState.panel.strength;
+                    value-text: round(self.shown * 100);
+                    label-width: root.label-width;
+                    moved(v) => {
+                        MaskState.slider-moved(MaskSlider.strength, v);
+                    }
+                    released(v) => {
+                        MaskState.slider-released(MaskSlider.strength, v);
+                    }
+                }
+
+                if MaskState.panel.has-block-size: LabelledSlider {
+                    label: @tr("Block size");
+                    minimum: 0.02;
+                    maximum: 0.2;
+                    step: 0.005;
+                    value: MaskState.panel.block-size;
+                    value-text: @tr("{} px", round(self.shown * MaskState.panel.short-side));
+                    label-width: root.label-width;
+                    moved(v) => {
+                        MaskState.slider-moved(MaskSlider.block-size, v);
+                    }
+                    released(v) => {
+                        MaskState.slider-released(MaskSlider.block-size, v);
+                    }
+                }
+
+                if root.has-mask: LabelledSlider {
+                    label: @tr("Feather");
+                    minimum: 0;
+                    maximum: 0.15;
+                    step: 0.005;
+                    value: MaskState.panel.feather;
+                    value-text: @tr("{} px", round(self.shown * MaskState.panel.short-side));
+                    label-width: root.label-width;
+                    moved(v) => {
+                        MaskState.slider-moved(MaskSlider.feather, v);
+                    }
+                    released(v) => {
+                        MaskState.slider-released(MaskSlider.feather, v);
+                    }
+                }
+
+                if root.has-mask && MaskState.panel.shape == 1: LabelledSlider {
+                    label: @tr("Corner radius");
+                    minimum: 0;
+                    maximum: 0.25;
+                    step: 0.005;
+                    value: MaskState.panel.radius;
+                    value-text: @tr("{} px", round(self.shown * MaskState.panel.short-side));
+                    label-width: root.label-width;
+                    moved(v) => {
+                        MaskState.slider-moved(MaskSlider.radius, v);
+                    }
+                    released(v) => {
+                        MaskState.slider-released(MaskSlider.radius, v);
+                    }
+                }
+
+                if root.has-mask: HorizontalLayout {
+                    spacing: Theme.space-4;
+                    alignment: end;
+                    if MaskState.panel.show-follow: FollowFace {
+                        horizontal-stretch: 1;
+                    }
+                    KeyframeButton { }
+                }
+
+                if !root.has-mask: Text {
+                    text: @tr("Pick a shape to limit the clip's effect to part of the picture, or to everything outside it.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
