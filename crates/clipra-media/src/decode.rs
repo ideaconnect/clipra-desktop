@@ -158,9 +158,18 @@ impl VideoDecoder {
         }
     }
 
-    /// Forgets buffered frames, after a seek.
+    /// Forgets buffered frames, after a seek. Some decoders (HEVC on Vulkan Video) still hand
+    /// out a picture that was ready before the flush; it belongs to the old place, so it goes
+    /// too.
     pub fn flush(&mut self) {
-        unsafe { sys::avcodec_flush_buffers(self.ctx) };
+        unsafe {
+            sys::avcodec_flush_buffers(self.ctx);
+            let mut frame = sys::av_frame_alloc();
+            while sys::avcodec_receive_frame(self.ctx, frame) >= 0 {
+                sys::av_frame_unref(frame);
+            }
+            sys::av_frame_free(&mut frame);
+        }
     }
 }
 

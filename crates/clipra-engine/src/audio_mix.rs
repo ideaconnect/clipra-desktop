@@ -258,7 +258,7 @@ impl PreviewMixer {
                 None => {
                     // Starts where the playhead is in the clip (or at its start).
                     let from = start.max(clip.start_us);
-                    let media = in_point(clip) + clip.source_offset_at(from);
+                    let media = sound_time_us(clip, from);
                     let opened = if self.blocking {
                         AudioSource::open_blocking(path, media)
                     } else {
@@ -319,13 +319,14 @@ impl PreviewMixer {
     }
 }
 
-/// The file a clip's sound comes from, if it plays sound the mixer handles now (forwards, at
-/// any speed or ramp; reversed sound comes from the reversed-sound cache, M4-speed): its cleaned
-/// or noise-reduced voice once that is made (#38, #39), else the sound decoded ahead (#268),
-/// else its media's own. Each lines up with the media from its start.
+/// The file a clip's sound comes from, if it plays sound: forwards, at any speed or ramp, its
+/// cleaned or noise-reduced voice once that is made (#38, #39), else the sound decoded ahead
+/// (#268), else its media's own, each lined up with the media from its start; reversed (#22),
+/// its sound made back to front once that is made, silent until then (the mobile
+/// `soundSource`).
 fn sound_of(clip: &RenderClip) -> Option<PathBuf> {
     if clip.speed.reverse {
-        return None;
+        return clip.reversed_sound_path.clone();
     }
     let media = match &clip.source {
         RenderSource::Video {
@@ -343,6 +344,17 @@ fn sound_of(clip: &RenderClip) -> Option<PathBuf> {
             .unwrap_or(media)
             .clone(),
     )
+}
+
+/// Where in the file of [`sound_of`] `clip` plays at `time_us` (timeline time): its media time;
+/// reversed (#22), how much of the stretch it has played, as the reversed sound starts at the
+/// clip's last moment and plays forwards too (the mobile `playedOffsetAt`).
+fn sound_time_us(clip: &RenderClip, time_us: i64) -> i64 {
+    if clip.speed.reverse {
+        clip.played_offset_at(time_us)
+    } else {
+        in_point(clip) + clip.source_offset_at(time_us)
+    }
 }
 
 fn in_point(clip: &RenderClip) -> i64 {

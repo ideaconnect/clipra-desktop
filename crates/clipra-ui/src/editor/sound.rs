@@ -68,6 +68,8 @@ impl EditorVm {
         if !self.sound.requested {
             self.sound.requested = true;
             self.request_sound(ui);
+            // Reversed clips' sound and pictures (#22, #229), once the proxies are asked for.
+            self.request_reversed(ui);
         }
         self.check_pending_engine(ui);
         let version = ui.ctx.cache.voice_version();

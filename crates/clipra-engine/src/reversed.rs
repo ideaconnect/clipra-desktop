@@ -1,0 +1,829 @@
+//! Reversed clips (#22): their sound played back to front, and their picture laid out back to
+//! front for the preview (#229), made in the background and kept in the media cache under the
+//! mobile names (`reversed/<key>-<from>-<to>.wav` and `reversed/<media>-<from>-<to>.mp4`).
+//! Ported from the mobile `ReversedSounds.kt` and `ReversedVideos.kt`. Nothing leaves the
+//! machine.
+//!
+//! Where the port differs from mobile, on purpose:
+//!
+//! - The reversed sound is in the engine's format, 48 kHz stereo, which the decoder gives every
+//!   sound in (mobile keeps the source's channels and rate).
+//! - A copy is made at most at the desktop's proxy size, 1080 on the short side (mobile's
+//!   proxies are 720).
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use clipra_gpu::SharedDevice;
+use clipra_media::{
+    AudioDecoder, CHANNELS, Demuxer, HwDevice, MediaError, Muxer, SAMPLE_RATE, StreamKind,
+    VideoCodecKind, VideoEncoder, VideoEncoderConfig,
+};
+use clipra_model::{Clip, ClipType, MediaAsset, Project, Speed};
+
+use crate::cache::MediaCache;
+use crate::encode_frame::EncodeBridge;
+use crate::frame_builder::{clip_read, video_time_us};
+use crate::jobs::{Jobs, Priority};
+use crate::player::{Compositor, FrameRequest};
+use crate::proxy::{PROXY_SHORT_SIDE, proxy_size};
+use crate::render::project_render::MediaResolver;
+use crate::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
+use crate::resolver::DesktopResolver;
+use crate::source::{GpuFrameRef, VideoSource};
+use crate::timeline_compositor::TimelineCompositor;
+use crate::video_import::FrameImporter;
+
+const BUFFER: usize = 64 * 1024;
+const BLOCK_FRAMES: usize = 16 * 1024;
+
+/// A copy's frame rate when the file doesn't say, and the most it is made at.
+const DEFAULT_FPS: i32 = 30;
+const MAX_FPS: i32 = 120;
+
+/// Bits per second of a copy, as proxies have.
+const COPY_BITRATE: i64 = 8_000_000;
+
+/// How long a copy waits for a frame of its media.
+const FRAME_WAIT: Duration = Duration::from_secs(20);
+
+/// One piece of work per file at a time, shared by every maker: the editor's and an export's,
+/// or a test's, may make the same file (the mobile `LOCKS`).
+fn lock_of(file: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(file.to_path_buf())
+        .or_default()
+        .clone()
+}
+
+fn clips(project: &Project) -> impl Iterator<Item = &Clip> {
+    project.layers.iter().flat_map(|l| &l.clips)
+}
+
+/// Whether `clip` plays its media back to front: reversed, at a speed or on a ramp (a held
+/// frame plays none of it).
+fn plays_backwards(clip: &Clip) -> bool {
+    clip.speed.reverse && (clip.speed.rate > 0.0 || clip.speed.ramp.is_some())
+}
+
+/// The sound of reversed clips (#22), played back to front: the stretch of media a clip plays,
+/// decoded and written in reverse as 16-bit PCM WAV in the media cache. A cleaned voice (#38,
+/// #39) is reversed instead of the source's own sound once it is ready.
+pub struct ReversedSounds;
+
+impl ReversedSounds {
+    /// What a reversed sound is named after: the cleaned voice it reverses, or the media.
+    pub fn key(asset: &MediaAsset, voice: Option<&Path>) -> String {
+        voice
+            .and_then(Path::file_stem)
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| asset.id.clone())
+    }
+
+    /// Queues the reversed sound of every reversed clip in `project` that has none yet; the
+    /// preview picks each one up when it is written (`MediaCache::voice_version`). One that
+    /// couldn't be made in this run of the app is not asked for again (the export tries again).
+    pub fn request_all(jobs: &Jobs, project: &Arc<Project>, cache: &MediaCache) {
+        for clip in clips(project) {
+            let Some(file) = Self::file_of(project, clip, cache) else {
+                continue;
+            };
+            if file.is_file() || failed_sounds().lock().unwrap().contains(&file) {
+                continue;
+            }
+            let (project, clip, cache) = (project.clone(), clip.clone(), cache.clone());
+            jobs.add(
+                format!("reversed sound {}", file.display()),
+                Priority::Background,
+                move || {
+                    if !Self::prepare(&project, &clip, &cache) {
+                        failed_sounds().lock().unwrap().insert(file);
+                    }
+                },
+            );
+        }
+    }
+
+    /// Makes the reversed sound of every reversed clip in `project` that has none yet, now
+    /// (the export, before it renders: mobile `ExportRenderer`). `stopped` ends it early.
+    pub fn prepare_all(project: &Project, cache: &MediaCache, stopped: &dyn Fn() -> bool) {
+        for clip in clips(project) {
+            if stopped() {
+                return;
+            }
+            Self::prepare(project, clip, cache);
+        }
+    }
+
+    /// Makes `clip`'s reversed sound now unless it is there; false when the sound can't be read.
+    /// Clips playing forwards, held frames and clips without sound need none.
+    pub fn prepare(project: &Project, clip: &Clip, cache: &MediaCache) -> bool {
+        let Some((asset, voice)) = Self::sound_of(project, clip, cache) else {
+            return true;
+        };
+        let Some(media) = &clip.source else {
+            return true;
+        };
+        let file = cache.reversed_sound(
+            &Self::key(asset, voice.as_deref()),
+            media.in_point_us,
+            media.out_point_us,
+        );
+        let Some(sound) = voice.or_else(|| original_sound(asset, cache)) else {
+            return false;
+        };
+        let lock = lock_of(&file);
+        let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if file.is_file() {
+            return true;
+        }
+        match reverse_sound(&sound, media.in_point_us, media.out_point_us, &file) {
+            Ok(made) => {
+                if made {
+                    cache.voice_ready();
+                }
+                made
+            }
+            Err(e) => {
+                log::warn!("no reversed sound {}: {e}", file.display());
+                false
+            }
+        }
+    }
+
+    /// The file `clip`'s reversed sound goes to, if it needs one.
+    fn file_of(project: &Project, clip: &Clip, cache: &MediaCache) -> Option<PathBuf> {
+        let (asset, voice) = Self::sound_of(project, clip, cache)?;
+        let media = clip.source.as_ref()?;
+        Some(cache.reversed_sound(
+            &Self::key(asset, voice.as_deref()),
+            media.in_point_us,
+            media.out_point_us,
+        ))
+    }
+
+    /// The asset whose sound `clip` reverses, and the cleaned voice it plays, if any.
+    fn sound_of<'a>(
+        project: &'a Project,
+        clip: &Clip,
+        cache: &MediaCache,
+    ) -> Option<(&'a MediaAsset, Option<PathBuf>)> {
+        if !plays_backwards(clip) {
+            return None;
+        }
+        let asset = clip
+            .source
+            .as_ref()
+            .and_then(|s| project.asset(&s.media_id))?;
+        if !asset.has_audio && clip.r#type != ClipType::Audio {
+            return None;
+        }
+        let audio = &clip.audio;
+        let voice = if audio.voice_cleanup.is_some() || audio.noise_reduction.is_some() {
+            crate::voice_cleaner::played(
+                cache,
+                &asset.id,
+                audio.voice_cleanup,
+                audio.noise_reduction,
+            )
+        } else {
+            None
+        };
+        Some((asset, voice))
+    }
+}
+
+/// Reversed sounds that couldn't be made in this run of the app, by file.
+fn failed_sounds() -> &'static Mutex<HashSet<PathBuf>> {
+    static FAILED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    FAILED.get_or_init(Mutex::default)
+}
+
+/// The original's sound, or the proxy's when the original is gone.
+fn original_sound(asset: &MediaAsset, cache: &MediaCache) -> Option<PathBuf> {
+    DesktopResolver::original(asset)
+        .or_else(|| Some(cache.proxy(&asset.id)).filter(|p| p.is_file()))
+}
+
+/// `path` with `suffix` after its whole name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Writes `source`'s sound from `from_us` to `to_us` to `out`, last sample first, as 16-bit PCM
+/// WAV, 48 kHz stereo. The samples go to a forward file first, then are copied back to front
+/// block by block, so a long clip never has to fit in memory. Where the sound track doesn't
+/// cover the stretch (it may start after the picture or end before it), silence fills in, so
+/// the file always starts at `to_us` and lasts the whole stretch. `Ok(false)` when `source`
+/// has no sound. The file appears only when it is complete.
+pub fn reverse_sound(
+    source: &Path,
+    from_us: i64,
+    to_us: i64,
+    out: &Path,
+) -> Result<bool, MediaError> {
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let forward = beside(out, ".forward.pcm");
+    let part = beside(out, ".part");
+    let made = write_reversed(source, (from_us, to_us), &forward, &part).and_then(|made| {
+        if made {
+            std::fs::rename(&part, out)?;
+        }
+        Ok(made)
+    });
+    std::fs::remove_file(&forward).ok();
+    std::fs::remove_file(&part).ok();
+    made
+}
+
+fn write_reversed(
+    source: &Path,
+    (from_us, to_us): (i64, i64),
+    forward: &Path,
+    part: &Path,
+) -> Result<bool, MediaError> {
+    let mut demuxer = Demuxer::open(source)?;
+    let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
+        return Ok(false);
+    };
+    let mut decoder = AudioDecoder::new(&demuxer, stream)?;
+    if from_us > 0 {
+        demuxer.seek(stream, from_us)?;
+    }
+    let rate = SAMPLE_RATE as f64;
+    let frame_bytes = CHANNELS * 2;
+    let mut pcm = BufWriter::with_capacity(BUFFER, File::create(forward)?);
+    let mut first_us: Option<i64> = None;
+    let mut frames = 0usize;
+    let mut bytes = Vec::new();
+    let mut eof = false;
+    'decode: loop {
+        if !eof {
+            match demuxer.read()? {
+                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
+                Some(_) => continue,
+                None => {
+                    decoder.send(None)?;
+                    eof = true;
+                }
+            }
+        }
+        loop {
+            let chunk = match decoder.receive() {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(MediaError::Eof) => break 'decode,
+                Err(e) => return Err(e),
+            };
+            if chunk.pts_us >= to_us {
+                break 'decode;
+            }
+            let count = chunk.frames();
+            let frame_at = |us: i64| {
+                let frame = ((us - chunk.pts_us) as f64 * rate / 1e6).ceil();
+                frame.clamp(0.0, count as f64) as usize
+            };
+            let (first, last) = (frame_at(from_us), frame_at(to_us));
+            if last <= first {
+                continue;
+            }
+            if first_us.is_none() {
+                first_us = Some(chunk.pts_us + first as i64 * 1_000_000 / SAMPLE_RATE as i64);
+            }
+            bytes.clear();
+            for &sample in &chunk.samples[first * CHANNELS..last * CHANNELS] {
+                bytes.extend_from_slice(&to_pcm16(sample).to_le_bytes());
+            }
+            pcm.write_all(&bytes)?;
+            frames += last - first;
+        }
+    }
+    pcm.flush()?;
+    drop(pcm);
+    let frames_in = |us: i64| (us as f64 * rate / 1e6).round().max(0.0) as usize;
+    let head = first_us.map_or(0, |first| frames_in(first - from_us));
+    let tail = frames_in(to_us - from_us).saturating_sub(head + frames);
+    let mut input = File::open(forward)?;
+    let mut output = BufWriter::with_capacity(BUFFER, File::create(part)?);
+    output.write_all(&wav_header(
+        SAMPLE_RATE,
+        CHANNELS as u16,
+        tail + frames + head,
+    ))?;
+    silence(&mut output, tail * frame_bytes)?;
+    let mut block = vec![0u8; BLOCK_FRAMES * frame_bytes];
+    let mut backwards = vec![0u8; block.len()];
+    let mut end = frames;
+    while end > 0 {
+        let count = BLOCK_FRAMES.min(end);
+        end -= count;
+        input.seek(SeekFrom::Start((end * frame_bytes) as u64))?;
+        input.read_exact(&mut block[..count * frame_bytes])?;
+        for i in 0..count {
+            let to = (count - 1 - i) * frame_bytes;
+            backwards[to..to + frame_bytes]
+                .copy_from_slice(&block[i * frame_bytes..(i + 1) * frame_bytes]);
+        }
+        output.write_all(&backwards[..count * frame_bytes])?;
+    }
+    silence(&mut output, head * frame_bytes)?;
+    output.flush()?;
+    Ok(true)
+}
+
+/// A sample, -1 to 1, as 16-bit PCM: the decoder's samples of 16-bit sound come back exactly.
+fn to_pcm16(sample: f32) -> i16 {
+    (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+fn silence(out: &mut impl Write, mut bytes: usize) -> std::io::Result<()> {
+    let zeros = [0u8; BUFFER];
+    while bytes > 0 {
+        let count = bytes.min(zeros.len());
+        out.write_all(&zeros[..count])?;
+        bytes -= count;
+    }
+    Ok(())
+}
+
+/// The header of a 16-bit PCM WAV file of any channel count (the mobile `PcmWav.header`).
+pub fn wav_header(sample_rate: u32, channels: u16, frames: usize) -> [u8; 44] {
+    let data = (frames * channels as usize * 2) as u32;
+    let mut header = [0u8; 44];
+    let fields: [&[u8]; 13] = [
+        b"RIFF",
+        &(36 + data).to_le_bytes(),
+        b"WAVE",
+        b"fmt ",
+        &16u32.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &channels.to_le_bytes(),
+        &sample_rate.to_le_bytes(),
+        &(sample_rate * channels as u32 * 2).to_le_bytes(),
+        &(channels * 2).to_le_bytes(),
+        &16u16.to_le_bytes(),
+        b"data",
+        &data.to_le_bytes(),
+    ];
+    let mut at = 0;
+    for field in fields {
+        header[at..at + field.len()].copy_from_slice(field);
+        at += field.len();
+    }
+    header
+}
+
+/// The picture of reversed clips for the preview (#229): the stretch of media a clip plays,
+/// laid out back to front in the media cache, so the preview plays it forwards like any other
+/// clip, in real time. Read back to front, the media costs more decoding than playing it
+/// forwards (`backwards`); the copy costs the same.
+///
+/// Each copy is made from the proxy (or from the original when it needs none) at proxy size at
+/// most and the media's own frame rate, so speeds and ramps keep every frame: the timeline
+/// compositor draws the media read back to front, and the encoder (Vulkan Video first) writes it
+/// as H.264 with a key frame every second, as proxies are. One is made at a time, in the
+/// background; [`MediaCache::voice_version`] changes when it is ready. The export reads the
+/// original instead.
+pub struct ReversedVideos {
+    maker: Arc<Maker>,
+    /// One copy at a time: each holds a decoder, an encoder and its kept frames.
+    worker: Jobs,
+    /// Copies queued or being made, and copies that failed in this run of the app, by file.
+    queued: Arc<Mutex<HashSet<PathBuf>>>,
+    failed: Arc<Mutex<HashSet<PathBuf>>>,
+}
+
+/// What a copy is made with.
+struct Maker {
+    cache: MediaCache,
+    gpu: Arc<SharedDevice>,
+    hw: Option<Arc<HwDevice>>,
+    importer: Arc<FrameImporter>,
+    /// How far each copy being made is, 0 to 1.
+    making: Mutex<HashMap<PathBuf, f32>>,
+    cancel: AtomicBool,
+}
+
+/// What one copy is made of: `to_us` - `from_us` of `path`, whose media lasts `media_us`.
+#[derive(Clone)]
+struct Job {
+    file: PathBuf,
+    path: PathBuf,
+    from_us: i64,
+    to_us: i64,
+    media_us: i64,
+}
+
+impl ReversedVideos {
+    pub fn new(
+        cache: MediaCache,
+        gpu: Arc<SharedDevice>,
+        hw: Option<Arc<HwDevice>>,
+        importer: Arc<FrameImporter>,
+    ) -> Self {
+        Self {
+            maker: Arc::new(Maker {
+                cache,
+                gpu,
+                hw,
+                importer,
+                making: Mutex::default(),
+                cancel: AtomicBool::new(false),
+            }),
+            worker: Jobs::new(1),
+            queued: Arc::default(),
+            failed: Arc::default(),
+        }
+    }
+
+    /// Whether `clip` needs a copy: a video played back to front.
+    pub fn needs_copy(clip: &Clip) -> bool {
+        clip.r#type == ClipType::Video && plays_backwards(clip)
+    }
+
+    /// Queues the copy of every reversed video clip in `project` that has none yet, and
+    /// returns. `media` finds the file a copy is made from (the preview's: the proxy where there
+    /// is one); media whose proxy is still being made (`waiting`) waits for it: ask again once
+    /// it is ready.
+    pub fn request_all(
+        &self,
+        project: &Project,
+        media: &dyn MediaResolver,
+        waiting: &dyn Fn(&MediaAsset) -> bool,
+    ) {
+        for clip in clips(project) {
+            let Some(job) = job_of(&self.maker.cache, project, clip, media, waiting) else {
+                continue;
+            };
+            if job.file.is_file()
+                || self.failed.lock().unwrap().contains(&job.file)
+                || !self.queued.lock().unwrap().insert(job.file.clone())
+            {
+                continue;
+            }
+            let (maker, queued, failed) =
+                (self.maker.clone(), self.queued.clone(), self.failed.clone());
+            let key = format!("reversed video {}", job.file.display());
+            self.worker.add(key, Priority::Background, move || {
+                if !make(&job, &maker) && !maker.cancel.load(Ordering::Relaxed) {
+                    failed.lock().unwrap().insert(job.file.clone());
+                }
+                queued.lock().unwrap().remove(&job.file);
+            });
+        }
+    }
+
+    /// Makes `clip`'s copy now unless it is there, blocking; not on the UI thread. True when it
+    /// is there or none is needed (clips playing forwards, held frames, photos), false when it
+    /// can't be made yet.
+    pub fn prepare(
+        &self,
+        project: &Project,
+        clip: &Clip,
+        media: &dyn MediaResolver,
+        waiting: &dyn Fn(&MediaAsset) -> bool,
+    ) -> bool {
+        if !Self::needs_copy(clip) {
+            return true;
+        }
+        match job_of(&self.maker.cache, project, clip, media, waiting) {
+            Some(job) => make(&job, &self.maker),
+            None => false,
+        }
+    }
+
+    /// How far each copy being made is (0 to 1), by file.
+    pub fn making(&self) -> HashMap<PathBuf, f32> {
+        self.maker.making.lock().unwrap().clone()
+    }
+
+    /// Copies queued or being made.
+    pub fn pending(&self) -> usize {
+        self.queued.lock().unwrap().len()
+    }
+}
+
+impl Drop for ReversedVideos {
+    /// The copy being made stops; the worker then ends.
+    fn drop(&mut self) {
+        self.maker.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn job_of(
+    cache: &MediaCache,
+    project: &Project,
+    clip: &Clip,
+    media: &dyn MediaResolver,
+    waiting: &dyn Fn(&MediaAsset) -> bool,
+) -> Option<Job> {
+    if !ReversedVideos::needs_copy(clip) {
+        return None;
+    }
+    let source = clip.source.as_ref()?;
+    if source.out_point_us <= source.in_point_us {
+        return None;
+    }
+    let asset = project.asset(&source.media_id)?;
+    // Made from the original, a 4K copy would decode at full size for minutes.
+    if waiting(asset) {
+        return None;
+    }
+    let path = media.source(asset)?;
+    Some(Job {
+        file: cache.reversed_video(&asset.id, source.in_point_us, source.out_point_us),
+        path,
+        from_us: source.in_point_us,
+        to_us: source.out_point_us,
+        media_us: asset.duration_us,
+    })
+}
+
+fn make(job: &Job, maker: &Maker) -> bool {
+    let lock = lock_of(&job.file);
+    let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if job.file.is_file() {
+        return true;
+    }
+    let made = make_reversed_video(
+        &maker.gpu,
+        maker.hw.as_ref(),
+        &maker.importer,
+        &job.path,
+        (job.from_us, job.to_us),
+        job.media_us,
+        &job.file,
+        &maker.cancel,
+        &mut |done| {
+            maker.making.lock().unwrap().insert(job.file.clone(), done);
+        },
+    );
+    maker.making.lock().unwrap().remove(&job.file);
+    match made {
+        Ok(encoder) => {
+            log::info!("made {} with {encoder}", job.file.display());
+            maker.cache.voice_ready();
+            true
+        }
+        Err(e) => {
+            log::warn!("no reversed copy {}: {e}", job.file.display());
+            false
+        }
+    }
+}
+
+/// The size and frame rate of a copy of `path`: upright, its own size, at most proxy size (and
+/// the width a multiple of 4, for the encoder), at its own frame rate, rounded.
+fn shape_of(path: &Path) -> Result<(u32, u32, i32), MediaError> {
+    let demuxer = Demuxer::open(path)?;
+    let stream = demuxer
+        .best_stream(StreamKind::Video)
+        .ok_or_else(|| MediaError::Unsupported("no picture".into()))?;
+    let info = demuxer.stream_info(stream);
+    let (width, height) = if info.rotation.rem_euclid(180) == 0 {
+        (info.width, info.height)
+    } else {
+        (info.height, info.width)
+    };
+    let (width, height) = proxy_size(width.max(1) as u32, height.max(1) as u32, PROXY_SHORT_SIDE);
+    let (num, den) = info.frame_rate;
+    let fps = if num > 0 && den > 0 {
+        (num as f64 / den as f64).round() as i32
+    } else {
+        DEFAULT_FPS
+    };
+    Ok((width, height, fps.clamp(1, MAX_FPS)))
+}
+
+/// Makes the copy of `source` from `from_us` to `to_us` laid out back to front at `out`
+/// (`media_us`: how long the media is, 0 when unknown): every frame of the stretch, the first
+/// at `to_us`, drawn upright by the timeline compositor from the media read back to front and
+/// encoded as H.264 (Vulkan Video first) with a key frame every second, without sound.
+/// `progress` hears how far it is (0 to 1); it stops early when `cancel` is set. Returns the
+/// encoder used. The file appears only when it is complete; a failed or stopped copy leaves
+/// nothing behind.
+#[allow(clippy::too_many_arguments)]
+pub fn make_reversed_video(
+    gpu: &Arc<SharedDevice>,
+    hw: Option<&Arc<HwDevice>>,
+    importer: &Arc<FrameImporter>,
+    source: &Path,
+    (from_us, to_us): (i64, i64),
+    media_us: i64,
+    out: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<&'static str, MediaError> {
+    let span = to_us - from_us;
+    if span <= 0 {
+        return Err(MediaError::Unsupported("nothing to reverse".into()));
+    }
+    let (width, height, fps) = shape_of(source)?;
+    let clip = RenderClip {
+        speed: Speed {
+            reverse: true,
+            ..Speed::default()
+        },
+        source_span_us: span,
+        ..RenderClip::new(
+            "reversed",
+            0,
+            span,
+            RenderSource::Video {
+                path: source.to_path_buf(),
+                in_point_us: from_us,
+                duration_us: if media_us > 0 { media_us } else { i64::MAX },
+                has_audio: false,
+            },
+        )
+    };
+    let timeline = RenderTimeline {
+        width: width as i32,
+        height: height as i32,
+        frame_rate: fps,
+        duration_us: span,
+        background: 0xFF00_0000,
+        layers: vec![RenderLayer::new(vec![clip])],
+    };
+    let config = VideoEncoderConfig {
+        codec: VideoCodecKind::H264,
+        width: width as i32,
+        height: height as i32,
+        fps,
+        bitrate: COPY_BITRATE,
+        gop: fps,
+    };
+    let mut encoder = VideoEncoder::open(config, hw.map(|h| h.as_ref()))?;
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = out.with_extension("part.mp4");
+    let written = write_copy(
+        gpu,
+        hw,
+        importer,
+        &timeline,
+        &mut encoder,
+        &partial,
+        cancel,
+        progress,
+    );
+    match written.and_then(|()| Ok(std::fs::rename(&partial, out)?)) {
+        Ok(()) => Ok(encoder.name),
+        Err(e) => {
+            std::fs::remove_file(&partial).ok();
+            Err(e)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_copy(
+    gpu: &Arc<SharedDevice>,
+    hw: Option<&Arc<HwDevice>>,
+    importer: &Arc<FrameImporter>,
+    timeline: &RenderTimeline,
+    encoder: &mut VideoEncoder,
+    partial: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(), MediaError> {
+    let gpu_error = |e: String| MediaError::Unsupported(e);
+    let (width, height) = (timeline.width as u32, timeline.height as u32);
+    let fps = timeline.frame_rate;
+    let clip = &timeline.layers[0].clips[0];
+    let total = ((timeline.duration_us as f64 * fps as f64) / 1e6)
+        .ceil()
+        .max(1.0) as i64;
+    let mut muxer = Muxer::create(partial)?;
+    let stream = muxer.add_video(encoder)?;
+    muxer.start()?;
+    let mut bridge = EncodeBridge::new(gpu.clone()).map_err(|e| gpu_error(e.to_string()))?;
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("reversed frame"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut compositor = TimelineCompositor::new(width.max(height));
+    let read = clip_read(clip, width.max(height)).expect("a video clip");
+    let start = video_time_us(clip, fps, 0).unwrap_or(0);
+    let video = VideoSource::open_read(&read, start, gpu.clone(), hw.cloned(), importer.clone())?;
+    for i in 0..total {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(MediaError::Unsupported("cancelled".into()));
+        }
+        let t = (i as f64 * 1e6 / fps as f64).round() as i64;
+        let time = video_time_us(clip, fps, t).unwrap_or(0);
+        let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = video
+            .frame_for(time, FRAME_WAIT)
+            .map(|frame| (clip, frame))
+            .into_iter()
+            .collect();
+        let request = FrameRequest {
+            gpu,
+            importer,
+            timeline,
+            time_us: t,
+            live: None,
+            target: &view,
+            size: (width, height),
+        };
+        compositor.draw(&request, &mut frames);
+        drop(frames);
+        let input = encoder.input_frame()?;
+        bridge
+            .fill(&view, (width, height), &input)
+            .map_err(|e| gpu_error(e.to_string()))?;
+        encoder.send(Some((&input, i)))?;
+        while let Ok(Some(packet)) = encoder.receive() {
+            muxer.write(stream, packet)?;
+        }
+        progress((i + 1) as f32 / total as f32);
+    }
+    if let Some(e) = video.error() {
+        return Err(MediaError::Unsupported(e));
+    }
+    encoder.send(None)?;
+    loop {
+        match encoder.receive() {
+            Ok(Some(packet)) => muxer.write(stream, packet)?,
+            Ok(None) => continue,
+            Err(MediaError::Eof) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    muxer.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reversed_sound_is_named_after_its_cleaned_voice_or_its_media() {
+        let asset = MediaAsset::new("m", "file:///m.mp4", clipra_model::MediaKind::Video);
+        assert_eq!(ReversedSounds::key(&asset, None), "m");
+        let voice = Path::new("voice").join("m-DeepFilterNet-50.wav");
+        assert_eq!(
+            ReversedSounds::key(&asset, Some(&voice)),
+            "m-DeepFilterNet-50"
+        );
+        let cache = MediaCache::new("cache");
+        assert_eq!(
+            cache.reversed_sound("m", 250_000, 750_000),
+            Path::new("cache")
+                .join("reversed")
+                .join("m-250000-750000.wav")
+        );
+        assert_eq!(
+            cache.reversed_video("m", 0, 3_000_000),
+            Path::new("cache").join("reversed").join("m-0-3000000.mp4")
+        );
+    }
+
+    #[test]
+    fn wav_headers_say_the_channels_and_the_length() {
+        let header = wav_header(48_000, 2, 10);
+        assert_eq!(&header[0..4], b"RIFF");
+        assert_eq!(
+            u32::from_le_bytes(header[4..8].try_into().unwrap()),
+            36 + 40
+        );
+        assert_eq!(u16::from_le_bytes(header[22..24].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(header[24..28].try_into().unwrap()),
+            48_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(header[28..32].try_into().unwrap()),
+            192_000
+        );
+        assert_eq!(u32::from_le_bytes(header[40..44].try_into().unwrap()), 40);
+        assert_eq!(to_pcm16(-1.0), -32768);
+        assert_eq!(to_pcm16(1.0), 32767);
+        assert_eq!(to_pcm16(10_000.0 / 32768.0), 10_000);
+    }
+}

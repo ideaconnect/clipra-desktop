@@ -85,6 +85,7 @@ Audio mixer thread --ring buffer--> cpal callback (audio clock = master clock)
 - The audio clock decides which video frame is due; video frames are dropped, never audio.
 - Seeks cancel pending decodes and decode from the previous key frame; a frame cache keeps recently shown frames per clip for scrubbing.
 - The preview renders at the preview panel's size (device pixels), never above the project resolution.
+- Reversed clips (#22, `frame_builder::clip_read`): a source reads the media back to front (`backwards`, mobile `ReversedFrameSource`): it decodes from the key frame before the time up to it once, keeps the last frames as planes of their own within a memory budget, hands them out last first and decodes the stretch before them meanwhile. Once the clip's copy laid out back to front is made (`reversed::ReversedVideos`, at most proxy size, on a job of its own, one at a time), the preview plays that forwards instead, its frames given the media's times (`Playback::Mirrored`). The export always reads the original back to front. A reversed clip's sound plays from a WAV made back to front (`reversed::ReversedSounds`) once that is made; the export makes it first.
 
 ### Jobs
 

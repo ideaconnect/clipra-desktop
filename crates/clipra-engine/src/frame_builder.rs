@@ -42,6 +42,7 @@ use clipra_model::{
 use crate::render::live_edits::LiveEdits;
 use crate::render::media::CutoutMasks;
 use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline, RenderTransition};
+use crate::source::{ClipRead, Kept, Playback};
 
 /// What one frame draws, before its pictures are known.
 pub struct FramePlan<'t> {
@@ -552,6 +553,44 @@ pub fn video_time_us(clip: &RenderClip, frame_rate: i32, time_us: i64) -> Option
     let frame_us = 1_000_000 / frame_rate.max(1) as i64;
     let last = duration_us.saturating_sub(frame_us).max(0);
     Some((in_point_us + clip.source_offset_at(time_us)).clamp(0, last))
+}
+
+/// Whether `clip` plays its media back to front (#22): reversed, at a speed or on a ramp (a
+/// held frame holds its frame whichever way).
+pub fn plays_backwards(clip: &RenderClip) -> bool {
+    clip.speed.reverse && (clip.speed.rate > 0.0 || clip.speed.ramp.is_some())
+}
+
+/// Where `clip`'s frames come from and how they are read, for a frame `frame_side` on its long
+/// side (the mobile `videoFrame`): its media forwards; played back to front, the copy laid out
+/// back to front once it is made (the preview, #229), forwards, its frame at `t` the media's at
+/// the clip's out point less `t`; until then, and in the export, its media back to front.
+/// `None` for a clip that isn't a video.
+pub fn clip_read(clip: &RenderClip, frame_side: u32) -> Option<ClipRead> {
+    let RenderSource::Video {
+        path, in_point_us, ..
+    } = &clip.source
+    else {
+        return None;
+    };
+    if !plays_backwards(clip) {
+        return Some(ClipRead {
+            path: path.clone(),
+            playback: Playback::Forwards,
+        });
+    }
+    Some(match &clip.reversed_video_path {
+        Some(copy) => ClipRead {
+            path: copy.clone(),
+            playback: Playback::Mirrored {
+                mirror_us: in_point_us + clip.source_span_us,
+            },
+        },
+        None => ClipRead {
+            path: path.clone(),
+            playback: Playback::Backwards(Kept::for_frame(frame_side)),
+        },
+    })
 }
 
 /// The video clips whose frames the frame at `time_us` draws, L1 first: the clips on screen,

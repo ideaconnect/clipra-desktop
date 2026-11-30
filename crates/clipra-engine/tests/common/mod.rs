@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use clipra_engine::frame_builder::{video_clips_at, video_time_us};
+use clipra_engine::frame_builder::{clip_read, video_clips_at, video_time_us};
 use clipra_engine::render::{Picture, RenderClip, RenderSource, RenderTimeline};
-use clipra_engine::source::{GpuFrameRef, VideoSource};
+use clipra_engine::source::{ClipRead, GpuFrameRef, Playback, VideoSource};
 use clipra_engine::{FrameImporter, FrameInput, GpuFrame, TimelineCompositor, read_rgba};
 use clipra_gpu::{SharedDevice, SharedDeviceError};
 use clipra_media::HwDevice;
@@ -118,7 +118,7 @@ pub struct Offscreen {
 }
 
 struct Source {
-    path: PathBuf,
+    read: ClipRead,
     source: VideoSource,
     at_us: i64,
 }
@@ -136,40 +136,44 @@ impl Offscreen {
     pub fn render(&mut self, timeline: &RenderTimeline, time_us: i64) -> Image {
         let gpu = self.gpu;
         let clips = video_clips_at(timeline, time_us);
+        let side = timeline.width.max(timeline.height) as u32;
         for clip in &clips {
-            let RenderSource::Video { path, .. } = &clip.source else {
-                unreachable!("only video clips")
-            };
+            // As the preview and the export read it: a reversed clip back to front (#22).
+            let read = clip_read(clip, side).expect("only video clips");
             let time = video_time_us(clip, timeline.frame_rate, time_us).expect("a video");
-            let reusable = self.sources.get(&clip.id).is_some_and(|s| &s.path == path);
+            let reusable = self.sources.get(&clip.id).is_some_and(|s| s.read == read);
             if !reusable {
-                let source = VideoSource::open(
-                    path.clone(),
+                let source = VideoSource::open_read(
+                    &read,
                     time,
                     gpu.shared.clone(),
                     gpu.hw.clone(),
                     gpu.importer.clone(),
                 )
-                .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+                .unwrap_or_else(|e| panic!("open {}: {e}", read.path.display()));
                 self.sources.insert(
                     clip.id.clone(),
                     Source {
-                        path: path.clone(),
+                        read: read.clone(),
                         source,
                         at_us: time,
                     },
                 );
             }
             let source = self.sources.get_mut(&clip.id).expect("just opened");
-            // Backwards, or far ahead: seek, as the mobile frame source does.
-            if time < source.at_us || time > source.at_us + 1_000_000 {
+            // Against the way it reads, or far ahead: seek, as the mobile frame source does.
+            let ahead = match read.playback {
+                Playback::Forwards => time - source.at_us,
+                Playback::Backwards(_) | Playback::Mirrored { .. } => source.at_us - time,
+            };
+            if !(0..=1_000_000).contains(&ahead) {
                 source.source.seek(time);
             }
             source.at_us = time;
             assert!(
                 source.source.wait_for(time, Duration::from_secs(30)),
                 "no frame of {} at {time}: {:?}",
-                path.display(),
+                read.path.display(),
                 source.source.error()
             );
         }

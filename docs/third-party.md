@@ -59,6 +59,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | `tests/media/speech-english-16k.wav` | 42 s of LibriVox "Grim: The Story of a Pike", chapter 1 (archive.org `storyofapike_1304_librivox`): the mobile golden clip `golden/speech/english.flac`, decoded to 16 kHz mono 16-bit PCM | Public domain (CC0) |
 | `tests/golden/voice/speech.flac`, `wind.flac`, `traffic.flac` | The mobile voice cleanup test set (`core/engine/src/androidTest/assets/golden/voice/`): 10 s of the same reading at 48 kHz mono, alone and with synthetic wind and traffic noise at 0 dB SNR | Public domain (CC0); the noise is synthetic |
 | `tests/golden/loudness/tone.m4a`, `speechy.m4a` | The mobile loudness test sounds (`core/engine/src/androidTest/assets/golden/` at `ac5c58b`): a quiet 3 s tone and 12 s of sound with loud peaks, made for the mobile tests | The project's own test material |
+| `tests/golden/frame-numbers.mp4` | The mobile reversed frames test video (`core/engine/src/androidTest/assets/golden/` at `ac5c58b`): each frame's number in eight bars, 160x96, 60 fps, 3 s, made with FFmpeg's `lavfi` filters and libx264 (the command is in `crates/clipra-engine/tests/reversed.rs`) | The project's own test material |
 | MediaPipe's test portrait (`storage.googleapis.com/mediapipe-assets/portrait.jpg`, SHA-256 `a6f11efaa834706db23f275b6115058fa87fc7f14362681e6abe14e82749de3e`) | The vision and cutout tests and the model conversion check; downloaded into the dev cache, not committed (as mobile does) | Public domain |
 
 ## Fonts

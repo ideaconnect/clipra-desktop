@@ -91,6 +91,27 @@ impl MediaResolver for DesktopResolver {
         crate::voice_cleaner::played(&self.cache, &asset.id, cleanup, noise)
     }
 
+    /// A reversed clip's sound (#22) once it is made, for the preview and the export alike.
+    fn reversed_sound(
+        &self,
+        asset: &MediaAsset,
+        voice: Option<&Path>,
+        from_us: i64,
+        to_us: i64,
+    ) -> Option<PathBuf> {
+        let key = crate::reversed::ReversedSounds::key(asset, voice);
+        Some(self.cache.reversed_sound(&key, from_us, to_us)).filter(|f| f.is_file())
+    }
+
+    /// The preview's copy of a reversed clip's picture (#229) once it is made; the export reads
+    /// the original back to front.
+    fn reversed_video(&self, asset: &MediaAsset, from_us: i64, to_us: i64) -> Option<PathBuf> {
+        if self.purpose == Purpose::Export {
+            return None;
+        }
+        Some(self.cache.reversed_video(&asset.id, from_us, to_us)).filter(|f| f.is_file())
+    }
+
     fn speech(&self, asset: &MediaAsset) -> Option<Vec<RangeInclusive<i64>>> {
         crate::sound_analysis::cached_speech(&self.cache, &asset.id)
     }
