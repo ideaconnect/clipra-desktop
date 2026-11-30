@@ -11,15 +11,15 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 7 |
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
-| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 3 |
-| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 3 |
+| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 4 |
+| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 4 |
 | M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 2 |
-| M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 3 |
+| M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 0 |
-| M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 1 |
+| M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 2 |
 | M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 0 |
-| M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 0 |
-| M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 0 |
+| M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
+| M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 1 |
 
 ## Order
 
@@ -150,7 +150,7 @@ The desktop editor from the tablet boards: Home, New project, the editor panes, 
 - [x] `M3-session` Session: undo, redo and autosave - depends on M0-model-commands
   - Session owning project and history; debounced autosave to the library.
   - Done when: Killing the app loses at most the last edit
-- [~] `M3-settings-i18n` Settings, English and Polish - depends on M3-theme
+- [x] `M3-settings-i18n` Settings, English and Polish - depends on M3-theme
   - Settings screen; @tr() strings with en and pl .po files from the mobile strings.
   - Done when: Every screen renders in Polish without clipping
 
@@ -158,7 +158,7 @@ The desktop editor from the tablet boards: Home, New project, the editor panes, 
 
 Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens.
 
-- [~] `M4-transform` Transform, handles and keyframes - depends on M2-compositor, M3-editor-layout
+- [x] `M4-transform` Transform, handles and keyframes - depends on M2-compositor, M3-editor-layout
   - Position, scale, rotation, crop, flip, fit/fill; preview handles; keyframes for transform, opacity and masks.
   - Done when: Golden tests match mobile ClipGeometry and keyframe goldens
 - [x] `M4-blend` 16 blend modes - depends on M2-compositor
@@ -178,7 +178,7 @@ Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filter
   - Rectangle and oval masks with feather and invert; grade with HSL and LUT; imported .cube; adjustment clips; mosaic layouts.
   - Done when: Mask and colour goldens match
   - Done when: Imported .cube files from 2 to 129 points load
-- [ ] `M4-panels` Effects, color, speed and animate panels - depends on M4-filters, M4-transitions, M4-masks-color, M3-editor-layout
+- [~] `M4-panels` Effects, color, speed and animate panels - depends on M4-filters, M4-transitions, M4-masks-color, M3-editor-layout
   - TabletEffects and the inspector tabs wired to the commands.
   - Done when: Matches TabletEffects and the TabletEditor tab states
 
@@ -213,7 +213,7 @@ Export H.264, HEVC or AV1 from originals with hardware encoders, in the backgrou
 - [x] `M6-extras` Export extras - depends on M6-export, M0-model-text-export
   - .srt, .m4a, .jpg and .otio saved after the video; metadata replaced with the export time.
   - Done when: Extras match the mobile outputs for the fixtures
-- [ ] `M6-screens` Export screens and notification - depends on M6-export, M3-editor-layout
+- [x] `M6-screens` Export screens and notification - depends on M6-export, M3-editor-layout
   - TabletExport, progress in the header, Saved screen, desktop notification.
   - Done when: Matches TabletExport
   - Done when: Editing during export does not change the output
@@ -243,7 +243,7 @@ Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers
 
 AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text.
 
-- [~] `M8-models` Model catalog, downloads and the AI models screen - depends on M3-settings-i18n
+- [x] `M8-models` Model catalog, downloads and the AI models screen - depends on M3-settings-i18n
   - Port ModelCatalog, ModelDownloader, ModelStore and TarReader; metered prompt; Models screen.
   - Done when: Downloads resume and fail on a wrong SHA-256
   - Done when: Sizes show in decimal units
@@ -276,7 +276,7 @@ Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the
 - [ ] `M9-face-reframe` Follow face and auto-reframe - depends on M9-onnx-models
   - Face tracks for masks; reframe copies with Subject, Face and Fixed paths and keyframes.
   - Done when: Face tracking and reframe tests match the mobile numbers
-- [ ] `M9-stabilize` Stabilize on the GPU - depends on M2-compositor
+- [~] `M9-stabilize` Stabilize on the GPU - depends on M2-compositor
   - Port the motion estimator to wgpu compute; correction with crop.
   - Done when: Motion estimates match the CPU port within tolerance
 
@@ -290,11 +290,11 @@ Budgets met on the reference and minimum machines, accessibility, onboarding, fi
 - [ ] `M10-a11y` Accessibility - depends on M3-input
   - Accessible names, clip announcements, focus order, contrast checks.
   - Done when: Orca reads every control and timeline clip
-- [ ] `M10-onboarding` Onboarding and first-run checks - depends on M8-models
+- [x] `M10-onboarding` Onboarding and first-run checks - depends on M8-models
   - Onboarding with model choice; GPU and codec checks with explanations.
   - Done when: Matches Onboarding
   - Done when: Missing H.264 hardware decode is explained once
-- [ ] `M10-update-check` Check for updates - depends on M3-settings-i18n
+- [x] `M10-update-check` Check for updates - depends on M3-settings-i18n
   - Settings, About: version and a click-only GitHub latest release check.
   - Done when: No network request happens without a click
 
@@ -302,17 +302,17 @@ Budgets met on the reference and minimum machines, accessibility, onboarding, fi
 
 Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow.
 
-- [ ] `M11-ffmpeg-build` LGPL FFmpeg build - depends on M6-export
+- [~] `M11-ffmpeg-build` LGPL FFmpeg build - depends on M6-export
   - xtask ffmpeg builds FFmpeg 9.x as shared libraries without GPL parts, with Vulkan, VA-API, dav1d, SVT-AV1, openh264 and libopus.
   - Done when: configure shows no gpl, version3 or nonfree
   - Done when: The app runs against it
   - Done when: It carries a patch (sent upstream) so av1_vulkan writes the real render size: FFmpeg 9.0.2 writes the 16-aligned surface size, so a 1080p AV1 export decodes as 1088 lines
-- [ ] `M11-flatpak` Flatpak for Flathub - depends on M11-ffmpeg-build
+- [~] `M11-flatpak` Flatpak for Flathub - depends on M11-ffmpeg-build
   - tech.idct.Clipra manifest on the freedesktop runtime with vendored crates and our FFmpeg module.
   - Done when: The Flatpak decodes and encodes H.264 in hardware on stock Fedora Mesa through Mesa Extra
-- [ ] `M11-packages` GitHub release packages - depends on M11-ffmpeg-build
+- [~] `M11-packages` GitHub release packages - depends on M11-ffmpeg-build
   - tar.gz, rpm and deb with the private FFmpeg, SHA256SUMS and an SPDX SBOM, built by a release workflow on tags.
   - Done when: Packages install and run on Fedora and Ubuntu
-- [ ] `M11-licenses` Open source licenses screen - depends on M0-licenses
+- [x] `M11-licenses` Open source licenses screen - depends on M0-licenses
   - Generated from the dependency tree; FFmpeg source offer; Slint attribution.
   - Done when: Every shipped component is listed

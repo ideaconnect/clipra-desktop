@@ -32,8 +32,8 @@
  "M3-editor-layout": "done",
  "M3-timeline": "in progress",
  "M3-input": "in progress",
- "M3-settings-i18n": "in progress",
- "M4-transform": "in progress",
+ "M3-settings-i18n": "done",
+ "M4-transform": "done",
  "M5-text-render": "done",
  "M5-caption-render": "done",
  "M6-extras": "done",
@@ -41,6 +41,15 @@
  "M7-ducking-beats": "in progress",
  "M7-voiceover": "in progress",
  "M7-noise": "in progress",
- "M8-models": "in progress",
- "M8-whisper": "done"
+ "M8-models": "done",
+ "M8-whisper": "done",
+ "M4-panels": "in progress",
+ "M6-screens": "done",
+ "M9-stabilize": "in progress",
+ "M10-onboarding": "done",
+ "M10-update-check": "done",
+ "M11-licenses": "done",
+ "M11-ffmpeg-build": "in progress",
+ "M11-flatpak": "in progress",
+ "M11-packages": "in progress"
 }
