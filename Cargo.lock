@@ -848,6 +848,7 @@ dependencies = [
  "ash",
  "clipra-gpu",
  "clipra-media",
+ "clipra-model",
  "env_logger",
  "log",
  "pollster",

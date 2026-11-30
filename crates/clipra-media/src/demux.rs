@@ -188,6 +188,21 @@ impl Demuxer {
         }
     }
 
+    /// The container format's short names ("mov,mp4,m4a,3gp,3g2,mj2", "image2", "png_pipe").
+    pub fn format_name(&self) -> String {
+        unsafe { cstr((*(*self.ctx).iformat).name) }
+    }
+
+    /// A container metadata value, such as "creation_time".
+    pub fn metadata(&self, key: &str) -> Option<String> {
+        let key = std::ffi::CString::new(key).ok()?;
+        // SAFETY: the dictionary lives as long as the demuxer; the entry is read at once.
+        unsafe {
+            let entry = sys::av_dict_get((*self.ctx).metadata, key.as_ptr(), ptr::null(), 0);
+            (!entry.is_null()).then(|| cstr((*entry).value))
+        }
+    }
+
     /// The main stream of `kind`.
     pub fn best_stream(&self, kind: StreamKind) -> Option<usize> {
         let media = match kind {
