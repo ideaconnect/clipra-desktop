@@ -23,6 +23,7 @@ pub mod sound_analysis;
 pub mod source;
 pub mod stabilize;
 pub mod timeline_compositor;
+pub mod transcribe;
 pub mod updates;
 pub mod video_import;
 

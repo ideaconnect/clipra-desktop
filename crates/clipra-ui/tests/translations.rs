@@ -1,7 +1,7 @@
 //! Every user-visible string goes through `@tr()` with English and Polish (CLAUDE.md): each
-//! `@tr` string in `ui/`, and each `tr`, `trf` and `tr_n` string of the view models in `src/`,
-//! has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file has no stale
-//! entries.
+//! `@tr` string in `ui/`, and each `tr`, `trf` and `tr_n` string of the view models in `src/`
+//! and its folders, has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file
+//! has no stale entries.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,7 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The view models' sources, in `src/` and its folders (`src/captions/`).
 /// msgid (and msgid_plural) → whether every msgstr of the entry is non-empty.
 fn po_entries(po: &str) -> Vec<(String, bool)> {
     let mut entries = Vec::new();

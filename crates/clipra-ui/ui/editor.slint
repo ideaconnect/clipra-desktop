@@ -15,6 +15,10 @@ import { ClipKind, ClipMenu, LayerView, Timeline, TimelineClipView, TransitionVi
 import { Inspector } from "inspector/inspector.slint";
 import { TransformOverlay } from "inspector/overlay.slint";
 import { ExportState, ExportStatus, ExportStatusPill } from "export.slint";
+import { CaptionsState } from "captions/captions.slint";
+import { CaptionsInspector, CaptionsLibrary, CaptionsToolbar } from "captions/panel.slint";
+import { AutoCaptionsDialog, ImportSrtDialog, TranslateDialog } from "captions/dialogs.slint";
+import { CutBands, EditByTextPanel, EditByTextToolbar } from "transcript.slint";
 
 // The tool rail: which panel the library column shows.
 export enum EditorTool { media, audio, text, effects, transitions, captions }
@@ -922,6 +926,9 @@ export component EditorScreen inherits Rectangle {
     // The timeline keeps the board's 320 px from the minimum window height to the reference
     // size and takes the extra height beyond; the preview takes the extra width.
     private property <length> main-height: max(Metrics.editor-main-min-height, min(Metrics.editor-main-max-height, root.height - Metrics.editor-header-height - Metrics.timeline-height));
+    // Captions has its own panels (ui/captions/, ui/transcript.slint).
+    private property <bool> captions: EditorState.tool == EditorTool.captions;
+    private property <bool> edit-by-text: root.captions && CaptionsState.edit-by-text;
 
     background: Theme.background;
 
@@ -930,11 +937,19 @@ export component EditorScreen inherits Rectangle {
         HorizontalLayout {
             height: root.main-height;
             ToolRail { }
-            LibraryPanel { }
+            if !root.captions: LibraryPanel { }
+            if root.captions && !root.edit-by-text: CaptionsLibrary { }
+            // Wide beside the preview, a little wider than it (TabletTranscript).
+            if root.edit-by-text: EditByTextPanel {
+                horizontal-stretch: 1.1;
+                min-width: 0;
+                preferred-width: 0;
+            }
             PreviewPane {
                 horizontal-stretch: 1;
             }
-            Inspector { }
+            if !root.captions: Inspector { }
+            if root.captions && !root.edit-by-text: CaptionsInspector { }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -945,7 +960,21 @@ export component EditorScreen inherits Rectangle {
             }
             VerticalLayout {
                 padding-top: Metrics.divider;
-                TimelineToolbar { }
+                if !root.captions: TimelineToolbar { }
+                if root.captions && !root.edit-by-text: CaptionsToolbar {
+                    zoom: EditorState.timeline-zoom;
+                    zoom-changed(v) => {
+                        EditorState.timeline-zoom = v;
+                        EditorState.timeline-zoom-changed(v);
+                    }
+                    zoom-in => {
+                        EditorState.zoom-in();
+                    }
+                    zoom-out => {
+                        EditorState.zoom-out();
+                    }
+                }
+                if root.edit-by-text: EditByTextToolbar { }
                 Timeline {
                     vertical-stretch: 1;
                     clips: EditorState.clips;
@@ -999,6 +1028,12 @@ export component EditorScreen inherits Rectangle {
                     }
                 }
             }
+            // What Edit by text will cut, across every layer.
+            if root.edit-by-text: CutBands {
+                y: Metrics.divider + Metrics.timeline-toolbar-height;
+                height: parent.height - self.y;
+                scroll: EditorState.timeline-scroll;
+            }
         }
     }
 
@@ -1009,5 +1044,18 @@ export component EditorScreen inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: Metrics.editor-header-height + root.main-height - self.height - Theme.space-4;
         message: EditorState.message;
+    }
+
+    if CaptionsState.setup-open: AutoCaptionsDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if CaptionsState.translate-open: TranslateDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if CaptionsState.ask-import: ImportSrtDialog {
+        width: root.width;
+        height: root.height;
     }
 }

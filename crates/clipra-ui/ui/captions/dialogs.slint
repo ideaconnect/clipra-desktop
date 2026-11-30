@@ -1,0 +1,368 @@
+// The captions dialogs over the editor: Auto captions (CaptionsSetup), Translate offline, and the
+// question before an .srt import replaces the captions.
+
+import { Theme } from "../theme.slint";
+import { Icons, Pressable } from "../components/base.slint";
+import { IconButton, PrimaryButton } from "../components/buttons.slint";
+import { Chip, ChipLook } from "../components/chips.slint";
+import { Switch } from "../components/controls.slint";
+import { CaptionsListenTo, CaptionsOption, CaptionsState } from "captions.slint";
+import { CaptionSection, LanguageField, OnDeviceBadge, TextAction, TranslateToggle } from "parts.slint";
+import { GenerateSection, ModelList } from "panel.slint";
+
+// A dialog's frame: the screen dimmed behind a card in the middle; Escape or a click outside
+// closes it.
+component Modal inherits Rectangle {
+    in property <length> card-width: 440px;
+    in property <length> card-height;
+    in property <string> title;
+    callback close();
+
+    background: #000000a0;
+    accessible-role: none;
+
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        init => {
+            self.focus();
+        }
+    }
+
+    card := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(root.card-width, root.width - 2 * Theme.space-9);
+        height: min(root.card-height, root.height - 2 * Theme.space-9);
+        border-radius: Theme.radius-card-large;
+        background: Theme.surface-sunken;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #000000a0;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        // Clicks inside the card stay there.
+        TouchArea { }
+        @children
+    }
+}
+
+// The title row of a dialog, with a close button.
+component DialogHeader inherits HorizontalLayout {
+    in property <string> title;
+    callback close();
+    height: 40px;
+    spacing: Theme.space-3;
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Theme.text-primary;
+        font-family: Theme.screen-title-family;
+        font-size: Theme.screen-title-size;
+        font-weight: Theme.screen-title-weight;
+        vertical-alignment: center;
+    }
+    IconButton {
+        width: 40px;
+        icon: Icons.close;
+        label: @tr("Cancel");
+        clicked => {
+            root.close();
+        }
+    }
+}
+
+// A labelled switch row.
+component SwitchRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled(on: bool);
+    height: 44px;
+    spacing: Theme.space-4;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.text-primary;
+        font-size: Theme.body-size;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    Switch {
+        checked: root.checked;
+        label: root.text;
+        toggled(on) => {
+            root.toggled(on);
+        }
+    }
+}
+
+// Auto captions over the editor (CaptionsSetup): what to listen to, the spoken language (or
+// English), the Whisper model with its real size and state, the caption options and Generate.
+// A model that is not on this machine is downloaded first ("Download 488 MB and generate");
+// while Whisper runs, the button shows its progress and Cancel stops it.
+export component AutoCaptionsDialog inherits Modal {
+    title: @tr("Auto captions");
+    card-width: 520px;
+    card-height: 760px;
+    close => {
+        CaptionsState.close-setup();
+    }
+
+    VerticalLayout {
+        padding: Theme.space-8;
+        padding-top: Theme.space-6;
+        spacing: Theme.space-5;
+        DialogHeader {
+            title: @tr("Auto captions");
+            close => {
+                CaptionsState.close-setup();
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                spacing: Theme.space-6;
+                Rectangle {
+                    border-radius: Theme.radius-card;
+                    background: Theme.on-device-card-background;
+                    border-width: 1px;
+                    border-color: Theme.on-device-card-border;
+                    VerticalLayout {
+                        padding: Theme.space-6;
+                        spacing: Theme.space-2;
+                        HorizontalLayout {
+                            spacing: Theme.space-3;
+                            alignment: start;
+                            OnDeviceBadge { }
+                            Text {
+                                text: @tr("Runs on this computer");
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.button-weight;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: @tr("Whisper transcribes on this computer. Your audio never leaves it, and it works offline.");
+                            color: Theme.on-device-card-text;
+                            font-size: Theme.caption-size;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: Theme.space-3;
+                    CaptionSection {
+                        text: @tr("Listen to");
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        alignment: start;
+                        for item in [
+                            { listen: CaptionsListenTo.main-clips, text: @tr("Main clips") },
+                            { listen: CaptionsListenTo.voiceover, text: @tr("Voiceover") },
+                            { listen: CaptionsListenTo.all-tracks, text: @tr("All tracks") },
+                        ]: Chip {
+                            text: item.text;
+                            selected: CaptionsState.listen-to == item.listen;
+                            look: ChipLook.light;
+                            clicked => {
+                                CaptionsState.listen-to-changed(item.listen);
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: Theme.space-3;
+                    CaptionSection {
+                        text: @tr("Spoken language");
+                    }
+                    LanguageField { }
+                    TranslateToggle { }
+                }
+                ModelList {
+                    title: @tr("Whisper model");
+                    compact: false;
+                }
+                VerticalLayout {
+                    SwitchRow {
+                        text: @tr("Highlight each word as it is spoken");
+                        checked: CaptionsState.highlight-words;
+                        toggled(on) => {
+                            CaptionsState.option-changed(CaptionsOption.highlight-words, on);
+                        }
+                    }
+                    SwitchRow {
+                        text: @tr("Remove filler words (um, uh)");
+                        checked: CaptionsState.remove-fillers;
+                        toggled(on) => {
+                            CaptionsState.option-changed(CaptionsOption.remove-fillers, on);
+                        }
+                    }
+                    SwitchRow {
+                        text: @tr("Put captions on a new top layer");
+                        checked: CaptionsState.new-layer;
+                        toggled(on) => {
+                            CaptionsState.option-changed(CaptionsOption.new-layer, on);
+                        }
+                    }
+                }
+            }
+        }
+        // Generate stays in view under the options (mobile `GenerateBar`).
+        GenerateSection { }
+        if !CaptionsState.running: HorizontalLayout {
+            alignment: center;
+            TextAction {
+                text: @tr("Import .srt instead");
+                text-color: Theme.text-secondary;
+                clicked => {
+                    CaptionsState.import-srt-instead();
+                }
+            }
+        }
+    }
+}
+
+// Translate offline: the languages the captions can go into, each ready on this machine or with
+// what it downloads first; when no transcript says what the captions are in, that first.
+export component TranslateDialog inherits Modal {
+    title: @tr("Translate captions");
+    card-width: 440px;
+    card-height: 140px + max(3, CaptionsState.translate-knows-source ? CaptionsState.translate-targets.length : 2) * 52px + 60px;
+    close => {
+        CaptionsState.close-translate();
+    }
+
+    VerticalLayout {
+        padding: Theme.space-8;
+        padding-top: Theme.space-6;
+        spacing: Theme.space-4;
+        DialogHeader {
+            title: @tr("Translate captions");
+            close => {
+                CaptionsState.close-translate();
+            }
+        }
+        Text {
+            text: @tr("Runs on this computer. The captions never leave it.");
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+        if !CaptionsState.translate-knows-source: CaptionSection {
+            text: @tr("The captions are in");
+        }
+        if !CaptionsState.translate-knows-source: HorizontalLayout {
+            spacing: Theme.space-3;
+            alignment: start;
+            for name[i] in CaptionsState.translate-sources: Chip {
+                text: name;
+                clicked => {
+                    CaptionsState.pick-source(i);
+                }
+            }
+        }
+        if CaptionsState.translate-knows-source: CaptionSection {
+            text: CaptionsState.translate-from;
+        }
+        if CaptionsState.translate-knows-source: VerticalLayout {
+            spacing: Theme.space-1;
+            for target[i] in CaptionsState.translate-targets: Pressable {
+                height: 48px;
+                border-radius: Theme.radius-button;
+                enabled: !CaptionsState.translate-busy;
+                background: self.hovered ? Theme.surface-raised : transparent;
+                accessible-label: target.name + ", " + target.detail;
+                clicked => {
+                    CaptionsState.translate-to(i);
+                }
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-3;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: target.name;
+                        color: Theme.text-primary;
+                        font-size: Theme.body-size;
+                        font-weight: Theme.button-weight;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: target.detail;
+                        color: target.busy ? Theme.accent : Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+    }
+}
+
+// Asks before an .srt import replaces the captions there are.
+export component ImportSrtDialog inherits Modal {
+    title: @tr("Replace the captions?");
+    card-width: 420px;
+    card-height: 200px;
+    close => {
+        CaptionsState.cancel-import();
+    }
+
+    VerticalLayout {
+        padding: Theme.space-8;
+        padding-top: Theme.space-6;
+        spacing: Theme.space-5;
+        Text {
+            text: @tr("Replace the captions?");
+            color: Theme.text-primary;
+            font-family: Theme.screen-title-family;
+            font-size: Theme.screen-title-size;
+            font-weight: Theme.screen-title-weight;
+        }
+        Text {
+            vertical-stretch: 1;
+            text: CaptionsState.ask-import-text;
+            color: Theme.text-secondary;
+            font-size: Theme.body-size;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            alignment: end;
+            TextAction {
+                text: @tr("Cancel");
+                text-color: Theme.text-secondary;
+                clicked => {
+                    CaptionsState.cancel-import();
+                }
+            }
+            TextAction {
+                text: @tr("Import .srt");
+                clicked => {
+                    CaptionsState.confirm-import();
+                }
+            }
+        }
+    }
+}

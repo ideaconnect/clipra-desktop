@@ -149,6 +149,8 @@ pub struct EditorVm {
     stabilize_checked: Instant,
     /// The inspector's tabs and the preview's handles (`inspector`).
     inspector: inspector::InspectorVm,
+    /// Auto captions, caption editing, translation and Edit by text (src/captions/).
+    pub(crate) captions: crate::captions::CaptionsVm,
 }
 
 impl EditorVm {
@@ -210,6 +212,7 @@ impl EditorVm {
             cancel: Arc::new(AtomicBool::new(false)),
             stabilize_checked: Instant::now(),
             inspector: inspector::InspectorVm::new(ui),
+            captions: crate::captions::CaptionsVm::new(ui),
         }
     }
 
@@ -220,7 +223,8 @@ impl EditorVm {
     }
 
     /// Saves what is pending; the editor is closing.
-    pub fn close(self) {
+    pub fn close(mut self) {
+        self.captions.stop();
         self.cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.session.flush();
@@ -831,6 +835,7 @@ impl EditorVm {
     /// Draws the preview when it plays or changed; called every few milliseconds.
     pub fn tick(&mut self, ui: &Rc<Ui>) {
         self.check_stabilizing(ui);
+        self.tick_captions(ui);
         if let Some((speed, since)) = self.reverse {
             let back = (since.elapsed().as_secs_f64() * speed * 1e6) as i64;
             self.reverse = Some((speed, Instant::now()));
@@ -1029,6 +1034,7 @@ impl EditorVm {
         state.set_current_layer(current.map_or(-1, |(i, _)| i as i32));
         state.set_linked(current.is_some_and(|(_, c)| linked.contains(c.id.as_str())));
         self.refresh_inspector(ui);
+        self.refresh_captions(ui);
     }
 
     /// The filmstrip frame of a video clip (its first frame), or a photo's thumbnail.
@@ -1333,6 +1339,7 @@ pub fn bind(ui: &Rc<Ui>) {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
     });
     inspector::bind(ui);
+    crate::captions::bind(ui);
 }
 
 #[cfg(test)]

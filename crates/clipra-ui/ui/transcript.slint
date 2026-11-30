@@ -1,0 +1,383 @@
+// Edit by text (spec section 13; TabletTranscript, TabletTranscript--nothing-cut): wide beside
+// the preview, Cut filler words and Cut pauses with the threshold, and every transcribed source's
+// words, fillers and pauses to click. The cuts are marked across every layer of the timeline and
+// made by Cut, rippling, as one undo step.
+
+import { Theme } from "theme.slint";
+import { Divider, Icons, Metrics, Pressable } from "components/base.slint";
+import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
+import { Slider } from "components/controls.slint";
+import { CaptionsState, CutBandView, TranscriptSourceView, TranscriptTokenKind, TranscriptTokenView } from "captions/captions.slint";
+import { CaptionIcons } from "captions/parts.slint";
+
+// The swatch of a cut: the danger tint with its edges.
+component CutSwatch inherits Rectangle {
+    background: Theme.cut-band;
+    border-width: 1px;
+    border-color: Theme.danger.with-alpha(0.6);
+    border-radius: 2px;
+}
+
+// "Cut filler words  4": a switch as a pill with a count.
+component CutChoice inherits Pressable {
+    in property <string> text;
+    in property <int> count;
+    in property <bool> on;
+    in property <string> note;
+
+    height: 48px;
+    width: row.preferred-width;
+    border-radius: Theme.radius-button;
+    border-width: 1.5px;
+    border-color: root.on ? Theme.accent : root.hovered ? Theme.border-strong : Theme.border;
+    background: root.on ? Theme.accent-selected-background : Theme.surface;
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-description: root.note;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    row := HorizontalLayout {
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-4;
+        cross-axis-alignment: center;
+        Text {
+            text: root.text;
+            color: root.on ? Theme.accent : Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.chip-weight;
+            accessible-role: none;
+        }
+        Rectangle {
+            width: max(22px, count.preferred-width + 2 * Theme.space-2);
+            height: 22px;
+            border-radius: 11px;
+            background: Theme.surface-raised;
+            count := Text {
+                text: root.count;
+                color: Theme.text-secondary-alt;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// A word, filler or pause: click it to cut or restore it.
+component TokenChip inherits Pressable {
+    in property <TranscriptTokenView> token;
+    private property <bool> pause: root.token.kind == TranscriptTokenKind.pause;
+    private property <color> foreground: root.token.cut ? Theme.danger : root.token.spoken ? Theme.on-accent : root.pause ? Theme.text-secondary : root.token.kind == TranscriptTokenKind.filler ? Theme.filler-underline : Theme.text-primary;
+
+    width: label.preferred-width + 2 * Theme.space-2;
+    height: 36px;
+    border-radius: Theme.radius-thumb;
+    background: root.token.cut ? Theme.cut-band : root.token.spoken ? Theme.accent : root.pause ? Theme.surface-raised : root.hovered ? Theme.surface : transparent;
+    accessible-label: root.token.text;
+    accessible-description: root.token.cut ? @tr("Cut") : "";
+
+    label := Text {
+        text: root.token.text;
+        color: root.foreground;
+        font-family: root.pause ? Theme.meta-family : Theme.body-family;
+        font-size: root.pause ? Theme.caption-size : 18px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    // Cut: struck through.
+    if root.token.cut: Rectangle {
+        x: Theme.space-2;
+        y: parent.height / 2;
+        width: parent.width - 2 * Theme.space-2;
+        height: 1.5px;
+        background: Theme.danger;
+    }
+    // A filler: a dotted underline.
+    if !root.token.cut && root.token.kind == TranscriptTokenKind.filler: Rectangle {
+        x: Theme.space-2;
+        y: parent.height - 7px;
+        width: parent.width - 2 * Theme.space-2;
+        height: 2px;
+        for i in floor(self.width / 4px): Rectangle {
+            x: i * 4px;
+            width: 2px;
+            background: Theme.filler-underline;
+        }
+    }
+}
+
+// One source: when it starts, its name and layer, then its tokens flowing like text.
+component SourceText inherits HorizontalLayout {
+    in property <TranscriptSourceView> source;
+    in property <int> index;
+    spacing: Theme.space-5;
+
+    VerticalLayout {
+        width: 100px;
+        padding-top: Theme.space-2;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.source.time;
+            color: Theme.text-primary;
+            font-family: Theme.meta-family;
+            font-size: Theme.body-size;
+        }
+        Text {
+            text: root.source.title;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+    }
+    FlexboxLayout {
+        horizontal-stretch: 1;
+        spacing-horizontal: Theme.space-1;
+        spacing-vertical: Theme.space-2;
+        for token[i] in root.source.tokens: TokenChip {
+            token: token;
+            clicked => {
+                CaptionsState.token-clicked(root.index, i);
+            }
+        }
+    }
+}
+
+// Edit by text in the editor: in place of the library and the inspector, beside the preview.
+export component EditByTextPanel inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: @tr("Edit by text");
+
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-8;
+        padding-right: Theme.space-8 + Metrics.divider;
+        spacing: Theme.space-6;
+
+        HorizontalLayout {
+            spacing: Theme.space-5;
+            height: 36px;
+            Text {
+                text: @tr("Edit by text");
+                color: Theme.text-primary;
+                font-family: Theme.screen-title-family;
+                font-size: Theme.screen-title-size;
+                font-weight: Theme.screen-title-weight;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Cuts ripple through every layer");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            SecondaryButton {
+                height: 36px;
+                border-radius: Theme.radius-segment;
+                text: @tr("Caption styles");
+                padding-x: Theme.space-5;
+                clicked => {
+                    CaptionsState.close-edit-by-text();
+                }
+            }
+        }
+
+        if !CaptionsState.has-transcript: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: Theme.space-7;
+            Text {
+                text: @tr("Transcribe the speech first, then cut it by its words.");
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                PrimaryButton {
+                    text: @tr("Auto captions");
+                    icon: Icons.captions;
+                    clicked => {
+                        CaptionsState.auto-captions();
+                    }
+                }
+            }
+        }
+
+        if CaptionsState.has-transcript: HorizontalLayout {
+            spacing: Theme.space-4;
+            CutChoice {
+                text: @tr("Cut filler words");
+                count: CaptionsState.fillers-count;
+                on: CaptionsState.cut-fillers;
+                note: CaptionsState.fillers-note;
+                clicked => {
+                    CaptionsState.fillers-changed(!CaptionsState.cut-fillers);
+                }
+            }
+            CutChoice {
+                text: @tr("Cut pauses");
+                count: CaptionsState.pauses-count;
+                on: CaptionsState.cut-pauses;
+                note: CaptionsState.pauses-note;
+                clicked => {
+                    CaptionsState.pauses-changed(!CaptionsState.cut-pauses);
+                }
+            }
+            Text {
+                text: @tr("Pauses longer than");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+            }
+            Slider {
+                horizontal-stretch: 1;
+                min-width: 80px;
+                minimum: 0.3;
+                maximum: 2;
+                step: 0.1;
+                value: CaptionsState.threshold;
+                label: @tr("Pauses longer than");
+                changed(v) => {
+                    CaptionsState.threshold = v;
+                    CaptionsState.threshold-changed(v);
+                }
+            }
+            Text {
+                width: 44px;
+                text: CaptionsState.threshold-text;
+                color: Theme.text-primary;
+                font-family: Theme.meta-family;
+                font-size: Theme.caption-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        if CaptionsState.has-transcript: Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                spacing: Theme.space-8;
+                for source[i] in CaptionsState.sources: SourceText {
+                    source: source;
+                    index: i;
+                }
+            }
+        }
+
+        if CaptionsState.has-transcript: HorizontalLayout {
+            spacing: Theme.space-5;
+            height: 44px;
+            Text {
+                text: CaptionsState.old-length;
+                color: Theme.text-tertiary;
+                font-family: Theme.meta-family;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                accessible-label: @tr("Length");
+                if CaptionsState.has-cuts: Rectangle {
+                    y: parent.height / 2;
+                    height: 1px;
+                    background: Theme.text-tertiary;
+                }
+            }
+            Text {
+                text: CaptionsState.new-length;
+                color: Theme.text-primary;
+                font-family: Theme.meta-family;
+                font-size: 22px;
+                font-weight: Theme.button-weight;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: CaptionsState.cuts-text;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            PrimaryButton {
+                compact: true;
+                text: @tr("Cut");
+                enabled: CaptionsState.has-cuts;
+                clicked => {
+                    CaptionsState.make-cuts();
+                }
+            }
+        }
+    }
+
+    Divider {
+        x: parent.width - self.width;
+        width: Metrics.divider;
+    }
+}
+
+// The toolbar over the timeline while Edit by text is open: what the marks mean, and Restore all.
+export component EditByTextToolbar inherits Rectangle {
+    height: Metrics.timeline-toolbar-height;
+
+    HorizontalLayout {
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-4;
+        cross-axis-alignment: center;
+        CutSwatch {
+            width: 22px;
+            height: 14px;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Removed by the transcript, closes the gap on every layer");
+            color: Theme.text-secondary;
+            font-size: Theme.chip-size;
+            overflow: elide;
+        }
+        SecondaryButton {
+            height: 40px;
+            text: @tr("Restore all");
+            enabled: CaptionsState.has-cuts;
+            clicked => {
+                CaptionsState.restore-all();
+            }
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}
+
+// The stretches Edit by text will cut, across every layer of the timeline: laid over its lanes,
+// `scroll` pixels along, without taking their clicks.
+export component CutBands inherits Rectangle {
+    in property <length> scroll;
+
+    Rectangle {
+        x: Theme.timeline-header-width + 1px;
+        width: root.width - self.x;
+        clip: true;
+        for band in CaptionsState.bands: CutSwatch {
+            x: band.x - root.scroll;
+            y: 0;
+            width: max(2px, band.width);
+            height: root.height;
+            border-radius: 0;
+        }
+    }
+}

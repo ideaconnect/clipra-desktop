@@ -850,6 +850,7 @@ dependencies = [
  "clipra-audio",
  "clipra-gpu",
  "clipra-media",
+ "clipra-ml",
  "clipra-model",
  "clipra-platform",
  "clipra-text",

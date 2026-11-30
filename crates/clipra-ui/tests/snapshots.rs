@@ -861,3 +861,216 @@ fn home_matches_the_board() {
     app.show().unwrap();
     check_snapshot("home", &render(&window));
 }
+
+// Captions (TabletCaptions, TabletCaptions--transcribe-tab, TabletTranscript).
+
+fn caption_row(time: &str, active: bool, words: &[(&str, bool)]) -> clipra_ui::CaptionRowView {
+    clipra_ui::CaptionRowView {
+        time: time.into(),
+        active,
+        words: ModelRc::new(VecModel::from(
+            words
+                .iter()
+                .map(|(text, unsure)| clipra_ui::CaptionWordView {
+                    text: (*text).into(),
+                    unsure: *unsure,
+                    found: false,
+                    picked: false,
+                })
+                .collect::<Vec<_>>(),
+        )),
+    }
+}
+
+fn plain(text: &str) -> Vec<(&str, bool)> {
+    text.split(' ').map(|w| (w, false)).collect()
+}
+
+/// The captions of the TabletCaptions board, the Style tab open.
+fn captions_sample(app: &AppWindow) {
+    use clipra_ui::{
+        CaptionLanguageView, CaptionsPositionKind, CaptionsState, CaptionsStyleKind, CaptionsTab,
+        EditorTool, WhisperModelState, WhisperModelView,
+    };
+    editor_sample(app);
+    app.global::<EditorState>().set_tool(EditorTool::Captions);
+    let c = app.global::<CaptionsState>();
+    let mut tram = plain("Tomorrow we’re taking the tram up to");
+    tram.push(("Alfama", true));
+    let mut sintra = plain("and then the train out to");
+    sintra.push(("Sintra", true));
+    c.set_captions(ModelRc::new(VecModel::from(vec![
+        caption_row(
+            "00:06.0 → 00:08.8",
+            true,
+            &plain("We finally made it to Lisbon"),
+        ),
+        caption_row(
+            "00:09.4 → 00:11.6",
+            false,
+            &plain("The light here is unreal"),
+        ),
+        caption_row("00:12.1 → 00:15.0", false, &tram),
+        caption_row("00:15.6 → 00:18.2", false, &sintra),
+        caption_row("00:18.9 → 00:21.0", false, &plain("if the weather holds")),
+    ])));
+    c.set_count("5 captions".into());
+    c.set_to_check("2 words to check".into());
+    c.set_languages(ModelRc::new(VecModel::from(vec![
+        CaptionLanguageView {
+            label: "EN · original".into(),
+            selected: true,
+        },
+        CaptionLanguageView {
+            label: "PL".into(),
+            selected: false,
+        },
+    ])));
+    c.set_tab(CaptionsTab::Style);
+    c.set_has_look(true);
+    c.set_style(CaptionsStyleKind::BoldPop);
+    c.set_position(CaptionsPositionKind::Bottom);
+    c.set_scale(1.0);
+    c.set_points("22 pt".into());
+    c.set_max_two_lines(true);
+    c.set_layer_line("L6 · top of the stack".into());
+    let model = |name: &str, size: &str, state| WhisperModelView {
+        name: name.into(),
+        size: size.into(),
+        note: "".into(),
+        recommended: name == "Base",
+        state,
+        percent: 0,
+    };
+    c.set_models(ModelRc::new(VecModel::from(vec![
+        model("Tiny", "78 MB", WhisperModelState::Installed),
+        model("Base", "148 MB", WhisperModelState::Installed),
+        model("Small", "488 MB", WhisperModelState::Installed),
+        model("Large v3 Turbo", "574 MB", WhisperModelState::Missing),
+    ])));
+    c.set_model(1);
+    c.set_language("Auto-detect".into());
+    c.set_generate_text("Regenerate with Base".into());
+    c.set_generate_enabled(true);
+    c.set_note("Replaces the 5 captions made from these clips, edits included".into());
+}
+
+#[test]
+fn captions_match_the_board() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    captions_sample(&app);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("captions", &render(&window));
+}
+
+#[test]
+fn captions_transcribe_tab_matches_the_board() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    captions_sample(&app);
+    app.global::<clipra_ui::CaptionsState>()
+        .set_tab(clipra_ui::CaptionsTab::Transcribe);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("captions-transcribe", &render(&window));
+}
+
+/// The TabletTranscript board: the design's speech with fillers and long pauses cut.
+#[test]
+fn edit_by_text_matches_the_board() {
+    use clipra_ui::{
+        CaptionsState, CutBandView, TranscriptSourceView, TranscriptTokenKind, TranscriptTokenView,
+    };
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    captions_sample(&app);
+    let c = app.global::<CaptionsState>();
+    c.set_edit_by_text(true);
+    c.set_has_transcript(true);
+    let token = |text: &str, kind, cut| TranscriptTokenView {
+        text: text.into(),
+        kind,
+        cut,
+        spoken: text == "Lisbon.",
+    };
+    let words = |text: &str| -> Vec<TranscriptTokenView> {
+        text.split(' ')
+            .map(|w| token(w, TranscriptTokenKind::Word, false))
+            .collect()
+    };
+    let mut first = vec![token("um", TranscriptTokenKind::Filler, true)];
+    first.extend(words("We finally made it to Lisbon."));
+    first.push(token("pause 0.6 s", TranscriptTokenKind::Pause, true));
+    first.extend(words("The light here is,"));
+    first.push(token("uh,", TranscriptTokenKind::Filler, true));
+    first.push(token("unreal.", TranscriptTokenKind::Word, false));
+    first.push(token("pause 0.5 s", TranscriptTokenKind::Pause, false));
+    let mut second = words("Tomorrow we’re taking the tram up to Alfama,");
+    second.push(token("pause 0.6 s", TranscriptTokenKind::Pause, true));
+    second.extend(words("and then"));
+    second.push(token("um", TranscriptTokenKind::Filler, true));
+    second.extend(words("the train out to Sintra,"));
+    second.push(token("pause 0.7 s", TranscriptTokenKind::Pause, true));
+    second.extend(words("if the weather holds,"));
+    second.push(token("you know.", TranscriptTokenKind::Filler, true));
+    c.set_sources(ModelRc::new(VecModel::from(vec![
+        TranscriptSourceView {
+            time: "00:05.5".into(),
+            title: "sunset.mp4 · L3".into(),
+            tokens: ModelRc::new(VecModel::from(first)),
+        },
+        TranscriptSourceView {
+            time: "00:12.1".into(),
+            title: "voiceover.m4a · L2".into(),
+            tokens: ModelRc::new(VecModel::from(second)),
+        },
+    ])));
+    c.set_cut_fillers(true);
+    c.set_cut_pauses(true);
+    c.set_fillers_count(4);
+    c.set_pauses_count(3);
+    c.set_threshold(0.5);
+    c.set_threshold_text("0.5 s".into());
+    c.set_old_length("0:42.0".into());
+    c.set_new_length("0:38.6".into());
+    c.set_has_cuts(true);
+    c.set_cuts_text("7 cuts · 3.4 s shorter".into());
+    let pps = 48.0;
+    let bands = [
+        (5.5, 5.9),
+        (8.8, 9.4),
+        (10.6, 10.9),
+        (15.0, 15.6),
+        (16.2, 16.6),
+    ]
+    .iter()
+    .chain(&[(18.2, 18.9), (20.6, 21.0)])
+    .map(|(a, b)| CutBandView {
+        x: a * pps,
+        width: (b - a) * pps,
+    })
+    .collect::<Vec<_>>();
+    c.set_bands(ModelRc::new(VecModel::from(bands)));
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("edit-by-text", &render(&window));
+}
+
+/// The Transcribe tab and Edit by text in Polish, to see that every label fits.
+#[test]
+fn captions_in_polish_fit() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    slint::select_bundled_translation("pl").expect("bundled translations");
+    captions_sample(&app);
+    app.global::<clipra_ui::CaptionsState>()
+        .set_tab(clipra_ui::CaptionsTab::Transcribe);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("captions-transcribe-pl", &render(&window));
+}

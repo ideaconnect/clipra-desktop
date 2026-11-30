@@ -12,6 +12,7 @@ mod generated {
 pub use generated::*;
 
 pub mod app;
+pub mod captions;
 pub mod editor;
 mod export_run;
 pub mod export_vm;

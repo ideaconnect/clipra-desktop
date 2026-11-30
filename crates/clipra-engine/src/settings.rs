@@ -45,6 +45,9 @@ pub struct Settings {
     /// The first-run screen was seen.
     #[serde(rename = "onboarded")]
     pub onboarded: bool,
+    /// The Whisper model Auto captions last used, by catalog id (mobile `captionModel`).
+    #[serde(rename = "captionModel", skip_serializing_if = "Option::is_none")]
+    pub caption_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -55,6 +58,7 @@ impl Default for Settings {
             ask_on_metered: yes(),
             use_gpu: yes(),
             onboarded: false,
+            caption_model: None,
         }
     }
 }
