@@ -1,5 +1,6 @@
-// The Audio tab (TabletEditor--audio-tab; mobile `AudioTab`; spec section 11): volume in dB
-// and mute, fades, normalize to -14 LUFS, AI voice cleanup, and detach to a free layer.
+// The Audio tab (TabletEditor--audio-tab; mobile `AudioTab`, with the TabletAudio board's
+// controls; spec section 11): volume in dB and mute, fades, normalize to -14 LUFS, noise
+// reduction, AI voice cleanup, ducking, beat markers, and detach to a free layer.
 
 import { Theme } from "../theme.slint";
 import { Icons } from "../components/base.slint";
@@ -90,11 +91,42 @@ export component AudioTab inherits VerticalLayout {
         }
     }
 
+    // Noise reduction (#38): the spectral gate, with its strength.
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: @tr("Noise reduction");
+            subtitle: InspectorState.audio.noise-working != "" ? InspectorState.audio.noise-working : @tr("Spectral gate for steady hum and hiss");
+            checked: InspectorState.audio.noise;
+            toggled(on) => {
+                InspectorState.noise-toggled(on);
+            }
+        }
+        if InspectorState.audio.noise: SliderRow {
+            height: 32px;
+            label: @tr("Strength");
+            value: InspectorState.audio.noise-strength;
+            text: InspectorState.audio.noise-strength-text;
+            revision: InspectorState.revision;
+            label-width: 78px;
+            value-width: 44px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.noise-strength, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.noise-strength, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.noise-strength, t);
+            }
+        }
+    }
+
     VerticalLayout {
         spacing: Theme.space-2;
         SwitchRow {
             title: @tr("AI voice cleanup");
-            subtitle: @tr("Cuts wind, traffic and room noise");
+            subtitle: InspectorState.audio.cleaning != "" ? InspectorState.audio.cleaning : @tr("Cuts wind, traffic and room noise");
             checked: InspectorState.audio.cleanup;
             toggled(on) => {
                 InspectorState.cleanup-toggled(on);
@@ -149,6 +181,50 @@ export component AudioTab inherits VerticalLayout {
             clicked => {
                 InspectorState.cleanup-to-all();
             }
+        }
+    }
+
+    // Ducking (#40): music lowers itself under all speech; a voice lowers the other clips.
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: InspectorState.audio.music ? @tr("Auto-duck under speech") : @tr("Duck music under this voice");
+            subtitle: InspectorState.audio.duck-detail;
+            checked: InspectorState.audio.ducking;
+            toggled(on) => {
+                InspectorState.ducking-toggled(on);
+            }
+        }
+        if InspectorState.audio.ducking: SliderRow {
+            height: 32px;
+            label: @tr("Lower by");
+            value: InspectorState.audio.duck-depth;
+            minimum: 3;
+            maximum: 24;
+            step: 1;
+            text: InspectorState.audio.duck-depth-text;
+            revision: InspectorState.revision;
+            label-width: 78px;
+            value-width: 56px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.duck-depth, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.duck-depth, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.duck-depth, t);
+            }
+        }
+    }
+
+    // Beat markers (#40): ticks on the clip that cuts snap to, and the tempo once found.
+    SwitchRow {
+        title: @tr("Beat markers");
+        subtitle: InspectorState.audio.beats-detail;
+        checked: InspectorState.audio.beats;
+        toggled(on) => {
+            InspectorState.beats-toggled(on);
         }
     }
 

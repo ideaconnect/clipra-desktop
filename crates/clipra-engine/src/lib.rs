@@ -21,6 +21,7 @@ pub mod resolver;
 pub mod session;
 pub mod settings;
 pub mod sound_analysis;
+pub mod sound_prep;
 pub mod source;
 pub mod stabilize;
 pub mod tiles;
@@ -28,7 +29,9 @@ pub mod timeline_compositor;
 pub mod transcribe;
 pub mod updates;
 pub mod video_import;
+pub mod voice_cleaner;
 pub mod voiceover;
+pub mod wav;
 
 pub use frame_builder::FramePlan;
 pub use timeline_compositor::{FrameInput, TimelineCompositor};

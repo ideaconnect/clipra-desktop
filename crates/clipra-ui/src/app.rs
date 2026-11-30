@@ -11,7 +11,9 @@ use clipra_engine::cache::MediaCache;
 use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::library::Library;
 use clipra_engine::settings::Settings;
+use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::stabilize::Stabilizer;
+use clipra_engine::voice_cleaner::VoiceCleaner;
 use clipra_engine::{FrameImporter, ImportError};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
@@ -35,6 +37,9 @@ pub struct AppContext {
     pub settings: RefCell<Settings>,
     /// Camera motion analysis for Stabilize (#54), shared by every project.
     pub stabilizer: Arc<Stabilizer>,
+    /// AI voice cleanup and noise reduction (#38, #39), and speech and beats (#40).
+    pub voices: Arc<VoiceCleaner>,
+    pub analyzer: Arc<SoundAnalyzer>,
 }
 
 impl AppContext {
@@ -53,6 +58,11 @@ impl AppContext {
             Some(gpu.clone()),
             hw.clone(),
         ));
+        let voices = Arc::new(VoiceCleaner::new(
+            cache.clone(),
+            clipra_ml::ModelStore::new(dirs.models()),
+        ));
+        let analyzer = Arc::new(SoundAnalyzer::new(cache.clone()));
         let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 6));
         Ok(Self {
             gpu,
@@ -63,6 +73,8 @@ impl AppContext {
             jobs: Arc::new(Jobs::new(workers)),
             settings: RefCell::new(settings),
             stabilizer,
+            voices,
+            analyzer,
             dirs,
         })
     }

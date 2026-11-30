@@ -91,10 +91,19 @@ pub fn start(
     let ctx = &ui.ctx;
     let (gpu, hw, importer) = (ctx.gpu.clone(), ctx.hw.clone(), ctx.importer.clone());
     let resolver = DesktopResolver::new(ctx.cache.clone(), ctx.dirs.luts(), Purpose::Export);
+    let (cache, voices, analyzer) = (ctx.cache.clone(), ctx.voices.clone(), ctx.analyzer.clone());
     std::thread::Builder::new()
         .name("export".into())
         .spawn(move || {
-            let drawn = settings.drawn(&project);
+            // Cleaned voices, speech for ducking, and loudness measured on what plays (#37 to
+            // #40), made now where the background work has not finished.
+            let drawn = clipra_engine::sound_prep::prepare(
+                &settings.drawn(&project),
+                &voices,
+                &analyzer,
+                &cache,
+                &|| control.is_cancelled(),
+            );
             let size = settings.output_size(&project);
             let fps = settings.frame_rate.fps();
             let timeline =

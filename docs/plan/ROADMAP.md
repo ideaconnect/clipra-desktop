@@ -222,14 +222,14 @@ Export H.264, HEVC or AV1 from originals with hardware encoders, in the backgrou
 
 Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording.
 
-- [~] `M7-loudness` Loudness normalization and gain - depends on M2-audio-playback
+- [x] `M7-loudness` Loudness normalization and gain - depends on M2-audio-playback
   - Port ClipGain and the loudness meter; volume, fades, normalization, limiter.
   - Done when: Loudness tests match the mobile LoudnessMeter numbers
-- [~] `M7-noise` Noise reduction and AI voice cleanup - depends on M7-loudness
+- [x] `M7-noise` Noise reduction and AI voice cleanup - depends on M7-loudness
   - Spectral gate; DeepFilterNet 3 on ONNX Runtime (WebGPU, CPU fallback); RNNoise.
   - Done when: DeepFilterNet output matches the mobile golden within tolerance
   - Done when: 10 s of audio cleans in under 1 s on the reference machine
-- [~] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
+- [x] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
   - Port speech and beat detectors; ducking envelopes; beat markers with snapping.
   - Done when: Detector tests match the mobile numbers
 - [x] `M7-voiceover` Voiceover recording and waveforms - depends on M2-audio-playback

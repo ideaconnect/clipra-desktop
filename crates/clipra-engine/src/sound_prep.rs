@@ -1,0 +1,90 @@
+//! What the export makes ready before it draws (mobile `ExportRenderer.prepareVoices` and
+//! `measured`): every clip's cleaned voice and noise reduction where the background work has not
+//! finished (#38, #39), the speech that ducking needs (#40), and every normalized clip measured
+//! on what it plays (#37), so the export reaches the loudness target even when the cleanup took
+//! loudness away after the clip was measured.
+
+use std::path::PathBuf;
+
+use clipra_model::{Clip, ClipType, MediaAsset, Project};
+
+use crate::cache::MediaCache;
+use crate::resolver::DesktopResolver;
+use crate::sound_analysis::{SoundAnalyzer, loudness};
+use crate::voice_cleaner::{VoiceCleaner, played};
+
+/// Makes `project`'s sound ready for the export and gives it back with every normalized clip
+/// measured on what it plays. `stopped` ends the work early (the export was cancelled).
+pub fn prepare(
+    project: &Project,
+    voices: &VoiceCleaner,
+    analyzer: &SoundAnalyzer,
+    cache: &MediaCache,
+    stopped: &dyn Fn() -> bool,
+) -> Project {
+    for clip in project.layers.iter().flat_map(|l| &l.clips) {
+        let (cleanup, noise) = (clip.audio.voice_cleanup, clip.audio.noise_reduction);
+        if cleanup.is_none() && noise.is_none() {
+            continue;
+        }
+        let Some(asset) = asset_with_sound(project, clip) else {
+            continue;
+        };
+        if stopped() {
+            return project.clone();
+        }
+        if let Err(e) = voices.prepare(asset, cleanup, noise, stopped) {
+            log::warn!("voice cleanup of {} for the export: {e}", asset.id);
+        }
+    }
+    analyzer.prepare(project, stopped);
+    measured(project, cache)
+}
+
+/// `project` with every normalized clip (#37) measured on what the export plays: its cleaned or
+/// noise-reduced voice (#38, #39), else its original media, over the clip's own stretch. A clip
+/// that can't be measured keeps what it has.
+pub fn measured(project: &Project, cache: &MediaCache) -> Project {
+    let mut out = project.clone();
+    for clip in out.layers.iter_mut().flat_map(|l| &mut l.clips) {
+        if clip.audio.loudness_target.is_none() {
+            continue;
+        }
+        let Some((path, from_us, to_us)) = what_plays(project, clip, cache) else {
+            continue;
+        };
+        match loudness(&path, from_us, to_us) {
+            Ok(Some((lufs, peak))) => {
+                clip.audio.measured_lufs = Some(lufs);
+                clip.audio.true_peak_db = Some(peak);
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("can't measure {}: {e}", path.display()),
+        }
+    }
+    out
+}
+
+/// The file `clip` plays its sound from, and the stretch of it: its cleaned or noise-reduced
+/// voice once that is ready, else its original media.
+pub fn what_plays(
+    project: &Project,
+    clip: &Clip,
+    cache: &MediaCache,
+) -> Option<(PathBuf, i64, i64)> {
+    let source = clip.source.as_ref()?;
+    let asset = asset_with_sound(project, clip)?;
+    let path = played(
+        cache,
+        &asset.id,
+        clip.audio.voice_cleanup,
+        clip.audio.noise_reduction,
+    )
+    .or_else(|| DesktopResolver::original(asset))?;
+    Some((path, source.in_point_us, source.out_point_us))
+}
+
+fn asset_with_sound<'a>(project: &'a Project, clip: &Clip) -> Option<&'a MediaAsset> {
+    let asset = project.asset(&clip.source.as_ref()?.media_id)?;
+    (asset.has_audio || clip.r#type == ClipType::Audio).then_some(asset)
+}

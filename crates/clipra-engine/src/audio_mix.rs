@@ -320,20 +320,29 @@ impl PreviewMixer {
 }
 
 /// The file a clip's sound comes from, if it plays sound the mixer handles now (forwards, at
-/// any speed or ramp; reversed sound comes from the reversed-sound cache, M4-speed).
+/// any speed or ramp; reversed sound comes from the reversed-sound cache, M4-speed): its cleaned
+/// or noise-reduced voice once that is made (#38, #39), else the sound decoded ahead (#268),
+/// else its media's own. Each lines up with the media from its start.
 fn sound_of(clip: &RenderClip) -> Option<PathBuf> {
     if clip.speed.reverse {
         return None;
     }
-    match &clip.source {
+    let media = match &clip.source {
         RenderSource::Video {
             path,
             has_audio: true,
             ..
-        } => Some(path.clone()),
-        RenderSource::Audio { path, .. } => Some(path.clone()),
-        _ => None,
-    }
+        } => path,
+        RenderSource::Audio { path, .. } => path,
+        _ => return None,
+    };
+    Some(
+        clip.voice_path
+            .as_ref()
+            .or(clip.decoded_sound_path.as_ref())
+            .unwrap_or(media)
+            .clone(),
+    )
 }
 
 fn in_point(clip: &RenderClip) -> i64 {
