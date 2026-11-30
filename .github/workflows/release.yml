@@ -37,7 +37,8 @@ jobs:
             freetype-devel libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
             alsa-lib-devel dbus-devel rustup binutils tar gzip curl rpm-build dpkg \
             desktop-file-utils appstream gh
-          # OpenH264's headers, for linking only: the packages never ship OpenH264.
+          # OpenH264's headers, to build FFmpeg's encoder only: FFmpeg loads OpenH264 at run time
+          # (patch 0002) and the packages never ship it.
           dnf install -y --setopt=install_weak_deps=False --enablerepo=fedora-cisco-openh264 \
             openh264-devel
       - uses: actions/checkout@v4

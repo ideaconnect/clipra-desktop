@@ -5,6 +5,10 @@
 //! build with nothing GPL, version 3 or nonfree, and installs it into a prefix together with
 //! `configure-line.txt`, the tarball's SHA-256 and the patches. The Flatpak manifest builds the
 //! same source with the same options (a test keeps them in sync).
+//!
+//! OpenH264 is loaded at run time (patch 0002): its headers and pkg-config file are needed to
+//! build, but libavcodec must not link it, so that Cisco's binary is a separate download
+//! (ADR 0002). [`verify_prefix`] refuses a libavcodec that needs libopenh264.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,7 +39,9 @@ pub const LIBS: [(&str, u32); 5] = [
 ///
 /// Nothing is autodetected, so the build is the same on every machine: only the listed
 /// libraries are used. libavdevice and libavfilter are not used by Clipra. `--disable-network`
-/// leaves out every network protocol, so FFmpeg can never send media off the machine.
+/// leaves out every network protocol, so FFmpeg can never send media off the machine. The
+/// libopenh264 decoder would link OpenH264 (only the encoder loads it at run time), and Clipra
+/// decodes H.264 with FFmpeg's own decoder or the GPU, so it is left out.
 pub const CONFIGURE_FLAGS: &[&str] = &[
     "--enable-shared",
     "--disable-static",
@@ -55,6 +61,7 @@ pub const CONFIGURE_FLAGS: &[&str] = &[
     "--enable-libdav1d",
     "--enable-libsvtav1",
     "--enable-libopenh264",
+    "--disable-decoder=libopenh264",
     "--enable-libopus",
     "--extra-version=clipra",
 ];
@@ -281,7 +288,16 @@ fn build_key(flags: &[&str], patches: &[PathBuf], prefix: &Path) -> Result<Strin
 
 fn check_tools() -> Result<()> {
     let mut missing = Vec::new();
-    for tool in ["curl", "tar", "patch", "make", "cc", "nasm", "pkg-config"] {
+    for tool in [
+        "curl",
+        "tar",
+        "patch",
+        "make",
+        "cc",
+        "nasm",
+        "pkg-config",
+        "readelf",
+    ] {
         if !util::has_program(tool) {
             missing.push(tool.to_string());
         }
@@ -346,6 +362,14 @@ pub fn verify_prefix(prefix: &Path) -> Result<()> {
     if lib.join("libpostproc.so").exists() {
         bail!("libpostproc is GPL and must not be built");
     }
+    let avcodec = format!("libavcodec.so.{}", LIBS[1].1);
+    let needed = needed(&lib.join(&avcodec))?;
+    if let Some(openh264) = needed.iter().find(|n| links_openh264(n)) {
+        bail!(
+            "{avcodec} needs {openh264}: OpenH264 must be loaded at run time (patch 0002), \
+             never linked (ADR 0002)"
+        );
+    }
     let avutil = fs::read(lib.join(format!("libavutil.so.{}", LIBS[2].1)))?;
     if !contains(&avutil, b"LGPL version 2.1 or later") {
         bail!("libavutil does not report LGPL version 2.1 or later");
@@ -389,6 +413,29 @@ pub fn verify_prefix(prefix: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The NEEDED entries of a shared library (`readelf -d`).
+pub fn needed(file: &Path) -> Result<Vec<String>> {
+    let dynamic = util::output(Command::new("readelf").arg("-d").arg(file))?;
+    Ok(needed_in(&dynamic))
+}
+
+fn needed_in(dynamic: &str) -> Vec<String> {
+    dynamic
+        .lines()
+        .filter(|l| l.contains("(NEEDED)"))
+        .filter_map(|l| {
+            let start = l.find('[')? + 1;
+            let end = l.rfind(']')?;
+            Some(l[start..end].to_string())
+        })
+        .collect()
+}
+
+/// Whether a NEEDED entry is OpenH264, which no shipped library may link.
+pub fn links_openh264(soname: &str) -> bool {
+    soname.starts_with("libopenh264.")
+}
+
 /// The configure line FFmpeg embeds in each library (`avcodec_configuration()`).
 fn embedded_configuration(bytes: &[u8]) -> Option<String> {
     let start = find(bytes, b"--prefix=")?;
@@ -419,6 +466,28 @@ mod tests {
     }
 
     #[test]
+    fn openh264_is_loaded_at_run_time_not_linked() {
+        let dynamic =
+            " 0x0000000000000001 (NEEDED)             Shared library: [libswresample.so.7]
+ 0x0000000000000001 (NEEDED)             Shared library: [libopenh264.so.8]
+ 0x000000000000000e (SONAME)             Library soname: [libavcodec.so.63]";
+        let needed = needed_in(dynamic);
+        assert_eq!(needed, ["libswresample.so.7", "libopenh264.so.8"]);
+        assert!(links_openh264(&needed[1]));
+        assert!(!links_openh264(&needed[0]));
+        // The encoder stays, the decoder (which would link OpenH264) goes.
+        assert!(CONFIGURE_FLAGS.contains(&"--enable-libopenh264"));
+        assert!(CONFIGURE_FLAGS.contains(&"--disable-decoder=libopenh264"));
+        let patch = patches()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.to_string_lossy().contains("libopenh264enc"))
+            .expect("the patch that loads OpenH264 at run time");
+        let text = fs::read_to_string(patch).unwrap();
+        assert!(text.contains("openh264_library"));
+    }
+
+    #[test]
     fn reads_the_embedded_configuration() {
         let lib = b"\x00junk\x00--prefix=/x --enable-shared\x00more";
         assert_eq!(
@@ -444,8 +513,25 @@ mod tests {
         }
         for patch in patches().unwrap() {
             let name = patch.file_name().unwrap().to_string_lossy().into_owned();
-            assert!(manifest.contains(&name), "the manifest applies {name}");
+            let path = format!("path: ../ffmpeg/patches/{name}\n");
+            assert_eq!(
+                manifest.matches(&path).count(),
+                2,
+                "the manifest applies {name} and ships it as a file"
+            );
+            assert!(
+                manifest.contains(&format!("patches {name}\n")),
+                "the manifest installs {name} with the licenses"
+            );
         }
+        // The stand-in for OpenH264 is there to build, never shipped, and FFmpeg must not link
+        // OpenH264.
+        let noopenh264 = manifest
+            .split("  - name: ")
+            .find(|m| m.starts_with("noopenh264\n"))
+            .expect("the noopenh264 module");
+        assert!(noopenh264.contains("cleanup:\n      - '*'\n"));
+        assert!(manifest.contains("NEEDED.*libopenh264"));
         for flag in FORBIDDEN {
             assert!(!manifest.contains(flag), "the manifest must not use {flag}");
         }

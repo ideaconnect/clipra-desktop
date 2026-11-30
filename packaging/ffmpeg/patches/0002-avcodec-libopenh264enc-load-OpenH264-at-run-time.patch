@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bartosz=20Pacho=C5=82ek?=
+ <3039162+bpacholek@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 12:00:00 +0100
+Subject: [PATCH] avcodec/libopenh264enc: load OpenH264 at run time
+
+Resolve WelsCreateSVCEncoder and WelsDestroySVCEncoder with dlopen and
+dlsym (LoadLibrary and GetProcAddress on Windows) when the encoder opens,
+instead of linking libopenh264. The library comes from the new private
+option openh264_library, a path or a library name, which defaults to the
+name of OpenH264's ABI (libopenh264.so.8, openh264-8.dll,
+libopenh264.8.dylib). When it cannot be loaded, or lacks either function,
+init fails with AVERROR_ENCODER_NOT_FOUND and says why.
+
+Every other call goes through the ISVCEncoder interface, so nothing in
+libavcodec references an OpenH264 symbol any more and the linker drops
+the DT_NEEDED entry (-Wl,--as-needed). OpenH264's headers and pkg-config
+file are still needed to build. This lets an application use Cisco's
+OpenH264 binary, which Cisco's patent license requires to be downloaded
+separately to the user's device and never shipped with the software,
+and lets the user turn it on and off.
+
+The libopenh264 decoder still links OpenH264: build with
+--disable-decoder=libopenh264 to leave it out.
+---
+ configure                   |  1 +
+ libavcodec/libopenh264enc.c | 69 +++++++++++++++++++++++++++++++++++--
+ 2 files changed, 68 insertions(+), 2 deletions(-)
+
+diff --git a/configure b/configure
+index f5e1fbb..68647ee 100755
+--- a/configure
++++ b/configure
+@@ -3833,6 +3833,7 @@ libopencore_amrwb_decoder_deps="libopencore_amrwb"
+ libopenh264_decoder_deps="libopenh264"
+ libopenh264_decoder_select="h264_mp4toannexb_bsf"
+ libopenh264_encoder_deps="libopenh264"
++libopenh264_encoder_deps_any="libdl LoadLibrary"
+ libopenjpeg_encoder_deps="libopenjpeg"
+ libopenmpt_demuxer_deps="libopenmpt"
+ libopus_decoder_deps="libopus"
+diff --git a/libavcodec/libopenh264enc.c b/libavcodec/libopenh264enc.c
+index 6f6f264..af6799c 100644
+--- a/libavcodec/libopenh264enc.c
++++ b/libavcodec/libopenh264enc.c
+@@ -22,6 +22,13 @@
+ #include <wels/codec_api.h>
+ #include <wels/codec_ver.h>
+ 
++#ifdef _WIN32
++#include <windows.h>
++#include "compat/w32dlfcn.h"
++#else
++#include <dlfcn.h>
++#endif
++
+ #include "libavutil/attributes.h"
+ #include "libavutil/common.h"
+ #include "libavutil/mem.h"
+@@ -41,9 +48,27 @@
+ 
+ #define TARGET_BITRATE_DEFAULT 2*1000*1000
+ 
++/* OpenH264 is loaded when the encoder opens, not linked: the library is a
++ * separate download (Cisco's binary) or the system's. By default it is found
++ * by the name of its ABI (OpenH264 2.6 and 2.7); the openh264_library option
++ * names another file. */
++#if defined(_WIN32)
++#define OPENH264_LIBRARY "openh264-8.dll"
++#elif defined(__APPLE__)
++#define OPENH264_LIBRARY "libopenh264.8.dylib"
++#else
++#define OPENH264_LIBRARY "libopenh264.so.8"
++#endif
++
++typedef int  (*CreateSVCEncoderFn)(ISVCEncoder **encoder);
++typedef void (*DestroySVCEncoderFn)(ISVCEncoder *encoder);
++
+ typedef struct SVCContext {
+     const AVClass *av_class;
+     ISVCEncoder *encoder;
++    char *library;
++    void *handle;
++    DestroySVCEncoderFn destroy_encoder;
+     int slice_mode;
+     int loopfilter;
+     int profile;
+@@ -60,6 +85,7 @@ typedef struct SVCContext {
+ #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
+ #define DEPRECATED AV_OPT_FLAG_DEPRECATED
+ static const AVOption options[] = {
++    { "openh264_library", "OpenH264 library to load: a path or a library name", OFFSET(library), AV_OPT_TYPE_STRING, { .str = OPENH264_LIBRARY }, 0, 0, VE },
+     { "loopfilter", "enable loop filter", OFFSET(loopfilter), AV_OPT_TYPE_INT, { .i64 = 1 }, 0, 1, VE },
+     { "profile", "set profile restrictions", OFFSET(profile), AV_OPT_TYPE_INT, { .i64 = AV_PROFILE_UNKNOWN }, AV_PROFILE_UNKNOWN, 0xffff, VE, .unit = "profile" },
+ #define PROFILE(name, value)  name, NULL, 0, AV_OPT_TYPE_CONST, { .i64 = value }, 0, 0, VE, .unit = "profile"
+@@ -100,12 +126,46 @@ static av_cold int svc_encode_close(AVCodecContext *avctx)
+     SVCContext *s = avctx->priv_data;
+ 
+     if (s->encoder)
+-        WelsDestroySVCEncoder(s->encoder);
++        s->destroy_encoder(s->encoder);
++    s->encoder = NULL;
++    if (s->handle)
++        dlclose(s->handle);
++    s->handle = NULL;
+     if (s->skipped > 0)
+         av_log(avctx, AV_LOG_WARNING, "%d frames skipped\n", s->skipped);
+     return 0;
+ }
+ 
++/* Loads the OpenH264 library and finds the two functions the encoder calls;
++ * everything else goes through the encoder's interface. */
++static av_cold int load_openh264(AVCodecContext *avctx, CreateSVCEncoderFn *create)
++{
++    SVCContext *s = avctx->priv_data;
++    const char *library = s->library && *s->library ? s->library : OPENH264_LIBRARY;
++
++    s->handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
++    if (!s->handle) {
++#ifdef _WIN32
++        av_log(avctx, AV_LOG_ERROR, "Cannot load OpenH264 from %s\n", library);
++#else
++        av_log(avctx, AV_LOG_ERROR, "Cannot load OpenH264 from %s: %s\n", library, dlerror());
++#endif
++        return AVERROR_ENCODER_NOT_FOUND;
++    }
++    *create            = (CreateSVCEncoderFn)dlsym(s->handle, "WelsCreateSVCEncoder");
++    s->destroy_encoder = (DestroySVCEncoderFn)dlsym(s->handle, "WelsDestroySVCEncoder");
++    if (!*create || !s->destroy_encoder) {
++        av_log(avctx, AV_LOG_ERROR, "%s is not OpenH264: it has no "
++               "WelsCreateSVCEncoder or WelsDestroySVCEncoder\n", library);
++        dlclose(s->handle);
++        s->handle = NULL;
++        s->destroy_encoder = NULL;
++        return AVERROR_ENCODER_NOT_FOUND;
++    }
++    av_log(avctx, AV_LOG_VERBOSE, "OpenH264 loaded from %s\n", library);
++    return 0;
++}
++
+ static av_cold int svc_encode_init(AVCodecContext *avctx)
+ {
+     SVCContext *s = avctx->priv_data;
+@@ -113,8 +173,13 @@ static av_cold int svc_encode_init(AVCodecContext *avctx)
+     int log_level;
+     WelsTraceCallback callback_function;
+     AVCPBProperties *props;
++    CreateSVCEncoderFn create_encoder;
++    int err;
++
++    if ((err = load_openh264(avctx, &create_encoder)) < 0)
++        return err;
+ 
+-    if (WelsCreateSVCEncoder(&s->encoder)) {
++    if (create_encoder(&s->encoder)) {
+         av_log(avctx, AV_LOG_ERROR, "Unable to create encoder\n");
+         return AVERROR_UNKNOWN;
+     }
