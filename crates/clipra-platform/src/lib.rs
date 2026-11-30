@@ -8,12 +8,14 @@ mod dialogs;
 mod dirs_;
 mod network;
 mod notify;
+mod uri;
 
 pub use about::{is_flatpak, open_url};
 pub use dialogs::{FileKind, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
 pub use network::network_is_metered;
 pub use notify::notify;
+pub use uri::{file_uri, uri_path};
 
 /// Opens a file with the system's default app (Saved screen: "Open").
 pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {

@@ -21,38 +21,7 @@ const PHOTO_FORMATS: &[&str] = &[
     "jpegxl_pipe",
 ];
 
-/// The `file://` URI of an absolute path, as projects store it on the desktop (ADR 0003).
-pub fn file_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                uri.push(byte as char)
-            }
-            other => uri.push_str(&format!("%{other:02X}")),
-        }
-    }
-    uri
-}
-
-/// The path of a `file://` URI, or `None` for other URIs (such as `content://` from a phone).
-pub fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
-}
+pub use clipra_platform::{file_uri, uri_path};
 
 /// Inspects the file at `path` for the project's media list.
 pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
