@@ -1,0 +1,156 @@
+//! M1 acceptance: a frame decoded by Vulkan Video and imported without a copy looks the same as
+//! the same frame decoded in software and uploaded, through the same YUV to RGB pass.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clipra_engine::{FrameImporter, GpuFrame, read_rgba, upload_frame};
+use clipra_gpu::SharedDevice;
+use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+use clipra_media::{Demuxer, Frame, HwDevice, MediaError, StreamKind, VideoDecoder};
+
+fn media(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/media")
+        .join(name)
+}
+
+fn gpu() -> Option<Arc<SharedDevice>> {
+    match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(gpu) => Some(Arc::new(gpu)),
+        Err(e) => {
+            eprintln!("no GPU to test on: {e}");
+            None
+        }
+    }
+}
+
+/// The `index`th frame of the file's video, decoded on `hw` or in software.
+fn decode_nth(path: &PathBuf, index: usize, hw: Option<&HwDevice>) -> Frame {
+    let mut demuxer = Demuxer::open(path).unwrap();
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    let mut decoder = VideoDecoder::new(&demuxer, stream, hw).unwrap();
+    let mut seen = 0;
+    let mut eof = false;
+    loop {
+        if !eof {
+            match demuxer.read().unwrap() {
+                Some(p) if p.stream_index() == stream => decoder.send(Some(&p)).unwrap(),
+                Some(_) => continue,
+                None => {
+                    decoder.send(None).unwrap();
+                    eof = true;
+                }
+            }
+        }
+        loop {
+            match decoder.receive() {
+                Ok(Some(frame)) => {
+                    if seen == index {
+                        return frame;
+                    }
+                    seen += 1;
+                }
+                Ok(None) => break,
+                Err(MediaError::Eof) => panic!("the file has only {seen} frames"),
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+}
+
+fn to_rgba(gpu: &SharedDevice, importer: Option<&FrameImporter>, mut frame: GpuFrame) -> Vec<u8> {
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rgb"),
+        size: wgpu::Extent3d {
+            width: frame.width,
+            height: frame.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let convert = YuvToRgb::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let transition = importer.and_then(|i| frame.transition(i));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let range = if frame.color.is_full_range() {
+        YuvRange::Full
+    } else {
+        YuvRange::Limited
+    };
+    convert.encode(
+        &gpu.device,
+        &mut encoder,
+        &frame.y,
+        &frame.uv,
+        &target.create_view(&Default::default()),
+        YuvMatrix::Bt709,
+        range,
+        frame.ten_bit,
+    );
+    gpu.queue
+        .submit(transition.into_iter().chain([encoder.finish()]));
+    let pixels = read_rgba(gpu, &target);
+    drop(frame);
+    pixels
+}
+
+fn compare(name: &str) {
+    let Some(gpu) = gpu() else { return };
+    let path = media(name);
+    let software = decode_nth(&path, 10, None);
+    let sw = to_rgba(&gpu, None, upload_frame(&gpu, &software).unwrap());
+
+    // The software picture is a real picture, not a blank.
+    let mean = sw.iter().map(|&v| v as f64).sum::<f64>() / sw.len() as f64;
+    let var = sw.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / sw.len() as f64;
+    assert!(var > 1000.0, "{name}: the picture is flat (variance {var})");
+
+    if !gpu.caps.has_video_decode() {
+        eprintln!(
+            "{name}: no Vulkan Video on {}, software path checked only",
+            gpu.caps.adapter_name
+        );
+        return;
+    }
+    let hw = HwDevice::vulkan(gpu.clone()).unwrap();
+    let importer = FrameImporter::new(gpu.clone()).unwrap();
+    let decoded = decode_nth(&path, 10, Some(&hw));
+    assert!(
+        decoded.is_vulkan(),
+        "{name}: expected a hardware-decoded frame"
+    );
+    let gpu_frame = importer.import(decoded).unwrap();
+    let hw_pixels = to_rgba(&gpu, Some(&importer), gpu_frame);
+
+    assert_eq!(sw.len(), hw_pixels.len());
+    let (mut total, mut worst) = (0u64, 0u8);
+    for (a, b) in sw.iter().zip(&hw_pixels) {
+        let d = a.abs_diff(*b);
+        total += d as u64;
+        worst = worst.max(d);
+    }
+    let average = total as f64 / sw.len() as f64;
+    println!("{name}: average difference {average:.3}, worst {worst}");
+    // Both paths decode the same bitstream; only chroma sampling at the edges may differ.
+    assert!(average < 1.0, "{name}: average difference {average}");
+}
+
+#[test]
+fn h264_hardware_matches_software() {
+    compare("small-h264.mp4");
+}
+
+#[test]
+fn hevc_hardware_matches_software() {
+    compare("small-hevc.mp4");
+}
+
+#[test]
+fn hevc_10_bit_hardware_matches_software() {
+    compare("small-hevc10.mp4");
+}

@@ -293,7 +293,8 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
                 for col in 0..cw as usize {
                     if ten_bit {
                         let at = |p: &[u8], s: usize| {
-                            (u16::from_le_bytes([p[row * s + col * 2], p[row * s + col * 2 + 1]]) << 6)
+                            (u16::from_le_bytes([p[row * s + col * 2], p[row * s + col * 2 + 1]])
+                                << 6)
                                 .to_le_bytes()
                         };
                         chroma.extend_from_slice(&at(u, us));
@@ -310,7 +311,11 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
     let plane = |label, w: u32, h: u32, format, data: &[u8], bytes_per_texel: u32| {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -331,7 +336,10 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
         texture
     };
     let (yf, uvf) = if ten_bit {
-        (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
+        (
+            wgpu::TextureFormat::R16Unorm,
+            wgpu::TextureFormat::Rg16Unorm,
+        )
     } else {
         (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
     };
@@ -376,9 +384,16 @@ pub fn read_rgba(gpu: &SharedDevice, texture: &wgpu::Texture) -> Vec<u8> {
         texture.size(),
     );
     gpu.queue.submit([encoder.finish()]);
-    buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map the readback buffer"));
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("wait for the GPU");
-    let data = buffer.slice(..).get_mapped_range();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map the readback buffer"));
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("wait for the GPU");
+    let data = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("map the readback buffer");
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for row in 0..h as usize {
         out.extend_from_slice(&data[row * padded as usize..row * padded as usize + w as usize * 4]);

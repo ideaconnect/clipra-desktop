@@ -59,10 +59,10 @@ jobs:
       VULKAN_HEADERS_DIR: ${{ github.workspace }}\vulkan-headers
     steps:
       - uses: actions/checkout@v4
-      - name: FFmpeg 9 (LGPL, shared) and Vulkan headers
+      - name: FFmpeg 9.1 (LGPL, shared) and Vulkan headers
         shell: pwsh
         run: |
-          $ff = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip"
+          $ff = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip"
           Invoke-WebRequest $ff -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
           Move-Item (Get-ChildItem ffmpeg-unpacked | Select-Object -First 1).FullName ffmpeg
