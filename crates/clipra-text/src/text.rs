@@ -43,7 +43,7 @@ pub(crate) fn layout(
 /// Where `spec`'s words show in a `width` x `height` frame, as fractions of it (left, top,
 /// right, bottom), before the clip's transform: what Auto-reframe keeps inside a new frame
 /// (#53). `None` without words.
-pub(crate) fn bounds(
+pub fn bounds(
     layouter: &mut Layouter,
     spec: &TextSpec,
     width: u32,

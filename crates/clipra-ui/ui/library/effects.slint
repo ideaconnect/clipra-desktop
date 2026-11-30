@@ -10,6 +10,7 @@ import { SectionLabel } from "../components/controls.slint";
 import { IconButton, SecondaryButton } from "../components/buttons.slint";
 import { LibraryState } from "state.slint";
 import { CategoryPill, LabelledSlider, LibraryIcons, PanelTitle, PickerTile, ProjectSwitch } from "parts.slint";
+import { FollowFaceRow, MaskControls, MaskState } from "mask.slint";
 
 export component FiltersLibrary inherits Rectangle {
     private property <length> gap: Theme.space-3;
@@ -210,6 +211,8 @@ component EffectCard inherits Rectangle {
                 LibraryState.effect-block(root.index, v);
             }
         }
+        // The mask, in the card of the effect it limits (#27).
+        if root.index == MaskState.card: MaskControls { }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.space-1;
@@ -364,6 +367,9 @@ export component EffectStack inherits Rectangle {
                 }
             }
         }
+
+        // Follow face and the mask's keyframe (#52, #21).
+        if MaskState.can-follow: FollowFaceRow { }
 
         HorizontalLayout {
             spacing: Theme.space-3;

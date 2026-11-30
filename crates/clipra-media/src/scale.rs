@@ -15,6 +15,9 @@ pub struct RgbaImage {
     pub pixels: Vec<u8>,
 }
 
+/// Room after a picture swscale writes, for its SIMD overrun.
+const SWS_SLACK: usize = 256;
+
 /// Scales a frame in memory (not a GPU frame) to `width` x `height` RGBA.
 pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
     if frame.is_vulkan() {
@@ -41,7 +44,10 @@ pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, Medi
                 "no conversion for this picture format".into(),
             ));
         }
-        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+        // swscale's SIMD paths write a little past the last row (32 bytes for an unscaled
+        // 1080 x 1920 yuv420p frame), so the buffer has room for that and is cut after.
+        let len = width as usize * height as usize * 4;
+        let mut pixels = vec![0u8; len + SWS_SLACK];
         let dst = [
             pixels.as_mut_ptr(),
             ptr::null_mut(),
@@ -60,6 +66,7 @@ pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, Medi
         );
         sys::sws_freeContext(ctx);
         check("scale", r)?;
+        pixels.truncate(len);
         Ok(RgbaImage {
             width,
             height,

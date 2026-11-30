@@ -1,0 +1,438 @@
+// Auto-reframe (#53; Reframe and Reframe--square-face boards, design/canvas/Reframe.dc.html;
+// spec section 15; mobile `ReframeScreen`): the project's frame at the playhead with the new
+// format's window on it, the result, the new format, what the crop follows, how quickly it
+// moves, and whether titles stay inside. Create makes a copy of the project in the new format;
+// while every shot is tracked, a progress bar and Cancel stand in for the button. Desktop: the
+// board's column is laid out side by side, the source on the left.
+//
+// The Rust view model (src/reframe/screen.rs) fills `ReframeState` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { Divider, Icons } from "components/base.slint";
+import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
+import { SegmentItem, TabStrip } from "components/segmented.slint";
+import { SwitchRow } from "components/rows.slint";
+import { LiveSlider } from "library/parts.slint";
+
+// A box in fractions of a picture.
+export struct FrameBox {
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+}
+
+export global ReframeState {
+    // "Lisbon weekend · 16:9 → 9:16"
+    in property <string> subtitle;
+    callback back();
+
+    // The project's frame at the playhead, "Source 16:9 · 00:07.12", and where the new frame
+    // sits on it; the face followed on it, in Face mode.
+    in property <image> source;
+    in property <float> source-aspect: 16 / 9;
+    in property <string> source-label;
+    in property <bool> has-window;
+    in property <FrameBox> window;
+    in property <bool> has-face;
+    in property <FrameBox> face;
+    // "Source frame with a 9:16 crop window"
+    in property <string> source-description;
+
+    // The new frame at the playhead, "Result · 9:16" and what the crop does.
+    in property <image> result;
+    in property <float> result-aspect: 9 / 16;
+    in property <string> result-title;
+    in property <string> result-note;
+    in property <string> result-description;
+
+    // The new formats offered (never the project's own), what the crop follows (Subject, Face,
+    // Fixed), the camera motion (0 smooth to 100 quick) and Keep titles inside.
+    in property <[SegmentItem]> ratios;
+    in property <int> ratio;
+    in property <int> follow;
+    in property <float> motion: 30;
+    in property <bool> keep-inside: true;
+    callback ratio-changed(index: int);
+    callback follow-changed(index: int);
+    callback motion-changed(motion: float);
+    callback keep-inside-changed(on: bool);
+
+    // "Create 9:16 copy"; while every shot is tracked, how far ("Tracking every shot · 42%").
+    in property <string> create-label;
+    in property <bool> can-create: true;
+    in property <bool> creating;
+    in property <float> progress;
+    in property <string> progress-label;
+    // Why Create can't run or didn't finish; empty when all is well.
+    in property <string> problem;
+    callback create();
+    callback cancel();
+}
+
+component SectionTitle inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.section-label-size;
+    font-weight: Theme.section-label-weight;
+    accessible-role: none;
+}
+
+// The project's frame with the new format's window, the outside dimmed.
+component SourcePreview inherits Rectangle {
+    private property <length> frame-width: min(root.width, root.height * ReframeState.source-aspect);
+    private property <length> frame-height: self.frame-width / ReframeState.source-aspect;
+
+    frame := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.frame-width;
+        height: root.frame-height;
+        border-radius: 6px;
+        clip: true;
+        background: Theme.surface;
+        accessible-role: image;
+        accessible-label: ReframeState.source-description;
+
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: ReframeState.source;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if ReframeState.has-window: Rectangle {
+            private property <length> left: ReframeState.window.left * frame.width;
+            private property <length> top: ReframeState.window.top * frame.height;
+            private property <length> right: ReframeState.window.right * frame.width;
+            private property <length> bottom: ReframeState.window.bottom * frame.height;
+            private property <color> dim: Theme.background.with-alpha(0.62);
+            // The dimmed outside: above, below, left and right of the window.
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: frame.width;
+                height: parent.top;
+                background: parent.dim;
+            }
+            Rectangle {
+                x: 0;
+                y: parent.bottom;
+                width: frame.width;
+                height: frame.height - parent.bottom;
+                background: parent.dim;
+            }
+            Rectangle {
+                x: 0;
+                y: parent.top;
+                width: parent.left;
+                height: parent.bottom - parent.top;
+                background: parent.dim;
+            }
+            Rectangle {
+                x: parent.right;
+                y: parent.top;
+                width: frame.width - parent.right;
+                height: parent.bottom - parent.top;
+                background: parent.dim;
+            }
+            if ReframeState.has-face: Rectangle {
+                x: ReframeState.face.left * frame.width;
+                y: ReframeState.face.top * frame.height;
+                width: (ReframeState.face.right - ReframeState.face.left) * frame.width;
+                height: (ReframeState.face.bottom - ReframeState.face.top) * frame.height;
+                border-radius: 6px;
+                border-width: 1.5px;
+                border-color: Theme.on-device-text;
+            }
+            Rectangle {
+                x: parent.left;
+                y: parent.top;
+                width: parent.right - parent.left;
+                height: parent.bottom - parent.top;
+                border-width: 2px;
+                border-color: Theme.accent;
+            }
+        }
+        Rectangle {
+            x: 8px;
+            y: parent.height - self.height - 8px;
+            width: label.preferred-width + 12px;
+            height: label.preferred-height + 4px;
+            border-radius: 5px;
+            background: Theme.background.with-alpha(0.85);
+            label := Text {
+                text: ReframeState.source-label;
+                color: Theme.text-primary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// The new frame at the playhead, and what the crop does.
+component ResultRow inherits HorizontalLayout {
+    spacing: Theme.space-6;
+    alignment: start;
+
+    Rectangle {
+        width: 180px * min(1.5, ReframeState.result-aspect);
+        height: 180px * min(1.5, ReframeState.result-aspect) / ReframeState.result-aspect;
+        border-radius: 6px;
+        clip: true;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: image;
+        accessible-label: ReframeState.result-description;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: ReframeState.result;
+            image-fit: cover;
+            accessible-role: none;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: Theme.space-2;
+        Text {
+            text: ReframeState.result-title;
+            color: Theme.text-primary;
+            font-size: Theme.section-label-size;
+            font-weight: Theme.button-weight;
+        }
+        Text {
+            text: ReframeState.result-note;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Camera motion, Smooth to Quick, as the board's slider.
+component CameraMotion inherits HorizontalLayout {
+    spacing: Theme.space-3;
+    height: 48px;
+    Text {
+        width: 120px;
+        text: @tr("Camera motion");
+        color: Theme.text-primary;
+        font-size: Theme.body-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        text: @tr("Smooth");
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    LiveSlider {
+        horizontal-stretch: 1;
+        minimum: 0;
+        maximum: 100;
+        step: 1;
+        value: ReframeState.motion;
+        label: @tr("Camera motion");
+        enabled: !ReframeState.creating;
+        moved(v) => {
+            ReframeState.motion-changed(v);
+        }
+        released(v) => {
+            ReframeState.motion-changed(v);
+        }
+    }
+    Text {
+        text: @tr("Quick");
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// The progress bar.
+component ProgressBar inherits Rectangle {
+    in property <float> progress;
+
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.surface-raised;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: round(root.progress * 100);
+    accessible-label: @tr("Tracking progress");
+
+    Rectangle {
+        x: 0;
+        width: parent.width * max(0, min(1, root.progress));
+        border-radius: 4px;
+        background: Theme.accent;
+    }
+}
+
+export component ReframeScreen inherits Rectangle {
+    background: Theme.background;
+
+    VerticalLayout {
+        // The header: back, the title and what becomes what.
+        Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding-left: Theme.space-3;
+                padding-right: Theme.space-8;
+                spacing: Theme.space-3;
+                cross-axis-alignment: center;
+                IconButton {
+                    icon: @image-url("icons/back.svg");
+                    icon-size: 22px;
+                    label: @tr("Back to editor");
+                    clicked => {
+                        ReframeState.back();
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.space-0;
+                    Text {
+                        text: @tr("Auto-reframe");
+                        color: Theme.text-primary;
+                        font-family: Theme.screen-title-family;
+                        font-size: Theme.screen-title-size;
+                        font-weight: Theme.screen-title-weight;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: ReframeState.subtitle;
+                        color: Theme.text-secondary;
+                        font-family: Theme.meta-family;
+                        font-size: Theme.meta-size;
+                        accessible-role: none;
+                    }
+                }
+            }
+            Divider {
+                y: parent.height - self.height;
+                height: 1px;
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-top: Theme.space-9;
+                padding-bottom: Theme.space-9;
+                padding-left: Theme.space-10;
+                padding-right: Theme.space-6;
+                SourcePreview {
+                    min-width: 320px;
+                }
+            }
+
+            // The choices.
+            VerticalLayout {
+                width: 460px;
+                padding-top: Theme.space-8;
+                padding-bottom: Theme.space-9;
+                padding-left: Theme.space-9;
+                padding-right: Theme.space-9;
+                spacing: Theme.space-6;
+
+                ResultRow {
+                    vertical-stretch: 0;
+                }
+
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    SectionTitle {
+                        text: @tr("New format");
+                    }
+                    TabStrip {
+                        items: ReframeState.ratios;
+                        current: ReframeState.ratio;
+                        mono: true;
+                        segment-height: 48px;
+                        font-size: Theme.body-size;
+                        label: @tr("New format");
+                        changed(i) => {
+                            ReframeState.ratio-changed(i);
+                        }
+                    }
+                }
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    SectionTitle {
+                        text: @tr("Follow");
+                    }
+                    TabStrip {
+                        items: [{ label: @tr("Subject") }, { label: @tr("Face") }, { label: @tr("Fixed") }];
+                        current: ReframeState.follow;
+                        segment-height: 48px;
+                        font-size: Theme.body-size;
+                        label: @tr("Follow");
+                        changed(i) => {
+                            ReframeState.follow-changed(i);
+                        }
+                    }
+                }
+                CameraMotion {
+                    vertical-stretch: 0;
+                }
+                SwitchRow {
+                    vertical-stretch: 0;
+                    title: @tr("Keep titles and captions inside the frame");
+                    checked: ReframeState.keep-inside;
+                    toggled(on) => {
+                        ReframeState.keep-inside-changed(on);
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+                if ReframeState.problem != "": Text {
+                    text: ReframeState.problem;
+                    color: Theme.danger;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                }
+                if !ReframeState.creating: PrimaryButton {
+                    text: ReframeState.create-label;
+                    enabled: ReframeState.can-create;
+                    clicked => {
+                        ReframeState.create();
+                    }
+                }
+                if ReframeState.creating: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-4;
+                    Text {
+                        text: ReframeState.progress-label;
+                        color: Theme.text-primary;
+                        font-size: Theme.body-size;
+                        font-weight: Theme.button-weight;
+                    }
+                    ProgressBar {
+                        progress: ReframeState.progress;
+                    }
+                    SecondaryButton {
+                        height: 44px;
+                        text: @tr("Cancel");
+                        clicked => {
+                            ReframeState.cancel();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

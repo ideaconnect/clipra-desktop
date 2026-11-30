@@ -11,6 +11,8 @@ import { OnboardingScreen, OnboardingState, ModelChoice, FirstRunNotice } from "
 import { ExportScreen, ExportQuestionDialog, ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView } from "export.slint";
 import { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView } from "captions/captions.slint";
 import { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView, EffectView, SoundView, TextClipView, CutView } from "library/state.slint";
+import { MaskState } from "library/mask.slint";
+import { ReframeScreen, ReframeState, FrameBox } from "reframe.slint";
 
 export { TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView }
@@ -21,11 +23,12 @@ export { SettingsState, UpdateCheck, FolderView, LicensesState, LicenseRow, Onbo
 export { ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView }
 export { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView }
 export { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView, EffectView, SoundView, TextClipView, CutView }
+export { MaskState, ReframeState, FrameBox }
 
 // Settings and its open-source licenses open over Home or the editor, which stays open behind
 // them; onboarding is the first run; AI models opens from Home and Settings; Export from the
-// editor.
-export enum Screen { home, editor, models, settings, licenses, onboarding, export }
+// editor; Auto-reframe from the editor's format pill.
+export enum Screen { home, editor, models, settings, licenses, onboarding, export, reframe }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
@@ -82,6 +85,10 @@ export component AppWindow inherits Window {
             height: parent.height;
         }
         if root.screen == Screen.export: ExportScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.reframe: ReframeScreen {
             width: parent.width;
             height: parent.height;
         }

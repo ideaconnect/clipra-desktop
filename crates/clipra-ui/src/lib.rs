@@ -22,6 +22,7 @@ pub mod library;
 pub mod licenses;
 pub mod models_vm;
 pub mod onboarding;
+pub mod reframe;
 pub mod settings_vm;
 pub mod spike;
 pub mod tr;

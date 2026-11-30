@@ -22,5 +22,5 @@ mod renderer;
 mod text;
 
 pub use renderer::{PICTURE_FORMAT, TextError, TextRenderer};
-pub use text::SAFE_WIDTH;
+pub use text::{SAFE_WIDTH, bounds as text_bounds};
 pub use vello::wgpu;

@@ -2239,3 +2239,138 @@ msgstr "Tego nie można cofnąć. Twoje zdjęcia i filmy zostaną na miejscu."
 
 msgid "{} copy"
 msgstr "{} - kopia"
+
+# ---------------------------------------------------------------------------------------------
+# Follow face and the mask in the effect stack, and Auto-reframe (ui/library/mask.slint,
+# ui/reframe.slint, src/reframe/; M9-face-reframe). The words follow the mobile feature/effects
+# values-pl; "phone" becomes "computer". The ONNX Runtime, export and failure lines are the
+# desktop's own.
+# ---------------------------------------------------------------------------------------------
+
+msgid "Rectangle"
+msgstr "Prostokąt"
+
+msgid "Oval"
+msgstr "Owal"
+
+msgid "Mask shape"
+msgstr "Kształt maski"
+
+msgid "Feather"
+msgstr "Wtapianie"
+
+msgid "Invert mask"
+msgstr "Odwróć maskę"
+
+msgid "Follow face"
+msgstr "Śledź twarz"
+
+msgid "Tracked on this computer, frame by frame"
+msgstr "Śledzona na tym komputerze, klatka po klatce"
+
+msgid "Tracking face {}%"
+msgstr "Śledzenie twarzy {}%"
+
+msgid "No face found in this clip"
+msgstr "W tym klipie nie znaleziono twarzy"
+
+msgid "Couldn't track the face in this clip"
+msgstr "Nie udało się śledzić twarzy w tym klipie"
+
+msgid "Not available: ONNX Runtime is missing"
+msgstr "Niedostępne: brak ONNX Runtime"
+
+msgid "Add mask keyframe at {}"
+msgstr "Dodaj klatkę kluczową maski w {}"
+
+msgid "Delete mask keyframe at {}"
+msgstr "Usuń klatkę kluczową maski w {}"
+
+msgid "Auto-reframe"
+msgstr "Automatyczne kadrowanie"
+
+# "Lisbon weekend · 16:9 → 9:16"
+msgid "{} · {} → {}"
+msgstr "{} · {} → {}"
+
+msgid "Source {} · {}"
+msgstr "Źródło {} · {}"
+
+msgid "Source frame with a {} crop window"
+msgstr "Kadr źródłowy z oknem {}"
+
+msgid "Result · {}"
+msgstr "Wynik · {}"
+
+msgid "Reframed {} result"
+msgstr "Wynik w formacie {}"
+
+msgid "Every shot is tracked on this computer. The crop follows the subject, and you can adjust the path later with keyframes."
+msgstr "Każde ujęcie jest śledzone na tym komputerze. Kadr podąża za obiektem, a jego ścieżkę możesz później poprawić klatkami kluczowymi."
+
+msgid "Every shot is tracked on this computer. The crop follows the face, and you can adjust the path later with keyframes."
+msgstr "Każde ujęcie jest śledzone na tym komputerze. Kadr podąża za twarzą, a jego ścieżkę możesz później poprawić klatkami kluczowymi."
+
+msgid "The crop stays in the middle of every shot. You can move it later with keyframes."
+msgstr "Kadr zostaje na środku każdego ujęcia. Możesz go później przesunąć klatkami kluczowymi."
+
+msgid "New format"
+msgstr "Nowy format"
+
+msgid "Follow"
+msgstr "Śledź"
+
+msgid "Subject"
+msgstr "Obiekt"
+
+msgid "Face"
+msgstr "Twarz"
+
+msgid "Fixed"
+msgstr "Stały"
+
+msgid "Camera motion"
+msgstr "Ruch kamery"
+
+msgid "Smooth"
+msgstr "Płynny"
+
+msgid "Quick"
+msgstr "Szybki"
+
+msgid "Keep titles and captions inside the frame"
+msgstr "Trzymaj tytuły i napisy w kadrze"
+
+msgid "Create {} copy"
+msgstr "Utwórz kopię {}"
+
+msgid "Tracking every shot · {}"
+msgstr "Śledzenie ujęć · {}"
+
+msgid "Tracking progress"
+msgstr "Postęp śledzenia"
+
+# The copy's name: "Lisbon weekend · Shorts".
+msgid "{} · {}"
+msgstr "{} · {}"
+
+msgid "Shorts"
+msgstr "Shorts"
+
+msgid "Portrait"
+msgstr "Pion"
+
+msgid "Wide"
+msgstr "Poziom"
+
+msgid "Subject and Face need ONNX Runtime, which is missing here. Fixed works without it."
+msgstr "Obiekt i Twarz wymagają ONNX Runtime, którego tu brakuje. Stały działa bez niego."
+
+msgid "An export is running. Create the copy once it is done."
+msgstr "Trwa eksport. Utwórz kopię, gdy się zakończy."
+
+msgid "Couldn't track the shots. The project is as it was."
+msgstr "Nie udało się prześledzić ujęć. Projekt pozostał bez zmian."
+
+msgid "Couldn't save the copy. The project is as it was."
+msgstr "Nie udało się zapisać kopii. Projekt pozostał bez zmian."

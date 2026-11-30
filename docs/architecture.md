@@ -92,6 +92,8 @@ A background job queue with priorities runs proxies, thumbnails, filmstrips, wav
 
 `Cutouts` (mobile `Cutouts`) runs the selfie segmenter over every frame of a media (its proxy when there is one) on a job, steadies each mask with `CutoutMath::smooth`, and writes the mobile CLPM mask file; `DesktopResolver::cutout` opens it for the compositor.
 
+`FaceTracks` (mobile `FaceTracks`) finds the face along a clip ten times a second for Follow face, on a job with progress and cancel: BlazeFace on each sampled frame (in tiles too, around the mask, for small faces), then `FaceTracking::follow`; `FaceTracking::track` smooths the path and the `FollowFace` command writes it as mask keyframes. What the detector finds in whole frames is kept per media and range in `faces/<media id>.<short|full>.faces` (desktop only), so following again decodes only new frames. `Reframer` (mobile `Reframer`) tracks every shot of a project for Auto-reframe: faces with the full-range detector, or people by the middle of the cutout masks (made first where missing); `Reframe::apply` turns the paths into a copy with crop keyframes.
+
 ### Export
 
 An export takes a snapshot `Arc<Project>`, opens its own decoders on the originals, renders each frame at output size, converts to NV12 on the GPU, and encodes with the chosen encoder (Vulkan Video, VA-API or software). Audio is mixed at 48 kHz and encoded to AAC. The muxer writes MP4. Extras (`.srt`, `.m4a`, `.jpg`, `.otio`) are written after the video. Progress, pause, resume and cancel go through a channel.

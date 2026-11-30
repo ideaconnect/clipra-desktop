@@ -72,6 +72,17 @@ impl MediaCache {
         self.root.join("cutout").join(format!("{media_id}.masks"))
     }
 
+    /// The faces found in a media's frames by the face detector at `range` (#52, #182).
+    pub fn faces(&self, media_id: &str, range: clipra_ml::vision::Range) -> PathBuf {
+        let range = match range {
+            clipra_ml::vision::Range::Short => "short",
+            clipra_ml::vision::Range::Full => "full",
+        };
+        self.root
+            .join("faces")
+            .join(format!("{media_id}.{range}.faces"))
+    }
+
     /// Bytes on disk (Settings, Storage).
     pub fn size_bytes(&self) -> u64 {
         fn walk(dir: &Path) -> u64 {
