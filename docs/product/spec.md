@@ -73,6 +73,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Ctrl+, | Settings |
 
 - Files open with native dialogs (the file chooser portal on Linux). Touchscreens are not a v1 target.
+- Videos, photos and sounds open in Clipra from the file manager ("Open with", `clipra <files>`): a new project with them. Dragging files in from the file manager waits for drop support in winit's Wayland backend, which Slint uses; media already in the library drags onto any layer.
 
 ## 4. Layers, transform and blending
 
