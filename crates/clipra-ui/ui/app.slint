@@ -2,12 +2,14 @@ import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
+import { ModelsScreen, ModelsState, MeteredPrompt, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice } from "models.slint";
 
 export { TimelineClipView, ClipKind, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
+export { ModelsState, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice }
 
-export enum Screen { home, editor }
+export enum Screen { home, editor, models }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
@@ -47,6 +49,16 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
         }
+        if root.screen == Screen.models: ModelsScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+    }
+
+    // Asked before a model download on a metered connection, over any screen.
+    if ModelsState.metered-prompt: MeteredPrompt {
+        width: parent.width;
+        height: parent.height;
     }
 
     // Gives the keyboard back to the shortcuts (after a dialog, or a click on the preview).

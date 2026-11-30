@@ -931,6 +931,7 @@ dependencies = [
  "log",
  "open",
  "rfd",
+ "zbus",
 ]
 
 [[package]]
@@ -956,6 +957,7 @@ dependencies = [
  "clipra-engine",
  "clipra-gpu",
  "clipra-media",
+ "clipra-ml",
  "clipra-model",
  "clipra-platform",
  "image",

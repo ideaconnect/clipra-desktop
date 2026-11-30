@@ -295,7 +295,7 @@ pub fn bind(ui: &Rc<Ui>) {
         })
         .ok();
     });
-    state.on_ai_models(|| log::info!("AI models: not built yet"));
-    state.on_manage_models(|| log::info!("AI models: not built yet"));
+    state.on_ai_models(|| with_ui(crate::models_vm::show));
+    state.on_manage_models(|| with_ui(crate::models_vm::show));
     state.on_settings(|| log::info!("Settings: not built yet"));
 }

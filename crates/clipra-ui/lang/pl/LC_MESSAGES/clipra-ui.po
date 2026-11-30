@@ -591,3 +591,102 @@ msgstr "Znaleziono: jego klipy znów grają"
 
 msgid "That's another kind of file. Pick one like the missing one."
 msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."
+
+# AI models (ui/models.slint, src/models_vm.rs; M8-models). Mobile feature/models strings,
+# "phone" read as "computer"; the metered-connection strings are the desktop's own.
+msgid "Back"
+msgstr "Wstecz"
+
+msgid "{} speech and voice models on this computer"
+msgstr "{} modeli mowy i głosu na tym komputerze"
+
+msgid "speech and voice models on this computer"
+msgstr "modeli mowy i głosu na tym komputerze"
+
+msgid "Face and subject tracking is built in. Everything runs offline and nothing you edit is sent anywhere."
+msgstr "Śledzenie twarzy i obiektów jest wbudowane. Wszystko działa offline i nic, co edytujesz, nie jest nigdzie wysyłane."
+
+msgid "Ask before downloading on a metered connection"
+msgstr "Pytaj przed pobieraniem przez połączenie taryfowe"
+
+msgid "Use the GPU"
+msgstr "Używaj GPU"
+
+msgid "Captions · Whisper"
+msgstr "Napisy · Whisper"
+
+msgid "Voice cleanup"
+msgstr "Czyszczenie głosu"
+
+msgid "Caption translation · offline, per language pair"
+msgstr "Tłumaczenie napisów · offline, osobno dla pary języków"
+
+msgid "Default"
+msgstr "Domyślny"
+
+msgid "lite"
+msgstr "lekki"
+
+msgid "Get"
+msgstr "Pobierz"
+
+msgid "Retry"
+msgstr "Ponów"
+
+msgid "Installed"
+msgstr "Zainstalowany"
+
+msgid "Built in"
+msgstr "Wbudowany"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "{}% of {}"
+msgstr "{}% z {}"
+
+msgid "Queued"
+msgstr "W kolejce"
+
+msgid "Waiting for a connection"
+msgstr "Czeka na połączenie"
+
+msgid "Waiting for an unmetered connection"
+msgstr "Czeka na połączenie nietaryfowe"
+
+msgid "Download failed its check"
+msgstr "Pobrany plik nie przeszedł kontroli"
+
+msgid "Source not available"
+msgstr "Źródło niedostępne"
+
+msgid "Download {}"
+msgstr "Pobierz {}"
+
+msgid "Remove {}"
+msgstr "Usuń {}"
+
+msgid "Remove {}?"
+msgstr "Usunąć {}?"
+
+msgid "Its files are deleted from this computer. You can download it again at any time."
+msgstr "Jego pliki zostaną usunięte z tego komputera. Możesz pobrać go ponownie w każdej chwili."
+
+msgid "Remove"
+msgstr "Usuń"
+
+msgid "Download on a metered connection?"
+msgstr "Pobrać przez połączenie taryfowe?"
+
+msgid "This connection is metered, so downloading {} may cost you data."
+msgstr "To połączenie jest taryfowe, więc pobranie {} może zużyć płatny transfer danych."
+
+msgid "Not now"
+msgstr "Nie teraz"
+
+msgid "Download"
+msgstr "Pobierz"
+
+# Home's AI card: a captions model ("Whisper Base").
+msgid "Whisper {}"
+msgstr "Whisper {}"

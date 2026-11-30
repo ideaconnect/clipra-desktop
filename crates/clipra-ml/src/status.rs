@@ -19,8 +19,13 @@ pub enum ModelStatus {
     Missing {
         failure: Option<DownloadFailure>,
     },
-    /// Waiting to start, or for a retry, with `bytes` fetched so far. `metered` is true while
-    /// it waits for the user to allow a download on a metered connection (mobile: Wi-Fi only).
+    /// In line behind another download, with `bytes` fetched so far. Desktop: downloads run one
+    /// at a time; mobile's WorkManager runs them side by side.
+    Queued {
+        bytes: u64,
+    },
+    /// Waiting for a retry, with `bytes` fetched so far. `metered` is true while it waits for
+    /// the user to allow a download on a metered connection (mobile: Wi-Fi only).
     Waiting {
         metered: bool,
         bytes: u64,
@@ -41,7 +46,9 @@ pub enum Activity {
     /// No download queued or running.
     #[default]
     Idle,
-    /// Queued, waiting for a retry, or for the user to allow a metered connection.
+    /// In line behind another download.
+    Queued,
+    /// Waiting for a retry, or for the user to allow a metered connection.
     Waiting { metered: bool },
     /// Running, with the bytes fetched so far.
     Downloading { bytes: u64 },
@@ -72,6 +79,7 @@ impl ModelStore {
                 bytes,
                 total: model.download_bytes(),
             },
+            Activity::Queued => ModelStatus::Queued { bytes: fetched },
             Activity::Waiting { metered } => ModelStatus::Waiting {
                 metered,
                 bytes: fetched,
