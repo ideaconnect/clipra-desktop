@@ -11,7 +11,7 @@ import { MonoBadge } from "components/chips.slint";
 import { TabStrip } from "components/segmented.slint";
 import { Slider } from "components/controls.slint";
 import { ToolRailItem } from "components/cards.slint";
-import { ClipKind, ClipMenu, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
+import { ClipKind, ClipMenu, LayerMenu, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
 import { Inspector } from "inspector/inspector.slint";
 import { TransformOverlay } from "inspector/overlay.slint";
 import { ExportState, ExportStatus, ExportStatusPill } from "export.slint";
@@ -171,6 +171,9 @@ export global EditorState {
     callback timeline-scrolled(dx: length);
     callback timeline-zoomed(steps: float, at: length);
     callback clip-menu(index: int, action: ClipMenu);
+    callback layer-menu(layer: int, action: LayerMenu);
+    // A media item's menu: add it at the playhead, or show its file.
+    callback media-show-file(index: int);
     callback timeline-keyframe-clicked(index: int, keyframe: int);
     callback timeline-keyframe-moved(index: int, keyframe: int, dx: length);
     // The width of the timeline's lanes on screen.
@@ -466,6 +469,18 @@ component LibraryPanel inherits Rectangle {
                 drag-ended => {
                     EditorState.media-dropped(i);
                     EditorState.drag-media = -1;
+                }
+                ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: @tr("Add at the playhead");
+                            activated => { EditorState.media-activated(i); }
+                        }
+                        MenuItem {
+                            title: @tr("Show in file manager");
+                            activated => { EditorState.media-show-file(i); }
+                        }
+                    }
                 }
             }
         }
@@ -1128,6 +1143,9 @@ export component EditorScreen inherits Rectangle {
                     }
                     clip-menu(i, action) => {
                         EditorState.clip-menu(i, action);
+                    }
+                    layer-menu(l, action) => {
+                        EditorState.layer-menu(l, action);
                     }
                     missing-clicked(i) => {
                         EditorState.missing-clicked(i);

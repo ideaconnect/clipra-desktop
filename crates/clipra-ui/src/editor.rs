@@ -23,8 +23,8 @@ use clipra_gpu::wgpu;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, Clip, ClipType, DeleteClip, DuplicateClip, Edge,
     EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
-    MediaKind, MediaRef, MoveClip, MoveKeyframe, Project, Reason, SetLayerHidden, SetLayerLocked,
-    SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip, random_id,
+    MediaKind, MediaRef, MoveClip, MoveKeyframe, MoveLayer, Project, Reason, SetLayerHidden,
+    SetLayerLocked, SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -34,8 +34,8 @@ use crate::app::{Ui, post, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
-    ClipKind, ClipMenu, EditorMessage, EditorState, InspectorTab, LayerView, MediaItemView,
-    MediaSource, TimelineClipView, TimelineTool, TransitionView,
+    ClipKind, ClipMenu, EditorMessage, EditorState, InspectorTab, LayerMenu, LayerView,
+    MediaItemView, MediaSource, TimelineClipView, TimelineTool, TransitionView,
 };
 
 mod missing;
@@ -875,6 +875,46 @@ impl EditorVm {
         );
     }
 
+    /// An entry of a layer's menu (right click on its header).
+    fn layer_menu(&mut self, ui: &Rc<Ui>, lane: i32, action: LayerMenu) {
+        let project = self.project();
+        let Some(layer) = usize::try_from(lane)
+            .ok()
+            .and_then(|i| project.layers.get(i))
+        else {
+            return;
+        };
+        let id = layer.id.clone();
+        match action {
+            LayerMenu::Hide => self.layer_toggled(ui, lane, LayerToggle::Hidden),
+            LayerMenu::Mute => self.layer_toggled(ui, lane, LayerToggle::Muted),
+            LayerMenu::Lock => self.layer_toggled(ui, lane, LayerToggle::Locked),
+            LayerMenu::MoveUp => {
+                self.edit(ui, MoveLayer::new(id, lane + 1));
+            }
+            LayerMenu::MoveDown => {
+                self.edit(ui, MoveLayer::new(id, lane - 1));
+            }
+        }
+    }
+
+    /// A media item's "Show in file manager".
+    fn media_show_file(&self, index: i32) {
+        let Some(id) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.media_ids.get(i))
+        else {
+            return;
+        };
+        let project = self.project();
+        let Some(path) = project.asset(id).and_then(DesktopResolver::original) else {
+            return;
+        };
+        if let Err(e) = clipra_platform::show_in_folder(&path) {
+            log::warn!("can't show {}: {e}", path.display());
+        }
+    }
+
     /// An entry of a clip's menu: on that clip.
     fn clip_menu(&mut self, ui: &Rc<Ui>, index: i32, action: ClipMenu) {
         let Some(id) = self.clip_at(index) else {
@@ -1429,6 +1469,8 @@ pub fn bind(ui: &Rc<Ui>) {
         with_editor(|e, ui| e.zoom_around(ui, e.zoom + steps * 0.05, at));
     });
     state.on_clip_menu(|index, action| with_editor(|e, ui| e.clip_menu(ui, index, action)));
+    state.on_layer_menu(|lane, action| with_editor(|e, ui| e.layer_menu(ui, lane, action)));
+    state.on_media_show_file(|index| with_editor(|e, _| e.media_show_file(index)));
     state.on_timeline_keyframe_clicked(|index, k| {
         with_editor(|e, _| e.timeline_keyframe_clicked(index, k));
     });

@@ -45,6 +45,9 @@ export struct LayerView {
 }
 
 // What the clip menu (right click) does.
+// What a layer's menu (right click on its header) does.
+export enum LayerMenu { hide, mute, lock, move-up, move-down }
+
 export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete, mask, cutout }
 
 // A transition on a cut.
@@ -116,6 +119,8 @@ export component Timeline inherits Rectangle {
     callback zoomed(steps: float, at: length);
     // An entry of a clip's menu.
     callback clip-menu(index: int, action: ClipMenu);
+    // An entry of a layer's menu.
+    callback layer-menu(layer: int, action: LayerMenu);
     // The "Missing media" label of a clip whose file is gone.
     callback missing-clicked(index: int);
     // A keyframe marker of the selected clip: clicked (go to it), or dragged by `dx`.
@@ -779,6 +784,35 @@ export component Timeline inherits Rectangle {
             y: root.lane-top(i);
             height: root.lane-height(i);
             background: self.current ? Theme.accent.with-alpha(0.07) : transparent;
+
+            // Right click on the header: the layer's menu.
+            ContextMenuArea {
+                Menu {
+                    MenuItem {
+                        title: layer.hidden ? @tr("Show layer {}", name) : @tr("Hide layer {}", name);
+                        activated => { root.layer-menu(i, LayerMenu.hide); }
+                    }
+                    MenuItem {
+                        title: layer.muted ? @tr("Unmute layer {}", name) : @tr("Mute layer {}", name);
+                        activated => { root.layer-menu(i, LayerMenu.mute); }
+                    }
+                    MenuItem {
+                        title: layer.locked ? @tr("Unlock layer {}", name) : @tr("Lock layer {}", name);
+                        activated => { root.layer-menu(i, LayerMenu.lock); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Move layer up");
+                        enabled: i + 1 < root.layers.length;
+                        activated => { root.layer-menu(i, LayerMenu.move-up); }
+                    }
+                    MenuItem {
+                        title: @tr("Move layer down");
+                        enabled: i > 0 && i < root.layers.length;
+                        activated => { root.layer-menu(i, LayerMenu.move-down); }
+                    }
+                }
+            }
 
             HorizontalLayout {
                 padding-left: Theme.space-4;
