@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 clipra-gpu.workspace = true
 clipra-media.workspace = true
+clipra-model.workspace = true
 wgpu.workspace = true
 wgpu-hal.workspace = true
 ash.workspace = true
