@@ -1,0 +1,741 @@
+//! The compositor of the render timeline (roadmap M2-compositor): draws frames of a
+//! [`RenderTimeline`] with `clipra_gpu`'s compositor, as the mobile `LayerCompositor` does.
+//! [`FramePlan`] says what each frame draws; this makes its pictures on the GPU and keeps them
+//! between frames:
+//!
+//! - each video clip's decoded frame converted from YUV to RGB (`Rgba16Float`) into a texture of
+//!   its own, reused frame after frame: upright (turned by the stream's rotation, as Android's
+//!   decoder surface turns it), at full size up to twice the frame's longest side, as the mobile
+//!   frame copies;
+//! - photos, decoded once per media with the `image` crate: turned by their EXIF orientation and
+//!   halved while larger than `max_image_side`, as the mobile `Thumbnails.decodePhoto`;
+//! - LUTs by id, and each cut-out clip's person mask at the frame shown.
+//!
+//! The frame ends in the compositor's `Rgba16Float` canvas ([`TimelineCompositor::output`]);
+//! [`TimelineCompositor::render`] copies it to a target (`Rgba8Unorm` for the preview).
+//!
+//! Text and captions ([`Picture::Text`], [`Picture::Caption`]) are laid out and drawn in M5;
+//! until then `GpuState::drawn_picture` has no picture for them and they draw nothing.
+//!
+//! Where the port differs from mobile, on purpose:
+//!
+//! - Photos are cached by media, a few beyond those on screen, where mobile keeps the bitmaps
+//!   the render timeline holds: the desktop timeline holds descriptions, and decoding a photo
+//!   again each time it comes on screen would stall scrubbing.
+//! - Untagged video is read as BT.601 below 720 lines and BT.709 from 720, as players read it;
+//!   on Android the decoder's surface decides.
+//! - HDR (HLG, PQ) frames are drawn as they are: the tone mapping (ADR 0004, point 7) comes with
+//!   its pass.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clipra_gpu::SharedDevice;
+use clipra_gpu::compositor::Compositor;
+use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+use clipra_gpu::passes::{
+    ClipBlend, CopyPass, GpuLut, IDENTITY, Load, Mat4, Passes, PersonMask, Quad, TARGET_FORMAT,
+};
+use clipra_media::ColorInfo;
+use clipra_model::cube_lut::CubeLut;
+use clipra_model::kotlin::round_to_int_f32;
+
+use crate::frame_builder::{ClipPicture, FramePlan, FrameResources};
+use crate::player::FrameRequest;
+use crate::render::live_edits::LiveEdits;
+use crate::render::media::{CutoutMasks, MASK_SIZE};
+use crate::render::timeline::{Picture, RenderClip, RenderSource, RenderTimeline};
+use crate::source::GpuFrameRef;
+use crate::video_import::{FrameImporter, GpuFrame};
+
+/// Photos kept on the GPU besides those on screen, the most recently shown first.
+const PHOTOS_KEPT: usize = 8;
+/// LUTs kept on the GPU besides those on screen.
+const LUTS_KEPT: usize = 16;
+
+/// What one frame is drawn from.
+#[derive(Clone, Copy)]
+pub struct FrameInput<'a> {
+    pub gpu: &'a SharedDevice,
+    pub importer: &'a FrameImporter,
+    pub timeline: &'a RenderTimeline,
+    pub time_us: i64,
+    /// Values of a gesture in progress, which replace the clips' own; `None` for the export.
+    pub live: Option<&'a LiveEdits>,
+    /// The size to draw at: the preview panel's, or the export's. The timeline draws the same
+    /// at any size.
+    pub size: (u32, u32),
+}
+
+/// Draws render timeline frames on the GPU. Its textures are kept between frames: make one per
+/// preview or export and keep it.
+pub struct TimelineCompositor {
+    max_image_side: u32,
+    state: Option<GpuState>,
+}
+
+impl TimelineCompositor {
+    /// A compositor that decodes photos to at most about `max_image_side` pixels on their
+    /// longest side (the mobile `maxImageSide`: twice the preview's short side for the preview,
+    /// the output's long side for the export); 0 for no limit but the GPU's.
+    pub fn new(max_image_side: u32) -> Self {
+        Self {
+            max_image_side,
+            state: None,
+        }
+    }
+
+    /// Records the frame of `input` into `encoder`, and returns the command buffers to submit
+    /// ahead of it (the layout moves of decoded frames, which wgpu keeps out of its own
+    /// encoders). `frames` are the decoded frames of the video clips the frame shows, at
+    /// [`crate::frame_builder::video_time_us`]; clips without one draw nothing. The frame is in
+    /// [`TimelineCompositor::output`] once the commands run.
+    pub fn encode(
+        &mut self,
+        input: &FrameInput<'_>,
+        frames: &mut [(&RenderClip, &mut GpuFrame)],
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let gpu = input.gpu;
+        let device = &gpu.device;
+        let size = [input.size.0.max(1), input.size.1.max(1)];
+        let state = self
+            .state
+            .get_or_insert_with(|| GpuState::new(device, self.max_image_side));
+        state.frame += 1;
+        if state.compositor.as_ref().map(Compositor::size) != Some(size) {
+            state.compositor = Some(Compositor::new(
+                device,
+                state.passes.clone(),
+                size[0],
+                size[1],
+            ));
+        }
+        let plan = FramePlan::at(input.timeline, input.time_us, size, input.live);
+
+        // The pictures of the frame.
+        let mut pictures: HashMap<&str, Shown> = HashMap::new();
+        for planned in plan.clips() {
+            let clip = planned.clip;
+            let picture = match &clip.source {
+                RenderSource::Video { .. } => {
+                    match frames.iter_mut().find(|(c, _)| c.id == clip.id) {
+                        Some((_, frame)) => {
+                            let (shown, layout) =
+                                state.video(device, encoder, &clip.id, frame, input.importer, size);
+                            state.pending.extend(layout);
+                            Some(shown)
+                        }
+                        None => None,
+                    }
+                }
+                RenderSource::Image(picture) | RenderSource::Drawn(picture) => {
+                    state.picture(gpu, picture)
+                }
+                RenderSource::Audio { .. } | RenderSource::Adjustment => None,
+            };
+            if let Some(picture) = picture {
+                pictures.insert(&clip.id, picture);
+            }
+        }
+        for (id, table) in plan.luts() {
+            state.lut(gpu, id, table);
+        }
+        let mut masked = HashSet::new();
+        for planned in plan.clips() {
+            let Some(masks) = planned.cutout.as_ref().and_then(|c| c.person_masks()) else {
+                continue;
+            };
+            let clip = planned.clip;
+            let shown = pictures.get(clip.id.as_str()).and_then(|p| p.media_us);
+            state.person_mask(gpu, &clip.id, masks, plan.media_us(clip, shown));
+            masked.insert(clip.id.as_str());
+        }
+
+        // What no clip of this frame uses goes (the mobile `releaseInactive`).
+        let planned: HashSet<&str> = plan.clips().map(|c| c.clip.id.as_str()).collect();
+        state.videos.retain(|id, _| planned.contains(id.as_str()));
+        state.masks.retain(|id, _| masked.contains(id.as_str()));
+        let frame_number = state.frame;
+        evict(
+            &mut state.photos,
+            PHOTOS_KEPT,
+            |p| p.last_used,
+            frame_number,
+        );
+        evict(&mut state.luts, LUTS_KEPT, |l| l.last_used, frame_number);
+
+        let resources = Resources {
+            pictures: &pictures,
+            luts: &state.luts,
+            masks: &state.masks,
+        };
+        let frame = plan.frame(&resources);
+        let compositor = state.compositor.as_mut().expect("made above");
+        compositor.encode(device, encoder, &frame);
+        std::mem::take(&mut state.pending)
+    }
+
+    /// Draws the frame of `input` into `target` (any size; a non-sRGB colour format, as the
+    /// compositor's values are already gamma-encoded) and submits it.
+    pub fn render(
+        &mut self,
+        input: &FrameInput<'_>,
+        frames: &mut [(&RenderClip, &mut GpuFrame)],
+        target: &wgpu::TextureView,
+    ) {
+        let gpu = input.gpu;
+        let device = &gpu.device;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("timeline frame"),
+        });
+        let mut buffers = self.encode(input, frames, &mut encoder);
+        let state = self.state.as_mut().expect("made by encode");
+        let format = target.texture().format();
+        let copy = copy_pass(&mut state.copies, device, format);
+        let output = state.compositor.as_ref().expect("made by encode").output();
+        copy.encode(device, &mut encoder, output, target);
+        buffers.push(encoder.finish());
+        gpu.queue.submit(buffers);
+    }
+
+    /// The last frame drawn (`Rgba16Float`, the output size), once its commands run: what the
+    /// export converts for its encoder.
+    pub fn output(&self) -> Option<&wgpu::TextureView> {
+        self.state
+            .as_ref()?
+            .compositor
+            .as_ref()
+            .map(Compositor::output)
+    }
+
+    /// The texture behind [`TimelineCompositor::output`].
+    pub fn output_texture(&self) -> Option<&wgpu::Texture> {
+        self.state
+            .as_ref()?
+            .compositor
+            .as_ref()
+            .map(Compositor::output_texture)
+    }
+}
+
+impl crate::player::Compositor for TimelineCompositor {
+    fn draw(&mut self, request: &FrameRequest<'_>, frames: &mut [(&RenderClip, GpuFrameRef<'_>)]) {
+        let mut frames: Vec<(&RenderClip, &mut GpuFrame)> =
+            frames.iter_mut().map(|(c, f)| (*c, &mut **f)).collect();
+        self.render(&request.input(), &mut frames, request.target);
+    }
+}
+
+/// A clip's picture this frame.
+struct Shown {
+    view: wgpu::TextureView,
+    size: [u32; 2],
+    media_us: Option<i64>,
+}
+
+/// The frame's GPU side, for [`FramePlan::frame`].
+struct Resources<'a> {
+    pictures: &'a HashMap<&'a str, Shown>,
+    luts: &'a HashMap<String, Lut>,
+    masks: &'a HashMap<String, MaskTexture>,
+}
+
+impl FrameResources for Resources<'_> {
+    fn picture(&self, clip: &RenderClip) -> Option<ClipPicture<'_>> {
+        self.pictures.get(clip.id.as_str()).map(|p| ClipPicture {
+            view: &p.view,
+            size: p.size,
+            media_us: p.media_us,
+        })
+    }
+
+    fn lut(&self, id: &str) -> Option<&GpuLut> {
+        self.luts.get(id).map(|l| &l.gpu)
+    }
+
+    fn person_mask(&self, clip: &RenderClip) -> Option<&wgpu::TextureView> {
+        self.masks.get(&clip.id).map(|m| m.mask.view())
+    }
+}
+
+/// A video clip's frame in RGB, and which decoded frame it holds.
+struct VideoTexture {
+    size: [u32; 2],
+    view: wgpu::TextureView,
+    /// The decoded frame converted last (its time and texture), so each is converted once.
+    holds: Option<(Option<i64>, u64)>,
+    /// A turned video's frame as shot, before it is turned upright.
+    as_shot: Option<([u32; 2], wgpu::TextureView)>,
+}
+
+/// A photo of a media, decoded (or not, when it couldn't be) from `path`.
+struct Photo {
+    path: PathBuf,
+    texture: Option<(wgpu::TextureView, [u32; 2])>,
+    last_used: u64,
+}
+
+struct Lut {
+    table: Arc<CubeLut>,
+    gpu: GpuLut,
+    last_used: u64,
+}
+
+/// A clip's person mask (#50) and the frame of its masks it holds.
+struct MaskTexture {
+    mask: PersonMask,
+    frame: usize,
+    masks: Arc<dyn CutoutMasks>,
+}
+
+/// Everything made on the device, on the first frame.
+struct GpuState {
+    max_image_side: u32,
+    passes: Arc<Passes>,
+    compositor: Option<Compositor>,
+    yuv: YuvToRgb,
+    copies: Vec<(wgpu::TextureFormat, CopyPass)>,
+    videos: HashMap<String, VideoTexture>,
+    photos: HashMap<String, Photo>,
+    luts: HashMap<String, Lut>,
+    masks: HashMap<String, MaskTexture>,
+    mask_bytes: Vec<u8>,
+    /// One clear pixel, for [`Picture::Blank`].
+    blank: wgpu::TextureView,
+    /// Command buffers to submit ahead of this frame's.
+    pending: Vec<wgpu::CommandBuffer>,
+    /// Frames drawn, for the caches' ages.
+    frame: u64,
+}
+
+impl GpuState {
+    fn new(device: &wgpu::Device, max_image_side: u32) -> Self {
+        let blank = rgba_texture(device, "blank", [1, 1]);
+        Self {
+            max_image_side,
+            passes: Arc::new(Passes::new(device, TARGET_FORMAT)),
+            compositor: None,
+            yuv: YuvToRgb::new(device, TARGET_FORMAT),
+            copies: Vec::new(),
+            videos: HashMap::new(),
+            photos: HashMap::new(),
+            luts: HashMap::new(),
+            masks: HashMap::new(),
+            mask_bytes: vec![0; MASK_SIZE * MASK_SIZE],
+            blank: blank.create_view(&Default::default()),
+            pending: Vec::new(),
+            frame: 0,
+        }
+    }
+
+    /// The clip's decoded `frame` in RGB, upright, converted when it is a new one; with the
+    /// command buffer that readies the decoded frame for sampling, the first time.
+    fn video(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        clip_id: &str,
+        frame: &mut GpuFrame,
+        importer: &FrameImporter,
+        output: [u32; 2],
+    ) -> (Shown, Option<wgpu::CommandBuffer>) {
+        let layout = frame.transition(importer);
+        let turn = frame.rotation.rem_euclid(360);
+        let quarter = turn % 180 != 0;
+        let natural = if quarter {
+            [frame.height, frame.width]
+        } else {
+            [frame.width, frame.height]
+        };
+        // Full size, up to twice the frame's longest side, so zooming in keeps its detail.
+        let longest = 2.0 * output[0].max(output[1]) as f32;
+        let scale = (longest / natural[0].max(natural[1]).max(1) as f32).min(1.0);
+        let size = natural.map(|side| round_to_int_f32(side as f32 * scale).max(2) as u32);
+        let video = match self.videos.get(clip_id) {
+            Some(v) if v.size == size => self.videos.get_mut(clip_id).expect("just found"),
+            _ => {
+                let view =
+                    target_texture(device, "video frame", size).create_view(&Default::default());
+                self.videos.insert(
+                    clip_id.to_string(),
+                    VideoTexture {
+                        size,
+                        view,
+                        holds: None,
+                        as_shot: None,
+                    },
+                );
+                self.videos.get_mut(clip_id).expect("just put")
+            }
+        };
+        let holds = (frame.pts_us, identity(&frame.texture));
+        if video.holds != Some(holds) {
+            let matrix = yuv_matrix(&frame.color, frame.height);
+            let range = if frame.color.is_full_range() {
+                YuvRange::Full
+            } else {
+                YuvRange::Limited
+            };
+            if turn == 0 {
+                self.yuv.encode(
+                    device,
+                    encoder,
+                    &frame.y,
+                    &frame.uv,
+                    &video.view,
+                    matrix,
+                    range,
+                    frame.ten_bit,
+                );
+            } else {
+                let shot = if quarter { [size[1], size[0]] } else { size };
+                if video.as_shot.as_ref().map(|(s, _)| *s) != Some(shot) {
+                    let view = target_texture(device, "video frame as shot", shot)
+                        .create_view(&Default::default());
+                    video.as_shot = Some((shot, view));
+                }
+                let (_, as_shot) = video.as_shot.as_ref().expect("made above");
+                self.yuv.encode(
+                    device,
+                    encoder,
+                    &frame.y,
+                    &frame.uv,
+                    as_shot,
+                    matrix,
+                    range,
+                    frame.ten_bit,
+                );
+                self.passes.clip.encode(
+                    device,
+                    encoder,
+                    &video.view,
+                    Load::TRANSPARENT,
+                    as_shot,
+                    &Quad::FULL.with_matrix(upright(turn)),
+                    1.0,
+                    ClipBlend::Replace,
+                    None,
+                );
+            }
+            video.holds = Some(holds);
+        }
+        let shown = Shown {
+            view: video.view.clone(),
+            size: natural,
+            media_us: frame.pts_us,
+        };
+        (shown, layout)
+    }
+
+    /// The picture of a photo, a drawn picture or a blank.
+    fn picture(&mut self, gpu: &SharedDevice, picture: &Picture) -> Option<Shown> {
+        match picture {
+            Picture::Photo { media_id, path } => self.photo(gpu, media_id, path),
+            Picture::Blank => Some(Shown {
+                view: self.blank.clone(),
+                size: [1, 1],
+                media_us: None,
+            }),
+            Picture::Text { .. } | Picture::Caption { .. } => self.drawn_picture(gpu, picture),
+        }
+    }
+
+    /// Text (#31) and captions (#45), drawn when they first show. They are laid out with parley
+    /// and drawn with vello in M5 (ADR 0004, point 11), into a texture kept per picture like a
+    /// photo; until then they draw nothing.
+    fn drawn_picture(&mut self, _gpu: &SharedDevice, _picture: &Picture) -> Option<Shown> {
+        None
+    }
+
+    fn photo(&mut self, gpu: &SharedDevice, media_id: &str, path: &Path) -> Option<Shown> {
+        let frame = self.frame;
+        let stale = self.photos.get(media_id).is_none_or(|p| p.path != path);
+        if stale {
+            let limit = gpu.device.limits().max_texture_dimension_2d;
+            let side = match self.max_image_side {
+                0 => limit,
+                side => side.min(limit),
+            };
+            let texture = match decode_photo(path, side, limit) {
+                Ok(image) => {
+                    let size = [image.width(), image.height()];
+                    let texture = rgba_texture(&gpu.device, "photo", size);
+                    gpu.queue.write_texture(
+                        texture.as_image_copy(),
+                        image.as_raw(),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(size[0] * 4),
+                            rows_per_image: Some(size[1]),
+                        },
+                        texture.size(),
+                    );
+                    Some((texture.create_view(&Default::default()), size))
+                }
+                Err(e) => {
+                    log::warn!("cannot draw the photo {}: {e}", path.display());
+                    None
+                }
+            };
+            self.photos.insert(
+                media_id.to_string(),
+                Photo {
+                    path: path.to_path_buf(),
+                    texture,
+                    last_used: frame,
+                },
+            );
+        }
+        let photo = self.photos.get_mut(media_id).expect("just made");
+        photo.last_used = frame;
+        let (view, size) = photo.texture.as_ref()?;
+        Some(Shown {
+            view: view.clone(),
+            size: *size,
+            media_us: None,
+        })
+    }
+
+    /// The LUT `id` on the GPU, uploaded again when its table changed.
+    fn lut(&mut self, gpu: &SharedDevice, id: &str, table: &Arc<CubeLut>) {
+        let frame = self.frame;
+        match self.luts.get_mut(id) {
+            Some(held) if Arc::ptr_eq(&held.table, table) => held.last_used = frame,
+            _ => {
+                self.luts.insert(
+                    id.to_string(),
+                    Lut {
+                        table: table.clone(),
+                        gpu: GpuLut::new(&gpu.device, &gpu.queue, table),
+                        last_used: frame,
+                    },
+                );
+            }
+        }
+    }
+
+    /// The clip's person mask at `media_us`, uploaded when the frame of its masks changes.
+    fn person_mask(
+        &mut self,
+        gpu: &SharedDevice,
+        clip_id: &str,
+        masks: &Arc<dyn CutoutMasks>,
+        media_us: i64,
+    ) {
+        if masks.frames() == 0 {
+            self.masks.remove(clip_id);
+            return;
+        }
+        let frame = masks.index_at(media_us);
+        if let Some(held) = self.masks.get(clip_id)
+            && held.frame == frame
+            && Arc::ptr_eq(&held.masks, masks)
+        {
+            return;
+        }
+        masks.frame(frame, &mut self.mask_bytes);
+        let held = self
+            .masks
+            .entry(clip_id.to_string())
+            .or_insert_with(|| MaskTexture {
+                mask: PersonMask::new(&gpu.device),
+                frame,
+                masks: masks.clone(),
+            });
+        held.mask.write(&gpu.queue, &self.mask_bytes);
+        held.frame = frame;
+        held.masks = masks.clone();
+    }
+}
+
+/// The copy to targets of `format`, made the first time.
+fn copy_pass<'a>(
+    copies: &'a mut Vec<(wgpu::TextureFormat, CopyPass)>,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> &'a CopyPass {
+    let index = match copies.iter().position(|(f, _)| *f == format) {
+        Some(index) => index,
+        None => {
+            copies.push((format, CopyPass::new(device, format)));
+            copies.len() - 1
+        }
+    };
+    &copies[index].1
+}
+
+/// Drops the entries not used this `frame` past the `kept` most recently used.
+fn evict<T>(cache: &mut HashMap<String, T>, kept: usize, used: impl Fn(&T) -> u64, frame: u64) {
+    let mut older: Vec<u64> = cache
+        .values()
+        .map(&used)
+        .filter(|&last| last != frame)
+        .collect();
+    if older.len() <= kept {
+        return;
+    }
+    older.sort_unstable_by(|a, b| b.cmp(a));
+    // The last use of the oldest entry kept; with none kept, only this frame's stay.
+    let cut = if kept == 0 { u64::MAX } else { older[kept - 1] };
+    cache.retain(|_, entry| {
+        let last = used(entry);
+        last == frame || last >= cut
+    });
+}
+
+/// Something that tells one wgpu texture from another while both live.
+fn identity(texture: &wgpu::Texture) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    texture.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The YCbCr matrix of a stream: as tagged, or for untagged video BT.601 below 720 lines and
+/// BT.709 from 720 (AVColorSpace: 1 BT.709; 5 BT.470BG and 6 SMPTE 170M are BT.601; 9 and 10
+/// BT.2020).
+fn yuv_matrix(color: &ColorInfo, height: u32) -> YuvMatrix {
+    match color.matrix {
+        1 => YuvMatrix::Bt709,
+        5 | 6 => YuvMatrix::Bt601,
+        9 | 10 => YuvMatrix::Bt2020,
+        _ if height < 720 => YuvMatrix::Bt601,
+        _ => YuvMatrix::Bt709,
+    }
+}
+
+/// The texture matrix that reads a picture turned `turn` degrees clockwise (90, 180 or 270)
+/// from the picture as shot, on GL unit coordinates (origin at the bottom-left).
+fn upright(turn: i32) -> Mat4 {
+    let mut m = IDENTITY;
+    let (u, v, offset) = match turn {
+        // Source (1 - v, u): the shot's bottom-left lands at the top-left.
+        90 => ([0.0, 1.0], [-1.0, 0.0], [1.0, 0.0]),
+        180 => ([-1.0, 0.0], [0.0, -1.0], [1.0, 1.0]),
+        // Source (v, 1 - u).
+        270 => ([0.0, -1.0], [1.0, 0.0], [0.0, 1.0]),
+        _ => return m,
+    };
+    m[0] = u[0];
+    m[1] = u[1];
+    m[4] = v[0];
+    m[5] = v[1];
+    m[12] = offset[0];
+    m[13] = offset[1];
+    m
+}
+
+/// Decodes a photo upright (its EXIF orientation applied), halved while its longest side is
+/// at least twice `max_side` (the mobile `inSampleSize`), and no larger than `limit`.
+fn decode_photo(path: &Path, max_side: u32, limit: u32) -> image::ImageResult<image::RgbaImage> {
+    use image::ImageDecoder;
+
+    let mut decoder = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+    let (width, height) = (picture.width(), picture.height());
+    let longest = width.max(height);
+    let mut sample = 1;
+    while longest / (sample * 2) >= max_side.max(1) || longest / sample > limit {
+        sample *= 2;
+    }
+    if sample > 1 {
+        picture = picture.resize_exact(
+            (width / sample).max(1),
+            (height / sample).max(1),
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    picture.apply_orientation(orientation);
+    Ok(picture.into_rgba8())
+}
+
+/// An 8-bit RGBA texture to upload a picture into (as an uploaded Android bitmap).
+fn rgba_texture(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+/// A texture in the compositor's format to draw a picture into.
+fn target_texture(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(m: &Mat4, u: f32, v: f32) -> (f32, f32) {
+        (m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13])
+    }
+
+    #[test]
+    fn a_turned_video_reads_its_shot_corners_upright() {
+        // The upright picture's top-left (GL 0, 1) reads the shot's bottom-left for a quarter
+        // turn clockwise, its bottom-right for a half turn, its top-right for three quarters.
+        assert_eq!(read(&upright(90), 0.0, 1.0), (0.0, 0.0));
+        assert_eq!(read(&upright(180), 0.0, 1.0), (1.0, 0.0));
+        assert_eq!(read(&upright(270), 0.0, 1.0), (1.0, 1.0));
+        assert_eq!(upright(0), IDENTITY);
+    }
+
+    #[test]
+    fn untagged_video_is_read_by_its_size() {
+        let untagged = ColorInfo {
+            matrix: 2,
+            range: 0,
+            transfer: 2,
+            primaries: 2,
+        };
+        assert_eq!(yuv_matrix(&untagged, 240), YuvMatrix::Bt601);
+        assert_eq!(yuv_matrix(&untagged, 1080), YuvMatrix::Bt709);
+        let tagged = ColorInfo {
+            matrix: 1,
+            ..untagged
+        };
+        assert_eq!(yuv_matrix(&tagged, 240), YuvMatrix::Bt709);
+    }
+
+    #[test]
+    fn caches_keep_what_is_on_screen_and_the_latest_others() {
+        let mut cache: HashMap<String, u64> = (1..=6).map(|i| (format!("{i}"), i)).collect();
+        // Frame 6 uses "6"; two more are kept: the most recent, 5 and 4.
+        evict(&mut cache, 2, |&last| last, 6);
+        let mut kept: Vec<&String> = cache.keys().collect();
+        kept.sort();
+        assert_eq!(kept, ["4", "5", "6"]);
+        evict(&mut cache, 0, |&last| last, 6);
+        assert_eq!(cache.keys().collect::<Vec<_>>(), ["6"]);
+    }
+}

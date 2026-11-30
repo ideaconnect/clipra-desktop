@@ -3,8 +3,10 @@
 //! The audio clock is the master clock: an audio thread mixes the render timeline's sound ahead
 //! into the output device, and the playhead is where the device is. Video follows: each frame,
 //! [`Player::render`] asks every visible video clip's [`VideoSource`] for its frame at the
-//! playhead and hands them to a [`Compositor`]. Video frames that come late are dropped, never
-//! sound. Without a sound device (CI, headless) the clock falls back to wall time.
+//! playhead (both clips of a transition under way included) and hands them to a [`Compositor`],
+//! the [`TimelineCompositor`](crate::timeline_compositor::TimelineCompositor) in the app. Video
+//! frames that come late are dropped, never sound. Without a sound device (CI, headless) the
+//! clock falls back to wall time.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,8 +20,11 @@ use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 
 use crate::audio_mix::PreviewMixer;
+use crate::frame_builder::{video_clips_at, video_clips_between, video_time_us};
+use crate::render::live_edits::LiveEdits;
 use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
 use crate::source::{GpuFrameRef, VideoSource};
+use crate::timeline_compositor::FrameInput;
 use crate::video_import::FrameImporter;
 
 /// How far ahead a clip's decoder is started, so its first frame is ready when it comes on.
@@ -41,8 +46,24 @@ pub struct FrameRequest<'a> {
     pub importer: &'a FrameImporter,
     pub timeline: &'a RenderTimeline,
     pub time_us: i64,
+    /// Values of a gesture in progress, which replace the clips' own.
+    pub live: Option<&'a LiveEdits>,
     pub target: &'a wgpu::TextureView,
     pub size: (u32, u32),
+}
+
+impl FrameRequest<'_> {
+    /// What the frame is drawn from, without its target.
+    pub fn input(&self) -> FrameInput<'_> {
+        FrameInput {
+            gpu: self.gpu,
+            importer: self.importer,
+            timeline: self.timeline,
+            time_us: self.time_us,
+            live: self.live,
+            size: self.size,
+        }
+    }
 }
 
 enum AudioCommand {
@@ -63,6 +84,7 @@ pub struct Player {
     hw: Option<Arc<HwDevice>>,
     importer: Arc<FrameImporter>,
     timeline: Arc<RenderTimeline>,
+    live: Option<Arc<LiveEdits>>,
     sources: HashMap<String, (PathBuf, VideoSource)>,
     playing: bool,
     /// The timeline time the clock started from.
@@ -108,6 +130,7 @@ impl Player {
             hw,
             importer,
             timeline,
+            live: None,
             sources: HashMap::new(),
             playing: false,
             origin_us: 0,
@@ -152,6 +175,12 @@ impl Player {
         self.restart_at(at);
     }
 
+    /// Values of a gesture in progress (a drag, a slider) to draw instead of the clips' own,
+    /// until the edit lands in a new timeline; `None` when no gesture is going.
+    pub fn set_live_edits(&mut self, live: Option<Arc<LiveEdits>>) {
+        self.live = live;
+    }
+
     pub fn play(&mut self) {
         if self.playing {
             return;
@@ -192,9 +221,11 @@ impl Player {
         }
         // Decoders jump to the new time.
         let timeline = self.timeline.clone();
-        for clip in video_clips(&timeline, at) {
-            if let Some((_, source)) = self.sources.get(&clip.id) {
-                source.seek(media_time(clip, at));
+        for clip in video_clips_at(&timeline, at) {
+            if let Some((_, source)) = self.sources.get(&clip.id)
+                && let Some(time) = video_time_us(clip, timeline.frame_rate, at)
+            {
+                source.seek(time);
             }
         }
     }
@@ -216,9 +247,10 @@ impl Player {
         let timeline = self.timeline.clone();
         self.update_sources(&timeline, t);
         let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = Vec::new();
-        for clip in video_clips(&timeline, t) {
+        for clip in video_clips_at(&timeline, t) {
             if let Some((_, source)) = self.sources.get(&clip.id)
-                && let Some(frame) = source.frame_at(media_time(clip, t))
+                && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                && let Some(frame) = source.frame_at(time)
             {
                 frames.push((clip, frame));
             }
@@ -228,30 +260,25 @@ impl Player {
             importer: &self.importer,
             timeline: &timeline,
             time_us: t,
+            live: self.live.as_deref(),
             target,
             size,
         };
         compositor.draw(&request, &mut frames);
     }
 
-    /// Opens decoders for the clips on screen or coming within a second, closes the rest.
+    /// Opens decoders for the clips on screen or coming within a second (both clips of a
+    /// transition among them), closes the rest.
     fn update_sources(&mut self, timeline: &RenderTimeline, t: i64) {
         let horizon = t + if self.playing { PRELOAD_US } else { 0 };
         let mut wanted: Vec<(&RenderClip, PathBuf)> = Vec::new();
-        for layer in timeline.layers.iter().filter(|l| !l.hidden) {
-            for clip in layer
-                .clips
-                .iter()
-                .filter(|c| c.start_us <= horizon && c.end_us() > t)
-            {
-                if let RenderSource::Video { path, .. } = &clip.source {
-                    wanted.push((
-                        clip,
-                        clip.reversed_video_path
-                            .clone()
-                            .unwrap_or_else(|| path.clone()),
-                    ));
-                }
+        for clip in video_clips_between(timeline, t, horizon) {
+            if let RenderSource::Video { path, .. } = &clip.source {
+                let path = clip
+                    .reversed_video_path
+                    .clone()
+                    .unwrap_or_else(|| path.clone());
+                wanted.push((clip, path));
             }
         }
         self.sources
@@ -260,7 +287,13 @@ impl Player {
             if self.sources.contains_key(&clip.id) {
                 continue;
             }
-            let start = media_time(clip, t.max(clip.start_us));
+            // From where it first shows: now, or its start or its transition's ahead.
+            let start = video_time_us(
+                clip,
+                timeline.frame_rate,
+                t.max(first_shown_us(timeline, clip)),
+            )
+            .unwrap_or(0);
             match VideoSource::open(
                 path.clone(),
                 start,
@@ -286,24 +319,15 @@ impl Drop for Player {
     }
 }
 
-/// The visible video clips at `t`, bottom layer first.
-fn video_clips(timeline: &RenderTimeline, t: i64) -> Vec<&RenderClip> {
+/// When `clip` first shows: at its start, or earlier at the start of the transition into it.
+fn first_shown_us(timeline: &RenderTimeline, clip: &RenderClip) -> i64 {
     timeline
         .layers
         .iter()
-        .filter(|l| !l.hidden)
-        .flat_map(|l| l.clips.iter())
-        .filter(|c| c.is_active_at(t) && matches!(c.source, RenderSource::Video { .. }))
-        .collect()
-}
-
-/// The media time a video clip shows at timeline time `t`.
-pub fn media_time(clip: &RenderClip, t: i64) -> i64 {
-    let in_point = match &clip.source {
-        RenderSource::Video { in_point_us, .. } => *in_point_us,
-        _ => 0,
-    };
-    in_point + clip.source_offset_at(t)
+        .flat_map(|l| &l.transitions)
+        .filter(|t| t.to_clip_id == clip.id)
+        .map(|t| t.start_us)
+        .fold(clip.start_us, i64::min)
 }
 
 fn audio_thread(
@@ -338,81 +362,5 @@ fn audio_thread(
             }
         }
         std::thread::sleep(Duration::from_millis(4));
-    }
-}
-
-/// A stand-in compositor until the full one (roadmap M2-compositor) is wired in: the top
-/// visible video clip, stretched over the frame.
-pub struct TopClipCompositor {
-    convert: Option<(wgpu::TextureFormat, clipra_gpu::nv12::YuvToRgb)>,
-}
-
-impl Default for TopClipCompositor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl TopClipCompositor {
-    pub fn new() -> Self {
-        Self { convert: None }
-    }
-}
-
-impl Compositor for TopClipCompositor {
-    fn draw(&mut self, request: &FrameRequest<'_>, frames: &mut [(&RenderClip, GpuFrameRef<'_>)]) {
-        let (gpu, importer, target) = (request.gpu, request.importer, request.target);
-        use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
-        let format = target.texture().format();
-        let convert = match &self.convert {
-            Some((f, c)) if *f == format => c,
-            _ => {
-                &self
-                    .convert
-                    .insert((format, YuvToRgb::new(&gpu.device, format)))
-                    .1
-            }
-        };
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let mut buffers = Vec::new();
-        if let Some((_, frame)) = frames.last_mut() {
-            if let Some(t) = frame.transition(importer) {
-                buffers.push(t);
-            }
-            let range = if frame.color.is_full_range() {
-                YuvRange::Full
-            } else {
-                YuvRange::Limited
-            };
-            convert.encode(
-                &gpu.device,
-                &mut encoder,
-                &frame.y,
-                &frame.uv,
-                target,
-                YuvMatrix::Bt709,
-                range,
-                frame.ten_bit,
-            );
-        } else {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("empty frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        }
-        buffers.push(encoder.finish());
-        gpu.queue.submit(buffers);
     }
 }

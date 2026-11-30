@@ -855,10 +855,12 @@ dependencies = [
  "flate2",
  "image",
  "log",
+ "png",
  "pollster 0.4.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tiny-skia 0.12.0",
  "wgpu",
  "wgpu-hal",
 ]

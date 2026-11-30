@@ -36,7 +36,6 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "w
 open = "5"
 clipra-platform = { path = "crates/clipra-platform" }
 rtrb = "0.4"
-flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 clipra-audio = { path = "crates/clipra-audio" }
 clipra-model = { path = "crates/clipra-model" }

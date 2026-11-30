@@ -23,7 +23,8 @@ use clipra_model::{Project, Srt};
 
 use crate::audio_mix::PreviewMixer;
 use crate::encode_frame::EncodeBridge;
-use crate::player::{Compositor, FrameRequest, media_time};
+use crate::frame_builder::{video_clips_at, video_time_us};
+use crate::player::{Compositor, FrameRequest};
 use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
 use crate::source::{GpuFrameRef, VideoSource};
 use crate::video_import::FrameImporter;
@@ -215,15 +216,16 @@ pub fn export(
             control.checkpoint()?;
             let t = (i as f64 * 1e6 / fps as f64).round() as i64;
             // Decoders for the clips on screen at t.
-            let on_screen = visible_video(&timeline, t);
+            let on_screen = video_clips_at(&timeline, t);
             sources.retain(|id, _| on_screen.iter().any(|c| &c.id == id));
             for clip in &on_screen {
                 if !sources.contains_key(&clip.id)
                     && let RenderSource::Video { path, .. } = &clip.source
+                    && let Some(start) = video_time_us(clip, timeline.frame_rate, t)
                 {
                     let source = VideoSource::open(
                         path.clone(),
-                        media_time(clip, t),
+                        start,
                         gpu.clone(),
                         hw.cloned(),
                         importer.clone(),
@@ -234,7 +236,8 @@ pub fn export(
             let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = Vec::new();
             for clip in &on_screen {
                 if let Some(source) = sources.get(&clip.id)
-                    && let Some(frame) = source.frame_for(media_time(clip, t), FRAME_WAIT)
+                    && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                    && let Some(frame) = source.frame_for(time, FRAME_WAIT)
                 {
                     frames.push((clip, frame));
                 }
@@ -244,6 +247,7 @@ pub fn export(
                 importer,
                 timeline: &timeline,
                 time_us: t,
+                live: None,
                 target: &view,
                 size: (w, h),
             };
@@ -346,16 +350,6 @@ fn partial_path(out: &Path) -> PathBuf {
 }
 
 /// The video clips on visible layers at `t`, bottom first.
-fn visible_video(timeline: &RenderTimeline, t: i64) -> Vec<&RenderClip> {
-    timeline
-        .layers
-        .iter()
-        .filter(|l| !l.hidden)
-        .flat_map(|l| l.clips.iter())
-        .filter(|c| c.is_active_at(t) && matches!(c.source, RenderSource::Video { .. }))
-        .collect()
-}
-
 fn still_target(gpu: &SharedDevice, w: u32, h: u32) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("cover"),

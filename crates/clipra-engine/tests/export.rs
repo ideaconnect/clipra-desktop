@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use clipra_engine::FrameImporter;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
-use clipra_engine::player::TopClipCompositor;
+use clipra_engine::TimelineCompositor;
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, HwDevice, StreamKind};
@@ -69,7 +69,7 @@ fn exports_every_frame_with_sound_and_can_cancel() {
         &gpu,
         hw.as_ref(),
         &importer,
-        &mut TopClipCompositor::new(),
+        &mut TimelineCompositor::new(1920),
         &request,
         &ExportControl::default(),
         &mut |p| last = p.fraction(),
@@ -117,7 +117,7 @@ fn exports_every_frame_with_sound_and_can_cancel() {
         &gpu,
         hw.as_ref(),
         &importer,
-        &mut TopClipCompositor::new(),
+        &mut TimelineCompositor::new(1920),
         &request,
         &control,
         &mut |_| {},

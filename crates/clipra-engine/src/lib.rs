@@ -6,6 +6,7 @@ pub mod cache;
 pub mod cutout_file;
 pub mod encode_frame;
 pub mod export;
+pub mod frame_builder;
 pub mod import;
 pub mod jobs;
 pub mod library;
@@ -18,7 +19,10 @@ pub mod session;
 pub mod settings;
 pub mod sound_analysis;
 pub mod source;
+pub mod timeline_compositor;
 pub mod updates;
 pub mod video_import;
 
+pub use frame_builder::FramePlan;
+pub use timeline_compositor::{FrameInput, TimelineCompositor};
 pub use video_import::{FrameImporter, GpuFrame, ImportError, read_rgba, upload_frame};
