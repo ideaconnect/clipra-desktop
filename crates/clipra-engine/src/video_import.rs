@@ -5,10 +5,13 @@
 //! (8-bit) or P010 (10-bit) texture, and [`GpuFrame::transition`] gives the command buffer that
 //! moves the image to the layout for sampling.
 //!
-//! No semaphore is handed to wgpu's queue: Slint and the export submit to the same queue from
-//! other threads, so a pending wait or signal could attach to someone else's submission.
-//! Instead the [`GpuFrame`] keeps FFmpeg's frame (and so its image) alive until the GPU work that
-//! samples it is done ([`GpuFrame::release_after`]), and FFmpeg only reuses images it gets back.
+//! The [`GpuFrame`] keeps FFmpeg's frame (and so its image) alive until the GPU work that
+//! samples it is done ([`GpuFrame::release_after`]), so FFmpeg doesn't decode into it again. It
+//! may still read it as a reference picture meanwhile (when the decoder's output images are its
+//! references), so every submission that samples the frame follows FFmpeg's `AVVkFrame`
+//! contract ([`GpuFrame::transition`]): under the frame's lock it waits for FFmpeg's last use,
+//! records the layout it moves the image to, and signals the frame's semaphore at the next value
+//! with the submission, which FFmpeg's next use waits for.
 
 use std::sync::Arc;
 
@@ -45,21 +48,53 @@ pub struct GpuFrame {
     /// Clockwise rotation (0, 90, 180, 270) that shows the picture upright, from its stream.
     pub rotation: i32,
     image: vk::Image,
-    old_layout: vk::ImageLayout,
+    /// FFmpeg's timeline semaphore for the image.
+    semaphore: vk::Semaphore,
     frame: Option<Frame>,
 }
 
 impl GpuFrame {
-    /// The command buffer that moves the image from the decoder's layout to the sampling
-    /// layout, to submit before (or in the same `submit` ahead of) the first work that samples
-    /// the frame; `None` once that is done. wgpu does not allow raw commands and its own in one
-    /// encoder, so the move has an encoder of its own.
+    /// Call right before each submission that samples the frame (on the same thread, so it is
+    /// that submission): waits for FFmpeg's last use of the image, tells FFmpeg the image is
+    /// sampled until the semaphore's next value, which the next submission signals, and gives
+    /// the command buffer that moves the image to the sampling layout when it isn't there,
+    /// to submit ahead of the work that samples it. wgpu does not allow raw commands and its
+    /// own in one encoder, so the move has an encoder of its own.
+    ///
+    /// The signal attaches to the queue's next submission; another thread submitting in the
+    /// instant between would carry it a little early.
     pub fn transition(&mut self, importer: &FrameImporter) -> Option<wgpu::CommandBuffer> {
-        if self.old_layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
+        let vk_frame = self.frame.as_ref()?.vk()?;
+        let raw = &importer.raw;
+        let semaphore = self.semaphore;
+        let queue = &importer.gpu.queue;
+        let current = vk_frame.with_locked(|vkf| {
+            let value = vkf.sem_value[0];
+            let semaphores = [semaphore];
+            let values = [value];
+            let wait = vk::SemaphoreWaitInfo::default()
+                .semaphores(&semaphores)
+                .values(&values);
+            if let Err(e) = unsafe { raw.wait_semaphores(&wait, 5_000_000_000) } {
+                log::warn!("waiting for the decoder's use of a frame: {e}");
+            }
+            let current = vk::ImageLayout::from_raw(
+                i32::try_from(sys::enum_value(vkf.layout[0].0)).unwrap_or(0),
+            );
+            vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw(),
+            )));
+            vkf.access[0] = vk::AccessFlags2::SHADER_SAMPLED_READ.as_raw();
+            vkf.sem_value[0] = value + 1;
+            if let Some(hal) = unsafe { queue.as_hal::<hal_vk::Api>() } {
+                hal.add_signal_semaphore(semaphore, Some(value + 1));
+            }
+            current
+        });
+        if current == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
             return None;
         }
         let image = self.image;
-        let old_layout = self.old_layout;
         let device = &importer.raw;
         let mut encoder =
             importer
@@ -82,7 +117,7 @@ impl GpuFrame {
                             | vk::PipelineStageFlags2::COMPUTE_SHADER,
                     )
                     .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
-                    .old_layout(old_layout)
+                    .old_layout(current)
                     .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -99,7 +134,6 @@ impl GpuFrame {
                 device.cmd_pipeline_barrier2(hal.raw_handle(), &info);
             });
         }
-        self.old_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         Some(encoder.finish())
     }
 
@@ -143,24 +177,10 @@ fn import_frame(
         sys::AVPixelFormat::AV_PIX_FMT_P010LE => (wgpu::TextureFormat::P010, true),
         other => return Err(ImportError::Format(other.0)),
     };
-    let (image, layout, semaphore, value) = vk_frame.with_locked(|vkf| {
-        let state = (
-            vkf.img[0] as u64,
-            vkf.layout[0].0,
-            vkf.sem[0] as u64,
-            vkf.sem_value[0],
-        );
-        // From here on the image is ours to sample: say so to FFmpeg, which transitions it from
-        // this layout when it decodes into it again.
-        vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw(),
-        )));
-        vkf.access[0] = vk::AccessFlags2::SHADER_SAMPLED_READ.as_raw();
-        state
-    });
-    let (image, layout, semaphore) = (
+    let (image, semaphore, value) =
+        vk_frame.with_locked(|vkf| (vkf.img[0] as u64, vkf.sem[0] as u64, vkf.sem_value[0]));
+    let (image, semaphore) = (
         vk::Image::from_raw(image),
-        vk::ImageLayout::from_raw(layout as i32),
         vk::Semaphore::from_raw(semaphore),
     );
 
@@ -249,7 +269,7 @@ fn import_frame(
         pts_us: frame.pts_us(),
         rotation: 0,
         image,
-        old_layout: layout,
+        semaphore,
         frame: Some(frame),
     })
 }
@@ -365,7 +385,7 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
         pts_us: frame.pts_us(),
         rotation: 0,
         image: vk::Image::null(),
-        old_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        semaphore: vk::Semaphore::null(),
         frame: None,
     })
 }

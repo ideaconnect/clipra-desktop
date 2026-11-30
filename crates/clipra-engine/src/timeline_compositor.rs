@@ -116,29 +116,27 @@ impl TimelineCompositor {
         }
         let plan = FramePlan::at(input.timeline, input.time_us, size, input.live);
 
-        // The pictures of the frame.
+        // The pictures of the frame: photos and drawn text first (drawing text submits work
+        // of its own), then the decoded video frames, whose hand-over to FFmpeg goes with the
+        // next submission (`GpuFrame::transition`), which is this frame's.
         let mut pictures: HashMap<&str, Shown> = HashMap::new();
         for planned in plan.clips() {
             let clip = planned.clip;
-            let picture = match &clip.source {
-                RenderSource::Video { .. } => {
-                    match frames.iter_mut().find(|(c, _)| c.id == clip.id) {
-                        Some((_, frame)) => {
-                            let (shown, layout) =
-                                state.video(device, encoder, &clip.id, frame, input.importer, size);
-                            state.pending.extend(layout);
-                            Some(shown)
-                        }
-                        None => None,
-                    }
-                }
-                RenderSource::Image(picture) | RenderSource::Drawn(picture) => {
-                    state.picture(gpu, picture)
-                }
-                RenderSource::Audio { .. } | RenderSource::Adjustment => None,
-            };
-            if let Some(picture) = picture {
-                pictures.insert(&clip.id, picture);
+            if let RenderSource::Image(picture) | RenderSource::Drawn(picture) = &clip.source
+                && let Some(shown) = state.picture(gpu, picture)
+            {
+                pictures.insert(&clip.id, shown);
+            }
+        }
+        for planned in plan.clips() {
+            let clip = planned.clip;
+            if let RenderSource::Video { .. } = &clip.source
+                && let Some((_, frame)) = frames.iter_mut().find(|(c, _)| c.id == clip.id)
+            {
+                let (shown, layout) =
+                    state.video(device, encoder, &clip.id, frame, input.importer, size);
+                state.pending.extend(layout);
+                pictures.insert(&clip.id, shown);
             }
         }
         for (id, table) in plan.luts() {
