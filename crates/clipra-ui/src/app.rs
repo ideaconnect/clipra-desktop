@@ -183,6 +183,21 @@ fn decode_rgba(path: &Path) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel
     ))
 }
 
+/// Prints "clipra: first frame" once the window's first frame is drawn: `cargo xtask budgets`
+/// times the start to Home with it (`CLIPRA_REPORT_FIRST_FRAME=1`).
+fn report_first_frame(window: &AppWindow) {
+    let mut reported = false;
+    let set = window.window().set_rendering_notifier(move |state, _| {
+        if !reported && matches!(state, slint::RenderingState::AfterRendering) {
+            reported = true;
+            println!("clipra: first frame");
+        }
+    });
+    if let Err(e) = set {
+        log::warn!("the first frame can't be reported: {e}");
+    }
+}
+
 /// Runs the app until the window closes. With `files`, a new project with them opens.
 pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
@@ -241,6 +256,9 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
         crate::home::open_files(&ui, files);
     } else {
         crate::onboarding::show_first_run(&ui);
+    }
+    if std::env::var_os("CLIPRA_REPORT_FIRST_FRAME").is_some() {
+        report_first_frame(&window);
     }
     window.run()?;
     crate::export_vm::shutdown();

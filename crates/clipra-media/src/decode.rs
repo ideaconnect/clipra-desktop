@@ -158,6 +158,31 @@ impl VideoDecoder {
         }
     }
 
+    /// While `skip` is set, the packets sent are not decoded when no other frame refers to
+    /// them (FFmpeg's `skip_frame`, read per packet): on the way to a seek's frame, the frames
+    /// that show before it are never seen, and in a stream with B-frames about half of them
+    /// need no decoding.
+    pub fn skip_non_reference(&mut self, skip: bool) {
+        let discard = if skip {
+            sys::AVDiscard::AVDISCARD_NONREF
+        } else {
+            sys::AVDiscard::AVDISCARD_DEFAULT
+        };
+        unsafe { (*self.ctx).skip_frame = discard };
+    }
+
+    /// The media time `packet` shows from and until, in microseconds, when the container says
+    /// both (its presentation time and duration).
+    pub fn packet_span_us(&self, packet: &Packet) -> Option<(i64, i64)> {
+        // SAFETY: ptr is a valid packet for the packet's life.
+        let (pts, duration) = unsafe { ((*packet.ptr).pts, (*packet.ptr).duration) };
+        if pts == sys::AV_NOPTS_VALUE || duration <= 0 {
+            return None;
+        }
+        let us = |t: i64| unsafe { sys::av_rescale_q(t, self.time_base, sys::AV_TIME_BASE_Q) };
+        Some((us(pts), us(pts + duration)))
+    }
+
     /// Forgets buffered frames, after a seek.
     pub fn flush(&mut self) {
         unsafe { sys::avcodec_flush_buffers(self.ctx) };

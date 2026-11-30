@@ -24,6 +24,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 | `xtask/` | Developer tasks (`cargo xtask <task>`) |
 | `packaging/` | The Linux packaging: FFmpeg patches, the desktop file, metainfo and icons, the Flathub manifest |
 | `docs/release/publishing.md` | How to cut a release (`cargo xtask ffmpeg`, `cargo xtask package`, the release workflow) and submit to Flathub |
+| `docs/benchmarks.md` | The performance budgets measured on both machines (`cargo xtask budgets`), what misses and why |
 | `docs/third-party.md` | Every dependency and its license |
 
 ## Product rules that must not break

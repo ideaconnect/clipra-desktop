@@ -3,7 +3,10 @@
 //!
 //! Frames reach the GPU without a copy when Vulkan Video decodes them, or are uploaded when the
 //! software decoder does (ADR 0004). A seek flushes the decoder and decodes from the key frame
-//! before the time, dropping frames until it.
+//! before the time, dropping frames until it; the frames before it that no other frame refers to
+//! are not decoded at all. A seek just ahead (a frame step, a short scrub forward) keeps the frames
+//! decoded and decodes on from them, without going back to the key frame. A seek that lands on a
+//! key frame showing after the time (B-frames) goes back to the key frame before it.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -18,9 +21,14 @@ use crate::video_import::{FrameImporter, GpuFrame, upload_frame};
 
 /// How many decoded frames wait ahead of the playhead.
 const AHEAD: usize = 4;
+/// How far past the frames decoded a seek decodes on rather than going back to the key frame
+/// before it: at most this much decoding instead of up to a whole GOP.
+const DECODE_ON_US: i64 = 500_000;
 
 enum Command {
     Seek(i64),
+    /// Decode on to this time: the frames decoded so far come before it.
+    Forward(i64),
     Stop,
 }
 
@@ -90,10 +98,30 @@ impl VideoSource {
         })
     }
 
-    /// Jumps to `time_us` (media time): drops what is queued and decodes from there.
+    /// Jumps to `time_us` (media time): drops what is queued and decodes from there. A jump to
+    /// the frames queued or a little past them (a frame step) keeps the frame showing until the
+    /// one due comes, and decodes on.
     pub fn seek(&self, time_us: i64) {
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
+        let pts = |f: &GpuFrame| f.pts_us.unwrap_or(i64::MIN);
+        let forward = s.error.is_none()
+            && s.frames.front().is_some_and(|f| pts(f) <= time_us)
+            && s.frames
+                .back()
+                .is_some_and(|f| time_us - pts(f) <= DECODE_ON_US);
+        if forward {
+            while s.frames.len() > 1 && pts(&s.frames[1]) <= time_us {
+                let old = s.frames.pop_front().unwrap();
+                old.release_after(&self.gpu.queue);
+            }
+            cv.notify_all();
+            drop(s);
+            // Also when the frame due is queued: it replaces a target sent before, which would
+            // take frames after this one for frames before it.
+            self.commands.send(Command::Forward(time_us)).ok();
+            return;
+        }
         s.generation += 1;
         for f in s.frames.drain(..) {
             f.release_after(&self.gpu.queue);
@@ -222,6 +250,8 @@ fn decode_loop(
     let mut target: Option<i64> = None;
     let mut generation = 0u64;
     let mut eof = false;
+    // Where the demuxer was last sent, until the first frame from there came.
+    let mut landing: Option<i64> = None;
     loop {
         // Commands: the newest seek wins.
         loop {
@@ -229,10 +259,12 @@ fn decode_loop(
                 Ok(Command::Seek(t)) => {
                     demuxer.seek(stream, t)?;
                     decoder.flush();
+                    landing = Some(t);
                     target = Some(t);
                     eof = false;
                     generation = shared.0.lock().unwrap().generation;
                 }
+                Ok(Command::Forward(t)) => target = Some(t),
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
                 Err(TryRecvError::Empty) => break,
             }
@@ -253,7 +285,16 @@ fn decode_loop(
         }
         if !eof {
             match demuxer.read()? {
-                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
+                Some(p) if p.stream_index() == stream => {
+                    // On the way to a seek's frame, the frames that show before it.
+                    let before = target.is_some_and(|t| {
+                        decoder
+                            .packet_span_us(&p)
+                            .is_some_and(|(_, until)| until <= t)
+                    });
+                    decoder.skip_non_reference(before);
+                    decoder.send(Some(&p))?
+                }
                 Some(_) => continue,
                 None => {
                     decoder.send(None)?;
@@ -267,24 +308,50 @@ fn decode_loop(
                 Ok(None) => break,
                 Err(MediaError::Eof) => {
                     let (lock, cv) = &**shared;
-                    lock.lock().unwrap().ended = true;
-                    cv.notify_all();
-                    // Wait for a seek or stop.
-                    match commands.recv() {
-                        Ok(Command::Seek(t)) => {
-                            demuxer.seek(stream, t)?;
-                            decoder.flush();
-                            target = Some(t);
-                            eof = false;
-                            generation = shared.0.lock().unwrap().generation;
-                            break;
+                    {
+                        let mut s = lock.lock().unwrap();
+                        // Not when a seek came meanwhile: its frames are still to come.
+                        if s.generation == generation {
+                            s.ended = true;
                         }
-                        _ => return Ok(()),
                     }
+                    cv.notify_all();
+                    // Wait for a seek or stop; past the end there is nothing to decode on to.
+                    loop {
+                        match commands.recv() {
+                            Ok(Command::Seek(t)) => {
+                                demuxer.seek(stream, t)?;
+                                decoder.flush();
+                                landing = Some(t);
+                                target = Some(t);
+                                eof = false;
+                                generation = shared.0.lock().unwrap().generation;
+                                break;
+                            }
+                            Ok(Command::Forward(_)) => {}
+                            Ok(Command::Stop) | Err(_) => return Ok(()),
+                        }
+                    }
+                    break;
                 }
                 Err(e) => return Err(e),
             };
             let pts = frame.pts_us().unwrap_or(0);
+            // The key frame a seek found can show after the target: the demuxer goes by decoding
+            // times, and with B-frames a key frame is decoded a few frames before it shows. Then
+            // the frame due comes from the key frame before it: go back further.
+            if let Some(asked) = landing.take()
+                && let Some(t) = target
+                && pts > t
+                && asked > 0
+            {
+                let back = (asked - (2 * (pts - asked)).max(200_000)).max(0);
+                demuxer.seek(stream, back)?;
+                decoder.flush();
+                landing = Some(back);
+                eof = false;
+                continue;
+            }
             // Frames before the seek target are skipped, except the one just before it, which
             // shows at the target.
             let mut gpu_frame = if frame.is_vulkan() {

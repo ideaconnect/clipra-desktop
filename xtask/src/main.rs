@@ -1,5 +1,6 @@
 //! Developer tasks: `cargo xtask <task>`.
 
+mod budgets;
 mod ffmpeg;
 mod flatpak;
 mod package;
@@ -36,6 +37,14 @@ const HELP: &str = "cargo xtask <task>
                     of flatpak-cargo-generator)
   licenses          generate the crate list of the Open source licenses screen
       --check         fail when it is stale
+  budgets           measure the performance budgets of ADR 0006 (docs/benchmarks.md): build
+                    clipra and clipra-bench against our FFmpeg, make the media, run them
+      --machine M     reference or minimum: whose budgets apply (default reference, or
+                      minimum with --remote)
+      --remote HOST   copy the bundle and the media to ~/clipra-bench on HOST and run there
+      --only RUN,...  only these runs (`clipra-bench list`); --skip RUN,... leaves some out
+      --ffmpeg DIR    the FFmpeg prefix (default target/ffmpeg-9.1, built when missing)
+      --skip-build    use the binaries already in target/bench-build
   onnxruntime       build ONNX Runtime with WebGPU into the dev cache
       --prefix DIR    install into DIR
   models            convert the MediaPipe models to assets/models
@@ -50,6 +59,7 @@ fn main() -> ExitCode {
         Some("ffmpeg") => ffmpeg::task(rest),
         Some("package") => package::task(rest),
         Some("flatpak-sources") => flatpak::task(rest),
+        Some("budgets") => budgets::task(rest),
         None | Some("help" | "--help" | "-h") => {
             println!("{HELP}");
             Ok(())
