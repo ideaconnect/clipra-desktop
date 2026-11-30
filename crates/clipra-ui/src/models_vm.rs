@@ -369,7 +369,8 @@ fn model_color(model: &AiModel) -> ModelColor {
     }
 }
 
-/// Opens the AI models screen; Back returns to the screen open now (Home or the editor).
+/// Opens the AI models screen; Back returns to the screen open now (Home, the editor or
+/// Settings).
 pub fn show(ui: &Rc<Ui>) {
     let current = ui.window.get_screen();
     let mut models = ui.models.borrow_mut();
@@ -389,6 +390,10 @@ fn back(ui: &Rc<Ui>) {
             editor.refresh(ui);
         }
         ui.window.invoke_focus_shortcuts();
+    } else if to == Screen::Settings {
+        // Settings keeps where it goes back to (Home or the editor).
+        crate::settings_vm::refresh(ui);
+        ui.window.set_screen(Screen::Settings);
     } else {
         ui.show_home();
     }

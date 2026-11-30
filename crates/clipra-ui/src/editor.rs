@@ -1499,6 +1499,15 @@ fn label_of(clip: &Clip, asset: Option<&MediaAsset>) -> String {
     if let Some(text) = &clip.text {
         return text.text.clone();
     }
+    // A caption shows its words, as on the board; screen readers read them too.
+    if let Some(words) = clip
+        .caption
+        .as_ref()
+        .map(|c| c.text())
+        .filter(|w| !w.is_empty())
+    {
+        return words;
+    }
     match clip.r#type {
         ClipType::Caption => tr("Captions"),
         ClipType::Adjustment => tr("Adjustment clip"),
@@ -1658,6 +1667,20 @@ fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caption_is_labelled_with_its_words() {
+        let mut caption = Clip::new("c", ClipType::Caption, 0, 2_000_000);
+        caption.caption = Some(clipra_model::CaptionSpec::new(vec![
+            clipra_model::Word::new("You're", 0, 400_000),
+            clipra_model::Word::new("a", 400_000, 500_000),
+            clipra_model::Word::new("jerk.", 500_000, 900_000),
+        ]));
+        assert_eq!("You're a jerk.", label_of(&caption, None));
+        // No words yet: what it is.
+        caption.caption = Some(clipra_model::CaptionSpec::new(Vec::new()));
+        assert_eq!("Captions", label_of(&caption, None));
+    }
 
     #[test]
     fn filmstrip_gaps_take_the_nearest_frame() {
