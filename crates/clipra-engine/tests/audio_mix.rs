@@ -90,3 +90,27 @@ fn gaps_are_silent_and_clips_start_on_time() {
         "clip not at its level"
     );
 }
+
+#[test]
+fn double_speed_keeps_the_pitch_and_halves_the_length() {
+    // The 1 s tone at 2x: 0.5 s on the timeline, still 440 Hz.
+    let mut clip = RenderClip::new("a", 0, 500_000, RenderSource::audio(tone(), 0));
+    clip.speed.rate = 2.0;
+    clip.source_span_us = 1_000_000;
+    let out = mix(timeline(vec![RenderLayer::new(vec![clip])]), 0, 0.9);
+    let at = |s: f32| (s * 48_000.0) as usize * 2;
+    let left: Vec<f32> = out[at(0.1)..at(0.4)].iter().step_by(2).copied().collect();
+    let crossings = left
+        .windows(2)
+        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+        .count();
+    let expected = 880.0 * 0.3;
+    assert!(
+        (crossings as f32 - expected).abs() < 12.0,
+        "{crossings} crossings, expected about {expected}"
+    );
+    assert!(
+        rms(&out[at(0.6)..at(0.85)]) < 1e-4,
+        "the clip ends at 0.5 s"
+    );
+}

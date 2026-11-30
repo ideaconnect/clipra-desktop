@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
+use clipra_audio::Sonic;
 use clipra_media::{
     AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind,
 };
+use clipra_model::speed_curve::SpeedCurve;
 
 use crate::render::clip_gain::ClipGain;
 use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
@@ -26,6 +28,9 @@ pub struct AudioSource {
     /// Samples played as silence because they were not decoded in time; dropped when they
     /// arrive, so the sound stays in step with the timeline.
     owed: usize,
+    /// Speed changes with the pitch kept (ADR 0004): Media3's time stretcher, as on mobile.
+    sonic: Option<Sonic>,
+    speed: f32,
 }
 
 impl AudioSource {
@@ -49,7 +54,46 @@ impl AudioSource {
             buffer: VecDeque::new(),
             ended: false,
             owed: 0,
+            sonic: None,
+            speed: 1.0,
         })
+    }
+
+    /// Fills `out` (interleaved stereo) with the next samples played at `speed` (1 = as
+    /// recorded; the pitch is kept); silence where none are ready. Returns how many samples were
+    /// real sound.
+    pub fn read_at(&mut self, out: &mut [f32], speed: f32) -> usize {
+        if speed == 1.0 && self.sonic.is_none() {
+            return self.read(out);
+        }
+        let sonic = self
+            .sonic
+            .get_or_insert_with(|| Sonic::new(SAMPLE_RATE, CHANNELS));
+        if (speed - self.speed).abs() > 1e-4 {
+            sonic.set_speed(speed);
+            self.speed = speed;
+        }
+        let wanted = out.len() + self.owed;
+        while sonic.frames_available() * CHANNELS < wanted && !self.ended {
+            match self.chunks.try_recv() {
+                Ok(chunk) => sonic.queue_input(&chunk.samples),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    sonic.flush();
+                }
+            }
+        }
+        // Drop what is owed, then fill.
+        let mut skip = vec![0f32; self.owed.min(sonic.frames_available() * CHANNELS)];
+        let skipped = sonic.read_output_into(&mut skip);
+        self.owed -= skipped.min(self.owed);
+        let n = sonic.read_output_into(out);
+        out[n..].fill(0.0);
+        if !self.ended {
+            self.owed += out.len() - n;
+        }
+        n
     }
 
     /// Fills `out` (interleaved stereo) with the next samples; silence where none are ready.
@@ -208,7 +252,10 @@ impl PreviewMixer {
                 continue;
             }
             self.scratch.resize((last - first) * CHANNELS, 0.0);
-            source.read(&mut self.scratch);
+            let block_start = start + first as i64 * 1_000_000 / SAMPLE_RATE as i64;
+            let media = clip.played_offset_at(block_start);
+            let speed = SpeedCurve::media_speed_at(&clip.speed, clip.source_span_us, media) as f32;
+            source.read_at(&mut self.scratch, speed);
             for (i, frame) in self
                 .scratch
                 .as_chunks_mut::<CHANNELS>()
@@ -233,11 +280,10 @@ impl PreviewMixer {
     }
 }
 
-/// The file a clip's sound comes from, if it plays sound the mixer handles now (constant speed
-/// 1, forwards; speed changes come with the Sonic port).
+/// The file a clip's sound comes from, if it plays sound the mixer handles now (forwards, at
+/// any speed or ramp; reversed sound comes from the reversed-sound cache, M4-speed).
 fn sound_of(clip: &RenderClip) -> Option<PathBuf> {
-    let plain = clip.speed.rate == 1.0 && clip.speed.ramp.is_none() && !clip.speed.reverse;
-    if !plain {
+    if clip.speed.reverse {
         return None;
     }
     match &clip.source {

@@ -846,6 +846,7 @@ name = "clipra-engine"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "clipra-audio",
  "clipra-gpu",
  "clipra-media",
  "clipra-model",
