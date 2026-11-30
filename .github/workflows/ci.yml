@@ -45,6 +45,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Open source licenses list in step with the dependency tree
+        run: cargo xtask licenses --check
       - name: Test (software Vulkan through lavapipe)
         env:
           VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json

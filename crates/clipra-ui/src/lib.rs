@@ -15,7 +15,10 @@ pub mod app;
 pub mod editor;
 pub mod home;
 pub mod labels;
+pub mod licenses;
 pub mod models_vm;
+pub mod onboarding;
+pub mod settings_vm;
 pub mod spike;
 pub mod tr;
 

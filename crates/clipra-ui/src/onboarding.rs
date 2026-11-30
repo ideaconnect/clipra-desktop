@@ -1,0 +1,338 @@
+//! The first run (spec section 19; mobile `OnboardingViewModel`): the promise, three
+//! highlights, the models to download with their real sizes and the total, and the desktop's
+//! first-run checks of the GPU. Start editing hands the chosen models to the downloads; Skip
+//! downloads for now chooses none. Either way the first run is done and is not shown again.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use clipra_gpu::{GpuCaps, VideoCodecOps};
+use clipra_ml::{AiModel, ModelCatalog, ModelStore, decimal_size};
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+use crate::app::{Ui, with_ui};
+use crate::tr::{tr, trf};
+use crate::{FirstRunNotice, ModelChoice, OnboardingState, Screen};
+
+/// One of the models onboarding offers, as in the design: what it is for and its real size.
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub model: &'static AiModel,
+    pub selected: bool,
+    /// Already on this computer (a second first run, or models copied in).
+    pub installed: bool,
+}
+
+/// The models onboarding offers (Onboarding board): Whisper Base and DeepFilterNet 3
+/// preselected, Whisper Small optional.
+pub fn default_choices(installed: impl Fn(&AiModel) -> bool) -> Vec<Choice> {
+    let catalog = ModelCatalog::get();
+    [
+        &catalog.whisper_base,
+        &catalog.deep_filter_net,
+        &catalog.whisper_small,
+    ]
+    .into_iter()
+    .map(|model| Choice {
+        model,
+        selected: model.id != catalog.whisper_small.id,
+        installed: installed(model),
+    })
+    .collect()
+}
+
+/// What Start editing downloads, in bytes: the selected models not on the computer yet.
+pub fn download_bytes(choices: &[Choice]) -> u64 {
+    choices
+        .iter()
+        .filter(|c| c.selected && !c.installed)
+        .map(|c| c.model.download_bytes())
+        .sum()
+}
+
+/// The line under the choices. Desktop: "asks first on a metered connection" replaces mobile's
+/// "over Wi-Fi" (spec section 18).
+pub fn total_line(choices: &[Choice], ask_on_metered: bool) -> String {
+    let bytes = download_bytes(choices);
+    if bytes == 0 {
+        return tr("Nothing to download now. Get models any time in AI models.");
+    }
+    let size = decimal_size(bytes);
+    if ask_on_metered {
+        trf(
+            "Downloads {}, asking first on a metered connection. Change this any time in AI models.",
+            &[&size],
+        )
+    } else {
+        trf("Downloads {}. Change this any time in AI models.", &[&size])
+    }
+}
+
+/// The choice's title and detail, as in the design.
+fn labels(model: &AiModel) -> (String, String) {
+    let catalog = ModelCatalog::get();
+    if model.id == catalog.whisper_base.id {
+        (tr("Captions"), tr("Whisper Base · good on most computers"))
+    } else if model.id == catalog.deep_filter_net.id {
+        (tr("Voice cleanup"), "DeepFilterNet 3".to_string())
+    } else {
+        (tr("More accurate captions"), tr("Whisper Small · slower"))
+    }
+}
+
+/// What the GPU or its driver lacks that the app needs, and how to fix it (spec section 19):
+/// Vulkan 1.3, and hardware decoding of H.264 and HEVC (ADR 0004). `hardware_video` is whether
+/// the video device could be made on the GPU at all.
+pub fn first_run_notices(caps: &GpuCaps, hardware_video: bool) -> Vec<(String, String)> {
+    let mut notices = Vec::new();
+    let (major, minor) = caps.api_version;
+    if (major, minor) < (1, 3) {
+        notices.push((
+            tr("Update your graphics driver"),
+            trf(
+                "Clipra needs Vulkan 1.3, and this driver offers Vulkan {}.{}. Install the latest driver for your GPU.",
+                &[&major, &minor],
+            ),
+        ));
+    }
+    let decodes = |op: u32| hardware_video && caps.video.has(op);
+    let missing: Vec<&str> = [
+        (VideoCodecOps::DECODE_H264, "H.264"),
+        (VideoCodecOps::DECODE_H265, "HEVC"),
+    ]
+    .into_iter()
+    .filter(|(op, _)| !decodes(*op))
+    .map(|(_, name)| name)
+    .collect();
+    if !missing.is_empty() {
+        let codecs = match missing.as_slice() {
+            [one] => (*one).to_string(),
+            [first, second] => trf("{} and {}", &[first, second]),
+            _ => missing.join(", "),
+        };
+        notices.push((
+            trf("No hardware decoding for {}", &[&codecs]),
+            tr(
+                "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or use the Flathub build, which includes them.",
+            ),
+        ));
+    }
+    notices
+}
+
+thread_local! {
+    static CHOICES: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Shows onboarding when the first run has not been done.
+pub fn show_first_run(ui: &Rc<Ui>) {
+    if ui.ctx.settings.borrow().onboarded {
+        return;
+    }
+    let store = ModelStore::new(ui.ctx.dirs.models());
+    CHOICES.set(default_choices(|m| store.is_installed(m)));
+    refresh(ui);
+    ui.window.set_screen(Screen::Onboarding);
+}
+
+fn refresh(ui: &Rc<Ui>) {
+    let state = ui.window.global::<OnboardingState>();
+    let ask = ui.ctx.settings.borrow().ask_on_metered;
+    CHOICES.with_borrow(|choices| {
+        let rows: Vec<ModelChoice> = choices
+            .iter()
+            .map(|c| {
+                let (title, detail) = labels(c.model);
+                ModelChoice {
+                    title: title.into(),
+                    detail: detail.into(),
+                    size: if c.installed {
+                        tr("Installed")
+                    } else {
+                        decimal_size(c.model.download_bytes())
+                    }
+                    .into(),
+                    selected: c.selected,
+                    installed: c.installed,
+                }
+            })
+            .collect();
+        state.set_choices(ModelRc::new(VecModel::from(rows)));
+        state.set_total(total_line(choices, ask).into());
+    });
+    let notices: Vec<FirstRunNotice> = first_run_notices(&ui.ctx.gpu.caps, ui.ctx.hw.is_some())
+        .into_iter()
+        .map(|(title, body)| FirstRunNotice {
+            title: title.into(),
+            body: body.into(),
+        })
+        .collect();
+    state.set_notices(ModelRc::new(VecModel::from(notices)));
+}
+
+/// Hands the models chosen on the first run to the AI models downloads.
+///
+/// Hook for M8-models: the AI models screen owns the downloads (the queue, progress, the
+/// metered-connection question, retries) and should take these here, and choose the most
+/// accurate Whisper model chosen for Auto captions, as mobile does. Until it lands, the choice
+/// is logged and the models can be got from AI models later.
+fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
+    let vm = ui.models.borrow();
+    for model in models {
+        vm.manager().download(model);
+    }
+}
+
+/// The first run is done: it is saved and Home shows.
+fn finish(ui: &Rc<Ui>) {
+    {
+        let mut settings = ui.ctx.settings.borrow_mut();
+        settings.onboarded = true;
+        if let Err(e) = settings.save(&ui.ctx.dirs.settings_file()) {
+            log::warn!("can't save the settings: {e}");
+        }
+    }
+    ui.show_home();
+    ui.window.invoke_focus_shortcuts();
+}
+
+/// Connects onboarding's callbacks.
+pub fn bind(ui: &Rc<Ui>) {
+    let state = ui.window.global::<OnboardingState>();
+    state.on_toggle(|index| {
+        with_ui(|ui| {
+            CHOICES.with_borrow_mut(|choices| {
+                if let Some(c) = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| choices.get_mut(i))
+                    .filter(|c| !c.installed)
+                {
+                    c.selected = !c.selected;
+                }
+            });
+            refresh(ui);
+        })
+    });
+    state.on_start(|| {
+        with_ui(|ui| {
+            let chosen: Vec<&'static AiModel> = CHOICES.with_borrow(|choices| {
+                choices
+                    .iter()
+                    .filter(|c| c.selected && !c.installed)
+                    .map(|c| c.model)
+                    .collect()
+            });
+            if !chosen.is_empty() {
+                queue_downloads(ui, &chosen);
+            }
+            finish(ui);
+        })
+    });
+    state.on_skip(|| with_ui(finish));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps(api: (u32, u32), video: u32) -> GpuCaps {
+        GpuCaps {
+            adapter_name: "test".into(),
+            driver: "test".into(),
+            driver_info: String::new(),
+            is_software: false,
+            api_version: api,
+            video: VideoCodecOps(video),
+            nv12: true,
+            p010: true,
+        }
+    }
+
+    /// The Onboarding board with the real download sizes: 156 MB for Whisper Base and
+    /// DeepFilterNet 3, not the design's 150 (mobile `OnboardingScreenTest`).
+    #[test]
+    fn onboarding_as_designed() {
+        let choices = default_choices(|_| false);
+        let ids: Vec<&str> = choices.iter().map(|c| c.model.id.as_str()).collect();
+        assert_eq!(ids, ["whisper-base", "deepfilternet3", "whisper-small"]);
+        assert_eq!(
+            choices.iter().map(|c| c.selected).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        // 147,951,465 + 7,983,136 bytes; Small alone is 487,601,967.
+        let sizes: Vec<String> = choices
+            .iter()
+            .map(|c| decimal_size(c.model.download_bytes()))
+            .collect();
+        assert_eq!(sizes, ["148 MB", "8.0 MB", "488 MB"]);
+        assert_eq!(
+            total_line(&choices, false),
+            "Downloads 156 MB. Change this any time in AI models."
+        );
+        assert_eq!(
+            total_line(&choices, true),
+            "Downloads 156 MB, asking first on a metered connection. Change this any time in AI models."
+        );
+    }
+
+    #[test]
+    fn the_total_follows_the_choices() {
+        let mut choices = default_choices(|_| false);
+        choices[2].selected = true;
+        assert_eq!(
+            total_line(&choices, false),
+            "Downloads 644 MB. Change this any time in AI models."
+        );
+        for c in &mut choices {
+            c.selected = !c.selected;
+        }
+        choices[2].selected = false;
+        assert_eq!(
+            total_line(&choices, true),
+            "Nothing to download now. Get models any time in AI models."
+        );
+    }
+
+    #[test]
+    fn installed_models_are_not_downloaded_again() {
+        let catalog = ModelCatalog::get();
+        let choices = default_choices(|m| m.id == catalog.whisper_base.id);
+        assert_eq!(
+            download_bytes(&choices),
+            catalog.deep_filter_net.download_bytes()
+        );
+        assert_eq!(
+            total_line(&choices, false),
+            "Downloads 8.0 MB. Change this any time in AI models."
+        );
+    }
+
+    #[test]
+    fn a_gpu_with_everything_needs_no_notice() {
+        let all = VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265;
+        assert!(first_run_notices(&caps((1, 4), all), true).is_empty());
+    }
+
+    #[test]
+    fn missing_decoders_are_named() {
+        let notices = first_run_notices(&caps((1, 3), VideoCodecOps::DECODE_H264), true);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "No hardware decoding for HEVC");
+
+        let both = VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265;
+        let no_video_device = first_run_notices(&caps((1, 3), both), false);
+        assert_eq!(
+            no_video_device[0].0,
+            "No hardware decoding for H.264 and HEVC"
+        );
+    }
+
+    #[test]
+    fn an_old_driver_is_named() {
+        let all = VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265;
+        let notices = first_run_notices(&caps((1, 2), all), true);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "Update your graphics driver");
+        assert!(notices[0].1.contains("Vulkan 1.2"));
+    }
+}

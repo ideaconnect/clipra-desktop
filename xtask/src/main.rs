@@ -8,6 +8,8 @@ mod util;
 
 use std::process::ExitCode;
 
+mod licenses;
+
 #[path = "../../crates/clipra-ui/src/theme_gen.rs"]
 #[allow(dead_code)]
 mod theme_gen;
@@ -32,7 +34,7 @@ const HELP: &str = "cargo xtask <task>
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let task = args.next();
-    let rest = util::Args::new(args);
+    let mut rest = util::Args::new(args);
     let result = match task.as_deref() {
         Some("theme") => theme(),
         Some("ffmpeg") => ffmpeg::task(rest),
@@ -40,6 +42,10 @@ fn main() -> ExitCode {
         Some("flatpak-sources") => flatpak::task(rest),
         None | Some("help" | "--help" | "-h") => {
             println!("{HELP}");
+            Ok(())
+        }
+        Some("licenses") => {
+            licenses::run(&util::root(), rest.flag("--check"));
             Ok(())
         }
         Some(other) => {

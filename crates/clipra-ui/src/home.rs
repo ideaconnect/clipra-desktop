@@ -302,5 +302,5 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_ai_models(|| with_ui(crate::models_vm::show));
     state.on_manage_models(|| with_ui(crate::models_vm::show));
-    state.on_settings(|| log::info!("Settings: not built yet"));
+    state.on_settings(|| with_ui(crate::settings_vm::open));
 }

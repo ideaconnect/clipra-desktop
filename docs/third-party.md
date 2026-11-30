@@ -6,14 +6,14 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 
 | Component | Use | License |
 |---|---|---|
-| Rust crates (resolved in `Cargo.lock`) | Everything in `crates/` | The ADR 0002 allowlist, checked by cargo-deny; the full list is generated into the Open source licenses screen |
+| Rust crates (resolved in `Cargo.lock`) | Everything in `crates/` | The ADR 0002 allowlist, checked by cargo-deny; the crates the app ships, each with its own license file, are generated into the Open source licenses screen by `cargo xtask licenses` (`crates/clipra-ui/src/licenses/crates.rs`; CI runs it with `--check`) |
 | FFmpeg 9.1 (libavformat, libavcodec, libavutil, libswresample, libswscale), built by `cargo xtask ffmpeg` from the release tarball with `packaging/ffmpeg/patches`, without GPL, version 3 or nonfree parts, linked dynamically and shipped in every package | Demux, decode, encode, mux, hardware video through Vulkan Video and VA-API (`clipra-media`) | LGPL-2.1-or-later (reviewed exception, ADR 0002) |
 | Slint (`slint` and its `i-slint-*` crates) | The UI (`clipra-ui`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (reviewed exception, ADR 0002) |
 | wgpu, wgpu-hal, naga | GPU rendering and compute on Vulkan (`clipra-gpu`) | MIT or Apache-2.0 |
 | ash | Vulkan bindings (`clipra-gpu`) | MIT or Apache-2.0 |
 | whisper.cpp v1.9.6 (ggml-org/whisper.cpp, release tarball SHA-256 `7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445`), with ggml, built by `crates/clipra-ml/build.rs` with the Vulkan backend and the CPU backend as the fallback, linked statically | Speech to text, language detection, translate to English (`clipra-ml`) | MIT |
 | SPIRV-Headers `vulkan-sdk-1.4.363.0` (KhronosGroup/SPIRV-Headers, tarball SHA-256 `5b3a0d099f5c7649e29c0938476c462e71d66ad89a0bde42fa1ba3eb476956c9`), header only, at build time | Included by ggml's Vulkan backend (`clipra-ml` build) | MIT (Khronos variant) |
-| ureq 3.5 and ureq-proto, with rustls 0.23, rustls-webpki, ring 0.17 and webpki-roots 1.0 (the Mozilla CA roots) | Model downloads over HTTPS with resumable range requests (`clipra-ml`) | MIT or Apache-2.0; rustls Apache-2.0, ISC or MIT; rustls-webpki ISC; ring Apache-2.0 and ISC; webpki-roots CDLA-Permissive-2.0 |
+| ureq 3.5 and ureq-proto, with rustls 0.23, rustls-webpki, ring 0.17 and webpki-roots 1.0 (the Mozilla CA roots) | Model downloads over HTTPS with resumable range requests (`clipra-ml`); the "Check for updates" request to GitHub (`clipra-engine`) | MIT or Apache-2.0; rustls Apache-2.0, ISC or MIT; rustls-webpki ISC; ring Apache-2.0 and ISC; webpki-roots CDLA-Permissive-2.0 |
 | flate2 1.1 (miniz_oxide backend) | Unpacking gzipped model files (`clipra-ml`) | MIT or Apache-2.0 |
 | sha2 0.10 | SHA-256 checks of downloaded models and of the native sources (`clipra-ml`) | MIT or Apache-2.0 |
 | ONNX Runtime, through `ort` | DeepFilterNet 3 and the MediaPipe models (`clipra-ml`) | MIT |
@@ -31,7 +31,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | rtrb | The lock-free queue between the audio mixer and the sound device (`clipra-audio`) | MIT or Apache-2.0 |
 | image (PNG and JPEG only) | Thumbnails, filmstrips, photos (`clipra-engine`) | MIT or Apache-2.0 |
 | rfd (XDG portal backend) | Native file dialogs (`clipra-platform`) | MIT |
-| open | Opening files and folders with the system's apps (`clipra-platform`) | MIT |
+| open | Opening files and folders with the system's apps, and web pages (the release page) with the browser (`clipra-platform`) | MIT |
 | zbus 5 (with zvariant, zbus_names and zbus_macros; already in the tree through AccessKit) | Whether the connection is metered, from the network monitor portal or NetworkManager over D-Bus (`clipra-platform`, Linux) | MIT |
 | jiff | Local calendar days and dates for "Edited yesterday" on Home (`clipra-ui`) | MIT or Unlicense |
 | sys-locale | The system language, so the view models' words follow it as Slint's do (`clipra-ui`) | MIT or Apache-2.0 |
@@ -63,6 +63,17 @@ The variable TTFs from the google/fonts repository, copied from the mobile app, 
 | `geist.ttf` | `ofl/geist/Geist[wght].ttf` at 718e1db | `73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659` | OFL-1.1 |
 | `geist_mono.ttf` | `ofl/geistmono/GeistMono[wght].ttf` at 9e25e2b | `d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196` | OFL-1.1 |
 | `bricolage_grotesque.ttf` | `ofl/bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf` at 6ce172f | `413e7357809ddd12fd80a96a8a396de0e401638d4acd3cb3e37532f0472ac682` | OFL-1.1 |
+
+## License texts in the app
+
+The Open source licenses screen shows these texts, kept in `crates/clipra-ui/licenses` (the components that are not Rust crates) and `assets/licenses` (the fonts); the crates' texts come from their own license files:
+
+| File | Source |
+|---|---|
+| `LGPL-2.1-FFmpeg.txt` | FFmpeg's `COPYING.LGPLv2.1` |
+| `Apache-2.0.txt`, `MIT-whisper.cpp.txt`, `MIT-ONNXRuntime.txt`, `MIT-DeepFilterNet.txt`, `BSD-3-Clause-RNNoise.txt`, `Marian.txt`, `MPL-2.0.txt` | The mobile app's licenses screen (`feature/settings/src/main/assets/licenses` at `ac5c58b`) |
+| `MIT-Whisper.txt` | The license of OpenAI's Whisper models (`openai/whisper`, MIT, Copyright (c) 2022 OpenAI) |
+| `xtask/licenses/MIT.txt`, `xtask/licenses/Apache-2.0.txt` | The standard texts, for the few crates that publish no license file |
 
 ## Icons and logo
 
