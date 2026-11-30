@@ -16,6 +16,7 @@ pub mod render;
 pub mod resolver;
 pub mod session;
 pub mod settings;
+pub mod sound_analysis;
 pub mod source;
 pub mod updates;
 pub mod video_import;
