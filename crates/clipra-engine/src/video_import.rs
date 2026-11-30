@@ -152,8 +152,9 @@ fn import_frame(
         );
         // From here on the image is ours to sample: say so to FFmpeg, which transitions it from
         // this layout when it decodes into it again.
-        vkf.layout[0] =
-            sys::VkImageLayout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw() as u32);
+        vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw(),
+        )));
         vkf.access[0] = vk::AccessFlags2::SHADER_SAMPLED_READ.as_raw();
         state
     });

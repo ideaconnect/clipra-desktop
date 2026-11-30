@@ -56,8 +56,10 @@ impl HwDevice {
                 (*ctx).qf[i] = sys::AVVulkanDeviceQueueFamily {
                     idx: q.index as i32,
                     num: q.count as i32,
-                    flags: sys::VkQueueFlagBits(q.flags.as_raw()),
-                    video_caps: sys::VkVideoCodecOperationFlagBitsKHR(q.video_ops),
+                    flags: sys::VkQueueFlagBits(sys::enum_raw(i64::from(q.flags.as_raw()))),
+                    video_caps: sys::VkVideoCodecOperationFlagBitsKHR(sys::enum_raw(i64::from(
+                        q.video_ops,
+                    ))),
                 };
             }
             (*ctx).nb_qf = vk.queue_families.len().min(64) as i32;

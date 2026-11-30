@@ -36,3 +36,15 @@ pub const AV_TIME_BASE_Q: AVRational = AVRational {
     num: 1,
     den: 1_000_000,
 };
+
+/// The value of a C enum. bindgen gives C enums the compiler's underlying type: `u32` with GCC
+/// and Clang on Linux, `i32` with MSVC on Windows. Code reads and writes them through `i64`, which
+/// holds both, so it builds the same on every platform.
+pub fn enum_value<T: Into<i64>>(value: T) -> i64 {
+    value.into()
+}
+
+/// `value` in a C enum's underlying type on this platform (0 if it doesn't fit).
+pub fn enum_raw<T: TryFrom<i64> + Default>(value: i64) -> T {
+    T::try_from(value).unwrap_or_default()
+}

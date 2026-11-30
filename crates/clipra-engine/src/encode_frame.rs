@@ -273,8 +273,9 @@ impl EncodeBridge {
                 vk::Image::from_raw(vkf.img[0] as u64),
                 vk::ImageLayout::from_raw(vkf.layout[0].0 as i32),
             );
-            vkf.layout[0] =
-                sys::VkImageLayout(vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw() as u32);
+            vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw(),
+            )));
             vkf.access[0] = vk::AccessFlags2::TRANSFER_WRITE.as_raw();
             state
         });

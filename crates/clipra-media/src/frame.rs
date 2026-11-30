@@ -6,22 +6,23 @@ use crate::sys;
 /// `AVColorTransferCharacteristic`, `AVColorPrimaries`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ColorInfo {
-    pub matrix: u32,
-    pub range: u32,
-    pub transfer: u32,
-    pub primaries: u32,
+    pub matrix: i64,
+    pub range: i64,
+    pub transfer: i64,
+    pub primaries: i64,
 }
 
 impl ColorInfo {
     /// Full ("JPEG") range rather than limited.
     pub fn is_full_range(&self) -> bool {
-        self.range == sys::AVColorRange::AVCOL_RANGE_JPEG.0
+        self.range == sys::enum_value(sys::AVColorRange::AVCOL_RANGE_JPEG.0)
     }
 
     /// HLG or PQ: an HDR source that the SDR pipeline tone-maps (ADR 0004).
     pub fn is_hdr(&self) -> bool {
-        self.transfer == sys::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084.0
-            || self.transfer == sys::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67.0
+        self.transfer == sys::enum_value(sys::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084.0)
+            || self.transfer
+                == sys::enum_value(sys::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67.0)
     }
 }
 
@@ -91,10 +92,10 @@ impl Frame {
     pub fn color(&self) -> ColorInfo {
         unsafe {
             ColorInfo {
-                matrix: (*self.ptr).colorspace.0,
-                range: (*self.ptr).color_range.0,
-                transfer: (*self.ptr).color_trc.0,
-                primaries: (*self.ptr).color_primaries.0,
+                matrix: sys::enum_value((*self.ptr).colorspace.0),
+                range: sys::enum_value((*self.ptr).color_range.0),
+                transfer: sys::enum_value((*self.ptr).color_trc.0),
+                primaries: sys::enum_value((*self.ptr).color_primaries.0),
             }
         }
     }
@@ -166,7 +167,7 @@ impl VkFrameRef<'_> {
         unsafe {
             let fc = (*(*self.frame.ptr).hw_frames_ctx).data as *mut sys::AVHWFramesContext;
             let vkfc = (*fc).hwctx as *mut sys::AVVulkanFramesContext;
-            (*vkfc).format.map(|f| f.0)
+            (*vkfc).format.map(|f| sys::enum_raw(sys::enum_value(f.0)))
         }
     }
 
@@ -175,7 +176,7 @@ impl VkFrameRef<'_> {
         unsafe {
             let fc = (*(*self.frame.ptr).hw_frames_ctx).data as *mut sys::AVHWFramesContext;
             let vkfc = (*fc).hwctx as *mut sys::AVVulkanFramesContext;
-            (*vkfc).usage.0
+            sys::enum_raw(sys::enum_value((*vkfc).usage.0))
         }
     }
 }
