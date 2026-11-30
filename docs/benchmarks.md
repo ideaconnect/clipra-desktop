@@ -58,9 +58,11 @@ AMD Ryzen AI Max+ 395 with Radeon 8060S (RADV STRIX_HALO), Mesa 26.2.7, Fedora 4
 | Preview, 4K30, 3 layers x 2 effects, at 1280 x 720 | >= 29 fps | 30.0 fps | pass | frames drawn in 1.3 ms (median), 4.4 ms (99th percentile) |
 | Preview, 1080p60, 6 layers, at 1280 x 720 | >= 59 fps | 60.0 fps | pass | 0.8 ms, 2.2 ms |
 | Preview, 1080p30 from 4K, 3 layers x 2 effects, at 1920 x 1080 | - | 30.0 fps | | 2.8 ms, 29.7 ms |
-| Seek, 4K30, 3 layers, no proxies: the frame due | < 150 ms | 193 ms | **miss** | slowest of 15; median 130 ms; a picture of the new place in 58 ms (median), 90 ms (slowest) |
+| Seek, 4K30, 3 layers, no proxies: a picture of the new place | < 150 ms | 90 ms | pass | slowest of 15; median 58 ms |
+| Seek, 4K30, 3 layers, no proxies: the frame due | - | 193 ms | | slowest of 15; median 130 ms |
 | Next frame, 4K30, 3 layers | - | 34 ms | | slowest of 10; median 9 ms |
-| Seek, 1080p30 from 4K, 3 layers: the frame due | - | 211 ms | | median 131 ms; a picture of the new place in 60 ms, 83 ms |
+| Seek, 1080p30 from 4K, 3 layers: a picture of the new place | - | 83 ms | | median 60 ms |
+| Seek, 1080p30 from 4K, 3 layers: the frame due | - | 211 ms | | median 131 ms |
 | Next frame, 1080p30 from 4K | - | 27 ms | | median 7 ms |
 | Export 42 s, 3-layer 4K30, HEVC | < 42 s | 16.3 s | pass | `hevc_vulkan`, 77 fps, 134 MB |
 | Export 42 s, 3-layer 4K30, H.264 | - | 18.1 s | | `h264_vulkan`, 70 fps |
@@ -76,6 +78,8 @@ AMD Ryzen AI Max+ 395 with Radeon 8060S (RADV STRIX_HALO), Mesa 26.2.7, Fedora 4
 | Timeline spike, 500 clips | >= 59 fps | 60.0 fps | pass | slowest second 59.8 fps |
 | Peak memory | - | 454 MB | | the voice cleanup run; every other run under 240 MB |
 
+The reference machine meets all its budgets, the seek budget as ADR 0006 words it (see below).
+
 ### Minimum machine (Suseł)
 
 AMD Ryzen 5 7640HS with Radeon 760M (RADV PHOENIX), Mesa 26.2.4, Ubuntu 26.10, kernel 7.3.0, 25 GB. Windowed runs in `sway` 1.12 on its headless backend. Load average about 1.
@@ -87,9 +91,11 @@ AMD Ryzen 5 7640HS with Radeon 760M (RADV PHOENIX), Mesa 26.2.4, Ubuntu 26.10, k
 | Preview, 4K30, 3 layers x 2 effects, at 1280 x 720 | - | 30.0 fps | | 2.7 ms, 4.8 ms |
 | Preview, 1080p60, 6 layers, at 1280 x 720 | - | 60.1 fps | | 2.1 ms, 4.7 ms |
 | Preview, 1080p30 from 4K, 3 layers x 2 effects, at 1920 x 1080 | >= 29 fps | 30.1 fps | pass | 7.4 ms, 16.3 ms |
-| Seek, 4K30, 3 layers: the frame due | - | 195 ms | | median 132 ms; a picture of the new place in 60 ms, 99 ms |
+| Seek, 4K30, 3 layers: a picture of the new place | - | 99 ms | | median 60 ms |
+| Seek, 4K30, 3 layers: the frame due | - | 195 ms | | median 132 ms |
 | Next frame, 4K30 | - | 27 ms | | median 8 ms |
-| Seek, 1080p30 from 4K, 3 layers: the frame due | < 250 ms | 208 ms | pass | median 146 ms; a picture of the new place in 69 ms, 96 ms |
+| Seek, 1080p30 from 4K, 3 layers: a picture of the new place | < 250 ms | 96 ms | pass | median 69 ms |
+| Seek, 1080p30 from 4K, 3 layers: the frame due | - | 208 ms | | median 146 ms |
 | Next frame, 1080p30 from 4K | - | 17 ms | | median 15 ms |
 | Export 42 s, 3-layer 4K30, HEVC | - | 41.8 s | | `hevc_vulkan`, 30 fps |
 | Export 42 s, 3-layer 4K30, H.264 | - | 43.9 s | | `h264_vulkan`, 29 fps |
@@ -107,19 +113,13 @@ AMD Ryzen 5 7640HS with Radeon 760M (RADV PHOENIX), Mesa 26.2.4, Ubuntu 26.10, k
 
 The minimum machine meets all its budgets. Its 4K exports run at 30 fps, about real time: the 760M decodes three 4K30 streams at about the rate they play (4K has no budget there).
 
-## What misses, and why
+## The seek budget, read as "a frame on screen"
 
-**Seek on the reference machine, the exact frame: 193 ms against 150 ms** (median 130 ms, so most seeks are within the budget; the slowest are not).
+ADR 0006 asks for "a frame on screen" less than 150 ms (reference) and 250 ms (minimum) after a seek, without proxies. The budgets apply to the first picture of the new place: the preview shows each frame decoded on the way to the one due, so every layer shows a frame of the new place within 90 ms (slowest of 15 on the reference machine) and the frame due follows. The owner chose this reading on 2026-11-30, when the exact frame measured 193 ms against 150 ms on the reference machine (median 130 ms); the exact frame stays in the tables so that a regression shows.
 
-A seek decodes each layer from the key frame before the time. The bench's sources have a key frame every second and three B-frames between references, and the three layers start together, so their GOPs line up: a seek to the end of a GOP needs about 16 reference frames decoded per layer, 48 for the three, before the frames due exist. RADV exposes one video decode queue on both GPUs, and the three decoders share it at about 3.7 ms per 4K frame (about 270 frames a second), which makes 175 to 180 ms of decoding alone. The frames that nothing refers to are no longer decoded (see the fixes); what is left cannot be skipped without decoding wrong pictures, and decoding on the CPU as well would break "hardware first". The budget can be met:
+Why the exact frame takes longer: a seek decodes each layer from the key frame before the time. The bench's sources have a key frame every second and three B-frames between references, and the three layers start together, so their GOPs line up: a seek to the end of a GOP needs about 16 reference frames decoded per layer, 48 for the three, before the frames due exist. RADV exposes one video decode queue on both GPUs, and the three decoders share it at about 3.7 ms per 4K frame (about 270 frames a second), which makes 175 to 180 ms of decoding alone. The frames that nothing refers to are no longer decoded (see the fixes); what is left cannot be skipped without decoding wrong pictures, and decoding on the CPU as well would break "hardware first". Sources with a key frame every half second halve it (phones write one every 1 or 2 s); proxies would too, which the budget rules out.
 
-- by reading it as "a frame on screen": the preview shows each frame decoded on the way to the one due, and every layer shows a frame of the new place within 58 ms (median) and 90 ms (slowest);
-- with proxies for long-GOP 4K sources while seeking (all-intra or short GOP), which the budget rules out ("without proxies");
-- or with sources that have a key frame every half second (phones write one every 1 or 2 s): the decoding halves.
-
-The minimum machine's seek budget (250 ms, 1080p from 4K) holds: 208 ms.
-
-Nothing else misses. Earlier runs while the reference machine was loaded by other builds (load average 50 to 85) once measured the Cutout preview at 1080p at 28.2 fps with frames of up to 57 ms; it measured 30.0 fps in every run since, so that was the load, not the app.
+Nothing misses. Earlier runs while the reference machine was loaded by other builds (load average 50 to 85) once measured the Cutout preview at 1080p at 28.2 fps with frames of up to 57 ms; it measured 30.0 fps in every run since, so that was the load, not the app.
 
 ## Fixes made
 
@@ -130,6 +130,6 @@ All in `crates/clipra-engine/src/source.rs` (the video source behind the preview
 3. **A seek that lands on a key frame showing after the target goes back to the key frame before it** (fix of a wrong frame). The demuxer seeks by decoding time, and with B-frames a key frame is decoded a few frames before it shows: seeking 0.4 s into `small-hevc.mp4` showed the frame at 0.5 s.
 4. **A seek near the end of a file no longer leaves the source "ended"** with no frame (fix of a race): the end the decoder reached counted even when a seek had come meanwhile, and `wait_for` (the export's) gave up.
 
-With 1 and 2, on the reference machine at a load average of about 20, the slowest seek to the frame due went from 321 to 443 ms to 241 to 257 ms (4K30) and from 363 to 388 ms to 251 to 259 ms (1080p30 from 4K); on Suseł from 284 ms to 195 ms (4K30) and from 318 ms to 208 ms (1080p30 from 4K), which brought its seek budget from a miss to a pass.
+With 1 and 2, on the reference machine at a load average of about 20, the slowest seek to the frame due went from 321 to 443 ms to 241 to 257 ms (4K30) and from 363 to 388 ms to 251 to 259 ms (1080p30 from 4K); on Suseł from 284 ms to 195 ms (4K30) and from 318 ms to 208 ms (1080p30 from 4K), which brought its exact frame under 250 ms.
 
 For the bench itself, the app prints `clipra: first frame` when `CLIPRA_REPORT_FIRST_FRAME` is set (`crates/clipra-ui/src/app.rs`), and `cargo xtask package`'s library resolver is shared with `cargo xtask budgets` (`package::shipped_libraries`).
