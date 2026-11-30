@@ -5,7 +5,7 @@
 // radius; Follow face and a keyframe at the playhead.
 
 import { Theme } from "../theme.slint";
-import { Icons, Pressable } from "../components/base.slint";
+import { FocusStart, Icons, Pressable } from "../components/base.slint";
 import { ChoiceRow, LabelledSlider, ProjectSwitch } from "../library/parts.slint";
 import { MaskSlider, MaskState } from "state.slint";
 import { ToolHeader } from "parts.slint";
@@ -60,6 +60,8 @@ component AppliesTo inherits Pressable {
         y: root.height + Theme.space-1;
         width: root.width;
         height: MaskState.effects.length * self.row-height + 2 * Theme.space-1;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
         Rectangle {
             background: Theme.surface-raised;
             border-radius: Theme.radius-segment;

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use clipra_gpu::{GpuCaps, VideoCodecOps};
-use clipra_ml::{AiModel, ModelCatalog, ModelStore, decimal_size};
+use clipra_ml::{AiModel, ModelCatalog, ModelStore};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::{Ui, with_ui};
@@ -57,7 +57,7 @@ pub fn total_line(choices: &[Choice], ask_on_metered: bool) -> String {
     if bytes == 0 {
         return tr("Nothing to download now. Get models any time in AI models.");
     }
-    let size = decimal_size(bytes);
+    let size = crate::tr::size(bytes);
     if ask_on_metered {
         trf(
             "Downloads {}, asking first on a metered connection. Change this any time in AI models.",
@@ -149,7 +149,7 @@ fn refresh(ui: &Rc<Ui>) {
                     size: if c.installed {
                         tr("Installed")
                     } else {
-                        decimal_size(c.model.download_bytes())
+                        crate::tr::size(c.model.download_bytes())
                     }
                     .into(),
                     selected: c.selected,
@@ -234,6 +234,7 @@ pub fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_ml::decimal_size;
 
     fn caps(api: (u32, u32), video: u32) -> GpuCaps {
         GpuCaps {

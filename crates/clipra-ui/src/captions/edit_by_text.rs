@@ -30,12 +30,7 @@ pub(crate) fn length(us: i64, clock: bool) -> String {
 
 /// Seconds with one decimal in the interface language ("0.5", "0,5" in Polish).
 pub(crate) fn seconds(us: i64) -> String {
-    let text = format!("{:.1}", us as f64 / 1e6);
-    if crate::tr::locale() == "pl" {
-        text.replace('.', ",")
-    } else {
-        text
-    }
+    crate::tr::decimal(us as f64 / 1e6, 1)
 }
 
 /// What Edit by text says about the cuts.

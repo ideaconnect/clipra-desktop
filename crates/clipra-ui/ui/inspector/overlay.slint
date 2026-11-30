@@ -8,6 +8,7 @@
 // drag does; this draws it and reports the pointer.
 
 import { Theme } from "../theme.slint";
+import { KeyboardFocus } from "../components/base.slint";
 import { InspectorState, OverlayCursor } from "state.slint";
 
 // An outline around a centre (turned where it is used).
@@ -121,6 +122,8 @@ export component TransformOverlay inherits Rectangle {
         mouse-cursor: InspectorState.overlay-cursor == OverlayCursor.move ? MouseCursor.move : InspectorState.overlay-cursor == OverlayCursor.resize-nwse ? MouseCursor.nwse-resize : InspectorState.overlay-cursor == OverlayCursor.resize-nesw ? MouseCursor.nesw-resize : InspectorState.overlay-cursor == OverlayCursor.rotate ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : InspectorState.overlay-cursor == OverlayCursor.crop ? MouseCursor.crosshair : MouseCursor.default;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                // A click on the preview gives the keyboard back to the shortcuts (spec 3.1).
+                KeyboardFocus.to-shortcuts();
                 InspectorState.overlay-pressed(self.mouse-x, self.mouse-y);
             } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
                 InspectorState.overlay-released(self.mouse-x, self.mouse-y);

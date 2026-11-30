@@ -967,6 +967,8 @@ dependencies = [
  "clipra-ml",
  "clipra-model",
  "clipra-platform",
+ "i-slint-backend-testing",
+ "i-slint-core",
  "icu_normalizer",
  "image",
  "jiff",

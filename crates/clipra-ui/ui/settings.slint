@@ -339,9 +339,6 @@ export component SettingsScreen inherits Rectangle {
         title: @tr("Clear proxies and caches?");
         body: SettingsState.exporting ? @tr("An export is running and reads these files. Clear them when it has finished.") : @tr("Your projects and exported videos stay. Previews, waveforms and cleaned voices are made again when a project needs them.");
         confirm-text: SettingsState.exporting ? "" : @tr("Clear");
-        init => {
-            self.focus();
-        }
         confirmed => {
             root.confirm-clear = false;
             SettingsState.clear-cache();

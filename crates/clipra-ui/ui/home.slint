@@ -5,7 +5,7 @@
 // The Rust view model fills `HomeState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { Divider, Icons, Metrics, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, Icons, Metrics, Pressable, TextKeys } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
 import { SegmentedControl } from "components/segmented.slint";
@@ -489,7 +489,10 @@ component ProjectsPane inherits Rectangle {
                 clicked => {
                     HomeState.open-project(i);
                 }
-                ContextMenuArea {
+                menu-requested => {
+                    project-menu.show({ x: self.width / 2, y: Theme.space-9 });
+                }
+                project-menu := ContextMenuArea {
                     Menu {
                         MenuItem {
                             title: @tr("Open");
@@ -846,82 +849,93 @@ component NewProjectPanel inherits Rectangle {
     }
 }
 
-// Rename project: the name in a field, Save and Cancel. Enter saves, Esc cancels.
+// Rename project: the name in a field, Save and Cancel. Enter saves, Esc cancels. It opens in a
+// popup that keeps the keyboard (`DialogKeys`), with the name selected.
 component RenameDialog inherits Rectangle {
-    background: #000000a0;
-    TouchArea {
-        clicked => {
-            HomeState.dialog-cancelled();
-        }
+    init => {
+        popup.show();
     }
-    Rectangle {
-        width: min(440px, root.width - 48px);
-        height: box.preferred-height;
-        border-radius: Theme.radius-card-large;
-        background: Theme.surface-raised;
-        border-width: 1px;
-        border-color: Theme.border;
-        accessible-role: groupbox;
-        accessible-label: @tr("Rename project");
-        TouchArea { }
-        box := VerticalLayout {
-            padding: Theme.space-9;
-            spacing: Theme.space-5;
-            Text {
-                text: @tr("Rename project");
-                color: Theme.text-primary;
-                font-size: Theme.header-title-size + 3px;
-                font-weight: Theme.button-weight;
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            dismissed => {
+                HomeState.dialog-cancelled();
+            }
+
+            Rectangle {
+                background: #000000a0;
             }
             Rectangle {
-                height: Theme.size-touch-target - 4px;
-                border-radius: Theme.radius-button;
-                background: Theme.surface;
+                width: min(440px, root.width - 48px);
+                height: box.preferred-height;
+                border-radius: Theme.radius-card-large;
+                background: Theme.surface-raised;
                 border-width: 1px;
-                border-color: name.has-focus ? Theme.accent : Theme.border;
-                name := TextInput {
-                    x: Theme.space-5;
-                    width: parent.width - 2 * Theme.space-5;
-                    text <=> HomeState.dialog-name;
-                    color: Theme.text-primary;
-                    font-size: Theme.body-size;
-                    vertical-alignment: center;
-                    single-line: true;
-                    selection-background-color: Theme.accent-selected-border;
-                    accessible-label: @tr("Name");
-                    init => {
-                        self.focus();
-                        self.select-all();
+                border-color: Theme.border;
+                accessible-role: groupbox;
+                accessible-label: @tr("Rename project");
+                TouchArea { }
+                box := VerticalLayout {
+                    padding: Theme.space-9;
+                    spacing: Theme.space-5;
+                    Text {
+                        text: @tr("Rename project");
+                        color: Theme.text-primary;
+                        font-size: Theme.header-title-size + 3px;
+                        font-weight: Theme.button-weight;
                     }
-                    accepted => {
-                        HomeState.dialog-confirmed();
-                    }
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            HomeState.dialog-cancelled();
-                            return accept;
+                    Rectangle {
+                        height: Theme.size-touch-target - 4px;
+                        border-radius: Theme.radius-button;
+                        background: Theme.surface;
+                        border-width: name.has-focus ? 2px : 1px;
+                        border-color: name.has-focus ? Theme.accent : Theme.border;
+                        TextKeys {
+                            name := TextInput {
+                                x: Theme.space-5;
+                                width: parent.width - 2 * Theme.space-5;
+                                text <=> HomeState.dialog-name;
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                vertical-alignment: center;
+                                single-line: true;
+                                selection-background-color: Theme.accent-selected-border;
+                                accessible-label: @tr("Name");
+                                init => {
+                                    self.focus();
+                                    self.select-all();
+                                }
+                                accepted => {
+                                    HomeState.dialog-confirmed();
+                                }
+                            }
                         }
-                        reject
                     }
-                }
-            }
-            HorizontalLayout {
-                padding-top: Theme.space-3;
-                spacing: Theme.space-3;
-                alignment: end;
-                SecondaryButton {
-                    text: @tr("Cancel");
-                    padding-x: Theme.space-8;
-                    clicked => {
-                        HomeState.dialog-cancelled();
-                    }
-                }
-                PrimaryButton {
-                    compact: true;
-                    height: Theme.size-secondary-button-height;
-                    text: @tr("Save");
-                    clicked => {
-                        HomeState.dialog-confirmed();
+                    HorizontalLayout {
+                        padding-top: Theme.space-3;
+                        spacing: Theme.space-3;
+                        alignment: end;
+                        SecondaryButton {
+                            text: @tr("Cancel");
+                            padding-x: Theme.space-8;
+                            clicked => {
+                                HomeState.dialog-cancelled();
+                            }
+                        }
+                        PrimaryButton {
+                            compact: true;
+                            height: Theme.size-secondary-button-height;
+                            text: @tr("Save");
+                            clicked => {
+                                HomeState.dialog-confirmed();
+                            }
+                        }
                     }
                 }
             }

@@ -2,7 +2,7 @@
 // badge, the language field and a Whisper model row.
 
 import { Theme } from "../theme.slint";
-import { Icons, Pressable } from "../components/base.slint";
+import { FocusStart, Icons, Pressable, TextKeys } from "../components/base.slint";
 import { CaptionsState, WhisperModelState, WhisperModelView } from "captions.slint";
 
 export global CaptionIcons {
@@ -38,31 +38,33 @@ export component CaptionField inherits Rectangle {
         input.select-all();
     }
 
-    HorizontalLayout {
-        padding-left: Theme.space-5;
-        padding-right: Theme.space-5;
-        spacing: Theme.space-4;
-        Text {
-            text: root.label;
-            color: Theme.text-secondary;
-            font-size: Theme.caption-size;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        input := TextInput {
-            horizontal-stretch: 1;
-            text: root.value;
-            color: Theme.text-primary;
-            font-size: Theme.body-size;
-            vertical-alignment: center;
-            single-line: true;
-            selection-background-color: Theme.accent-selected-border;
-            accessible-label: root.label;
-            edited => {
-                root.edited(self.text);
+    TextKeys {
+        HorizontalLayout {
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            spacing: Theme.space-4;
+            Text {
+                text: root.label;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+                accessible-role: none;
             }
-            accepted => {
-                root.accepted(self.text);
+            input := TextInput {
+                horizontal-stretch: 1;
+                text: root.value;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent-selected-border;
+                accessible-label: root.label;
+                edited => {
+                    root.edited(self.text);
+                }
+                accepted => {
+                    root.accepted(self.text);
+                }
             }
         }
     }
@@ -183,6 +185,8 @@ export component LanguageField inherits Pressable {
         y: root.height + Theme.space-1;
         width: root.width;
         height: min(320px, CaptionsState.language-names.length * 36px + 2 * Theme.space-2);
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
         Rectangle {
             border-radius: Theme.radius-button;
             background: Theme.surface-raised;
@@ -326,7 +330,7 @@ export component ModelOption inherits Pressable {
                     border-radius: Theme.radius-thumb;
                     background: Theme.accent-chip-background;
                     recommended := Text {
-                        text: @tr("Recommended");
+                        text: @tr("Whisper model" => "Recommended");
                         color: Theme.accent;
                         font-size: Theme.clip-label-size;
                         font-weight: Theme.chip-weight;

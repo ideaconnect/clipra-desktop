@@ -93,6 +93,82 @@ export component FocusRing inherits Rectangle {
     border-color: Theme.accent;
 }
 
+// Where the keyboard goes when it leaves a control: the app window watches `shortcuts-requests`
+// and gives the keyboard back to its shortcuts (spec 3.1) whenever it changes, so Space plays
+// again after a click on the preview or the timeline.
+export global KeyboardFocus {
+    in-out property <int> shortcuts-requests;
+
+    public function to-shortcuts() {
+        self.shortcuts-requests += 1;
+    }
+}
+
+// Put first in a dialog or a popup list: when it opens, the keyboard goes to the first control
+// after it. (A focus scope that can't take the focus passes it on to the next one.)
+export component FocusStart inherits FocusScope {
+    width: 0;
+    height: 0;
+    enabled: false;
+    init => {
+        self.focus();
+    }
+}
+
+// The keyboard of a dialog (spec 3.1), the root of the `PopupWindow` a dialog opens in. The
+// popup keeps Tab and Shift+Tab going round the dialog's own controls; here the first control
+// takes the focus, Esc or a click on the dimmed screen around the card calls `dismissed`, and no
+// key reaches the shortcuts behind the dialog. When the dialog closes, the popup gives the
+// focus back to where it was. Children: the scrim and the card, which stops its own clicks.
+export component DialogKeys inherits FocusScope {
+    callback dismissed();
+    // A click outside the card dismisses (off when the answers must be explicit).
+    in property <bool> click-outside-dismisses: true;
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.dismissed();
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            return reject;
+        }
+        accept
+    }
+
+    TouchArea {
+        clicked => {
+            if root.click-outside-dismisses {
+                root.dismissed();
+            }
+        }
+    }
+    FocusStart { }
+    @children
+}
+
+// Around a text field: the keys the field leaves unused (Ctrl shortcuts, the letters and Space
+// a number field refuses) stop here instead of reaching the editor shortcuts, so typing never
+// splits or deletes a clip. Tab still moves on, Esc goes on to give the keyboard back to the
+// shortcuts (or to close the dialog the field is in), and Export, Import media and Settings
+// (Ctrl+E, Ctrl+I, Ctrl+,) still work.
+export component TextKeys inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape {
+            return reject;
+        }
+        if event.modifiers.control && !event.modifiers.alt && (event.text == "e" || event.text == "E" || event.text == "i" || event.text == "I" || event.text == ",") {
+            return reject;
+        }
+        accept
+    }
+    @children
+}
+
 // The interaction core of every control: pointer, keyboard (Tab to reach it, Space or Enter to
 // activate it), the focus ring and the accessible action. Controls inherit it and draw their look.
 export component Pressable inherits Rectangle {
@@ -101,6 +177,8 @@ export component Pressable inherits Rectangle {
     out property <bool> pressed: touch.pressed;
     out property <bool> has-focus: focus.has-focus;
     callback clicked();
+    // The Menu key or Shift+F10 while it has the focus: open its right-click menu, if it has one.
+    callback menu-requested();
     // Dragging (off unless `draggable`): past a few pixels a press becomes a drag, which reports
     // the pointer in window coordinates and ends with `drag-ended`; it is not a click.
     in property <bool> draggable;
@@ -160,8 +238,12 @@ export component Pressable inherits Rectangle {
         height: 0;
         enabled: root.enabled;
         key-pressed(event) => {
-            if event.text == Key.Space || event.text == Key.Return {
+            if (event.text == Key.Space || event.text == Key.Return) && !event.modifiers.control && !event.modifiers.alt {
                 root.clicked();
+                return accept;
+            }
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                root.menu-requested();
                 return accept;
             }
             reject

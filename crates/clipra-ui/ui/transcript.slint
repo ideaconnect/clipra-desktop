@@ -78,7 +78,7 @@ component TokenChip inherits Pressable {
     border-radius: Theme.radius-thumb;
     background: root.token.cut ? Theme.cut-band : root.token.spoken ? Theme.accent : root.pause ? Theme.surface-raised : root.hovered ? Theme.surface : transparent;
     accessible-label: root.token.text;
-    accessible-description: root.token.cut ? @tr("Cut") : "";
+    accessible-description: root.token.cut ? @tr("Word" => "Cut") : "";
 
     label := Text {
         text: root.token.text;

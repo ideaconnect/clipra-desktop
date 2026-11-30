@@ -4,7 +4,7 @@
 // the time, a level meter, Stop and Discard.
 
 import { Theme } from "../theme.slint";
-import { Icons, Pressable } from "../components/base.slint";
+import { FocusStart, Icons, Pressable } from "../components/base.slint";
 import { DropdownField } from "../components/controls.slint";
 import { IconButton, SecondaryButton } from "../components/buttons.slint";
 import { ClipKind } from "../timeline.slint";
@@ -221,6 +221,8 @@ component DeviceField inherits DropdownField {
         x: 0;
         y: root.height + Theme.space-1;
         width: root.width;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
         Rectangle {
             background: Theme.surface-raised;
             border-radius: Theme.radius-button;

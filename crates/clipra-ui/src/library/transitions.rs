@@ -20,7 +20,7 @@ use super::{asset_of, clip_name, tenths};
 use crate::app::Ui;
 use crate::editor::{EditorVm, update_rows, with_editor};
 use crate::labels;
-use crate::tr::{tr, trf};
+use crate::tr::{tr, trc, trf};
 use crate::{CutView, EditorTool, LibraryState, TileView};
 
 /// Transition tiles: 50 px high and three across the library, drawn at twice that.
@@ -108,7 +108,7 @@ pub(crate) fn transition_name(r#type: Option<&str>) -> String {
         Some("wipe-down") => tr("Wipe down"),
         Some("clock") => tr("Clock"),
         Some("iris") => tr("Iris"),
-        Some("split") => tr("Split"),
+        Some("split") => trc("Transition", "Split"),
         Some("slide-left") => tr("Slide left"),
         Some("slide-up") => tr("Slide up"),
         Some("push") => tr("Push"),
@@ -116,7 +116,7 @@ pub(crate) fn transition_name(r#type: Option<&str>) -> String {
         Some("zoom-out") => tr("Zoom out"),
         Some("whip-pan") => tr("Whip pan"),
         Some("spin") => tr("Spin"),
-        Some("shake") => tr("Shake"),
+        Some("shake") => trc("Transition", "Shake"),
         Some("cube") => tr("Cube"),
         Some("glitch") => tr("Glitch"),
         Some("flash") => tr("Flash"),

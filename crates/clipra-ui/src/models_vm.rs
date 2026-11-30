@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipra_ml::{
     AiModel, DownloadFailure, HttpFetcher, ModelCatalog, ModelGroup, ModelManager, ModelState,
-    ModelStatus, ModelStore, decimal_size,
+    ModelStatus, ModelStore,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -193,7 +193,7 @@ pub fn show_states(
         state.set_groups(ModelRc::new(VecModel::from(groups)));
     }
     let (total, slices) = storage(states);
-    state.set_storage_total(decimal_size(total).into());
+    state.set_storage_total(crate::tr::size(total).into());
     state.set_storage(ModelRc::new(VecModel::from(slices)));
 
     // The prompt asks about the held downloads the user has not answered yet.
@@ -202,7 +202,7 @@ pub fn show_states(
         .filter(|s| held(s) && !declined.contains(&s.model.id))
         .collect();
     let size: u64 = asking.iter().map(|s| remaining(s)).sum();
-    state.set_metered_size(decimal_size(size).into());
+    state.set_metered_size(crate::tr::size(size).into());
     state.set_metered_prompt(!asking.is_empty());
 }
 
@@ -290,9 +290,12 @@ fn row(state: &ModelState, locale: &str) -> ModelRowView {
     let model = state.model;
     let (detail, action) = match state.status {
         ModelStatus::BuiltIn => (tr("lite"), ModelAction::BuiltIn),
-        ModelStatus::Installed { bytes } => (decimal_size(bytes), ModelAction::Installed),
+        ModelStatus::Installed { bytes } => (crate::tr::size(bytes), ModelAction::Installed),
         ModelStatus::Downloading { bytes, total } => (
-            trf("{}% of {}", &[&percent(bytes, total), &decimal_size(total)]),
+            trf(
+                "{}% of {}",
+                &[&percent(bytes, total), &crate::tr::size(total)],
+            ),
             ModelAction::Cancel,
         ),
         ModelStatus::Queued { .. } => (tr("Queued"), ModelAction::Cancel),
@@ -306,7 +309,7 @@ fn row(state: &ModelState, locale: &str) -> ModelRowView {
         ModelStatus::Missing { failure } => match failure {
             Some(DownloadFailure::Corrupt) => (tr("Download failed its check"), ModelAction::Retry),
             Some(DownloadFailure::Unavailable) => (tr("Source not available"), ModelAction::Retry),
-            None => (decimal_size(model.download_bytes()), ModelAction::Get),
+            None => (crate::tr::size(model.download_bytes()), ModelAction::Get),
         },
     };
     let (downloading, progress) = match state.status {
@@ -442,6 +445,7 @@ pub fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_ml::decimal_size;
 
     fn state(model: &AiModel, status: ModelStatus) -> ModelState<'_> {
         ModelState { model, status }

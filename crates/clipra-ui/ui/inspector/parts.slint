@@ -2,7 +2,7 @@
 // value can be typed, a switch row, the small and square buttons, ramp options.
 
 import { Theme } from "../theme.slint";
-import { FocusRing, Pressable } from "../components/base.slint";
+import { FocusRing, Pressable, TextKeys } from "../components/base.slint";
 import { Slider, Switch } from "../components/controls.slint";
 
 // A value shown in Geist Mono that can be clicked and typed over (desktop: typed values). It
@@ -24,44 +24,46 @@ export component ValueField inherits Rectangle {
         }
     }
 
-    input := TextInput {
-        x: Theme.space-1;
-        width: parent.width - 2 * Theme.space-1;
-        text: root.text;
-        enabled: root.enabled;
-        color: root.enabled ? Theme.text-primary : Theme.text-disabled;
-        selection-background-color: Theme.accent-selected-border;
-        selection-foreground-color: Theme.text-primary;
-        font-family: Theme.meta-family;
-        font-size: Theme.caption-size;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        single-line: true;
-        accessible-label: root.label;
-        accepted => {
-            root.typed(self.text);
-            self.text = root.text;
-            self.select-all();
-        }
-        changed has-focus => {
-            if self.has-focus {
-                self.select-all();
-            } else {
-                if self.text != root.text {
-                    root.typed(self.text);
-                }
+    TextKeys {
+        input := TextInput {
+            x: Theme.space-1;
+            width: parent.width - 2 * Theme.space-1;
+            text: root.text;
+            enabled: root.enabled;
+            color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+            selection-background-color: Theme.accent-selected-border;
+            selection-foreground-color: Theme.text-primary;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-label: root.label;
+            accepted => {
+                root.typed(self.text);
                 self.text = root.text;
+                self.select-all();
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    self.select-all();
+                } else {
+                    if self.text != root.text {
+                        root.typed(self.text);
+                    }
+                    self.text = root.text;
+                }
             }
         }
-    }
 
-    // Until it has focus, a click selects the whole value to type over.
-    hover := TouchArea {
-        enabled: root.enabled && !input.has-focus;
-        mouse-cursor: MouseCursor.text;
-        clicked => {
-            input.focus();
-            input.select-all();
+        // Until it has focus, a click selects the whole value to type over.
+        hover := TouchArea {
+            enabled: root.enabled && !input.has-focus;
+            mouse-cursor: MouseCursor.text;
+            clicked => {
+                input.focus();
+                input.select-all();
+            }
         }
     }
 

@@ -142,6 +142,7 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 - Compatibility fixtures: project files produced by the mobile app under `crates/clipra-model/tests/fixtures/`.
 - Golden-image tests of every GPU pass and of text rendering, against the mobile reference images (`tests/golden/`) with the mobile tolerances, comparing noise-based effects by colour distribution. They run on lavapipe in CI and on real GPUs locally.
 - Slint screenshot tests against the design boards with a tolerance.
+- Keyboard and screen reader tests (`crates/clipra-ui/tests/accessibility.rs`) on Slint's headless testing backend: every control on every screen and dialog has a role and a name, Tab reaches the controls in reading order with a focus ring, dialogs keep the keyboard (they open in a popup with `DialogKeys`), and text fields keep their keys from the editor shortcuts. They need the UI's element names, which builds with debug assertions keep.
 - Hardware tests (Vulkan Video decode and encode, budgets) run with `cargo xtask hw` on the reference and minimum machines.
 
 ## 13. Performance budgets

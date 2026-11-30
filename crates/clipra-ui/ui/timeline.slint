@@ -5,7 +5,7 @@
 // starts a new layer.
 
 import { Theme } from "theme.slint";
-import { Icons, Pressable } from "components/base.slint";
+import { FocusRing, Icons, KeyboardFocus, Pressable } from "components/base.slint";
 
 export enum ClipKind { video, photo, text, text-card, caption, audio, voice, adjustment }
 
@@ -56,11 +56,15 @@ export struct TransitionView {
     name: string,
 }
 
-// A hide, mute or lock toggle in the layer header: tertiary when off, accent when on.
+// A hide, mute or lock toggle in the layer header: tertiary when off, accent when on. Screen
+// readers hear the same name either way ("Hide layer L2") with its state; the tooltip says
+// what a click does ("Show layer L2").
 component LayerToggle inherits Pressable {
     in property <image> icon;
     in property <bool> on;
+    // The toggle's name, and what a click does now.
     in property <string> label;
+    in property <string> action: root.label;
     in property <length> icon-size: 13px;
 
     width: 18px;
@@ -80,7 +84,7 @@ component LayerToggle inherits Pressable {
     }
 
     Tooltip {
-        text: @markdown("\{root.label}");
+        text: @markdown("\{root.action}");
     }
 }
 
@@ -193,6 +197,7 @@ export component Timeline inherits Rectangle {
         if kind == ClipKind.text-card { return @tr("Text card"); }
         if kind == ClipKind.caption { return @tr("Caption"); }
         if kind == ClipKind.adjustment { return @tr("Adjustment clip"); }
+        if kind == ClipKind.voice { return @tr("Voiceover"); }
         return @tr("Audio");
     }
     // Seconds between ruler labels: the first step that keeps labels at least 80 px apart.
@@ -225,13 +230,98 @@ export component Timeline inherits Rectangle {
     private property <length> tick-spacing: root.step / 4 * root.pixels-per-second * 1px;
     private property <int> first-tick: floor(root.scroll / root.tick-spacing);
 
+    // The layer header column: number chip, hide, mute and lock. It comes before the lanes,
+    // so Tab reaches the layers' toggles before the clips, as they read left to right.
+    Rectangle {
+        x: 0;
+        width: Theme.timeline-header-width;
+        background: Theme.layer-header-background;
+        Rectangle {
+            x: parent.width;
+            width: 1px;
+            background: Theme.border-subtle;
+        }
+        Text {
+            x: Theme.space-5;
+            y: Theme.space-1;
+            text: @tr("Layers");
+            color: Theme.text-tertiary;
+            font-size: Theme.meta-size;
+            accessible-role: none;
+        }
+        for i in root.layer-count: Rectangle {
+            property <LayerView> layer: root.layers[i];
+            property <bool> current: i == root.current-layer;
+            property <string> name: "L" + (i + 1);
+            y: root.lane-top(i);
+            height: root.lane-height(i);
+            background: self.current ? Theme.accent.with-alpha(0.07) : transparent;
+
+            HorizontalLayout {
+                padding-left: Theme.space-4;
+                padding-right: Theme.space-2;
+                spacing: 0;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: name-text.preferred-width + 12px;
+                    height: name-text.preferred-height + 2px;
+                    border-radius: Theme.radius-clip - 2px;
+                    background: current ? Theme.accent : Theme.border;
+                    name-text := Text {
+                        text: name;
+                        color: current ? Theme.on-accent : Theme.text-primary;
+                        font-family: Theme.meta-family;
+                        font-size: Theme.meta-size;
+                        font-weight: Theme.chip-weight;
+                        accessible-role: none;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                LayerToggle {
+                    icon: layer.hidden ? Icons.hidden : Icons.visible;
+                    on: layer.hidden;
+                    label: @tr("Hide layer {}", name);
+                    action: layer.hidden ? @tr("Show layer {}", name) : @tr("Hide layer {}", name);
+                    clicked => {
+                        root.layer-visibility-toggled(i);
+                    }
+                }
+                LayerToggle {
+                    icon: layer.muted ? Icons.muted : Icons.volume;
+                    on: layer.muted;
+                    label: @tr("Mute layer {}", name);
+                    action: layer.muted ? @tr("Unmute layer {}", name) : @tr("Mute layer {}", name);
+                    clicked => {
+                        root.layer-mute-toggled(i);
+                    }
+                }
+                LayerToggle {
+                    icon: layer.locked ? Icons.lock : Icons.unlock;
+                    on: layer.locked;
+                    icon-size: 12px;
+                    label: @tr("Lock layer {}", name);
+                    action: layer.locked ? @tr("Unlock layer {}", name) : @tr("Lock layer {}", name);
+                    clicked => {
+                        root.layer-lock-toggled(i);
+                    }
+                }
+            }
+        }
+    }
+
     lanes := Rectangle {
         x: Theme.timeline-header-width + 1px;
         width: root.lanes-width;
         clip: true;
 
-        // The wheel scrolls the timeline; with Ctrl it zooms around the pointer.
+        // The wheel scrolls the timeline; with Ctrl it zooms around the pointer. A click gives
+        // the keyboard back to the shortcuts (spec 3.1).
         TouchArea {
+            clicked => {
+                KeyboardFocus.to-shortcuts();
+            }
             scroll-event(event) => {
                 if event.modifiers.control {
                     root.zoomed(event.delta-y / 120px, self.mouse-x + root.scroll);
@@ -250,6 +340,7 @@ export component Timeline inherits Rectangle {
             mouse-cursor: MouseCursor.pointer;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    KeyboardFocus.to-shortcuts();
                     root.seek(self.mouse-x + root.scroll);
                 }
             }
@@ -438,8 +529,9 @@ export component Timeline inherits Rectangle {
             }
 
             // Click selects; a drag moves the clip along and between layers; right click
-            // opens the clip menu.
-            ContextMenuArea {
+            // opens the clip menu. From the keyboard: Tab reaches the clip, Enter or Space
+            // selects it, the Menu key or Shift+F10 opens the menu.
+            clip-menu := ContextMenuArea {
                 Menu {
                     MenuItem {
                         title: @tr("Split");
@@ -489,6 +581,24 @@ export component Timeline inherits Rectangle {
                     }
                 }
 
+                clip-keys := FocusScope {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == Key.Space) && !event.modifiers.control && !event.modifiers.alt {
+                            root.clicked(i);
+                            return accept;
+                        }
+                        if event.text == Key.F10 && event.modifiers.shift {
+                            clip-menu.show({ x: Theme.space-3, y: clip.height });
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+
                 body := TouchArea {
                     property <bool> moving;
                     mouse-cursor: self.moving ? MouseCursor.grabbing : MouseCursor.default;
@@ -497,6 +607,7 @@ export component Timeline inherits Rectangle {
                             return;
                         }
                         if event.kind == PointerEventKind.down {
+                            KeyboardFocus.to-shortcuts();
                             root.clicked(i);
                         }
                         if event.kind == PointerEventKind.up && self.moving {
@@ -535,12 +646,16 @@ export component Timeline inherits Rectangle {
                 width: min(missing-text.preferred-width + 10px, max(0px, clip.width - 22px));
                 height: missing-text.preferred-height + 2px;
                 border-radius: Theme.radius-clip - 2px;
-                background: missing-touch.has-hover ? Theme.danger : Theme.danger.with-alpha(0.85);
+                // As on mobile: danger words on the dark label chip, which keeps them legible
+                // (8:1; white on the danger fill is under 3:1).
+                background: missing-touch.has-hover ? Theme.background : Theme.background.with-alpha(0.8);
+                border-width: missing-touch.has-hover ? 1px : 0;
+                border-color: Theme.danger;
                 missing-text := Text {
                     x: 5px;
                     width: parent.width - 10px;
-                    text: @tr("Missing media");
-                    color: Theme.text-primary;
+                    text: @tr("Clip" => "Missing media");
+                    color: Theme.danger;
                     font-family: Theme.clip-label-family;
                     font-size: Theme.clip-label-size;
                     font-weight: Theme.clip-label-weight;
@@ -550,10 +665,34 @@ export component Timeline inherits Rectangle {
                 missing-touch := TouchArea {
                     mouse-cursor: MouseCursor.pointer;
                     accessible-role: button;
-                    accessible-label: @tr("Missing media");
+                    accessible-label: @tr("Clip" => "Missing media");
+                    accessible-action-default => {
+                        root.missing-clicked(i);
+                    }
                     clicked => {
                         root.missing-clicked(i);
                     }
+                    // Tab reaches the label after its clip; Enter or Space finds the file.
+                    missing-keys := FocusScope {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == Key.Space) && !event.modifiers.control && !event.modifiers.alt {
+                                root.missing-clicked(i);
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                }
+                if missing-keys.has-focus: FocusRing {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    radius: max(0px, parent.border-radius - 3px);
                 }
             }
 
@@ -579,6 +718,9 @@ export component Timeline inherits Rectangle {
                         mouse-cursor: MouseCursor.pointer;
                         accessible-role: button;
                         accessible-label: @tr("Keyframe {}", j + 1);
+                        accessible-action-default => {
+                            root.keyframe-clicked(i, j);
+                        }
                         property <bool> moving;
                         moved => {
                             if !self.pressed {
@@ -701,6 +843,14 @@ export component Timeline inherits Rectangle {
                 }
             }
 
+            // The keyboard focus, inside the clip (its edges are clipped).
+            if clip-keys.has-focus: FocusRing {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                radius: Theme.radius-clip - 3px;
+            }
         }
 
         // Transitions on cuts: a light tile with the transition icon.
@@ -751,83 +901,6 @@ export component Timeline inherits Rectangle {
             border-bottom-left-radius: 6px;
             border-bottom-right-radius: 6px;
             background: Theme.accent;
-        }
-    }
-
-    // The layer header column: number chip, hide, mute and lock.
-    Rectangle {
-        x: 0;
-        width: Theme.timeline-header-width;
-        background: Theme.layer-header-background;
-        Rectangle {
-            x: parent.width;
-            width: 1px;
-            background: Theme.border-subtle;
-        }
-        Text {
-            x: Theme.space-5;
-            y: Theme.space-1;
-            text: @tr("Layers");
-            color: Theme.text-tertiary;
-            font-size: Theme.meta-size;
-            accessible-role: none;
-        }
-        for i in root.layer-count: Rectangle {
-            property <LayerView> layer: root.layers[i];
-            property <bool> current: i == root.current-layer;
-            property <string> name: "L" + (i + 1);
-            y: root.lane-top(i);
-            height: root.lane-height(i);
-            background: self.current ? Theme.accent.with-alpha(0.07) : transparent;
-
-            HorizontalLayout {
-                padding-left: Theme.space-4;
-                padding-right: Theme.space-2;
-                spacing: 0;
-                cross-axis-alignment: center;
-                Rectangle {
-                    width: name-text.preferred-width + 12px;
-                    height: name-text.preferred-height + 2px;
-                    border-radius: Theme.radius-clip - 2px;
-                    background: current ? Theme.accent : Theme.border;
-                    name-text := Text {
-                        text: name;
-                        color: current ? Theme.on-accent : Theme.text-primary;
-                        font-family: Theme.meta-family;
-                        font-size: Theme.meta-size;
-                        font-weight: Theme.chip-weight;
-                        accessible-role: none;
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                LayerToggle {
-                    icon: layer.hidden ? Icons.hidden : Icons.visible;
-                    on: layer.hidden;
-                    label: layer.hidden ? @tr("Show layer {}", name) : @tr("Hide layer {}", name);
-                    clicked => {
-                        root.layer-visibility-toggled(i);
-                    }
-                }
-                LayerToggle {
-                    icon: layer.muted ? Icons.muted : Icons.volume;
-                    on: layer.muted;
-                    label: layer.muted ? @tr("Unmute layer {}", name) : @tr("Mute layer {}", name);
-                    clicked => {
-                        root.layer-mute-toggled(i);
-                    }
-                }
-                LayerToggle {
-                    icon: layer.locked ? Icons.lock : Icons.unlock;
-                    on: layer.locked;
-                    icon-size: 12px;
-                    label: layer.locked ? @tr("Unlock layer {}", name) : @tr("Lock layer {}", name);
-                    clicked => {
-                        root.layer-lock-toggled(i);
-                    }
-                }
-            }
         }
     }
 }

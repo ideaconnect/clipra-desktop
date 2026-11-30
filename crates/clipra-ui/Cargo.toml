@@ -35,4 +35,6 @@ slint-build.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+i-slint-backend-testing.workspace = true
+i-slint-core.workspace = true
 png = "0.18"

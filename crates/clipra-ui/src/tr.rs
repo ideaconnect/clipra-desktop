@@ -3,7 +3,9 @@
 //! everywhere, and the language is chosen once for both (spec section 23).
 //!
 //! Placeholders work as in Slint: `{}` takes the arguments in order and `{n}` is the count of a
-//! plural.
+//! plural. Strings have no context, except where one English word needs two Polish ones (the
+//! Split tool and the Split transition): those carry one, as Slint's `@tr("context" => "…")`
+//! does, and `trc` looks them up.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -63,6 +65,21 @@ pub fn tr(msgid: &str) -> String {
         .unwrap_or_else(|| msgid.to_string())
 }
 
+/// `msgid` in the interface language, as it is meant in `context` (the `.po` file's `msgctxt`).
+pub fn trc(context: &str, msgid: &str) -> String {
+    catalog()
+        .and_then(|c| c.get(&context_key(context, msgid)))
+        .and_then(|forms| forms.first())
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| msgid.to_string())
+}
+
+/// The catalog key of a string with a context, as gettext stores it.
+fn context_key(context: &str, msgid: &str) -> String {
+    format!("{context}\u{4}{msgid}")
+}
+
 /// `msgid` translated, with `{}` replaced by `args` in order.
 pub fn trf(msgid: &str, args: &[&dyn std::fmt::Display]) -> String {
     fill(&tr(msgid), args)
@@ -79,6 +96,25 @@ pub fn tr_n(singular: &str, plural: &str, n: i64) -> String {
     };
     let text = text.unwrap_or_else(|| (if n == 1 { singular } else { plural }).to_string());
     text.replace("{n}", &n.to_string())
+}
+
+/// `value` with `places` decimals and the interface language's separator: "0.5", Polish "0,5".
+pub fn decimal(value: f64, places: usize) -> String {
+    with_separator(format!("{value:.places$}"))
+}
+
+/// A size in bytes as Clipra shows sizes ("8.6 MB", Polish "8,6 MB").
+pub fn size(bytes: u64) -> String {
+    with_separator(clipra_ml::decimal_size(bytes))
+}
+
+/// `text`, a number written with a decimal point, with the interface language's separator.
+fn with_separator(text: String) -> String {
+    if locale() == "pl" {
+        text.replace('.', ",")
+    } else {
+        text
+    }
 }
 
 /// Replaces `{}` in `template` with `args`, in order.
@@ -140,17 +176,23 @@ fn parse_po(text: &str) -> Catalog {
     #[derive(PartialEq)]
     enum Field {
         None,
+        Context,
         Id,
         Plural,
         Str(usize),
     }
     let mut catalog = Catalog::new();
-    let (mut id, mut forms) = (String::new(), Vec::<String>::new());
+    let (mut context, mut id, mut forms) = (None::<String>, String::new(), Vec::<String>::new());
     let mut field = Field::None;
-    let mut flush = |id: &mut String, forms: &mut Vec<String>| {
+    let mut flush = |context: &mut Option<String>, id: &mut String, forms: &mut Vec<String>| {
         if !id.is_empty() {
-            catalog.insert(std::mem::take(id), std::mem::take(forms));
+            let key = match context.take() {
+                Some(c) => context_key(&c, id),
+                None => std::mem::take(id),
+            };
+            catalog.insert(key, std::mem::take(forms));
         }
+        *context = None;
         id.clear();
         forms.clear();
     };
@@ -158,10 +200,15 @@ fn parse_po(text: &str) -> Catalog {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (target, quoted) = if let Some(rest) = line.strip_prefix("msgid_plural ") {
+        let (target, quoted) = if let Some(rest) = line.strip_prefix("msgctxt ") {
+            flush(&mut context, &mut id, &mut forms);
+            (Field::Context, rest)
+        } else if let Some(rest) = line.strip_prefix("msgid_plural ") {
             (Field::Plural, rest)
         } else if let Some(rest) = line.strip_prefix("msgid ") {
-            flush(&mut id, &mut forms);
+            if field != Field::Context {
+                flush(&mut context, &mut id, &mut forms);
+            }
             (Field::Id, rest)
         } else if let Some(rest) = line.strip_prefix("msgstr[") {
             let (n, rest) = rest.split_once("] ").unwrap_or(("0", rest));
@@ -178,6 +225,7 @@ fn parse_po(text: &str) -> Catalog {
         }
         let value = unquote(quoted);
         match field {
+            Field::Context => context.get_or_insert_with(String::new).push_str(&value),
             Field::Id => id.push_str(&value),
             Field::Str(n) => {
                 if forms.len() <= n {
@@ -188,7 +236,7 @@ fn parse_po(text: &str) -> Catalog {
             Field::Plural | Field::None => {}
         }
     }
-    flush(&mut id, &mut forms);
+    flush(&mut context, &mut id, &mut forms);
     catalog
 }
 
@@ -237,6 +285,16 @@ mod tests {
         assert_eq!(c["Edited {n} day ago"], ["a", "b", "c"]);
         assert_eq!(c["Say \"hi\""], ["Powiedz"]);
         assert!(!c.contains_key(""));
+    }
+
+    #[test]
+    fn po_contexts_keep_both_meanings() {
+        let po = "msgid \"Split\"\nmsgstr \"Podziel\"\n\nmsgctxt \"Transition\"\n\
+                  msgid \"Split\"\nmsgstr \"Rozsunięcie\"\n\nmsgid \"Cut\"\nmsgstr \"Wytnij\"\n";
+        let c = parse_po(po);
+        assert_eq!(c["Split"], ["Podziel"]);
+        assert_eq!(c[&context_key("Transition", "Split")], ["Rozsunięcie"]);
+        assert_eq!(c["Cut"], ["Wytnij"]);
     }
 
     #[test]

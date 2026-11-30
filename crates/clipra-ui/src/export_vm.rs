@@ -300,7 +300,7 @@ pub fn toggled(settings: &ExportSettings, extra: ExportExtra) -> ExportSettings 
 fn extra_label(extra: ExportExtra) -> String {
     match extra {
         ExportExtra::Captions => tr("Captions .srt"),
-        ExportExtra::Audio => tr("Audio only .m4a"),
+        ExportExtra::Audio => tr("Audio-only .m4a"),
         ExportExtra::Cover => tr("Cover .jpg"),
         ExportExtra::Project => tr("Project .otio"),
     }

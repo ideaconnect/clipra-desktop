@@ -4,7 +4,7 @@
 // weight and animations on the right.
 
 import { Theme } from "../theme.slint";
-import { FocusRing, Icons, Pressable } from "../components/base.slint";
+import { FocusRing, FocusStart, Icons, Pressable, TextKeys } from "../components/base.slint";
 import { Chip, ChipLook } from "../components/chips.slint";
 import { SectionLabel } from "../components/controls.slint";
 import { PrimaryButton, SecondaryButton } from "../components/buttons.slint";
@@ -142,32 +142,34 @@ component WordsField inherits Rectangle {
         input.text = root.words;
     }
 
-    HorizontalLayout {
-        padding-left: Theme.space-5;
-        padding-right: Theme.space-5;
-        padding-top: Theme.space-4;
-        padding-bottom: Theme.space-4;
-        spacing: Theme.space-4;
-        Text {
-            text: @tr("Text");
-            color: Theme.text-secondary;
-            font-size: Theme.caption-size;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        input := TextInput {
-            horizontal-stretch: 1;
-            text: root.words;
-            color: Theme.text-primary;
-            selection-background-color: Theme.accent-selected-border;
-            selection-foreground-color: Theme.text-primary;
-            font-size: Theme.body-size;
-            vertical-alignment: center;
-            single-line: false;
-            wrap: word-wrap;
-            accessible-label: @tr("Text");
-            edited => {
-                LibraryState.words-edited(self.text);
+    TextKeys {
+        HorizontalLayout {
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            padding-top: Theme.space-4;
+            padding-bottom: Theme.space-4;
+            spacing: Theme.space-4;
+            Text {
+                text: @tr("Text");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            input := TextInput {
+                horizontal-stretch: 1;
+                text: root.words;
+                color: Theme.text-primary;
+                selection-background-color: Theme.accent-selected-border;
+                selection-foreground-color: Theme.text-primary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                single-line: false;
+                wrap: word-wrap;
+                accessible-label: @tr("Text");
+                edited => {
+                    LibraryState.words-edited(self.text);
+                }
             }
         }
     }
@@ -199,6 +201,8 @@ component FontButton inherits Pressable {
         x: root.width - 200px;
         y: root.height + Theme.space-1;
         width: 200px;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
         Rectangle {
             background: Theme.surface-raised;
             border-radius: Theme.radius-button;
@@ -563,6 +567,8 @@ export component TextInspector inherits Rectangle {
         y: 120px;
         width: root.width - 2 * Theme.space-7;
         close-policy: PopupClosePolicy.close-on-click-outside;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
         CustomColorCard {
             hue: root.custom-hue;
             shade: root.custom-shade;

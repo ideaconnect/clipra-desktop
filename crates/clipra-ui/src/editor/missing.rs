@@ -73,7 +73,7 @@ fn row(file: &MissingFile<'_>) -> MissingFileView {
         details.push(labels::duration(asset.duration_us));
     }
     if asset.size_bytes > 0 {
-        details.push(clipra_ml::catalog::decimal_size(asset.size_bytes as u64));
+        details.push(crate::tr::size(asset.size_bytes as u64));
     }
     let mut usage = Vec::new();
     if asset.taken_at_millis > 0

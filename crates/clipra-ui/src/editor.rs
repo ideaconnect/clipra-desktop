@@ -1009,7 +1009,7 @@ impl EditorVm {
             .map(|m| MediaItemView {
                 name: m.display_name.clone().into(),
                 duration: match m.kind {
-                    MediaKind::Photo => "IMG".into(),
+                    MediaKind::Photo => tr("IMG").into(),
                     _ => labels::duration(m.duration_us).into(),
                 },
                 kind: match m.kind {
@@ -1325,7 +1325,7 @@ fn label_of(clip: &Clip, asset: Option<&MediaAsset>) -> String {
     }
     match clip.r#type {
         ClipType::Caption => tr("Captions"),
-        ClipType::Adjustment => tr("Adjustment"),
+        ClipType::Adjustment => tr("Adjustment clip"),
         _ => asset.map(|a| a.display_name.clone()).unwrap_or_default(),
     }
 }

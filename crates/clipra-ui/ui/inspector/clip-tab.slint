@@ -2,7 +2,7 @@
 // transform with keyframes, opacity, blend, crop, flip, fit, and the clip's effects.
 
 import { Theme } from "../theme.slint";
-import { Icons, Pressable } from "../components/base.slint";
+import { FocusStart, Icons, Pressable } from "../components/base.slint";
 import { IconButton } from "../components/buttons.slint";
 import { AddChip, Chip, EffectChip } from "../components/chips.slint";
 import { DropdownField, NumericField, SectionLabel } from "../components/controls.slint";
@@ -361,6 +361,8 @@ export component ClipTab inherits VerticalLayout {
         width: 2 * blend.width + Theme.space-2;
         height: 2 * self.pad + ceil(InspectorState.blends.length / 2) * self.row-height;
 
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
         Rectangle {
             background: Theme.surface-raised;
             border-radius: Theme.radius-segment;

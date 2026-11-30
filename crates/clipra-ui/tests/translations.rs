@@ -1,7 +1,7 @@
 //! Every user-visible string goes through `@tr()` with English and Polish (CLAUDE.md): each
-//! `@tr` string in `ui/`, and each `tr`, `trf` and `tr_n` string of the view models in `src/`
-//! and its folders, has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file
-//! has no stale entries.
+//! `@tr` string in `ui/`, and each `tr`, `trf`, `tr_n` and `trc` string of the view models in
+//! `src/` and its folders, has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the
+//! file has no stale or duplicate entries.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -26,14 +26,27 @@ fn string_literal(s: &str) -> Option<(String, &str)> {
     None
 }
 
-/// The msgids of the `@tr` calls in `source` (singular and plural forms).
+/// How a string with a context is keyed: `msgctxt` and `msgid` joined as gettext joins them.
+fn with_context(context: &str, msgid: &str) -> String {
+    format!("{context}\u{4}{msgid}")
+}
+
+/// The msgids of the `@tr` calls in `source` (singular and plural forms). A string with a
+/// context, `@tr("Transition" => "Split")`, is keyed by both.
 fn tr_strings(source: &str, out: &mut BTreeSet<String>) {
     let mut rest = source;
     while let Some(at) = rest.find("@tr(") {
         rest = &rest[at + 4..];
-        let Some((msgid, after)) = string_literal(rest.trim_start()) else {
+        let Some((first, mut after)) = string_literal(rest.trim_start()) else {
             continue;
         };
+        let mut msgid = first.clone();
+        if let Some(text) = after.trim_start().strip_prefix("=>")
+            && let Some((text, tail)) = string_literal(text.trim_start())
+        {
+            msgid = with_context(&first, &text);
+            after = tail;
+        }
         out.insert(msgid);
         // A plural form: @tr("{n} project" | "{n} projects" % n)
         if let Some(plural) = after.trim_start().strip_prefix('|')
@@ -45,8 +58,23 @@ fn tr_strings(source: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The msgids of the view models' `tr("…")`, `trf("…", …)` and `tr_n("…", "…", n)` calls.
+/// The msgids of the view models' `tr("…")`, `trf("…", …)`, `tr_n("…", "…", n)` and
+/// `trc("context", "…")` calls.
 fn rust_tr_strings(source: &str, out: &mut BTreeSet<String>) {
+    let mut rest = source;
+    while let Some(at) = rest.find("trc(") {
+        let ours = !rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        rest = &rest[at + 4..];
+        if !ours {
+            continue;
+        }
+        if let Some((context, after)) = string_literal(rest.trim_start())
+            && let Some(after) = after.trim_start().strip_prefix(',')
+            && let Some((msgid, _)) = string_literal(after.trim_start())
+        {
+            out.insert(with_context(&context, &msgid));
+        }
+    }
     for call in ["tr(", "trf(", "tr_n("] {
         let mut rest = source;
         while let Some(at) = rest.find(call) {
@@ -87,6 +115,7 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 fn po_entries(po: &str) -> Vec<(String, bool)> {
     let mut entries = Vec::new();
     let mut ids: Vec<String> = Vec::new();
+    let mut context: Option<String> = None;
     let mut translated = true;
     let flush =
         |ids: &mut Vec<String>, translated: &mut bool, entries: &mut Vec<(String, bool)>| {
@@ -99,9 +128,18 @@ fn po_entries(po: &str) -> Vec<(String, bool)> {
         };
     for line in po.lines() {
         let line = line.trim();
-        if let Some(v) = line.strip_prefix("msgid ") {
+        if let Some(v) = line.strip_prefix("msgctxt ") {
             flush(&mut ids, &mut translated, &mut entries);
-            ids.push(string_literal(v).expect("msgid").0);
+            context = Some(string_literal(v).expect("msgctxt").0);
+        } else if let Some(v) = line.strip_prefix("msgid ") {
+            if context.is_none() {
+                flush(&mut ids, &mut translated, &mut entries);
+            }
+            let msgid = string_literal(v).expect("msgid").0;
+            ids.push(match context.take() {
+                Some(c) => with_context(&c, &msgid),
+                None => msgid,
+            });
         } else if let Some(v) = line.strip_prefix("msgid_plural ") {
             ids.push(string_literal(v).expect("msgid_plural").0);
         } else if line.starts_with("msgstr") {
@@ -141,6 +179,16 @@ fn every_string_has_a_polish_translation() {
     assert!(
         untranslated.is_empty(),
         "empty Polish strings: {untranslated:?}"
+    );
+    let mut seen = BTreeSet::new();
+    let duplicates: Vec<_> = entries
+        .iter()
+        .filter(|(id, _)| !seen.insert(id.clone()))
+        .map(|(id, _)| id)
+        .collect();
+    assert!(
+        duplicates.is_empty(),
+        "entries twice in the Polish .po: {duplicates:?}"
     );
     let known: BTreeSet<String> = entries.into_iter().map(|(id, _)| id).collect();
     let missing: Vec<_> = used.difference(&known).collect();
