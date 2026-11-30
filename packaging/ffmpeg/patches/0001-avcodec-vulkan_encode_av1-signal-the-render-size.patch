@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bartosz=20Pacho=C5=82ek?=
+ <3039162+bpacholek@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:19:42 +0100
+Subject: [PATCH] avcodec/vulkan_encode_av1: signal the real picture size as
+ the render size
+
+Frames are coded at the frame size of the sequence header: the surface
+size, aligned to encodeInputPictureGranularity, which the implementation
+may enlarge further (codedPictureAlignment, read back through the session
+parameters feedback). The render size was set to the same aligned size,
+so a 1920x1080 input was signalled as a 1920x1088 picture and decoders
+and players showed the 8 lines of padding at the bottom.
+
+Set render_width_minus_1 and render_height_minus_1 from avctx->width and
+avctx->height, and set render_and_frame_size_different when they differ
+from the coded frame size, both in StdVideoEncodeAV1PictureInfo (an
+implementation must not override the render size) and in the hidden and
+tail frame headers written with CBS. The frame size of those headers now
+comes from the sequence header too, so that it follows an implementation
+override.
+---
+ libavcodec/vulkan_encode_av1.c | 34 +++++++++++++++++++++++-----------
+ 1 file changed, 23 insertions(+), 11 deletions(-)
+
+diff --git a/libavcodec/vulkan_encode_av1.c b/libavcodec/vulkan_encode_av1.c
+index 67d81d1..e1ac03c 100644
+--- a/libavcodec/vulkan_encode_av1.c
++++ b/libavcodec/vulkan_encode_av1.c
+@@ -180,6 +180,7 @@ static int init_pic_params(AVCodecContext *avctx, FFHWBaseEncodePicture *pic,
+     VulkanEncodeAV1Context *enc = avctx->priv_data;
+     FFVulkanEncodeContext *ctx = &enc->common;
+     FFHWBaseEncodeContext *base_ctx = &ctx->base;
++    AV1RawSequenceHeader *seq = &enc->seq_hdr_obu.obu.sequence_header;
+ 
+     VulkanEncodeAV1Picture *ap = pic->codec_priv;
+     FFHWBaseEncodePicture *ref;
+@@ -199,6 +200,15 @@ static int init_pic_params(AVCodecContext *avctx, FFHWBaseEncodePicture *pic,
+     static const int8_t default_loop_filter_ref_deltas[STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME] =
+         { 1, 0, 0, 0, -1, 0, -1, -1 };
+ 
++    /* Frames are coded at the size of the sequence header: the surface size,
++     * aligned to the input granularity and possibly enlarged further by the
++     * implementation (codedPictureAlignment). Only avctx->width x height of
++     * it is picture, so signal that as the render size; otherwise a 1080p
++     * input is shown as 1088 lines with the padding at the bottom. */
++    int render_and_frame_size_different =
++        avctx->width  != seq->max_frame_width_minus_1  + 1 ||
++        avctx->height != seq->max_frame_height_minus_1 + 1;
++
+     VkVideoEncodeAV1PredictionModeKHR pred_mode;
+     VkVideoEncodeAV1RateControlGroupKHR rc_group;
+     int lr_unit_shift = 0;
+@@ -292,7 +302,7 @@ static int init_pic_params(AVCodecContext *avctx, FFHWBaseEncodePicture *pic,
+                                     (pic->display_order <= pic->encode_order),
+             .disable_cdf_update = 0,
+             .use_superres = 0,
+-            .render_and_frame_size_different = 0,
++            .render_and_frame_size_different = render_and_frame_size_different,
+             .allow_screen_content_tools = 0,
+             .is_filter_switchable = 0,
+             .force_integer_mv = 0,
+@@ -327,8 +337,8 @@ static int init_pic_params(AVCodecContext *avctx, FFHWBaseEncodePicture *pic,
+         .primary_ref_frame = 0, // set later
+         .refresh_frame_flags = 0x0, // set later
+         .coded_denom = 0,
+-        .render_width_minus_1 = base_ctx->surface_width - 1,
+-        .render_height_minus_1 = base_ctx->surface_height - 1,
++        .render_width_minus_1 = avctx->width - 1,
++        .render_height_minus_1 = avctx->height - 1,
+         .interpolation_filter = 0,
+         .TxMode = STD_VIDEO_AV1_TX_MODE_SELECT,
+         .delta_q_res = 0,
+@@ -557,10 +567,11 @@ static int init_pic_params(AVCodecContext *avctx, FFHWBaseEncodePicture *pic,
+ 
+         fh->frame_type = AV1_FRAME_INTER;
+         fh->refresh_frame_flags = 1 << ap->slot;
+-        fh->frame_width_minus_1   = base_ctx->surface_width - 1;
+-        fh->frame_height_minus_1  = base_ctx->surface_height - 1;
+-        fh->render_width_minus_1  = fh->frame_width_minus_1;
+-        fh->render_height_minus_1 = fh->frame_height_minus_1;
++        fh->frame_width_minus_1   = seq->max_frame_width_minus_1;
++        fh->frame_height_minus_1  = seq->max_frame_height_minus_1;
++        fh->render_and_frame_size_different = render_and_frame_size_different;
++        fh->render_width_minus_1  = avctx->width - 1;
++        fh->render_height_minus_1 = avctx->height - 1;
+ 
+         memcpy(fh->loop_filter_ref_deltas, default_loop_filter_ref_deltas,
+                AV1_TOTAL_REFS_PER_FRAME * sizeof(int8_t));
+@@ -576,10 +587,11 @@ static int init_pic_params(AVCodecContext *avctx, FFHWBaseEncodePicture *pic,
+         fh->show_existing_frame   = 1;
+         fh->frame_to_show_map_idx = ap->slot != 0;
+         fh->frame_type            = AV1_FRAME_INTER;
+-        fh->frame_width_minus_1   = base_ctx->surface_width - 1;
+-        fh->frame_height_minus_1  = base_ctx->surface_height - 1;
+-        fh->render_width_minus_1  = fh->frame_width_minus_1;
+-        fh->render_height_minus_1 = fh->frame_height_minus_1;
++        fh->frame_width_minus_1   = seq->max_frame_width_minus_1;
++        fh->frame_height_minus_1  = seq->max_frame_height_minus_1;
++        fh->render_and_frame_size_different = render_and_frame_size_different;
++        fh->render_width_minus_1  = avctx->width - 1;
++        fh->render_height_minus_1 = avctx->height - 1;
+     }
+ 
+     return 0;

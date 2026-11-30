@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for Flathub, software centres and the rpm and deb packages. Add a
+     <release> entry before tagging a version: `cargo xtask package` refuses a version that
+     has none. -->
+<component type="desktop-application">
+  <id>tech.idct.Clipra</id>
+  <name>Clipra</name>
+  <summary>Edit videos with AI, all on your computer</summary>
+  <summary xml:lang="pl">Montuj filmy z AI, wszystko na swoim komputerze</summary>
+  <developer id="tech.idct">
+    <name>IDCT Bartosz Pachołek</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0 AND LGPL-2.1-or-later AND LicenseRef-proprietary=https://slint.dev/terms-and-conditions#royalty-free</project_license>
+  <launchable type="desktop-id">tech.idct.Clipra.desktop</launchable>
+  <provides>
+    <binary>clipra</binary>
+  </provides>
+
+  <description>
+    <p>
+      Clipra is a video editor with no account, no upload and no watermark. Every AI feature
+      runs on your machine, on the GPU: your media, transcripts and edits never leave it.
+      Clipra is free, with no ads and nothing to buy.
+    </p>
+    <p xml:lang="pl">
+      Clipra to edytor wideo bez konta, bez wysyłania i bez znaku wodnego. Każda funkcja AI
+      działa na Twoim komputerze, na karcie graficznej: filmy, transkrypcje i montaż nigdy go
+      nie opuszczają. Clipra jest darmowa, bez reklam i bez zakupów.
+    </p>
+    <ul>
+      <li>A layered timeline where anything can go on any layer, with blend modes, keyframes and speed ramps</li>
+      <li xml:lang="pl">Oś czasu z warstwami, na których może być wszystko, z trybami mieszania, klatkami kluczowymi i rampami prędkości</li>
+      <li>Filters, transitions, masks that follow a face, and colour grading with LUTs</li>
+      <li xml:lang="pl">Filtry, przejścia, maski podążające za twarzą i korekcja kolorów z LUT</li>
+      <li>Auto captions with Whisper, offline translation, and Edit by text: delete words and pauses to cut the video</li>
+      <li xml:lang="pl">Napisy automatyczne z Whisper, tłumaczenie offline i Edycja tekstem: usuń słowa i pauzy, aby przyciąć film</li>
+      <li>Loudness normalization, noise reduction, AI voice cleanup, ducking and beat markers</li>
+      <li xml:lang="pl">Normalizacja głośności, redukcja szumu, czyszczenie głosu AI, wyciszanie muzyki pod głosem i znaczniki rytmu</li>
+      <li>Cutout, chroma key, auto-reframe and stabilization</li>
+      <li xml:lang="pl">Wycinanie osoby, kluczowanie kolorem, automatyczne kadrowanie i stabilizacja</li>
+      <li>Hardware-accelerated decode, effects and export to H.264, HEVC or AV1 through Vulkan Video</li>
+      <li xml:lang="pl">Sprzętowe dekodowanie, efekty i eksport do H.264, HEVC lub AV1 przez Vulkan Video</li>
+    </ul>
+    <p>
+      Clipra opens the projects of Clipra for Android. It needs a GPU with Vulkan 1.3; AMD
+      Radeon RX 6000 or newer and Ryzen 6000 or newer are supported.
+    </p>
+    <p xml:lang="pl">
+      Clipra otwiera projekty z Clipry na Androida. Wymaga karty graficznej z Vulkan 1.3;
+      obsługiwane są AMD Radeon RX 6000 lub nowsze oraz Ryzen 6000 lub nowsze.
+    </p>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The editor with its layered timeline</caption>
+      <caption xml:lang="pl">Edytor z osią czasu i warstwami</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletEditor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Auto captions</caption>
+      <caption xml:lang="pl">Napisy automatyczne</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletCaptions.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Edit by text</caption>
+      <caption xml:lang="pl">Edycja tekstem</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletTranscript.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Effects</caption>
+      <caption xml:lang="pl">Efekty</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletEffects.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Export</caption>
+      <caption xml:lang="pl">Eksport</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletExport.png</image>
+    </screenshot>
+  </screenshots>
+
+  <url type="homepage">https://github.com/ideaconnect/clipra-desktop</url>
+  <url type="bugtracker">https://github.com/ideaconnect/clipra-desktop/issues</url>
+  <url type="vcs-browser">https://github.com/ideaconnect/clipra-desktop</url>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>AudioVideoEditing</category>
+  </categories>
+  <keywords>
+    <keyword>video</keyword>
+    <keyword>editor</keyword>
+    <keyword>captions</keyword>
+    <keyword>subtitles</keyword>
+    <keyword>timeline</keyword>
+    <keyword xml:lang="pl">wideo</keyword>
+    <keyword xml:lang="pl">edytor</keyword>
+    <keyword xml:lang="pl">montaż</keyword>
+    <keyword xml:lang="pl">napisy</keyword>
+  </keywords>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#FFD23F</color>
+    <color type="primary" scheme_preference="dark">#5C4A00</color>
+  </branding>
+
+  <requires>
+    <display_length compare="ge">1024</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-11-30" type="development">
+      <description>
+        <p>First build of the Linux packages.</p>
+        <p xml:lang="pl">Pierwsza kompilacja pakietów dla Linuksa.</p>
+      </description>
+    </release>
+  </releases>
+</component>

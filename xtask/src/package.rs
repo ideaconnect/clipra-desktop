@@ -1,0 +1,1057 @@
+//! `cargo xtask package`: the GitHub release packages (ADR 0006, roadmap `M11-packages`).
+//!
+//! Builds the release binary against our FFmpeg (`cargo xtask ffmpeg`) and writes to `dist/`:
+//!
+//! - `clipra-<version>-x86_64.tar.gz`: `bin/clipra`, the private libraries in `lib/`, a
+//!   `clipra` launcher, the desktop file, metainfo, icons and every license;
+//! - `clipra-<version>-x86_64.rpm` and `.deb`: the same tree in `/usr/lib/clipra`, a
+//!   `/usr/bin/clipra` launcher, the desktop file, metainfo and icons in `/usr/share`;
+//! - `clipra-<version>-ffmpeg-source.tar`: the FFmpeg release tarball, our patches and the
+//!   configure line, the corresponding source of the shipped FFmpeg (LGPL-2.1 section 6);
+//! - `clipra-<version>.spdx.json`: the SPDX 2.3 SBOM (crates from `cargo metadata`, the C
+//!   libraries from the build);
+//! - `SHA256SUMS`.
+//!
+//! The binary carries `RPATH=$ORIGIN/../lib`, so it finds its libraries without a library path
+//! that would leak into the programs it starts (a browser opened from "Check for updates"
+//! would otherwise load our FFmpeg). The .rpm uses Fedora's dav1d, SVT-AV1 and Opus; the .deb
+//! and the .tar.gz carry them, since their sonames differ between distributions. OpenH264 is
+//! never shipped: Cisco's patent license covers only the binaries Cisco distributes, so it
+//! comes from the system (Fedora's `openh264` or `noopenh264`, Ubuntu's `libopenh264-8`).
+//!
+//! It runs on Fedora (like the release workflow): it reads the versions, licenses and license
+//! files of the bundled system libraries from rpm, and needs `rpmbuild` and `dpkg-deb`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use crate::sbom::{self, CLib, Crate};
+use crate::util::{self, Args};
+use crate::{ffmpeg, flatpak};
+
+pub const APP_ID: &str = "tech.idct.Clipra";
+const ARCH: &str = "x86_64";
+const HOMEPAGE: &str = "https://github.com/ideaconnect/clipra-desktop";
+const MAINTAINER: &str = "IDCT Bartosz Pachołek <3039162+bpacholek@users.noreply.github.com>";
+const SUMMARY: &str = "Video editor with on-device AI: no account, no upload, no watermark";
+const DESCRIPTION: &str = "Clipra is a video editor with no account, no upload and no \
+watermark. Every AI feature (Auto captions, Edit by text, voice cleanup, Cutout, face tracking, \
+auto-reframe) runs on your machine, on the GPU. It needs a GPU with Vulkan 1.3.";
+
+/// System libraries the .tar.gz and the .deb carry in `lib/` (their sonames differ between
+/// distributions), matched by soname prefix. The .rpm takes them from Fedora.
+const BUNDLED_SYSTEM_LIBS: [&str; 3] = ["libdav1d.so.", "libSvtAv1Enc.so.", "libopus.so."];
+
+/// Private shared libraries beyond FFmpeg and the codecs, shipped in `lib/` by every package
+/// (the place for whisper.cpp and ONNX Runtime when `clipra-ml` links them). Each entry is a
+/// soname prefix and the directories searched for it besides the FFmpeg prefix and
+/// `target/release`; the license and version go into the SBOM.
+const EXTRA_PRIVATE_LIBS: &[ExtraLib] = &[];
+
+#[allow(dead_code)]
+struct ExtraLib {
+    soname_prefix: &'static str,
+    name: &'static str,
+    version: &'static str,
+    license: &'static str,
+    url: &'static str,
+    /// Environment variable naming a directory to search, for libraries built outside Cargo.
+    dir_env: Option<&'static str>,
+}
+
+/// System libraries the packages depend on and never ship: soname to Debian package. Fedora
+/// dependencies come from rpm's automatic soname requirements. A soname that is in no table
+/// stops the build, so that a new dependency is a decision.
+const SYSTEM_LIBS: &[(&str, &str)] = &[
+    ("libc.so.6", "libc6"),
+    ("libm.so.6", "libc6"),
+    ("libdl.so.2", "libc6"),
+    ("libpthread.so.0", "libc6"),
+    ("librt.so.1", "libc6"),
+    ("libutil.so.1", "libc6"),
+    ("ld-linux-x86-64.so.2", "libc6"),
+    ("libgcc_s.so.1", "libgcc-s1"),
+    ("libstdc++.so.6", "libstdc++6"),
+    ("libva.so.2", "libva2"),
+    ("libva-drm.so.2", "libva-drm2"),
+    ("libdrm.so.2", "libdrm2"),
+    ("libopenh264.so.8", "libopenh264-8"),
+    ("libz.so.1", "zlib1g"),
+    ("libbz2.so.1", "libbz2-1.0"),
+    ("liblzma.so.5", "liblzma5"),
+    ("libasound.so.2", "libasound2t64 | libasound2"),
+    ("libfontconfig.so.1", "libfontconfig1"),
+    ("libfreetype.so.6", "libfreetype6"),
+    ("libxkbcommon.so.0", "libxkbcommon0"),
+    ("libwayland-client.so.0", "libwayland-client0"),
+    ("libvulkan.so.1", "libvulkan1"),
+    ("libdbus-1.so.3", "libdbus-1-3"),
+    ("libudev.so.1", "libudev1"),
+];
+
+/// Dependencies that are loaded at run time (dlopen) and so never show up as NEEDED.
+const RPM_REQUIRES: &[&str] = &["vulkan-loader", "hicolor-icon-theme"];
+const RPM_RECOMMENDS: &[&str] = &["mesa-vulkan-drivers", "mesa-va-drivers"];
+const RPM_SUGGESTS: &[&str] = &["openh264"];
+const DEB_DEPENDS: &[&str] = &["libvulkan1"];
+const DEB_RECOMMENDS: &[&str] = &["mesa-vulkan-drivers", "mesa-va-drivers"];
+
+pub fn task(mut args: Args) -> Result<()> {
+    let version = match args.value("--version")? {
+        Some(v) => v.trim_start_matches('v').to_string(),
+        None => workspace_version()?,
+    };
+    let ffmpeg_dir = args.value("--ffmpeg")?.map(PathBuf::from);
+    let skip_build = args.flag("--skip-build");
+    args.finish()?;
+    if !cfg!(target_os = "linux") {
+        bail!("cargo xtask package makes the Linux packages and runs on Linux");
+    }
+    check_version(&version)?;
+    // The binary reports the version of Cargo.toml (About, "Check for updates").
+    let cargo_version = workspace_version()?;
+    if version != cargo_version {
+        bail!(
+            "version {version} is not the workspace version {cargo_version}: bump Cargo.toml first"
+        );
+    }
+    check_metainfo_release(&version)?;
+    if !flatpak::sources_up_to_date(&util::root())? {
+        bail!("packaging/flatpak/cargo-sources.json is stale: run `cargo xtask flatpak-sources`");
+    }
+    for tool in [
+        "readelf", "objdump", "strip", "tar", "gzip", "rpm", "rpmbuild", "dpkg-deb",
+    ] {
+        if !util::has_program(tool) {
+            bail!("{tool} is needed (Fedora: sudo dnf install binutils tar gzip rpm-build dpkg)");
+        }
+    }
+
+    let prefix = match ffmpeg_dir {
+        Some(dir) => {
+            let dir = std::path::absolute(dir)?;
+            ffmpeg::verify_prefix(&dir)?;
+            dir
+        }
+        None => {
+            let dir = ffmpeg::default_prefix(false);
+            ffmpeg::build(&ffmpeg::Options {
+                prefix: dir.clone(),
+                programs: false,
+                force: false,
+            })?;
+            dir
+        }
+    };
+    for file in ["configure-line.txt", "licenses/COPYING.LGPLv2.1"] {
+        if !prefix.join(file).exists() {
+            bail!(
+                "{} has no {file}: rebuild it with `cargo xtask ffmpeg --force`",
+                prefix.display()
+            );
+        }
+    }
+
+    let root = util::root();
+    let epoch = source_date_epoch(&root);
+    // SAFETY: the xtask is single-threaded here; the variable is read by rpmbuild, tar and
+    // the SBOM writer.
+    unsafe { std::env::set_var("SOURCE_DATE_EPOCH", epoch.to_string()) };
+
+    let binary = root.join("target/release/clipra");
+    if !skip_build {
+        build_binary(&root, &prefix)?;
+    }
+    check_rpath(&binary)?;
+
+    let libs = resolve_libraries(&binary, &prefix, &root)?;
+    let work = root.join("target/package").join(&version);
+    util::remove_dir(&work)?;
+    let dist = root.join("dist");
+    fs::create_dir_all(&dist)?;
+    let base = format!("clipra-{version}-{ARCH}");
+
+    let crates = sbom::crates(&root)?;
+    let clibs = c_libraries(&prefix, &libs)?;
+    let licenses = Licenses {
+        crates: &crates,
+        clibs: &clibs,
+        prefix: &prefix,
+        version: &version,
+    };
+
+    // The .tar.gz.
+    let tar_root = work.join("tar").join(format!("clipra-{version}"));
+    stage_app(&tar_root, &binary, &libs, true)?;
+    let glibc = glibc_needed(&tar_root)?;
+    stage_share(&tar_root.join("share"))?;
+    licenses.stage(&tar_root.join("share/doc/clipra"), true)?;
+    util::write_file(&tar_root.join("clipra"), TAR_LAUNCHER, 0o755)?;
+    util::write_file(
+        &tar_root.join("README.md"),
+        tar_readme(&version, &glibc, &libs),
+        0o644,
+    )?;
+    let tarball = dist.join(format!("{base}.tar.gz"));
+    make_tar(
+        &work.join("tar"),
+        &format!("clipra-{version}"),
+        &tarball,
+        true,
+    )?;
+
+    // The .rpm and the .deb share the /usr tree, the .deb with the codecs in lib/.
+    let rpm_root = work.join("rpm-root");
+    stage_usr(&rpm_root, &binary, &libs, false, &licenses)?;
+    let rpm = dist.join(format!("{base}.rpm"));
+    make_rpm(&work, &rpm_root, &version, &libs, &crates, &clibs, &rpm)?;
+
+    let deb_root = work.join("deb-root");
+    stage_usr(&deb_root, &binary, &libs, true, &licenses)?;
+    let deb = dist.join(format!("{base}.deb"));
+    make_deb(&deb_root, &version, &libs, &deb)?;
+
+    // The corresponding source of the shipped FFmpeg.
+    let source = dist.join(format!("clipra-{version}-ffmpeg-source.tar"));
+    make_ffmpeg_source(&work, &prefix, &version, &source)?;
+
+    let spdx = dist.join(format!("clipra-{version}.spdx.json"));
+    let doc = sbom::document(&version, &crates, &clibs, &util::sha256_file(&binary)?)?;
+    util::write_file(&spdx, serde_json::to_string_pretty(&doc)? + "\n", 0o644)?;
+
+    let files = [&tarball, &rpm, &deb, &source, &spdx];
+    let mut sums = String::new();
+    for file in files {
+        let name = file.file_name().unwrap().to_string_lossy();
+        sums.push_str(&format!("{}  {name}\n", util::sha256_file(file)?));
+    }
+    util::write_file(&dist.join("SHA256SUMS"), &sums, 0o644)?;
+    println!("\nwrote {}:", dist.display());
+    print!("{sums}");
+    Ok(())
+}
+
+/// The version of `[workspace.package]` in Cargo.toml.
+fn workspace_version() -> Result<String> {
+    let toml = fs::read_to_string(util::root().join("Cargo.toml"))?;
+    let mut in_package = false;
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[workspace.package]";
+        } else if in_package && let Some(v) = line.strip_prefix("version = ") {
+            return Ok(v.trim_matches('"').to_string());
+        }
+    }
+    bail!("no version in [workspace.package]")
+}
+
+fn check_version(version: &str) -> Result<()> {
+    let ok = version.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+~".contains(c));
+    if !ok {
+        bail!("{version:?} is not a version like 1.2.3 or 1.2.3-rc.1");
+    }
+    Ok(())
+}
+
+/// The version for rpm and dpkg: a pre-release suffix sorts before the release with `~`.
+fn package_version(version: &str) -> String {
+    version.replacen('-', "~", 1).replace('-', ".")
+}
+
+fn check_metainfo_release(version: &str) -> Result<()> {
+    let path = util::root().join(format!("packaging/linux/{APP_ID}.metainfo.xml"));
+    let xml = fs::read_to_string(&path)?;
+    if !xml.contains(&format!("<release version=\"{version}\"")) {
+        bail!(
+            "{} has no <release version=\"{version}\">: add the release notes first",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// `SOURCE_DATE_EPOCH`, or the time of the last commit, so that the packages are reproducible.
+fn source_date_epoch(root: &Path) -> i64 {
+    if let Some(epoch) = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        return epoch;
+    }
+    util::output(
+        Command::new("git")
+            .args(["log", "-1", "--format=%ct"])
+            .current_dir(root),
+    )
+    .ok()
+    .and_then(|s| s.trim().parse().ok())
+    .unwrap_or(0)
+}
+
+fn build_binary(root: &Path, prefix: &Path) -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    util::run(
+        Command::new(cargo)
+            .args([
+                "rustc",
+                "--release",
+                "--locked",
+                "-p",
+                "clipra",
+                "--bin",
+                "clipra",
+            ])
+            .args(["--", "-C", "link-arg=-Wl,--disable-new-dtags"])
+            .args(["-C", "link-arg=-Wl,-rpath,$ORIGIN/../lib"])
+            .env("FFMPEG_DIR", prefix)
+            .current_dir(root),
+    )
+}
+
+/// The binary must find `lib/` through a DT_RPATH (searched for the libraries' own
+/// dependencies too, unlike DT_RUNPATH).
+fn check_rpath(binary: &Path) -> Result<()> {
+    let dynamic = util::output(Command::new("readelf").arg("-d").arg(binary))?;
+    if !dynamic
+        .lines()
+        .any(|l| l.contains("(RPATH)") && l.contains("[$ORIGIN/../lib]"))
+    {
+        bail!(
+            "{} has no RPATH $ORIGIN/../lib: build it with `cargo xtask package` (without --skip-build)",
+            binary.display()
+        );
+    }
+    Ok(())
+}
+
+fn needed(file: &Path) -> Result<Vec<String>> {
+    let dynamic = util::output(Command::new("readelf").arg("-d").arg(file))?;
+    Ok(dynamic
+        .lines()
+        .filter(|l| l.contains("(NEEDED)"))
+        .filter_map(|l| {
+            let start = l.find('[')? + 1;
+            let end = l.rfind(']')?;
+            Some(l[start..end].to_string())
+        })
+        .collect())
+}
+
+/// Where a shipped library comes from.
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    Ffmpeg,
+    /// A system library carried by the .tar.gz and the .deb.
+    BundledSystem,
+    Extra,
+}
+
+#[derive(Clone, Debug)]
+struct Lib {
+    soname: String,
+    path: PathBuf,
+    origin: Origin,
+}
+
+#[derive(Debug, Default)]
+struct Libraries {
+    shipped: Vec<Lib>,
+    /// System sonames needed by the binary or a shipped library.
+    system: BTreeSet<String>,
+}
+
+/// Walks the NEEDED entries from the binary: FFmpeg's and the extra private libraries are
+/// shipped (and walked), the bundled system libraries too, the system libraries are recorded.
+fn resolve_libraries(binary: &Path, prefix: &Path, root: &Path) -> Result<Libraries> {
+    let ldconfig = ldconfig_paths()?;
+    let mut libs = Libraries::default();
+    let mut seen = BTreeSet::new();
+    let mut queue: Vec<(String, String)> = needed(binary)?
+        .into_iter()
+        .map(|n| (n, "clipra".to_string()))
+        .collect();
+    while let Some((soname, by)) = queue.pop() {
+        if !seen.insert(soname.clone()) {
+            continue;
+        }
+        let ffmpeg_lib = prefix.join("lib").join(&soname);
+        let (path, origin) = if ffmpeg::LIBS
+            .iter()
+            .any(|(n, m)| soname == format!("lib{n}.so.{m}"))
+        {
+            (ffmpeg_lib, Origin::Ffmpeg)
+        } else if let Some(extra) = EXTRA_PRIVATE_LIBS
+            .iter()
+            .find(|e| soname.starts_with(e.soname_prefix))
+        {
+            let mut dirs = vec![prefix.join("lib"), root.join("target/release")];
+            if let Some(dir) = extra.dir_env.and_then(std::env::var_os) {
+                dirs.insert(0, PathBuf::from(dir));
+            }
+            let path = dirs
+                .iter()
+                .map(|d| d.join(&soname))
+                .find(|p| p.exists())
+                .with_context(|| format!("{soname} ({}) not found in {dirs:?}", extra.name))?;
+            (path, Origin::Extra)
+        } else if BUNDLED_SYSTEM_LIBS.iter().any(|p| soname.starts_with(p)) {
+            let path = ldconfig
+                .get(&soname)
+                .with_context(|| format!("{soname} (needed by {by}) is not installed"))?;
+            (path.clone(), Origin::BundledSystem)
+        } else if SYSTEM_LIBS.iter().any(|(s, _)| *s == soname) {
+            libs.system.insert(soname);
+            continue;
+        } else {
+            bail!(
+                "{soname}, needed by {by}, is in no table of xtask/src/package.rs: add it to \
+                 EXTRA_PRIVATE_LIBS (shipped in lib/), BUNDLED_SYSTEM_LIBS or SYSTEM_LIBS"
+            );
+        };
+        if !path.exists() {
+            bail!("{} is missing", path.display());
+        }
+        for dep in needed(&path)? {
+            queue.push((dep, soname.clone()));
+        }
+        libs.shipped.push(Lib {
+            soname,
+            path,
+            origin,
+        });
+    }
+    libs.shipped.sort_by(|a, b| a.soname.cmp(&b.soname));
+    // The linker keeps only the libraries the binary uses (libswscale is not, yet).
+    for (name, major) in &ffmpeg::LIBS[..3] {
+        let soname = format!("lib{name}.so.{major}");
+        if !libs.shipped.iter().any(|l| l.soname == soname) {
+            bail!("the binary does not link {soname}: was it built against our FFmpeg?");
+        }
+    }
+    Ok(libs)
+}
+
+/// The 64-bit libraries known to the dynamic linker.
+fn ldconfig_paths() -> Result<BTreeMap<String, PathBuf>> {
+    let ldconfig = ["ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"]
+        .into_iter()
+        .find(|p| Command::new(p).arg("-p").output().is_ok())
+        .context("ldconfig not found")?;
+    let out = util::output(Command::new(ldconfig).arg("-p"))?;
+    let mut map = BTreeMap::new();
+    for line in out.lines() {
+        let line = line.trim();
+        let Some((left, path)) = line.split_once(" => ") else {
+            continue;
+        };
+        if !left.contains("x86-64") {
+            continue;
+        }
+        let soname = left.split_whitespace().next().unwrap_or_default();
+        map.entry(soname.to_string())
+            .or_insert_with(|| PathBuf::from(path));
+    }
+    Ok(map)
+}
+
+/// The C libraries for the SBOM and the license files: FFmpeg, then the shipped others.
+fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
+    let configure = fs::read_to_string(prefix.join("configure-line.txt"))?;
+    let patches: Vec<String> = ffmpeg::patches()?
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let mut clibs = vec![CLib {
+        name: "FFmpeg".into(),
+        version: ffmpeg::VERSION.into(),
+        license: "LGPL-2.1-or-later".into(),
+        url: "https://ffmpeg.org".into(),
+        download: ffmpeg::URL.into(),
+        sha256: Some(ffmpeg::SHA256.into()),
+        files: libs
+            .shipped
+            .iter()
+            .filter(|l| l.origin == Origin::Ffmpeg)
+            .map(|l| l.soname.clone())
+            .collect(),
+        license_files: vec![
+            prefix.join("licenses/COPYING.LGPLv2.1"),
+            prefix.join("licenses/LICENSE.md"),
+        ],
+        comment: format!(
+            "Built by `cargo xtask ffmpeg` from the release tarball with the patches {} and \
+             `{}`. Shipped in every package.",
+            patches.join(", "),
+            configure.trim()
+        ),
+        bundled_everywhere: true,
+    }];
+    let mut by_package: BTreeMap<String, Vec<&Lib>> = BTreeMap::new();
+    for lib in libs
+        .shipped
+        .iter()
+        .filter(|l| l.origin == Origin::BundledSystem)
+    {
+        let real = fs::canonicalize(&lib.path)?;
+        let package = util::output(
+            Command::new("rpm")
+                .args(["-qf", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n"])
+                .arg(&real),
+        )
+        .with_context(|| format!("find the rpm of {}", real.display()))?;
+        by_package
+            .entry(package.lines().next().unwrap_or_default().to_string())
+            .or_default()
+            .push(lib);
+    }
+    for (package, libs_of) in by_package {
+        let q = |fmt: &str| -> Result<String> {
+            Ok(
+                util::output(Command::new("rpm").args(["-q", "--qf", fmt, &package]))?
+                    .trim()
+                    .to_string(),
+            )
+        };
+        let license_files = util::output(Command::new("rpm").args(["-qL", &package]))?
+            .lines()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .collect();
+        clibs.push(CLib {
+            name: q("%{NAME}")?,
+            version: q("%{VERSION}")?,
+            license: q("%{LICENSE}")?,
+            url: q("%{URL}")?,
+            download: q("%{URL}")?,
+            sha256: None,
+            files: libs_of.iter().map(|l| l.soname.clone()).collect(),
+            license_files,
+            comment: format!(
+                "The build of Fedora's {package} rpm. Shipped in the .tar.gz and the .deb; the \
+                 .rpm uses the system's."
+            ),
+            bundled_everywhere: false,
+        });
+    }
+    for lib in libs.shipped.iter().filter(|l| l.origin == Origin::Extra) {
+        let extra = EXTRA_PRIVATE_LIBS
+            .iter()
+            .find(|e| lib.soname.starts_with(e.soname_prefix))
+            .unwrap();
+        clibs.push(CLib {
+            name: extra.name.into(),
+            version: extra.version.into(),
+            license: extra.license.into(),
+            url: extra.url.into(),
+            download: extra.url.into(),
+            sha256: None,
+            files: vec![lib.soname.clone()],
+            license_files: Vec::new(),
+            comment: "Shipped in every package.".into(),
+            bundled_everywhere: true,
+        });
+    }
+    Ok(clibs)
+}
+
+/// `bin/clipra` and `lib/` (stripped), with or without the bundled system libraries.
+fn stage_app(dest: &Path, binary: &Path, libs: &Libraries, with_codecs: bool) -> Result<()> {
+    let bin = dest.join("bin/clipra");
+    util::install(binary, &bin, 0o755)?;
+    util::run(Command::new("strip").arg("--strip-all").arg(&bin))?;
+    for lib in &libs.shipped {
+        if lib.origin == Origin::BundledSystem && !with_codecs {
+            continue;
+        }
+        let target = dest.join("lib").join(&lib.soname);
+        util::install(&fs::canonicalize(&lib.path)?, &target, 0o755)?;
+        util::run(Command::new("strip").arg("--strip-unneeded").arg(&target))?;
+    }
+    Ok(())
+}
+
+/// The desktop file, the metainfo and the icons, under a `share` directory.
+fn stage_share(share: &Path) -> Result<()> {
+    let root = util::root();
+    let linux = root.join("packaging/linux");
+    util::install(
+        &linux.join(format!("{APP_ID}.desktop")),
+        &share.join(format!("applications/{APP_ID}.desktop")),
+        0o644,
+    )?;
+    util::install(
+        &linux.join(format!("{APP_ID}.metainfo.xml")),
+        &share.join(format!("metainfo/{APP_ID}.metainfo.xml")),
+        0o644,
+    )?;
+    util::install(
+        &root.join("design/logo/clipra-icon.svg"),
+        &share.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")),
+        0o644,
+    )?;
+    for entry in fs::read_dir(linux.join("icons"))? {
+        let size = entry?.file_name();
+        let size = size.to_string_lossy();
+        util::install(
+            &linux.join(format!("icons/{size}/{APP_ID}.png")),
+            &share.join(format!("icons/hicolor/{size}/apps/{APP_ID}.png")),
+            0o644,
+        )?;
+    }
+    Ok(())
+}
+
+/// The /usr tree of the .rpm and the .deb.
+fn stage_usr(
+    root: &Path,
+    binary: &Path,
+    libs: &Libraries,
+    with_codecs: bool,
+    licenses: &Licenses,
+) -> Result<()> {
+    let usr = root.join("usr");
+    stage_app(&usr.join("lib/clipra"), binary, libs, with_codecs)?;
+    util::write_file(&usr.join("bin/clipra"), USR_LAUNCHER, 0o755)?;
+    stage_share(&usr.join("share"))?;
+    licenses.stage(&usr.join("share/doc/clipra"), with_codecs)
+}
+
+const TAR_LAUNCHER: &str = r#"#!/bin/sh
+# Starts Clipra from this folder. bin/clipra finds FFmpeg and the codecs in lib/ through its
+# RPATH ($ORIGIN/../lib), so no library path is exported to the programs Clipra opens.
+here=$(dirname "$(readlink -f "$0")")
+ldconfig=$(command -v ldconfig || echo /sbin/ldconfig)
+if [ -x "$ldconfig" ] && ! "$ldconfig" -p 2>/dev/null | grep -q 'libopenh264\.so\.8 '; then
+    echo "Clipra needs OpenH264 (libopenh264.so.8), which it cannot ship. Install it:" >&2
+    echo "  Fedora: sudo dnf install openh264 (or noopenh264, without H.264 software encoding)" >&2
+    echo "  Ubuntu and Debian: sudo apt install libopenh264-8" >&2
+    exit 1
+fi
+exec "$here/bin/clipra" "$@"
+"#;
+
+const USR_LAUNCHER: &str = "#!/bin/sh\nexec /usr/lib/clipra/bin/clipra \"$@\"\n";
+
+fn tar_readme(version: &str, glibc: &str, libs: &Libraries) -> String {
+    let system = libs
+        .system
+        .iter()
+        .map(|s| format!("`{s}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let shipped = libs
+        .shipped
+        .iter()
+        .map(|l| format!("`{}`", l.soname))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "# Clipra {version} for Linux (x86_64)
+
+Clipra is a video editor with no account, no upload and no watermark: every AI feature runs
+on your machine, on the GPU. {HOMEPAGE}
+
+## Run
+
+    ./clipra
+
+Clipra needs Linux on x86_64 with Wayland, glibc {glibc} or newer, a GPU with Vulkan 1.3 and
+its driver (Mesa 25.2 or newer for AMD and Intel), the Vulkan loader (`libvulkan.so.1`) and
+these system libraries: {system}. OpenH264 cannot be shipped with Clipra: install your
+distribution's `openh264` (Fedora) or `libopenh264-8` (Ubuntu, Debian). In `lib/`: {shipped}.
+
+To add Clipra to the application menu:
+
+    mkdir -p ~/.local/bin ~/.local/share
+    ln -sf \"$PWD/clipra\" ~/.local/bin/clipra
+    cp -r share/applications share/icons share/metainfo ~/.local/share/
+
+## Licenses
+
+Clipra is under the Apache License 2.0. FFmpeg is under the LGPL 2.1 or later, built without
+GPL, version 3 or nonfree parts and loaded from `lib/`, where you can replace it with your own
+build; its source, our patches and the configure line are in
+`clipra-{version}-ffmpeg-source.tar` on the release page and described in
+`share/doc/clipra/licenses/ffmpeg/SOURCE.md`. The UI uses Slint under its royalty-free license.
+Every component and its license: `share/doc/clipra/third-party.md` and
+`share/doc/clipra/THIRD-PARTY-LICENSES.txt`.
+"
+    )
+}
+
+/// The license texts of everything shipped, and the FFmpeg source offer.
+struct Licenses<'a> {
+    crates: &'a [Crate],
+    clibs: &'a [CLib],
+    prefix: &'a Path,
+    version: &'a str,
+}
+
+impl Licenses<'_> {
+    fn stage(&self, doc: &Path, with_codecs: bool) -> Result<()> {
+        let root = util::root();
+        util::install(&root.join("LICENSE"), &doc.join("LICENSE"), 0o644)?;
+        util::install(
+            &root.join("docs/third-party.md"),
+            &doc.join("third-party.md"),
+            0o644,
+        )?;
+        let ff = doc.join("licenses/ffmpeg");
+        for file in ["configure-line.txt", "ffmpeg-9.1.tar.xz.sha256"] {
+            util::install(&self.prefix.join(file), &ff.join(file), 0o644)?;
+        }
+        util::copy_tree(&self.prefix.join("licenses"), &ff)?;
+        util::copy_tree(&self.prefix.join("patches"), &ff.join("patches"))?;
+        util::write_file(&ff.join("SOURCE.md"), self.source_offer(), 0o644)?;
+        for clib in self.clibs.iter().skip(1) {
+            if !with_codecs && !clib.bundled_everywhere {
+                continue;
+            }
+            let dir = doc.join("licenses").join(&clib.name);
+            for file in &clib.license_files {
+                util::install(file, &dir.join(file.file_name().unwrap()), 0o644)?;
+            }
+        }
+        let text = sbom::third_party_licenses(self.crates, self.clibs, with_codecs)?;
+        util::write_file(&doc.join("THIRD-PARTY-LICENSES.txt"), text, 0o644)
+    }
+
+    fn source_offer(&self) -> String {
+        let version = self.version;
+        let patches = ffmpeg::patches()
+            .unwrap_or_default()
+            .iter()
+            .map(|p| format!("- `{}`", p.file_name().unwrap().to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "# FFmpeg in Clipra {version}
+
+The libraries `libavformat`, `libavcodec`, `libavutil` and `libswresample` (and `libswscale`
+when Clipra uses it) in Clipra's `lib/` folder are FFmpeg {ff}, licensed under the GNU Lesser General Public License
+version 2.1 or later (`COPYING.LGPLv2.1`, `LICENSE.md`). They were built without
+`--enable-gpl`, `--enable-version3` and `--enable-nonfree`, as shared libraries that Clipra
+loads at run time: you can replace them with your own build of the same FFmpeg version.
+
+## Corresponding source
+
+- The release `{tarball}` from {url}, SHA-256 `{sha}` (`ffmpeg-9.1.tar.xz.sha256`).
+- Our patches, applied in order with `patch -p1` (in `patches/`):
+{patches}
+- The configure line, `configure-line.txt`; then `make` and `make install`.
+
+All of it is published next to this release as `clipra-{version}-ffmpeg-source.tar` on
+{HOMEPAGE}/releases/tag/v{version}, from the same place as Clipra itself. `cargo xtask ffmpeg`
+in Clipra's source repeats the build.
+",
+            ff = ffmpeg::VERSION,
+            tarball = ffmpeg::TARBALL,
+            url = ffmpeg::URL,
+            sha = ffmpeg::SHA256,
+        )
+    }
+}
+
+/// A reproducible gzip tarball of `dir` inside `parent`.
+fn make_tar(parent: &Path, dir: &str, out: &Path, gzip: bool) -> Result<()> {
+    let epoch = std::env::var("SOURCE_DATE_EPOCH").unwrap_or_else(|_| "0".into());
+    let mut cmd = Command::new("tar");
+    cmd.args(["--sort=name", "--owner=0", "--group=0", "--numeric-owner"])
+        .arg(format!("--mtime=@{epoch}"))
+        .args(["--format=gnu", "-C"])
+        .arg(parent);
+    if gzip {
+        cmd.args(["--use-compress-program", "gzip -n -9"]);
+    }
+    util::run(cmd.arg("-cf").arg(out).arg(dir))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_rpm(
+    work: &Path,
+    stage: &Path,
+    version: &str,
+    libs: &Libraries,
+    crates: &[Crate],
+    clibs: &[CLib],
+    out: &Path,
+) -> Result<()> {
+    let top = work.join("rpmbuild");
+    let private: Vec<String> = libs
+        .shipped
+        .iter()
+        .filter(|l| l.origin != Origin::BundledSystem)
+        .map(|l| {
+            let stem = l.soname.split(".so").next().unwrap_or(&l.soname);
+            format!("{}\\\\.so", stem.replace('+', "\\\\+"))
+        })
+        .collect();
+    let license = sbom::package_license(crates, clibs, false)?;
+    let field = |name: &str, values: &[&str]| -> String {
+        values
+            .iter()
+            .map(|v| format!("{name}: {v}\n"))
+            .collect::<String>()
+    };
+    let spec = format!(
+        r#"# Generated by `cargo xtask package`: the prebuilt tree of target/package, packaged.
+%global debug_package %{{nil}}
+%global __strip /bin/true
+%global _build_id_links none
+%global __arch_install_post %{{nil}}
+%global __provides_exclude_from ^/usr/lib/clipra/.*$
+%global __requires_exclude ^({private})
+%global use_source_date_epoch_as_buildtime 1
+%global clamp_mtime_to_source_date_epoch 1
+
+Name: clipra
+Version: {rpm_version}
+Release: 1
+Summary: {SUMMARY}
+License: {license}
+URL: {HOMEPAGE}
+ExclusiveArch: x86_64
+{requires}{recommends}{suggests}
+%description
+{DESCRIPTION}
+
+%install
+cp -a {stage}/. %{{buildroot}}/
+
+%files
+/usr/bin/clipra
+/usr/lib/clipra/
+/usr/share/applications/{APP_ID}.desktop
+/usr/share/metainfo/{APP_ID}.metainfo.xml
+/usr/share/icons/hicolor/*/apps/{APP_ID}.*
+%doc /usr/share/doc/clipra/
+"#,
+        private = private.join("|"),
+        rpm_version = package_version(version),
+        requires = field("Requires", RPM_REQUIRES),
+        recommends = field("Recommends", RPM_RECOMMENDS),
+        suggests = field("Suggests", RPM_SUGGESTS),
+        stage = stage.display(),
+    );
+    let spec_path = top.join("SPECS/clipra.spec");
+    util::write_file(&spec_path, spec, 0o644)?;
+    util::run(
+        Command::new("rpmbuild")
+            .arg("-bb")
+            .arg("--define")
+            .arg(format!("_topdir {}", top.display()))
+            .arg("--define")
+            .arg("_build_name_fmt clipra.rpm")
+            .arg(&spec_path),
+    )?;
+    fs::copy(top.join("RPMS/clipra.rpm"), out)?;
+    println!(
+        "{}",
+        util::output(Command::new("rpm").args(["-qp", "--requires"]).arg(out))?
+    );
+    Ok(())
+}
+
+fn make_deb(root: &Path, version: &str, libs: &Libraries, out: &Path) -> Result<()> {
+    let mut depends: BTreeSet<String> = libs
+        .system
+        .iter()
+        .filter_map(|s| {
+            SYSTEM_LIBS
+                .iter()
+                .find(|(n, _)| n == s)
+                .map(|(_, p)| p.to_string())
+        })
+        .collect();
+    depends.extend(DEB_DEPENDS.iter().map(|s| s.to_string()));
+    let glibc = glibc_needed(&root.join("usr/lib/clipra"))?;
+    depends.remove("libc6");
+    let mut depends: Vec<String> = depends.into_iter().collect();
+    depends.insert(0, format!("libc6 (>= {glibc})"));
+    let size_kib = dir_size(&root.join("usr"))?.div_ceil(1024);
+    let description = textwrap(DESCRIPTION, 76)
+        .iter()
+        .map(|l| format!(" {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let control = format!(
+        "Package: clipra
+Version: {version}
+Architecture: amd64
+Maintainer: {MAINTAINER}
+Installed-Size: {size_kib}
+Depends: {depends}
+Recommends: {recommends}
+Section: video
+Priority: optional
+Homepage: {HOMEPAGE}
+Description: {SUMMARY}
+{description}
+",
+        version = package_version(version),
+        depends = depends.join(", "),
+        recommends = DEB_RECOMMENDS.join(", "),
+    );
+    util::write_file(&root.join("DEBIAN/control"), control, 0o644)?;
+    util::write_file(
+        &root.join("usr/share/doc/clipra/copyright"),
+        format!(
+            "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Clipra
+Source: {HOMEPAGE}
+
+Files: *
+Copyright: IDCT Bartosz Pachołek
+License: Apache-2.0
+ See /usr/share/doc/clipra/LICENSE. The bundled components (FFmpeg under the LGPL 2.1 or
+ later, the codecs, the Rust crates, Slint under its royalty-free license) are listed with
+ their licenses in /usr/share/doc/clipra/third-party.md and
+ /usr/share/doc/clipra/THIRD-PARTY-LICENSES.txt.
+"
+        ),
+        0o644,
+    )?;
+    util::run(
+        Command::new("dpkg-deb")
+            .args(["--root-owner-group", "-Zxz", "--build"])
+            .arg(root)
+            .arg(out),
+    )?;
+    println!(
+        "{}",
+        util::output(Command::new("dpkg-deb").arg("--info").arg(out))?
+    );
+    Ok(())
+}
+
+/// The newest `GLIBC_2.x` symbol version the shipped ELF files use.
+fn glibc_needed(dir: &Path) -> Result<String> {
+    let mut best = (2u32, 17u32);
+    let mut files = Vec::new();
+    collect_files(dir, &mut files)?;
+    for file in files {
+        let symbols = util::output(Command::new("objdump").arg("-T").arg(&file))?;
+        for word in symbols.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+            if let Some(v) = word.strip_prefix("GLIBC_")
+                && let Some((major, minor)) = v.split_once('.')
+                && let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>())
+            {
+                best = best.max((major, minor));
+            }
+        }
+    }
+    Ok(format!("{}.{}", best.0, best.1))
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            collect_files(&entry.path(), out)?;
+        } else if entry.file_type()?.is_file() {
+            out.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn dir_size(dir: &Path) -> Result<u64> {
+    let mut files = Vec::new();
+    collect_files(dir, &mut files)?;
+    Ok(files
+        .iter()
+        .filter_map(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .sum())
+}
+
+fn textwrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().unwrap();
+        if !line.is_empty() && line.len() + 1 + word.len() > width {
+            lines.push(word.to_string());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    lines
+}
+
+/// `clipra-<version>-ffmpeg-source.tar`: the pristine FFmpeg tarball, the patches, the
+/// configure line and how to build it.
+fn make_ffmpeg_source(work: &Path, prefix: &Path, version: &str, out: &Path) -> Result<()> {
+    let name = format!("clipra-{version}-ffmpeg-source");
+    let dir = work.join("source").join(&name);
+    let tarball = util::dev_cache()?.join("ffmpeg").join(ffmpeg::TARBALL);
+    if util::sha256_file(&tarball)? != ffmpeg::SHA256 {
+        bail!("{} does not match its SHA-256", tarball.display());
+    }
+    util::install(&tarball, &dir.join(ffmpeg::TARBALL), 0o644)?;
+    for file in ["configure-line.txt", "ffmpeg-9.1.tar.xz.sha256"] {
+        util::install(&prefix.join(file), &dir.join(file), 0o644)?;
+    }
+    util::copy_tree(&prefix.join("patches"), &dir.join("patches"))?;
+    util::write_file(
+        &dir.join("README.md"),
+        format!(
+            "# The source of the FFmpeg shipped with Clipra {version}
+
+    sha256sum -c {tarball}.sha256
+    tar -xf {tarball} && cd ffmpeg-{ff}
+    for p in ../patches/*.patch; do patch -p1 < \"$p\"; done
+    # the configure line of configure-line.txt (with your own --prefix), then:
+    make && make install
+
+FFmpeg is licensed under the GNU Lesser General Public License version 2.1 or later.
+",
+            tarball = ffmpeg::TARBALL,
+            ff = ffmpeg::VERSION,
+        ),
+        0o644,
+    )?;
+    make_tar(&work.join("source"), &name, out, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_versions() {
+        assert_eq!(package_version("1.2.3"), "1.2.3");
+        assert_eq!(package_version("1.2.3-rc.1"), "1.2.3~rc.1");
+        assert_eq!(package_version("1.2.3-rc-1"), "1.2.3~rc.1");
+        assert!(check_version("1.2.3-rc.1").is_ok());
+        assert!(check_version("v1.2").is_err());
+        assert!(check_version("1.2 3").is_err());
+    }
+
+    #[test]
+    fn the_workspace_version_is_released_in_the_metainfo() {
+        check_metainfo_release(&workspace_version().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn wraps_text() {
+        assert_eq!(textwrap("a bb ccc", 4), vec!["a bb", "ccc"]);
+    }
+
+    #[test]
+    fn launchers_are_posix_sh() {
+        assert!(TAR_LAUNCHER.starts_with("#!/bin/sh\n"));
+        assert!(!TAR_LAUNCHER.contains("LD_LIBRARY_PATH"));
+        assert!(USR_LAUNCHER.contains("/usr/lib/clipra/bin/clipra"));
+    }
+}

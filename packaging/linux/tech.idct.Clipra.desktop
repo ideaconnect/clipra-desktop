@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Clipra
+GenericName=Video editor
+GenericName[pl]=Edytor wideo
+Comment=Edit videos with AI on your computer: no account, no upload, no watermark
+Comment[pl]=Montuj filmy z AI na swoim komputerze: bez konta, bez wysyłania, bez znaku wodnego
+Exec=clipra %f
+Icon=tech.idct.Clipra
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=video;editor;editing;captions;subtitles;timeline;cutout;
+Keywords[pl]=wideo;film;edytor;montaż;napisy;oś czasu;
+SingleMainWindow=true
