@@ -18,7 +18,9 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | dav1d, SVT-AV1, openh264, libopus (inside our FFmpeg build) | Software AV1 decode, AV1 and H.264 software encode, Opus | BSD-2-Clause; BSD-3-Clause with the AOM patent license; BSD-2-Clause; BSD-3-Clause |
 | cpal | Audio output and input (`clipra-audio`) | Apache-2.0 |
 | Sonic, as in AndroidX Media3 1.11.0 (`Sonic.java`, based on Bill Cox's Sonic library), ported to Rust in `crates/clipra-audio/src/sonic.rs` with its license header | Speed changes with pitch kept, pitch and rate changes (`clipra-audio`) | Apache-2.0 |
-| parley, vello, skrifa | Text layout and GPU rendering (`clipra-text`) | MIT or Apache-2.0 |
+| parley 0.13 (with fontique, parley_engine, parley_data, parley_emoji, parlance), harfrust, skrifa, read-fonts | Text shaping and layout with the bundled fonts (`clipra-text`) | MIT or Apache-2.0; harfrust and parley_emoji MIT |
+| vello 0.12 (with vello_encoding, vello_shaders, peniko, kurbo, color, guillotiere, futures-intrusive) | Draws text, captions and their effects on the shared device (`clipra-text`) | MIT or Apache-2.0 |
+| ICU4X segmenter, normalizer and properties (`icu_*` 2.3), through parley | Line and word breaking (`clipra-text`) | Unicode-3.0 |
 | serde, serde_json | Project files (`clipra-model`) | MIT or Apache-2.0 |
 | rtrb | The lock-free queue between the audio mixer and the sound device (`clipra-audio`) | MIT or Apache-2.0 |
 | image (PNG and JPEG only) | Thumbnails, filmstrips, photos (`clipra-engine`) | MIT or Apache-2.0 |

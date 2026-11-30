@@ -13,3 +13,15 @@ publish = false
 workspace = true
 
 [dependencies]
+clipra-model.workspace = true
+clipra-gpu.workspace = true
+wgpu.workspace = true
+vello.workspace = true
+parley.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+png = "0.18"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

@@ -40,6 +40,8 @@ clipra-media = { path = "crates/clipra-media" }
 clipra-gpu = { path = "crates/clipra-gpu" }
 clipra-engine = { path = "crates/clipra-engine" }
 clipra-ui = { path = "crates/clipra-ui" }
+vello = { version = "0.12", default-features = false, features = ["wgpu"] }
+parley = { version = "0.13", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
