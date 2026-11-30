@@ -40,7 +40,8 @@ export component LiveSlider inherits Rectangle {
     min-height: 24px;
     accessible-role: slider;
     accessible-label: root.label;
-    accessible-value: round(root.shown * 100) / 100;
+    // Screen readers read the value as a number: unlocalized, since "0,45" (Polish) isn't one.
+    accessible-value: (round(root.shown * 100) / 100).to-string-unlocalized();
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;

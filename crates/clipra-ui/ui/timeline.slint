@@ -462,7 +462,8 @@ export component Timeline inherits Rectangle {
                     viewbox-width: self.w + self.h;
                     viewbox-height: self.h;
                     fill: Theme.clip-adjustment-stripe-b;
-                    commands: "M 0 " + self.h + " L " + self.w + " " + self.h + " L " + (self.w + self.h) + " 0 L " + self.h + " 0 Z";
+                    // Unlocalized: Slint writes "8,5" in Polish, which the path parser rejects.
+                    commands: "M 0 " + self.h.to-string-unlocalized() + " L " + self.w.to-string-unlocalized() + " " + self.h.to-string-unlocalized() + " L " + (self.w + self.h).to-string-unlocalized() + " 0 L " + self.h.to-string-unlocalized() + " 0 Z";
                 }
             }
 

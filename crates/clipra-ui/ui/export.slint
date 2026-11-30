@@ -7,7 +7,7 @@
 // The Rust view model (src/export_vm.rs) fills `ExportState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, Icons, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, FocusRing, Icons, Pressable } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { SegmentedControl, SegmentItem } from "components/segmented.slint";
 import { ChoiceCard } from "components/cards.slint";
@@ -75,8 +75,11 @@ export global ExportState {
     // "3840 × 2160 · 30 fps"
     in property <string> cover-label;
     in property <[image]> strip;
-    // Where the cover is along the project, 0..1.
+    // Where the cover is along the project, 0..1, and in seconds of how long it is (for screen
+    // readers).
     in property <float> cover-position;
+    in property <float> cover-seconds;
+    in property <float> duration-seconds;
     in property <string> start-time;
     in property <string> cover-time;
     in property <string> end-time;
@@ -197,11 +200,30 @@ component ExportHeader inherits Rectangle {
     }
 }
 
-component Label inherits Text {
+// A section label the control after it already says: screen readers skip it.
+component Label {
+    in property <string> text;
+    in property <TextVerticalAlignment> vertical-alignment: top;
+
+    // The role goes on the Text: Slint exposes a component whose root sets `accessible-role: none`
+    // as an unnamed node, and skips an inner element that does.
+    VerticalLayout {
+        Text {
+            text: root.text;
+            vertical-alignment: root.vertical-alignment;
+            color: Theme.text-secondary;
+            font-size: Theme.section-label-size;
+            font-weight: Theme.section-label-weight;
+            accessible-role: none;
+        }
+    }
+}
+
+// A label screen readers read, for the rows that have no group of their own (Also save, Save to).
+component SpokenLabel inherits Text {
     color: Theme.text-secondary;
     font-size: Theme.section-label-size;
     font-weight: Theme.section-label-weight;
-    accessible-role: none;
 }
 
 // One row of a stacked choice (Quality, Captions).
@@ -361,15 +383,29 @@ component Frame inherits Rectangle {
     }
 }
 
-// The project's frames, where the cover is, and a click or drag to move it.
+// The project's frames, where the cover is, and a click or drag to move it. With the keyboard,
+// the arrows move the cover one frame of the strip, Home and End to the ends.
 component Filmstrip inherits Rectangle {
+    private property <float> step: 1 / max(1, ExportState.strip.length);
+
     height: 40px;
     border-radius: 8px;
     clip: true;
     background: Theme.background;
     accessible-role: slider;
     accessible-label: @tr("The project's frames: click one to make it the cover");
-    accessible-value: ExportState.cover-time;
+    // Seconds, as numbers are what screen readers read of a slider.
+    accessible-value: (round(ExportState.cover-seconds * 10) / 10).to-string-unlocalized();
+    accessible-value-minimum: 0;
+    accessible-value-maximum: ExportState.duration-seconds;
+    accessible-value-step: root.step * ExportState.duration-seconds;
+    accessible-action-increment => { root.pick(ExportState.cover-position + root.step); }
+    accessible-action-decrement => { root.pick(ExportState.cover-position - root.step); }
+    forward-focus: focus;
+
+    function pick(position: float) {
+        ExportState.cover-picked(max(0, min(1, position)));
+    }
 
     for frame[i] in ExportState.strip: Image {
         x: i * (root.width + 2px) / ExportState.strip.length;
@@ -388,13 +424,49 @@ component Filmstrip inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            ExportState.cover-picked(max(0, min(1, self.mouse-x / root.width)));
+            root.pick(self.mouse-x / root.width);
         }
         moved => {
             if self.pressed {
-                ExportState.cover-picked(max(0, min(1, self.mouse-x / root.width)));
+                root.pick(self.mouse-x / root.width);
             }
         }
+    }
+
+    // Zero-sized, like the other controls': a click leaves the keyboard where it was.
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.pick(ExportState.cover-position + root.step);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.pick(ExportState.cover-position - root.step);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.pick(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.pick(1);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Inside the strip, which clips what is past its edge.
+    if focus.has-focus: FocusRing {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        radius: root.border-radius - 3px;
     }
 }
 
@@ -459,7 +531,7 @@ component SettingsPage inherits Rectangle {
                     spacing: Theme.space-3;
                     alignment: start;
                     cross-axis-alignment: center;
-                    Label {
+                    SpokenLabel {
                         text: @tr("Also save");
                         vertical-alignment: center;
                     }
@@ -480,7 +552,7 @@ component SettingsPage inherits Rectangle {
                         padding-right: Theme.space-3;
                         spacing: Theme.space-5;
                         cross-axis-alignment: center;
-                        Label {
+                        SpokenLabel {
                             text: @tr("Save to");
                             vertical-alignment: center;
                         }

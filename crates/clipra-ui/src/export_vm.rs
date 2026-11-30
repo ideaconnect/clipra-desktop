@@ -943,6 +943,8 @@ impl ExportVm {
         } else {
             0.0
         });
+        state.set_cover_seconds(at as f32 / 1e6);
+        state.set_duration_seconds(duration as f32 / 1e6);
         state.set_start_time(labels::timecode(0).into());
         state.set_cover_time(labels::timecode(at).into());
         state.set_end_time(labels::timecode(duration).into());

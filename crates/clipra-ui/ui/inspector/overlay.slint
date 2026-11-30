@@ -34,7 +34,6 @@ export component TransformOverlay inherits Rectangle {
     // Handles past the preview would cover the header and the transport, where they can't be
     // grabbed.
     clip: true;
-    accessible-role: none;
 
     function report() {
         InspectorState.overlay-resized(root.width, root.height, root.frame-x, root.frame-y, root.frame-width, root.frame-height);

@@ -70,11 +70,23 @@ export global ReframeState {
     callback cancel();
 }
 
-component SectionTitle inherits Text {
-    color: Theme.text-secondary;
-    font-size: Theme.section-label-size;
-    font-weight: Theme.section-label-weight;
-    accessible-role: none;
+// A section title the tab strip after it already says: screen readers skip it.
+component SectionTitle {
+    in property <string> text;
+    in property <TextVerticalAlignment> vertical-alignment: top;
+
+    // The role goes on the Text: Slint exposes a component whose root sets `accessible-role: none`
+    // as an unnamed node, and skips an inner element that does.
+    VerticalLayout {
+        Text {
+            text: root.text;
+            vertical-alignment: root.vertical-alignment;
+            color: Theme.text-secondary;
+            font-size: Theme.section-label-size;
+            font-weight: Theme.section-label-weight;
+            accessible-role: none;
+        }
+    }
 }
 
 // The project's frame with the new format's window, the outside dimmed.

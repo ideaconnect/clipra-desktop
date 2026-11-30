@@ -18,7 +18,7 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 5 |
 | M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 5 |
 | M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 4 |
-| M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
+| M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 3 |
 | M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 1 |
 
 ## Order
@@ -287,7 +287,7 @@ Budgets met on the reference and minimum machines, accessibility, onboarding, fi
 - [~] `M10-budgets` Meet the budgets on both machines - depends on M6-export, M8-whisper, M9-cutout
   - cargo xtask budgets on the reference and minimum machines; profile and fix.
   - Done when: Every budget of ADR 0006 holds
-- [~] `M10-a11y` Accessibility - depends on M3-input
+- [x] `M10-a11y` Accessibility - depends on M3-input
   - Accessible names, clip announcements, focus order, contrast checks.
   - Done when: Orca reads every control and timeline clip
 - [x] `M10-onboarding` Onboarding and first-run checks - depends on M8-models

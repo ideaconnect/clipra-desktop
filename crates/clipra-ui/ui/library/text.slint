@@ -593,8 +593,6 @@ export component SafeAreaGuide inherits Rectangle {
     private property <length> dash: 4px;
     private property <color> ink: Theme.text-tertiary;
 
-    accessible-role: none;
-
     for i in ceil(root.across / (2 * root.dash)): Rectangle {
         x: root.left + i * 2 * root.dash;
         y: root.top;

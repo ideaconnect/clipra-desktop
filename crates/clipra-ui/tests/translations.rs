@@ -1,7 +1,9 @@
 //! Every user-visible string goes through `@tr()` with English and Polish (CLAUDE.md): each
 //! `@tr` string in `ui/`, and each `tr`, `trf`, `tr_n` and `trc` string of the view models in
 //! `src/` and its folders, has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the
-//! file has no stale or duplicate entries.
+//! file has no stale or duplicate entries. Numbers that code reads back (path commands, the
+//! values screen readers read) are unlocalized, because Slint writes fractions with the interface
+//! language's separator.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -200,5 +202,72 @@ fn every_string_has_a_polish_translation() {
     assert!(
         stale.is_empty(),
         "no longer used, remove from the Polish .po: {stale:?}"
+    );
+}
+
+/// The operands of the top-level `+` in `expr`, outside strings and parentheses.
+fn concatenated(expr: &str) -> Vec<&str> {
+    let (mut parts, mut depth, mut quoted, mut start) = (Vec::new(), 0, false, 0);
+    let mut chars = expr.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            '+' if !quoted && depth == 0 => {
+                parts.push(expr[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(expr[start..].trim());
+    parts
+}
+
+/// A path built from numbers in Polish reads "L 8,5 28", which the parser rejects (the
+/// adjustment layer's stripes vanished), and a slider's value "0,45" isn't a number to a screen
+/// reader: numbers in built path commands and in accessible values are unlocalized.
+#[test]
+fn numbers_read_back_are_unlocalized() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut slint = Vec::new();
+    files(&root.join("ui"), "slint", &mut slint);
+    let mut localized = Vec::new();
+    let unlocalized = |part: &str| {
+        part.starts_with('"')
+            || part.ends_with(".to-string-unlocalized()")
+            || part.parse::<f64>().is_ok()
+    };
+    for file in &slint {
+        let source = std::fs::read_to_string(file).unwrap();
+        // (The value's minimum, maximum and step are floats, which Slint converts itself.)
+        for property in ["commands:", "accessible-value:"] {
+            for (at, _) in source.match_indices(property) {
+                let expr = &source[at + property.len()..];
+                let expr = expr[..expr.find(';').unwrap_or(expr.len())].trim();
+                let parts = concatenated(expr);
+                // A lone property or a string: the value as it is.
+                let numeric = expr.contains(['*', '/', '(']) || parts.len() > 1;
+                if !numeric {
+                    continue;
+                }
+                for part in parts.into_iter().filter(|p| !unlocalized(p)) {
+                    // round() of a whole percentage has no separator to write.
+                    if property != "commands:" && part.starts_with("round(") && !part.contains('/')
+                    {
+                        continue;
+                    }
+                    localized.push(format!("{} {property} {part}", file.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        localized.is_empty(),
+        "write these numbers with .to-string-unlocalized(): {localized:?}"
     );
 }

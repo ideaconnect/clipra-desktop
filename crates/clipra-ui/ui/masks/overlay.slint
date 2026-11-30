@@ -16,7 +16,6 @@ component Line inherits Path {
     viewbox-y: 0;
     viewbox-width: self.width / 1px;
     viewbox-height: self.height / 1px;
-    accessible-role: none;
 }
 
 export component MaskOverlay inherits Rectangle {
@@ -28,7 +27,6 @@ export component MaskOverlay inherits Rectangle {
 
     // Handles past the preview would cover the header and the transport.
     clip: true;
-    accessible-role: none;
 
     function report() {
         MaskState.overlay-resized(root.width, root.height, root.frame-x, root.frame-y, root.frame-width, root.frame-height);
