@@ -11,12 +11,12 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 7 |
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
-| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 4 |
-| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 4 |
-| M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 2 |
+| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 5 |
+| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 5 |
+| M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 4 |
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
-| M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 0 |
-| M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 2 |
+| M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 2 |
+| M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 5 |
 | M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 1 |
 | M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
 | M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 1 |
@@ -131,7 +131,7 @@ The desktop editor from the tablet boards: Home, New project, the editor panes, 
   - Tokens from design/tokens.json; fonts; icons; buttons, chips, segmented controls, sliders, switches, cards, tool rail, inspector scaffolding.
   - Done when: Screenshot tests of the components match the design within tolerance
   - Done when: No hardcoded colour, size or radius in screens
-- [~] `M3-home` Home and New project - depends on M3-theme, M0-model-schema
+- [x] `M3-home` Home and New project - depends on M3-theme, M0-model-schema
   - Project library grid with inline New project panel, quick actions, import project, show in file manager.
   - Done when: Matches TabletHome
   - Done when: Creating a project opens the editor
@@ -178,7 +178,7 @@ Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filter
   - Rectangle and oval masks with feather and invert; grade with HSL and LUT; imported .cube; adjustment clips; mosaic layouts.
   - Done when: Mask and colour goldens match
   - Done when: Imported .cube files from 2 to 129 points load
-- [~] `M4-panels` Effects, color, speed and animate panels - depends on M4-filters, M4-transitions, M4-masks-color, M3-editor-layout
+- [x] `M4-panels` Effects, color, speed and animate panels - depends on M4-filters, M4-transitions, M4-masks-color, M3-editor-layout
   - TabletEffects and the inspector tabs wired to the commands.
   - Done when: Matches TabletEffects and the TabletEditor tab states
 
@@ -189,13 +189,13 @@ Text cards, titles and captions drawn on the GPU with 12 effects, animations and
 - [x] `M5-text-render` Text layout and GPU rendering - depends on M2-compositor
   - parley layout and vello drawing on the shared device; the 12 text effects; text cards.
   - Done when: All 12 text effect goldens match within tolerance
-- [ ] `M5-text-anim` Text animations and templates - depends on M5-text-render
+- [x] `M5-text-anim` Text animations and templates - depends on M5-text-render
   - Animations in and out, templates, save as template, safe area guides.
   - Done when: Animation phases match mobile TextMotion
 - [x] `M5-caption-render` Caption styles - depends on M5-text-render
   - Clean, Bold pop, Boxed, Karaoke, Minimal; position, size, max 2 lines, word highlight.
   - Done when: All caption goldens match
-- [ ] `M5-text-panel` Text panel - depends on M5-text-anim, M3-editor-layout
+- [x] `M5-text-panel` Text panel - depends on M5-text-anim, M3-editor-layout
   - TabletText: templates, effects, text inspector.
   - Done when: Matches TabletText
 
@@ -232,10 +232,10 @@ Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers
 - [~] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
   - Port speech and beat detectors; ducking envelopes; beat markers with snapping.
   - Done when: Detector tests match the mobile numbers
-- [~] `M7-voiceover` Voiceover recording and waveforms - depends on M2-audio-playback
+- [x] `M7-voiceover` Voiceover recording and waveforms - depends on M2-audio-playback
   - cpal input to AAC .m4a on the first free layer; waveform peaks every 20 ms.
   - Done when: A recording lands on the first free layer at the playhead
-- [ ] `M7-panel` Audio panel - depends on M7-noise, M7-ducking-beats, M3-editor-layout
+- [x] `M7-panel` Audio panel - depends on M7-noise, M7-ducking-beats, M3-editor-layout
   - TabletAudio wired to the audio commands.
   - Done when: Matches TabletAudio and its music state
 
@@ -251,13 +251,13 @@ AI models catalog and downloads, Whisper on the GPU, Auto captions with styles a
   - Build whisper.cpp with the Vulkan backend; FFI; word timing; language choice.
   - Done when: Whisper base transcribes 42 s in under 3 s on the reference machine
   - Done when: Word times match the mobile golden within 0.1 s
-- [ ] `M8-captions` Auto captions flow and editing - depends on M8-whisper, M5-caption-render
+- [x] `M8-captions` Auto captions flow and editing - depends on M8-whisper, M5-caption-render
   - Setup, generation, caption clips linked to sources, editing, words to check, search and replace, .srt import and export.
   - Done when: Matches TabletCaptions and its transcribe tab
-- [ ] `M8-translate` Offline caption translation - depends on M8-models
+- [x] `M8-translate` Offline caption translation - depends on M8-models
   - Marian browsermt build and FFI; language pairs en-pl and en-de with English pivot.
   - Done when: Translation tests reach chrF 50 on the mobile test set
-- [ ] `M8-edit-by-text` Edit by text - depends on M8-whisper
+- [x] `M8-edit-by-text` Edit by text - depends on M8-whisper
   - Transcript panel, cut fillers and pauses, click to cut or restore, ripple through every layer, cut bands.
   - Done when: Matches TabletTranscript and its nothing-cut state
 
