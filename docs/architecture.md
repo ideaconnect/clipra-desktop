@@ -1,0 +1,144 @@
+# Clipra Desktop architecture
+
+How the app is built. The decisions behind it are in `docs/adr/`; the research in `docs/research/`. Names follow `GLOSSARY.md`.
+
+## 1. Platform
+
+- Linux x86_64, Wayland (KDE Plasma is the test desktop). Windows 10 22H2 and 11 after v1; nothing in v1 may prevent it (ADR 0006).
+- Vulkan 1.3 with video queues where available. AMD RDNA2 or newer is supported; NVIDIA and Intel are expected to work through the same code.
+- Rust stable (edition 2024), pinned in `rust-toolchain.toml`.
+
+## 2. Crates
+
+```
+crates/
+  clipra-model     project model, commands, undo, maths (pure, serde)
+  clipra-media     FFmpeg bindings and wrapper, probing, fingerprints
+  clipra-gpu       shared Vulkan device, WGSL shaders, compositor passes
+  clipra-text      text and caption layout and rendering
+  clipra-audio     mixing, time stretch, DSP, audio I/O
+  clipra-engine    render graph, preview player, export, proxies, caches, jobs
+  clipra-ml        whisper.cpp, ONNX Runtime, Marian; model catalog and downloads
+  clipra-platform  directories, portals, notifications, network state
+  clipra-ui        Slint UI and view models
+  clipra           the binary
+xtask/             developer tasks
+```
+
+Dependency direction (an arrow means "may depend on"):
+
+```
+clipra -> clipra-ui -> clipra-engine -> clipra-gpu, clipra-media, clipra-audio, clipra-text, clipra-ml -> clipra-model
+                \-> clipra-platform
+```
+
+Rules:
+
+- `clipra-model` has no I/O, no threads and no GPU. Everything in it is a pure function of its inputs and is unit tested; it is the port of the mobile `core:model`.
+- Only `clipra-ui` depends on Slint. Only `clipra-platform` contains `cfg(target_os)` code. `clipra-engine` never depends on the UI.
+- GPU features (video queues, codecs, formats, limits) are queried at run time and described by a `GpuCaps` value; no code checks a vendor name to decide behaviour.
+
+## 3. Project model (`clipra-model`)
+
+- The mobile schema, version 1 (ADR 0003): `Project`, `Format`, `Layer`, `Clip`, `MediaAsset`, `Transition`, `LinkGroup`, `Transcript`, `CaptionOptions`, `ExportSettings` and their parts, with the mobile JSON names, defaults and omission rules (`serde` with `#[serde(default)]`, skip `None`).
+- Times are microseconds (`i64`), colours ARGB (`i64` in JSON, as Kotlin `Long`).
+- Edits are `EditCommand`s: a command takes a `Project` and returns a new `Project` or an `EditRejected`. `EditHistory` keeps stacks of immutable projects (unlimited undo, as on mobile). Projects are shared as `Arc<Project>`; commands clone only what they change.
+- Also here: keyframe interpolation, clip animations, speed curves and ramps, transition ids and easing, filter recipes, colour maths (the CPU reference of the grade shader), `.cube` LUT parsing and built-in LUTs, cutout and chroma maths, stabilization and face tracking smoothing, reframe paths, captions, `.srt`, edit by text cuts, fillers, text templates, export settings and size estimate, `.otio` writer, clip geometry (quad corners shared by preview handles and the compositor).
+
+## 4. Media (`clipra-media`)
+
+- `clipra-media-sys`: `bindgen` bindings to FFmpeg 9.x (`libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libswscale`), including `hwcontext_vulkan.h`. Linked dynamically. Development builds use the system FFmpeg; release builds use the one `xtask ffmpeg` builds (LGPL only).
+- A safe wrapper: `Demuxer`, `VideoDecoder`, `AudioDecoder`, `VideoEncoder`, `AudioEncoder`, `Muxer`, `Frame` (CPU or `AVVkFrame`), `HwDevice` (FFmpeg's Vulkan context built from our device).
+- `probe(path)` returns duration, streams, size, rotation, colour space and transfer (for HDR detection), and whether audio is present. `fingerprint(path)` computes the media id.
+- Decoder selection per stream: Vulkan Video if the device supports the codec and profile, else VA-API, else software (ADR 0004).
+
+## 5. GPU (`clipra-gpu`)
+
+- `SharedDevice::create()` picks the adapter, creates the Vulkan device through `wgpu-hal` with the graphics, compute, transfer, video decode and video encode queues and the needed extensions, and wraps it as a `wgpu::Device` and `wgpu::Queue`. The same device is handed to FFmpeg (filling `AVVulkanDeviceContext`, with queue locking) and to Slint (`WGPUConfiguration::Manual`).
+- `import_vk_frame(&AVVkFrame)` wraps the decoded `VkImage` planes as wgpu textures with their current layout and registers the frame's timeline semaphore as a wait on the next submission.
+- Passes (WGSL, ported from the mobile `Shaders.kt`): `yuv_to_rgb` (NV12, P010, BT.601/709, full or limited range), `clip` (draw a transformed, cropped quad), `blend` (16 modes), `grade` (adjust, HSL, LUT as a 3D texture), `filter` (24 filters), `blur` (separable Gaussian, compute), `transition` (24), `cutout` (mask and chroma key), `mask` (rectangle and oval with feather), `copy`, `tone_map` (HDR to SDR).
+- Render targets are `Rgba16Float`. The final frame is converted to the output format (`Rgba8Unorm` for the preview, NV12 for the encoder) in a last pass.
+
+## 6. Engine (`clipra-engine`)
+
+### Render graph
+
+`RenderTimeline::build(&Project, time)` lists the active clips per layer at a time, their source times (through speed curves and reverse), transforms, effects, masks and transitions. It is a pure function, tested without a GPU. The compositor walks it L1 up.
+
+### Preview player
+
+Threads and data flow:
+
+```
+UI thread (Slint) --commands--> Session (project, history, autosave)
+                                   | Arc<Project> snapshots
+                                   v
+                        PreviewPlayer thread --render--> wgpu texture --> Slint Image
+                             |        ^
+            decode requests  v        | frames (AVVkFrame)
+                    Decoder workers (one per active video clip, 2-3 frames ahead)
+Audio mixer thread --ring buffer--> cpal callback (audio clock = master clock)
+```
+
+- The audio clock decides which video frame is due; video frames are dropped, never audio.
+- Seeks cancel pending decodes and decode from the previous key frame; a frame cache keeps recently shown frames per clip for scrubbing.
+- The preview renders at the preview panel's size (device pixels), never above the project resolution.
+
+### Jobs
+
+A background job queue with priorities runs proxies, thumbnails, filmstrips, waveforms, beat and speech analysis, stabilization analysis, cutout masks, transcription and voice cleanup. Results are cached by media id under `$XDG_CACHE_HOME/clipra` (layout as in mobile `MediaCache`).
+
+### Export
+
+An export takes a snapshot `Arc<Project>`, opens its own decoders on the originals, renders each frame at output size, converts to NV12 on the GPU, and encodes with the chosen encoder (Vulkan Video, VA-API or software). Audio is mixed at 48 kHz and encoded to AAC. The muxer writes MP4. Extras (`.srt`, `.m4a`, `.jpg`, `.otio`) are written after the video. Progress, pause, resume and cancel go through a channel.
+
+## 7. Audio (`clipra-audio`)
+
+- Decoded audio is resampled to 48 kHz stereo `f32`.
+- Per clip: `ClipGain` (volume, fades, normalization gain, limiter, ducking envelope), time stretch (Sonic port) for speed with pitch kept, spectral gate and voice cleanup results (cached).
+- Per layer mute; layers summed; master limiter.
+- Ported from mobile `core:audio`: BS.1770-4 loudness meter, spectral gate, FFT, speech detector, beat detector.
+- I/O through `cpal`: output for playback, input for voiceover recording (saved as AAC `.m4a`, mono 48 kHz).
+
+## 8. Text (`clipra-text`)
+
+- `parley` lays out text with the bundled variable fonts (weight axis), alignment, size and wrapping (max 2 lines for captions).
+- `vello` draws glyph outlines, fills, strokes, gradients and boxes on the shared device into a texture; our shader passes add glow, shadow, neon and blur. Per-character animation (Typewriter, Pop, Wave, Glitch in) draws glyph runs with per-glyph transforms.
+- Results are cached per clip and time when the text and animation phase are unchanged.
+
+## 9. AI (`clipra-ml`)
+
+- `Whisper`: our FFI to whisper.cpp built with the Vulkan backend; greedy decoding with token timestamps; word timing and language choice ported from mobile.
+- `OnnxModel`: `ort` with the WebGPU execution provider, falling back to CPU; used by DeepFilterNet 3 (with the libDF signal processing ported from mobile) and the converted MediaPipe models.
+- `Marian`: FFI to the browsermt Marian fork, CPU, int8 (intgemm).
+- `RnNoise`: the C library, vendored.
+- `ModelCatalog`, `ModelDownloader` (resumable range downloads, SHA-256 check, tar reader), `ModelStore` under `$XDG_DATA_HOME/clipra/models`; ported from mobile `core:models`.
+
+## 10. Platform (`clipra-platform`)
+
+- Directories: data (`projects/`, `models/`, `luts/`, `recordings/`, `templates.json`, `settings.json`), cache, default export folder (`~/Videos/Clipra`).
+- File chooser, notifications and network status (metered) through XDG desktop portals (`ashpd`) on Linux; Windows implementations come with the port.
+- "Show in file manager" and "Open" through the OpenURI portal.
+
+## 11. UI (`clipra-ui`)
+
+- Slint files under `crates/clipra-ui/ui/`: a theme module from `design/tokens.json` (colours, type, radii, spacing, sizes), shared components (buttons, chips, segmented controls, sliders, switches, cards, tool rail, inspector), screens (Home, New project, Editor and its panels, Export, AI models, Settings, Onboarding).
+- The timeline is a custom component: lanes, clips, trim handles, transitions, beat markers, cut bands, waveforms and filmstrips, virtualized to the visible range.
+- View models in Rust translate between the Session and Slint properties and callbacks; they hold no project state of their own.
+- Strings use `@tr()`; translations are gettext `.po` files bundled at build time (English, Polish).
+
+## 12. Testing
+
+- Unit tests next to the code; `clipra-model` carries the ported mobile tests.
+- Compatibility fixtures: project files produced by the mobile app under `crates/clipra-model/tests/fixtures/`.
+- Golden-image tests of every GPU pass and of text rendering, against the mobile reference images (`tests/golden/`) with the mobile tolerances, comparing noise-based effects by colour distribution. They run on lavapipe in CI and on real GPUs locally.
+- Slint screenshot tests against the design boards with a tolerance.
+- Hardware tests (Vulkan Video decode and encode, budgets) run with `cargo xtask hw` on the reference and minimum machines.
+
+## 13. Performance budgets
+
+See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł, Radeon 760M). `cargo xtask budgets` measures them.
+
+## 14. Licensing
+
+ADR 0002. `cargo deny check` enforces the allowlist; `docs/third-party.md` lists every dependency; the Open source licenses screen is generated at build time.

@@ -1,0 +1,44 @@
+# Third-party components
+
+Every component Clipra Desktop builds on, with its license. The policy is ADR 0002; `cargo deny check licenses` enforces it for Rust crates, and this list covers what cargo cannot see (C and C++ libraries, models, fonts). Keep it in sync with the build: add a row when a dependency is added.
+
+## Libraries
+
+| Component | Use | License |
+|---|---|---|
+| Rust crates (resolved in `Cargo.lock`) | Everything in `crates/` | The ADR 0002 allowlist, checked by cargo-deny; the full list is generated into the Open source licenses screen |
+| FFmpeg 9.x (libavformat, libavcodec, libavutil, libswresample, libswscale), built without GPL, version 3 or nonfree parts, linked dynamically | Demux, decode, encode, mux, hardware video through Vulkan Video and VA-API (`clipra-media`) | LGPL-2.1-or-later (reviewed exception, ADR 0002) |
+| Slint (`slint` and its `i-slint-*` crates) | The UI (`clipra-ui`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (reviewed exception, ADR 0002) |
+| wgpu, wgpu-hal, naga | GPU rendering and compute on Vulkan (`clipra-gpu`) | MIT or Apache-2.0 |
+| ash | Vulkan bindings (`clipra-gpu`) | MIT or Apache-2.0 |
+| whisper.cpp (ggml-org/whisper.cpp), built with the Vulkan backend | Speech to text (`clipra-ml`) | MIT |
+| ONNX Runtime, through `ort` | DeepFilterNet 3 and the MediaPipe models (`clipra-ml`) | MIT |
+| Marian NMT, browsermt fork, and the libraries it builds in (as listed in the mobile `docs/third-party.md`) | Offline caption translation (`clipra-ml`) | MIT and the licenses listed there |
+| RNNoise v0.2 | Lite voice cleanup (`clipra-audio`) | BSD-3-Clause |
+| dav1d, SVT-AV1, openh264, libopus (inside our FFmpeg build) | Software AV1 decode, AV1 and H.264 software encode, Opus | BSD-2-Clause; BSD-3-Clause with the AOM patent license; BSD-2-Clause; BSD-3-Clause |
+| cpal | Audio output and input (`clipra-audio`) | Apache-2.0 |
+| parley, vello, skrifa | Text layout and GPU rendering (`clipra-text`) | MIT or Apache-2.0 |
+| serde, serde_json | Project files (`clipra-model`) | MIT or Apache-2.0 |
+
+## Models
+
+| Model | Use | License | How it gets to the user |
+|---|---|---|---|
+| OpenAI Whisper, ggml conversions (tiny, base, small, large-v3-turbo q5_0), `ggerganov/whisper.cpp` on Hugging Face, pinned | Auto captions, Edit by text | MIT | Downloaded at run time, SHA-256 checked |
+| DeepFilterNet 3 (`Rikorose/DeepFilterNet` v0.5.6, ONNX) | AI voice cleanup | MIT or Apache-2.0 | Downloaded at run time, SHA-256 checked |
+| MediaPipe selfie segmenter, BlazeFace short range, BlazeFace full range | Cutout, Follow face, Reframe | Apache-2.0 | Converted to ONNX by `xtask models` and bundled, with provenance (ADR 0005) |
+| Mozilla Firefox Translations models (en-pl, en-de) | Offline caption translation | MPL-2.0 (model data) | Downloaded at run time from Mozilla, unmodified (ADR 0002) |
+
+## Fonts
+
+The variable TTFs from the google/fonts repository, copied from the mobile app, in `assets/fonts` with their licenses in `assets/licenses`:
+
+| File | Source (google/fonts) | SHA-256 | License |
+|---|---|---|---|
+| `geist.ttf` | `ofl/geist/Geist[wght].ttf` at 718e1db | `73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659` | OFL-1.1 |
+| `geist_mono.ttf` | `ofl/geistmono/GeistMono[wght].ttf` at 9e25e2b | `d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196` | OFL-1.1 |
+| `bricolage_grotesque.ttf` | `ofl/bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf` at 6ce172f | `413e7357809ddd12fd80a96a8a396de0e401638d4acd3cb3e37532f0472ac682` | OFL-1.1 |
+
+## Icons and logo
+
+The icons are drawn from the design's own SVGs (`design/static/`), so they carry no third-party license. The Clipra logo is in `design/logo/`.

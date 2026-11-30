@@ -1,0 +1,267 @@
+# Clipra Desktop product spec
+
+Clipra Desktop is the desktop version of Clipra, the Android video editor (`ideaconnect/clipra`), and competes with CapCut and Filmora on the desktop. Its promise is the mobile one: **no account, no upload, no watermark**. Every AI feature runs on the machine with local models, on the GPU where that is faster. The app is free: there are no ads and nothing to buy.
+
+**Parity baseline.** On day one Clipra Desktop does everything the mobile app does at commit `ac5c58b` (2026-11-30), as specified in the mobile `docs/product/spec.md` and as the mobile code behaves. After day one each app evolves at its own pace; mobile changes after `ac5c58b` (for example the "Music archive" request, mobile #286) are ordinary desktop feature requests.
+
+Screens referenced below live in `design/screens/` (see `design/README.md`). The desktop layout is built from the tablet boards (`design/screens/tablet/`); phone boards are kept for the behaviour they document. The numbers are the design's numbers; where a value is a product rule it is written as one. Sections that differ from mobile say "Desktop:".
+
+## 1. Principles
+
+1. **On-device only.** Media, transcripts and edits never leave the machine. There is no telemetry and no crash upload. The network is used for two things only: downloading models from their official sources (the app asks first on a metered connection), and the "Check for updates" button, which runs only when clicked (section 22).
+2. **Generic layers.** A project is a stack of layers L1 (bottom) to Ln (top). Any content (video, photo, text, caption, audio, adjustment) can go on any layer. A higher layer covers lower ones; every layer contributes sound. Layers only have hide, mute and lock; all other settings belong to clips.
+3. **Edit fast, export from originals.** Desktop: preview decodes originals on the GPU and uses proxies only where needed (Proxies: Auto, Always, Off; section 3). Export always renders the original media.
+4. **Everything is free.** There are no ads, no Clipra Pro and no purchase. (Mobile's Pro only removes ads, so there is nothing to sell on an ad-free desktop.)
+5. **Desktop-native.** A resizable window, mouse and keyboard first, drag and drop, native file dialogs. Built from the tablet layout, not a stretched phone UI.
+
+## 2. Projects and formats
+
+Screens: `TabletHome`, `NewProject`, `Main`.
+
+- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media.
+- Auto captions on Home starts a new project: after Create the file dialog opens, and once the picked media brings sound, Auto captions (section 12) opens over the editor. Without sound the editor says to add a clip with sound first.
+- Aspect ratios: 9:16 (Reels), 16:9 (YouTube), 1:1 (Square), 4:5 (Feed), 4:3 (Classic), 21:9 (Cinema).
+- Layouts ("mosaic" = split screen): Single, Split 2, Split 3, 2×2, 3×3. Each cell is a region clips can be dropped into.
+- Resolution: HD 720p, FHD 1080p, 2K 1440p, 4K 2160p. The number is the short side in every ratio; the long side follows the ratio, rounded to an even number. Output size is shown live (for example 9:16 FHD = 1080 × 1920, 16:9 4K = 3840 × 2160, 21:9 FHD = 2520 × 1080).
+- Frame rate: 24, 25, 30, 50, 60.
+- Background: Black, White, Yellow, Blur. Fills empty space and is the default colour of text cards.
+- Projects autosave continuously. The project format is the mobile one, versioned (ADR 0003).
+- Desktop: media is added with the file dialog, by dragging files from the file manager onto the media library, the preview or the timeline, or with "Import" on Home.
+
+## 3. Editor and timeline
+
+Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip-selected`, `Editor--after-split`.
+
+- Header: close, project name, format line (`16:9 · 4K · 30 fps`, plus `proxies` while proxies are in use), undo, redo, Export.
+- Tool rail: Media, Audio, Text, Effects, Transitions, Captions. Library panel next to it, then the preview, then the inspector.
+- Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, full screen, add keyframe.
+- Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
+- Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock, layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
+- Timeline toolbar: Split, Delete, Duplicate, Speed, Freeze, Stabilize, Detach audio, Linked, Add layer, Snap, Ripple, zoom.
+- Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Extract, Replace.
+- Stabilize: smooths out handheld shake. Clipra tracks the camera motion, smooths it and moves each frame onto the smooth path, zooming in just enough that no edge shows. Strength 0 to 100 (default 50) trades smoothness against crop, and the crop is shown. The analysis runs in the background; the clip plays unstabilized until it is ready.
+- Editing rules: snapping on by default; ripple delete on by default; split at playhead; trim with handles; drag between layers; drop above the top layer creates a new layer.
+- Linked clips: a caption or a sound can be linked to a source clip so they move and get cut together. Linked partners of the selected clip are outlined.
+- Undo and redo for every edit.
+- Desktop: **Proxies** setting Auto (default), Always, Off. Auto makes proxies only for sources the GPU cannot decode in real time (no hardware decoder for the codec or profile, above 4K, 4:2:2 or 4:4:4) and for reversed clips; proxies are 1080p on the short side, made in the background.
+
+### 3.1 Desktop window and input
+
+- One window, one project open at a time. Minimum size 1280 × 720; the design's 1280 × 800 is the reference size. The splitters between library, preview, inspector and timeline can be dragged; sizes are remembered. No floating or dockable panels in v1.
+- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel (or a pinch on a touchpad) to zoom it, drag and drop from the file manager.
+- Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts:
+
+| Shortcut | Action |
+|---|---|
+| Space | Play or pause |
+| J, K, L | Play backwards, pause, play forwards (press again to speed up) |
+| Left, Right | Previous, next frame |
+| Shift+Left, Shift+Right | One second back, forward |
+| Home, End | Start, end of the project |
+| Up, Down | Previous, next cut |
+| I, O | Mark in, mark out on the selected clip (trim to playhead) |
+| S or Ctrl+B | Split at the playhead |
+| Delete, Backspace | Delete the selection (ripple when Ripple is on) |
+| Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y | Undo, redo |
+| Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D | Copy, cut, paste at the playhead, duplicate |
+| Ctrl+A | Select all clips |
+| N | Snap on or off |
+| Ctrl+Plus, Ctrl+Minus | Zoom the timeline |
+| F | Full-screen preview (Esc leaves it) |
+| Ctrl+E | Export |
+| Ctrl+I | Import media |
+| Ctrl+, | Settings |
+
+- Files open with native dialogs (the file chooser portal on Linux). Touchscreens are not a v1 target.
+
+## 4. Layers, transform and blending
+
+Screens: `TabletEditor` (Clip tab), `Layers`, `Layers--transform`, `Layers--layer-list`.
+
+- Blend modes (16): Normal, Multiply, Screen, Overlay, Soft light, Hard light, Darken, Lighten, Dodge, Burn, Add, Difference, Exclusion, Hue, Color, Luminosity. Opacity 0 to 100%.
+- Transform: position X/Y, scale, rotation, crop, flip, fit/fill, reset. Keyframes for transform, opacity and masks.
+- Layer list: order (drag), hide, mute, lock, add layer.
+- Picture-in-picture is just a scaled clip on a higher layer.
+
+## 5. Speed and animation
+
+Screens: `TabletEditor--speed-tab`, `TabletEditor--animate-tab`.
+
+- Constant speed 0.25×, 0.5×, 1×, 1.5×, 2×, 4×. Pitch is kept.
+- Speed ramps: Montage, Hero, Bullet, Flash in, Flash out, Custom.
+- Clip animations: In (Fade, Zoom in, Slide up, Spin), Out (None, Fade, Zoom out, Slide down), Loop (Ken Burns, Shake, Pulse).
+- Freeze frame, reverse.
+
+## 6. Filters
+
+Screens: `TabletEffects`, `Filters`, `Filters--looks`.
+
+- 24 filters plus None, with a strength slider (default 80) and hold-to-compare (desktop: hold the mouse button on the preview's compare button, or hold `\`).
+- Looks (13): Vivid, Warm, Cool, Cinematic, Matte, Mono, Noir, Sepia, Vintage, Film, Night, Neon, Pastel.
+- Stylized (11): Mosaic, Blur, Glitch, VHS, Grain, Vignette, RGB split, Light leak, Halftone, Duotone, Soft glow.
+- Effects stack per clip, shown in the inspector. Apply to all clips.
+
+## 7. Transitions
+
+Screens: `TabletEffects--transitions`, `Transitions`, `Transitions--motion`.
+
+- 24 transitions plus None, duration 0.1 to 2.0 s (default 0.6), easing (Linear, Ease in-out, Ease out), apply to all cuts, remove.
+- Basic (8): Dissolve, Fade black, Fade white, Wipe left, Wipe down, Clock, Iris, Split.
+- Motion (9): Slide left, Slide up, Push, Zoom in, Zoom out, Whip pan, Spin, Shake, Cube.
+- Stylized (7): Glitch, Flash, Blur, Pixelate, Light leak, Film burn, Ink.
+
+## 8. Masks
+
+Screens: `TabletEffects`, `Masks`, `Masks--rectangle-inverted`.
+
+- Shapes: None (whole clip), Rectangle, Oval. Invert, feather (0 to 40 px), corner radius.
+- A mask limits an effect (for example Mosaic over a face).
+- Follow face: the mask tracks a face frame by frame, on the machine.
+- Manual keyframes for the mask.
+
+## 9. Color
+
+Screens: `TabletEditor--color-tab`, `Color`, `Color--hsl`, `Color--lut`.
+
+- Adjust: Exposure, Contrast, Saturation, Temperature, Tint, Vignette (-100 to +100).
+- HSL: 8 hue ranges, each with hue, saturation, luminance.
+- LUT: built-in and imported `.cube` files, with strength.
+- Before and after split, Auto, Reset, Paste to other clips.
+- Adjustment clips: a clip on any layer that grades every layer below it for its duration.
+- Desktop: the picture is composited in 16-bit float and output as SDR BT.709. HDR sources are tone-mapped to SDR. HDR editing and export come after v1.
+
+## 10. Text
+
+Screens: `TabletText`, `Text`.
+
+- Text card: a full-frame clip with a background colour (Black, White, Yellow, Red, Blue, Green, custom) and text.
+- Text on any layer over video. Font, weight, alignment, size. Fonts are the three bundled families (Bricolage Grotesque, Geist, Geist Mono).
+- Effects: None, Outline, Shadow, Glow, Neon, Box, Gradient, Extrude, Glitch, Hollow, Retro, Marker.
+- Animation in: None, Typewriter, Fade up, Pop, Slide, Bounce, Wave, Glitch in. Animation out.
+- Templates: Text card, Title, Lower third, Subtitle, Callout, End credits. Save as template.
+- Safe area guides.
+
+## 11. Audio
+
+Screens: `TabletAudio`, `TabletAudio--music-selected`, `Audio`, `Audio--before`.
+
+- Per clip: volume (0 to 200%), fade in, fade out, before and after compare with waveform and loudness readout.
+- Loudness normalization per clip: -14 LUFS (Social, YouTube), -16 LUFS (Podcast, voice), -23 LUFS (Broadcast, EBU R128); true peak limited to -1 dBTP.
+- Noise reduction: spectral gate for steady hum and hiss, with strength.
+- AI voice cleanup on the machine: DeepFilterNet 3 (best, about 8 MB) or RNNoise (lite, built in), with strength.
+- Ducking: lower other clips under speech (default -12 dB, range -3 to -24 dB). On a voice it lowers the other clips while that voice speaks; on music it is "Auto-duck under speech", which lowers the music while any other clip speaks.
+- Beat markers on music; cuts snap to beats.
+- Record voiceover onto the first free layer at the playhead (desktop: from the system's default or a chosen input device). Detach audio from a video clip to a free layer.
+- "Apply to all clips with speech".
+
+## 12. Auto captions
+
+Screens: `TabletCaptions`, `TabletCaptions--transcribe-tab`, `CaptionsSetup`, `CaptionsSetup--small-model`, `CaptionsEdit`, `CaptionsEdit--karaoke`.
+
+- Whisper runs on the machine (whisper.cpp, on the GPU). Models: Tiny 78 MB, Base 148 MB (recommended, default), Small 488 MB, Large v3 Turbo (quantized) 574 MB. Choosing a model that is not installed offers "Download N MB and generate".
+- Listen to: Main clips, Voiceover, All tracks. Spoken language: auto-detect or pick. Optional translate to English (Whisper translate task).
+- Options: highlight each word as it is spoken, remove filler words, put captions on a new top layer.
+- Captions are clips on a layer, linked to the source clip they came from.
+- Styles: Clean, Bold pop, Boxed, Karaoke, Minimal. Position Top, Middle, Bottom; size; max 2 lines per caption.
+- Editing: click a word to edit, split, merge with next, words to check (low confidence, underlined), search and replace.
+- Export and import `.srt`.
+- Offline translation into extra caption languages (language chips), using downloadable language pairs.
+
+## 13. Edit by text
+
+Screens: `TabletTranscript`, `TabletTranscript--nothing-cut`, `Transcript`, `Transcript--fillers-kept`.
+
+- Shows the transcript of clips and voiceover with source and time.
+- Cut filler words (um, uh, you know and similar) in one click; shows how many were found.
+- Cut pauses longer than a threshold (0.3 to 2.0 s, default 0.5 s).
+- Click any word or pause to cut or restore it.
+- Cuts ripple through every layer so everything after stays in sync.
+- Shows new length, number of cuts and time saved; removed ranges show as bands on the timeline.
+
+## 14. Cutout and chroma key
+
+Screens: `Cutout`, `Cutout--chroma-key`.
+
+- Remove background (AI): person segmentation frame by frame on the machine, edge refine (default 40), hair detail (default 70).
+- Show behind the subject: the layer below, blur, clear (transparent), colour.
+- Chroma key: key colour with eyedropper, similarity (42), smoothness (18), spill removal (60).
+
+## 15. Auto-reframe
+
+Screens: `Reframe`, `Reframe--square-face`.
+
+- Creates a copy of a project in a new ratio (9:16, 1:1, 4:5) with a crop window that follows the subject.
+- Follow: Subject, Face, Fixed. Camera motion from smooth to quick. Keep titles and captions inside the frame.
+- The crop path can be adjusted later with keyframes.
+
+## 16. Export
+
+Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, `ExportProgress--paused`, `ExportProgress--finished`, `ExportDone`.
+
+- Resolution 720p, 1080p, 2K, 4K. Frame rate 24 to 60. Codec H.264 (plays everywhere), HEVC (smaller), AV1 (smallest). A codec the machine cannot encode is shown disabled with the reason (desktop: "Not on this GPU"); HEVC needs a hardware encoder, H.264 and AV1 fall back to slower software encoders with a notice.
+- Quality: Smaller, Recommended, High. Captions: Burn in, Separate `.srt`, Off.
+- Also save: captions `.srt`, audio-only `.m4a`, thumbnail `.jpg`, project `.otio`.
+- Estimated size. Base H.264 bitrates at 30 fps: 720p 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps. Multipliers: frame rate above 30 ×1.5; quality ×0.6 / ×1 / ×1.6; HEVC ×0.6; AV1 ×0.5. Size = bitrate × duration / 8 + about 1.3 MB of audio.
+- Desktop: the output file is chosen with a Save dialog; the default folder is `~/Videos/Clipra`.
+- Desktop: export renders from a snapshot of the project, from original media, in the background. Editing can continue and does not change the running export. Progress shows in the header; pause, resume, cancel. One export at a time. A desktop notification says when it is done. Closing the window during an export asks "Quit and cancel export?".
+- When done: the Saved screen with play, "Show in folder", "Open", "Copy path" and Back to editing (desktop replaces Share and Open Gallery).
+
+## 17. Ads and Clipra Pro
+
+Not on desktop. There are no ads, no consent form, no purchase and no Pro entry points.
+
+## 18. AI models
+
+Screens: `Models`, `Models--tiny-downloaded`, `Onboarding`.
+
+- Lists Whisper models, voice cleanup models and offline translation pairs with size and state (Get, Installed, Built in, Default).
+- Shows total storage used by speech and voice models.
+- Desktop: "Ask before downloading on a metered connection" (default on) replaces Wi-Fi only. "Use the GPU" (default on) runs models on the GPU where that is faster (ADR 0005).
+- Face and subject tracking models are built into the app.
+- Models come straight from their official sources: Whisper from the whisper.cpp project on Hugging Face, DeepFilterNet 3 from its GitHub repository, translation models from Mozilla's Firefox Translations registry. Each file is checked before use.
+- Sizes are real: before a download, the size of the official file; once installed, the size of the files on disk, in decimal units (1 MB = 1,000,000 bytes), so Whisper Base shows 148 MB.
+
+## 19. First run
+
+Screen: `Onboarding`.
+
+- Promise: No account. No upload. No watermark.
+- Three on-device highlights: captions and editing by text offline, voice cleanup, face blur and reframing.
+- Choose what to download now (Whisper Base and DeepFilterNet 3 preselected, Whisper Small optional) with the total size; skip is allowed.
+- Desktop: if the GPU or its driver misses something the app needs (Vulkan 1.3, a hardware decoder for H.264 or HEVC), the first run says so once and explains how to fix it.
+
+## 20. Desktop layout
+
+Screens: all `Tablet*` boards.
+
+- Landscape layout: tool rail (Media, Audio, Text, Effects, Transitions, Captions), a library panel, the preview, an inspector, and a full-width timeline with layer headers.
+- Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
+- Home combines the project grid with an inline New project panel.
+- Dark theme only, as on mobile.
+
+## 21. Settings
+
+- Language: System (default), English, Polski.
+- Proxies: Auto, Always, Off. Storage: cache size with "Clear cache"; models (section 18).
+- AI models: metered-connection prompt, Use the GPU.
+- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, and Slint's attribution), privacy notes.
+
+## 22. Check for updates
+
+- Settings, About shows the running version and a "Check for updates" button. Nothing is checked automatically or in the background.
+- A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page. Development builds show their build instead of comparing.
+- In the Flatpak build the result adds "Update from your software centre".
+
+## 23. Languages and accessibility
+
+- English and Polish, as on mobile: the same strings, sentence case, fixed feature names, regular hyphens. The language follows the system, with an override in Settings.
+- Text contrast at least 4.5:1. Icon-only controls have accessible names; timeline clips announce type, name, duration, layer, and linked or selected state; disabled options stay visible and say why.
+- Screen readers are supported through Slint's accessibility (AccessKit / AT-SPI).
+
+## 24. Out of scope for v1
+
+- Windows and macOS releases (the code stays portable to Windows; ADR 0006).
+- HDR editing and export.
+- Cloud sync, accounts, collaboration, stock media libraries, plugins.
+- Multiple windows, floating panels, touch input.
+- Sharing project bundles between devices (a project file can be imported; its media is relinked).

@@ -1,0 +1,1578 @@
+{
+ "repo": "ideaconnect/clipra-desktop",
+ "project": {
+  "owner": "ideaconnect",
+  "title": "ClipraDesktopPlan"
+ },
+ "milestones": [
+  {
+   "id": "M0",
+   "title": "M0 · Foundations",
+   "description": "A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests."
+  },
+  {
+   "id": "M1",
+   "title": "M1 · Spike: shared device and zero-copy preview",
+   "description": "Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps."
+  },
+  {
+   "id": "M2",
+   "title": "M2 · Engine core",
+   "description": "Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue."
+  },
+  {
+   "id": "M3",
+   "title": "M3 · Editor UI",
+   "description": "The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish."
+  },
+  {
+   "id": "M4",
+   "title": "M4 · Compositing and effects",
+   "description": "Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens."
+  },
+  {
+   "id": "M5",
+   "title": "M5 · Text",
+   "description": "Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens."
+  },
+  {
+   "id": "M6",
+   "title": "M6 · Export",
+   "description": "Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen."
+  },
+  {
+   "id": "M7",
+   "title": "M7 · Audio tools",
+   "description": "Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording."
+  },
+  {
+   "id": "M8",
+   "title": "M8 · Captions and Edit by text",
+   "description": "AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text."
+  },
+  {
+   "id": "M9",
+   "title": "M9 · Vision tools",
+   "description": "Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU."
+  },
+  {
+   "id": "M10",
+   "title": "M10 · Performance and polish",
+   "description": "Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates."
+  },
+  {
+   "id": "M11",
+   "title": "M11 · Linux release",
+   "description": "Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow."
+  }
+ ],
+ "labels": [
+  {
+   "name": "type:epic",
+   "color": "5319E7",
+   "description": "A milestone-sized goal with sub-issues"
+  },
+  {
+   "name": "type:task",
+   "color": "1D76DB",
+   "description": "A unit of implementation work"
+  },
+  {
+   "name": "type:spike",
+   "color": "FBCA04",
+   "description": "Time-boxed research that decides the architecture"
+  },
+  {
+   "name": "milestone:M0",
+   "color": "C5DEF5",
+   "description": "Foundations"
+  },
+  {
+   "name": "milestone:M1",
+   "color": "C5DEF5",
+   "description": "Spike: shared device and zero-copy preview"
+  },
+  {
+   "name": "milestone:M2",
+   "color": "C5DEF5",
+   "description": "Engine core"
+  },
+  {
+   "name": "milestone:M3",
+   "color": "C5DEF5",
+   "description": "Editor UI"
+  },
+  {
+   "name": "milestone:M4",
+   "color": "C5DEF5",
+   "description": "Compositing and effects"
+  },
+  {
+   "name": "milestone:M5",
+   "color": "C5DEF5",
+   "description": "Text"
+  },
+  {
+   "name": "milestone:M6",
+   "color": "C5DEF5",
+   "description": "Export"
+  },
+  {
+   "name": "milestone:M7",
+   "color": "C5DEF5",
+   "description": "Audio tools"
+  },
+  {
+   "name": "milestone:M8",
+   "color": "C5DEF5",
+   "description": "Captions and Edit by text"
+  },
+  {
+   "name": "milestone:M9",
+   "color": "C5DEF5",
+   "description": "Vision tools"
+  },
+  {
+   "name": "milestone:M10",
+   "color": "C5DEF5",
+   "description": "Performance and polish"
+  },
+  {
+   "name": "milestone:M11",
+   "color": "C5DEF5",
+   "description": "Linux release"
+  }
+ ],
+ "issues": [
+  {
+   "key": "E-M0",
+   "kind": "epic",
+   "milestone": "M0",
+   "title": "M0 Foundations",
+   "goal": "A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests.",
+   "tasks": [
+    "M0-workspace",
+    "M0-ci",
+    "M0-licenses",
+    "M0-model-schema",
+    "M0-model-commands",
+    "M0-model-maths",
+    "M0-model-text-export"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "E-M1",
+   "kind": "epic",
+   "milestone": "M1",
+   "title": "M1 Spike: shared device and zero-copy preview",
+   "goal": "Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps.",
+   "tasks": [
+    "M1-gpu-device",
+    "M1-ffmpeg-sys",
+    "M1-vulkan-decode",
+    "M1-slint-shell",
+    "M1-timeline-proto",
+    "M1-spike-report"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "E-M2",
+   "kind": "epic",
+   "milestone": "M2",
+   "title": "M2 Engine core",
+   "goal": "Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue.",
+   "tasks": [
+    "M2-render-timeline",
+    "M2-compositor",
+    "M2-decoders",
+    "M2-audio-playback",
+    "M2-player",
+    "M2-import",
+    "M2-jobs-cache"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "E-M3",
+   "kind": "epic",
+   "milestone": "M3",
+   "title": "M3 Editor UI",
+   "goal": "The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish.",
+   "tasks": [
+    "M3-theme",
+    "M3-home",
+    "M3-editor-layout",
+    "M3-timeline",
+    "M3-input",
+    "M3-session",
+    "M3-settings-i18n"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "E-M4",
+   "kind": "epic",
+   "milestone": "M4",
+   "title": "M4 Compositing and effects",
+   "goal": "Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens.",
+   "tasks": [
+    "M4-transform",
+    "M4-blend",
+    "M4-speed",
+    "M4-filters",
+    "M4-transitions",
+    "M4-masks-color",
+    "M4-panels"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "E-M5",
+   "kind": "epic",
+   "milestone": "M5",
+   "title": "M5 Text",
+   "goal": "Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens.",
+   "tasks": [
+    "M5-text-render",
+    "M5-text-anim",
+    "M5-caption-render",
+    "M5-text-panel"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M5"
+   ]
+  },
+  {
+   "key": "E-M6",
+   "kind": "epic",
+   "milestone": "M6",
+   "title": "M6 Export",
+   "goal": "Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen.",
+   "tasks": [
+    "M6-encoders",
+    "M6-export",
+    "M6-extras",
+    "M6-screens"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M6"
+   ]
+  },
+  {
+   "key": "E-M7",
+   "kind": "epic",
+   "milestone": "M7",
+   "title": "M7 Audio tools",
+   "goal": "Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording.",
+   "tasks": [
+    "M7-loudness",
+    "M7-noise",
+    "M7-ducking-beats",
+    "M7-voiceover",
+    "M7-panel"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M7"
+   ]
+  },
+  {
+   "key": "E-M8",
+   "kind": "epic",
+   "milestone": "M8",
+   "title": "M8 Captions and Edit by text",
+   "goal": "AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text.",
+   "tasks": [
+    "M8-models",
+    "M8-whisper",
+    "M8-captions",
+    "M8-translate",
+    "M8-edit-by-text"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M8"
+   ]
+  },
+  {
+   "key": "E-M9",
+   "kind": "epic",
+   "milestone": "M9",
+   "title": "M9 Vision tools",
+   "goal": "Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU.",
+   "tasks": [
+    "M9-onnx-models",
+    "M9-cutout",
+    "M9-face-reframe",
+    "M9-stabilize"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M9"
+   ]
+  },
+  {
+   "key": "E-M10",
+   "kind": "epic",
+   "milestone": "M10",
+   "title": "M10 Performance and polish",
+   "goal": "Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates.",
+   "tasks": [
+    "M10-budgets",
+    "M10-a11y",
+    "M10-onboarding",
+    "M10-update-check"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M10"
+   ]
+  },
+  {
+   "key": "E-M11",
+   "kind": "epic",
+   "milestone": "M11",
+   "title": "M11 Linux release",
+   "goal": "Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow.",
+   "tasks": [
+    "M11-ffmpeg-build",
+    "M11-flatpak",
+    "M11-packages",
+    "M11-licenses"
+   ],
+   "labels": [
+    "type:epic",
+    "milestone:M11"
+   ]
+  },
+  {
+   "key": "M0-workspace",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Create the Cargo workspace and crate skeletons",
+   "goal": "Set up the workspace of docs/architecture.md section 2 with a rust-toolchain file, shared lints and an xtask crate.",
+   "acceptance": [
+    "`cargo build --workspace` and `cargo test --workspace` pass",
+    "Every crate of the architecture exists with a README line and a doc comment",
+    "The dependency rules hold (only clipra-ui uses Slint, only clipra-platform has cfg(target_os))"
+   ],
+   "depends": [],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M0-ci",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Set up CI: format, lint, tests, licenses and a Windows build",
+   "goal": "GitHub Actions on every pull request and on main.",
+   "acceptance": [
+    "Linux job runs fmt, clippy -D warnings, tests and cargo-deny",
+    "Windows job builds the workspace and runs the GPU-free tests",
+    "A pull request is ready only when CI is green"
+   ],
+   "depends": [
+    "M0-workspace"
+   ],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M0-licenses",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Enforce the license policy with cargo-deny",
+   "goal": "deny.toml with the ADR 0002 allowlist and exceptions; docs/third-party.md.",
+   "acceptance": [
+    "`cargo deny check` passes and fails on a GPL crate",
+    "Every dependency is listed in docs/third-party.md"
+   ],
+   "depends": [
+    "M0-workspace"
+   ],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M0-model-schema",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Port the project schema and JSON format",
+   "goal": "Port core:model Project, Format, Layer, Clip, MediaAsset, Transition, LinkGroup, Transcript and their parts with the mobile JSON names and defaults.",
+   "acceptance": [
+    "Mobile project fixtures read and write back to equal JSON trees",
+    "Newer versions are refused, unknown keys ignored",
+    "The ported schema tests pass"
+   ],
+   "depends": [
+    "M0-workspace"
+   ],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M0-model-commands",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Port edit commands and undo/redo",
+   "goal": "Port EditCommand, EditHistory and every command (clips, layers, links, keyframes, transitions, effects, colour, captions, mosaic, relink, snapping).",
+   "acceptance": [
+    "The ported command tests pass",
+    "Undo and redo restore equal projects"
+   ],
+   "depends": [
+    "M0-model-schema"
+   ],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M0-model-maths",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Port timeline and look maths",
+   "goal": "Port keyframes, animations, speed curves, transitions, filters and recipes, colour maths, cube LUTs, cutout maths, stabilizing, face tracking, reframe and clip geometry.",
+   "acceptance": [
+    "The ported maths tests pass with the mobile numbers"
+   ],
+   "depends": [
+    "M0-model-schema"
+   ],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M0-model-text-export",
+   "kind": "task",
+   "milestone": "M0",
+   "title": "Port captions, edit by text and export settings",
+   "goal": "Port captions, caption text, text cuts, fillers, .srt, text templates, export settings and the size estimate, the left-out check and the OTIO writer.",
+   "acceptance": [
+    "The ported tests pass",
+    ".srt and .otio outputs match the mobile outputs for the fixtures"
+   ],
+   "depends": [
+    "M0-model-schema"
+   ],
+   "epic": "E-M0",
+   "labels": [
+    "type:task",
+    "milestone:M0"
+   ]
+  },
+  {
+   "key": "M1-gpu-device",
+   "kind": "spike",
+   "milestone": "M1",
+   "title": "Create the shared Vulkan device with video queues",
+   "goal": "clipra-gpu SharedDevice through wgpu-hal open_with_callback with graphics, compute, transfer, video decode and encode queues; GpuCaps from the device.",
+   "acceptance": [
+    "The device is created on RADV with decode and encode queues",
+    "GpuCaps lists the supported decode and encode codecs and profiles",
+    "Falls back to a device without video queues on lavapipe"
+   ],
+   "depends": [
+    "M0-workspace"
+   ],
+   "epic": "E-M1",
+   "labels": [
+    "type:spike",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "M1-ffmpeg-sys",
+   "kind": "spike",
+   "milestone": "M1",
+   "title": "Generate FFmpeg bindings and a safe wrapper",
+   "goal": "clipra-media-sys with bindgen against FFmpeg 9.x; Demuxer, decoders, encoders, muxer, frames, probe and fingerprint.",
+   "acceptance": [
+    "Probing the mobile golden clips returns their duration, size and streams",
+    "Software decode of a clip yields the expected frame count",
+    "fingerprint matches the mobile media id"
+   ],
+   "depends": [
+    "M0-workspace"
+   ],
+   "epic": "E-M1",
+   "labels": [
+    "type:spike",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "M1-vulkan-decode",
+   "kind": "spike",
+   "milestone": "M1",
+   "title": "Decode on our device and import frames without a copy",
+   "goal": "FFmpeg Vulkan hwcontext built from SharedDevice; AVVkFrame planes imported as wgpu textures with semaphore waits; NV12/P010 to RGB pass.",
+   "acceptance": [
+    "A 4K60 H.264 or HEVC clip decodes on the GPU at 60 fps or more on the reference machine",
+    "No CPU copy of the frame happens (checked by tracing)",
+    "The converted frame matches the software decode within tolerance"
+   ],
+   "depends": [
+    "M1-gpu-device",
+    "M1-ffmpeg-sys"
+   ],
+   "epic": "E-M1",
+   "labels": [
+    "type:spike",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "M1-slint-shell",
+   "kind": "spike",
+   "milestone": "M1",
+   "title": "Show decoded frames in a Slint window on our device",
+   "goal": "clipra-ui window with Slint's wgpu renderer on WGPUConfiguration::Manual; the decoded frame shown as an Image.",
+   "acceptance": [
+    "A 4K60 clip plays in a Slint window on KDE Plasma Wayland without dropped frames",
+    "The window is Wayland-native"
+   ],
+   "depends": [
+    "M1-vulkan-decode"
+   ],
+   "epic": "E-M1",
+   "labels": [
+    "type:spike",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "M1-timeline-proto",
+   "kind": "spike",
+   "milestone": "M1",
+   "title": "Prototype the timeline component",
+   "goal": "A Slint timeline with lanes, 500 clips, zoom and scroll, virtualized.",
+   "acceptance": [
+    "Scrolling and zooming 500 clips stays at 60 fps on the reference machine"
+   ],
+   "depends": [
+    "M1-slint-shell"
+   ],
+   "epic": "E-M1",
+   "labels": [
+    "type:spike",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "M1-spike-report",
+   "kind": "spike",
+   "milestone": "M1",
+   "title": "Write the spike report and update the ADRs",
+   "goal": "docs/spikes/m1-shared-device.md with measurements; ADRs updated if a decision changes.",
+   "acceptance": [
+    "The report lists what worked, what did not and the numbers"
+   ],
+   "depends": [
+    "M1-slint-shell",
+    "M1-timeline-proto"
+   ],
+   "epic": "E-M1",
+   "labels": [
+    "type:spike",
+    "milestone:M1"
+   ]
+  },
+  {
+   "key": "M2-render-timeline",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Build the render timeline from a project",
+   "goal": "Port ProjectRender and RenderTimeline: active clips per layer at a time, source times through speed and reverse, transforms, effects and transitions.",
+   "acceptance": [
+    "The render timeline tests pass for the fixtures"
+   ],
+   "depends": [
+    "M0-model-maths"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M2-compositor",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Build the compositor base on wgpu",
+   "goal": "Clear, draw layers L1 up with the clip pass and Normal blending into Rgba16Float targets; photos as textures; background modes.",
+   "acceptance": [
+    "Golden tests of layered frames pass on lavapipe and on the GPU"
+   ],
+   "depends": [
+    "M1-vulkan-decode",
+    "M2-render-timeline"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M2-decoders",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Decoder pool, frame cache and seeking",
+   "goal": "One decoder per active video clip, 2-3 frames ahead, cancel on seek, frame cache for scrubbing, codec fallback chain.",
+   "acceptance": [
+    "A frame is shown less than 150 ms after a seek on the reference machine",
+    "Fallback to software works when Vulkan decode is unavailable"
+   ],
+   "depends": [
+    "M1-vulkan-decode"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M2-audio-playback",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Audio mixing and playback on the audio clock",
+   "goal": "Audio decode to 48 kHz f32, per layer mixing with mute, cpal output, the audio clock driving video presentation.",
+   "acceptance": [
+    "A 3-layer project plays in sync (A/V offset under 20 ms)"
+   ],
+   "depends": [
+    "M1-ffmpeg-sys"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M2-player",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Preview player",
+   "goal": "Play, pause, seek, frame step, loop over a project snapshot; renders at the preview size; drops video frames, never audio.",
+   "acceptance": [
+    "A 4K30 project with 3 video layers plays at 29 fps or more on the reference machine"
+   ],
+   "depends": [
+    "M2-compositor",
+    "M2-decoders",
+    "M2-audio-playback"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M2-import",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Import, probing, fingerprints and relink",
+   "goal": "Add media from paths; probe; fingerprint; missing media detection and relink by fingerprint.",
+   "acceptance": [
+    "Imported clips get the mobile media id",
+    "A mobile project opens with missing media and relinks from a folder"
+   ],
+   "depends": [
+    "M1-ffmpeg-sys",
+    "M0-model-commands"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M2-jobs-cache",
+   "kind": "task",
+   "milestone": "M2",
+   "title": "Job queue, caches and proxies",
+   "goal": "Background jobs with priorities; thumbnails, filmstrips, waveforms; Proxies Auto, Always, Off at 1080p.",
+   "acceptance": [
+    "Proxies are made only for sources the GPU cannot decode in real time in Auto",
+    "Caches rebuild after Clear cache"
+   ],
+   "depends": [
+    "M2-import"
+   ],
+   "epic": "E-M2",
+   "labels": [
+    "type:task",
+    "milestone:M2"
+   ]
+  },
+  {
+   "key": "M3-theme",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Slint theme and shared components",
+   "goal": "Tokens from design/tokens.json; fonts; icons; buttons, chips, segmented controls, sliders, switches, cards, tool rail, inspector scaffolding.",
+   "acceptance": [
+    "Screenshot tests of the components match the design within tolerance",
+    "No hardcoded colour, size or radius in screens"
+   ],
+   "depends": [
+    "M1-slint-shell"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M3-home",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Home and New project",
+   "goal": "Project library grid with inline New project panel, quick actions, import project, show in file manager.",
+   "acceptance": [
+    "Matches TabletHome",
+    "Creating a project opens the editor"
+   ],
+   "depends": [
+    "M3-theme",
+    "M0-model-schema"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M3-editor-layout",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Editor layout: header, tool rail, library, preview, inspector, timeline",
+   "goal": "The TabletEditor layout in a resizable window with remembered splitters; preview handles.",
+   "acceptance": [
+    "Matches TabletEditor at 1280x800",
+    "Resizes down to 1280x720 without overlap"
+   ],
+   "depends": [
+    "M3-theme",
+    "M2-player"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M3-timeline",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Timeline editing",
+   "goal": "Select, move, trim, split, ripple, snap, layers with hide, mute and lock, drag between layers, new layer above, linked clips, zoom.",
+   "acceptance": [
+    "Every edit is one undoable command",
+    "Matches the timeline geometry of TabletEditor"
+   ],
+   "depends": [
+    "M3-editor-layout",
+    "M1-timeline-proto",
+    "M0-model-commands"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M3-input",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Keyboard shortcuts, menus and drag and drop",
+   "goal": "The shortcut table of the spec, right-click menus, focus rings, drag and drop from the file manager.",
+   "acceptance": [
+    "Every shortcut in spec section 3.1 works",
+    "Every control is reachable with Tab"
+   ],
+   "depends": [
+    "M3-timeline"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M3-session",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Session: undo, redo and autosave",
+   "goal": "Session owning project and history; debounced autosave to the library.",
+   "acceptance": [
+    "Killing the app loses at most the last edit"
+   ],
+   "depends": [
+    "M0-model-commands"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M3-settings-i18n",
+   "kind": "task",
+   "milestone": "M3",
+   "title": "Settings, English and Polish",
+   "goal": "Settings screen; @tr() strings with en and pl .po files from the mobile strings.",
+   "acceptance": [
+    "Every screen renders in Polish without clipping"
+   ],
+   "depends": [
+    "M3-theme"
+   ],
+   "epic": "E-M3",
+   "labels": [
+    "type:task",
+    "milestone:M3"
+   ]
+  },
+  {
+   "key": "M4-transform",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "Transform, handles and keyframes",
+   "goal": "Position, scale, rotation, crop, flip, fit/fill; preview handles; keyframes for transform, opacity and masks.",
+   "acceptance": [
+    "Golden tests match mobile ClipGeometry and keyframe goldens"
+   ],
+   "depends": [
+    "M2-compositor",
+    "M3-editor-layout"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M4-blend",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "16 blend modes",
+   "goal": "Port the BLEND shader to WGSL.",
+   "acceptance": [
+    "Blend goldens match the CPU reference within tolerance"
+   ],
+   "depends": [
+    "M2-compositor"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M4-speed",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "Speed, ramps, reverse and freeze",
+   "goal": "Constant speed with pitch kept (Sonic port), ramps, reversed clips, freeze frames.",
+   "acceptance": [
+    "Speed tests match mobile SpeedCurve",
+    "Reversed clips play in real time with proxies"
+   ],
+   "depends": [
+    "M2-player"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M4-filters",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "24 filters",
+   "goal": "Port FILTER and BLUR shaders and filter recipes; effect stack; apply to all.",
+   "acceptance": [
+    "All 24 filter goldens match"
+   ],
+   "depends": [
+    "M2-compositor"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M4-transitions",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "24 transitions",
+   "goal": "Port the TRANSITION shader; durations, easing, apply to all.",
+   "acceptance": [
+    "All 72 transition goldens match"
+   ],
+   "depends": [
+    "M2-compositor"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M4-masks-color",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "Masks, colour grading, LUTs and adjustment clips",
+   "goal": "Rectangle and oval masks with feather and invert; grade with HSL and LUT; imported .cube; adjustment clips; mosaic layouts.",
+   "acceptance": [
+    "Mask and colour goldens match",
+    "Imported .cube files from 2 to 129 points load"
+   ],
+   "depends": [
+    "M2-compositor"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M4-panels",
+   "kind": "task",
+   "milestone": "M4",
+   "title": "Effects, color, speed and animate panels",
+   "goal": "TabletEffects and the inspector tabs wired to the commands.",
+   "acceptance": [
+    "Matches TabletEffects and the TabletEditor tab states"
+   ],
+   "depends": [
+    "M4-filters",
+    "M4-transitions",
+    "M4-masks-color",
+    "M3-editor-layout"
+   ],
+   "epic": "E-M4",
+   "labels": [
+    "type:task",
+    "milestone:M4"
+   ]
+  },
+  {
+   "key": "M5-text-render",
+   "kind": "task",
+   "milestone": "M5",
+   "title": "Text layout and GPU rendering",
+   "goal": "parley layout and vello drawing on the shared device; the 12 text effects; text cards.",
+   "acceptance": [
+    "All 12 text effect goldens match within tolerance"
+   ],
+   "depends": [
+    "M2-compositor"
+   ],
+   "epic": "E-M5",
+   "labels": [
+    "type:task",
+    "milestone:M5"
+   ]
+  },
+  {
+   "key": "M5-text-anim",
+   "kind": "task",
+   "milestone": "M5",
+   "title": "Text animations and templates",
+   "goal": "Animations in and out, templates, save as template, safe area guides.",
+   "acceptance": [
+    "Animation phases match mobile TextMotion"
+   ],
+   "depends": [
+    "M5-text-render"
+   ],
+   "epic": "E-M5",
+   "labels": [
+    "type:task",
+    "milestone:M5"
+   ]
+  },
+  {
+   "key": "M5-caption-render",
+   "kind": "task",
+   "milestone": "M5",
+   "title": "Caption styles",
+   "goal": "Clean, Bold pop, Boxed, Karaoke, Minimal; position, size, max 2 lines, word highlight.",
+   "acceptance": [
+    "All caption goldens match"
+   ],
+   "depends": [
+    "M5-text-render"
+   ],
+   "epic": "E-M5",
+   "labels": [
+    "type:task",
+    "milestone:M5"
+   ]
+  },
+  {
+   "key": "M5-text-panel",
+   "kind": "task",
+   "milestone": "M5",
+   "title": "Text panel",
+   "goal": "TabletText: templates, effects, text inspector.",
+   "acceptance": [
+    "Matches TabletText"
+   ],
+   "depends": [
+    "M5-text-anim",
+    "M3-editor-layout"
+   ],
+   "epic": "E-M5",
+   "labels": [
+    "type:task",
+    "milestone:M5"
+   ]
+  },
+  {
+   "key": "M6-encoders",
+   "kind": "task",
+   "milestone": "M6",
+   "title": "Encoder selection and capabilities",
+   "goal": "Vulkan Video, VA-API and software encoders; capability checks for codec, resolution and 10-bit; reasons for disabled codecs.",
+   "acceptance": [
+    "The export screen disables what the machine cannot encode and says why"
+   ],
+   "depends": [
+    "M1-gpu-device",
+    "M1-ffmpeg-sys"
+   ],
+   "epic": "E-M6",
+   "labels": [
+    "type:task",
+    "milestone:M6"
+   ]
+  },
+  {
+   "key": "M6-export",
+   "kind": "task",
+   "milestone": "M6",
+   "title": "Export pipeline",
+   "goal": "Snapshot, own decoders, render at output size, NV12 on the GPU, encode, AAC audio, MP4; pause, resume, cancel; progress.",
+   "acceptance": [
+    "A 42 s 3-layer 4K30 export to HEVC takes under 42 s on the reference machine",
+    "Output plays in common players and has the expected bitrate"
+   ],
+   "depends": [
+    "M6-encoders",
+    "M2-player"
+   ],
+   "epic": "E-M6",
+   "labels": [
+    "type:task",
+    "milestone:M6"
+   ]
+  },
+  {
+   "key": "M6-extras",
+   "kind": "task",
+   "milestone": "M6",
+   "title": "Export extras",
+   "goal": ".srt, .m4a, .jpg and .otio saved after the video; metadata replaced with the export time.",
+   "acceptance": [
+    "Extras match the mobile outputs for the fixtures"
+   ],
+   "depends": [
+    "M6-export",
+    "M0-model-text-export"
+   ],
+   "epic": "E-M6",
+   "labels": [
+    "type:task",
+    "milestone:M6"
+   ]
+  },
+  {
+   "key": "M6-screens",
+   "kind": "task",
+   "milestone": "M6",
+   "title": "Export screens and notification",
+   "goal": "TabletExport, progress in the header, Saved screen, desktop notification.",
+   "acceptance": [
+    "Matches TabletExport",
+    "Editing during export does not change the output"
+   ],
+   "depends": [
+    "M6-export",
+    "M3-editor-layout"
+   ],
+   "epic": "E-M6",
+   "labels": [
+    "type:task",
+    "milestone:M6"
+   ]
+  },
+  {
+   "key": "M7-loudness",
+   "kind": "task",
+   "milestone": "M7",
+   "title": "Loudness normalization and gain",
+   "goal": "Port ClipGain and the loudness meter; volume, fades, normalization, limiter.",
+   "acceptance": [
+    "Loudness tests match the mobile LoudnessMeter numbers"
+   ],
+   "depends": [
+    "M2-audio-playback"
+   ],
+   "epic": "E-M7",
+   "labels": [
+    "type:task",
+    "milestone:M7"
+   ]
+  },
+  {
+   "key": "M7-noise",
+   "kind": "task",
+   "milestone": "M7",
+   "title": "Noise reduction and AI voice cleanup",
+   "goal": "Spectral gate; DeepFilterNet 3 on ONNX Runtime (WebGPU, CPU fallback); RNNoise.",
+   "acceptance": [
+    "DeepFilterNet output matches the mobile golden within tolerance",
+    "10 s of audio cleans in under 1 s on the reference machine"
+   ],
+   "depends": [
+    "M7-loudness"
+   ],
+   "epic": "E-M7",
+   "labels": [
+    "type:task",
+    "milestone:M7"
+   ]
+  },
+  {
+   "key": "M7-ducking-beats",
+   "kind": "task",
+   "milestone": "M7",
+   "title": "Ducking, speech and beat detection",
+   "goal": "Port speech and beat detectors; ducking envelopes; beat markers with snapping.",
+   "acceptance": [
+    "Detector tests match the mobile numbers"
+   ],
+   "depends": [
+    "M7-loudness"
+   ],
+   "epic": "E-M7",
+   "labels": [
+    "type:task",
+    "milestone:M7"
+   ]
+  },
+  {
+   "key": "M7-voiceover",
+   "kind": "task",
+   "milestone": "M7",
+   "title": "Voiceover recording and waveforms",
+   "goal": "cpal input to AAC .m4a on the first free layer; waveform peaks every 20 ms.",
+   "acceptance": [
+    "A recording lands on the first free layer at the playhead"
+   ],
+   "depends": [
+    "M2-audio-playback"
+   ],
+   "epic": "E-M7",
+   "labels": [
+    "type:task",
+    "milestone:M7"
+   ]
+  },
+  {
+   "key": "M7-panel",
+   "kind": "task",
+   "milestone": "M7",
+   "title": "Audio panel",
+   "goal": "TabletAudio wired to the audio commands.",
+   "acceptance": [
+    "Matches TabletAudio and its music state"
+   ],
+   "depends": [
+    "M7-noise",
+    "M7-ducking-beats",
+    "M3-editor-layout"
+   ],
+   "epic": "E-M7",
+   "labels": [
+    "type:task",
+    "milestone:M7"
+   ]
+  },
+  {
+   "key": "M8-models",
+   "kind": "task",
+   "milestone": "M8",
+   "title": "Model catalog, downloads and the AI models screen",
+   "goal": "Port ModelCatalog, ModelDownloader, ModelStore and TarReader; metered prompt; Models screen.",
+   "acceptance": [
+    "Downloads resume and fail on a wrong SHA-256",
+    "Sizes show in decimal units"
+   ],
+   "depends": [
+    "M3-settings-i18n"
+   ],
+   "epic": "E-M8",
+   "labels": [
+    "type:task",
+    "milestone:M8"
+   ]
+  },
+  {
+   "key": "M8-whisper",
+   "kind": "task",
+   "milestone": "M8",
+   "title": "whisper.cpp on Vulkan",
+   "goal": "Build whisper.cpp with the Vulkan backend; FFI; word timing; language choice.",
+   "acceptance": [
+    "Whisper base transcribes 42 s in under 3 s on the reference machine",
+    "Word times match the mobile golden within 0.1 s"
+   ],
+   "depends": [
+    "M8-models"
+   ],
+   "epic": "E-M8",
+   "labels": [
+    "type:task",
+    "milestone:M8"
+   ]
+  },
+  {
+   "key": "M8-captions",
+   "kind": "task",
+   "milestone": "M8",
+   "title": "Auto captions flow and editing",
+   "goal": "Setup, generation, caption clips linked to sources, editing, words to check, search and replace, .srt import and export.",
+   "acceptance": [
+    "Matches TabletCaptions and its transcribe tab"
+   ],
+   "depends": [
+    "M8-whisper",
+    "M5-caption-render"
+   ],
+   "epic": "E-M8",
+   "labels": [
+    "type:task",
+    "milestone:M8"
+   ]
+  },
+  {
+   "key": "M8-translate",
+   "kind": "task",
+   "milestone": "M8",
+   "title": "Offline caption translation",
+   "goal": "Marian browsermt build and FFI; language pairs en-pl and en-de with English pivot.",
+   "acceptance": [
+    "Translation tests reach chrF 50 on the mobile test set"
+   ],
+   "depends": [
+    "M8-models"
+   ],
+   "epic": "E-M8",
+   "labels": [
+    "type:task",
+    "milestone:M8"
+   ]
+  },
+  {
+   "key": "M8-edit-by-text",
+   "kind": "task",
+   "milestone": "M8",
+   "title": "Edit by text",
+   "goal": "Transcript panel, cut fillers and pauses, click to cut or restore, ripple through every layer, cut bands.",
+   "acceptance": [
+    "Matches TabletTranscript and its nothing-cut state"
+   ],
+   "depends": [
+    "M8-whisper"
+   ],
+   "epic": "E-M8",
+   "labels": [
+    "type:task",
+    "milestone:M8"
+   ]
+  },
+  {
+   "key": "M9-onnx-models",
+   "kind": "task",
+   "milestone": "M9",
+   "title": "Convert the MediaPipe models and run them on the GPU",
+   "goal": "xtask models converts the pinned .tflite files to ONNX with provenance; ONNX Runtime WebGPU execution.",
+   "acceptance": [
+    "Converted outputs match the TFLite outputs within tolerance",
+    "CI checks the conversion is reproducible"
+   ],
+   "depends": [
+    "M8-models"
+   ],
+   "epic": "E-M9",
+   "labels": [
+    "type:task",
+    "milestone:M9"
+   ]
+  },
+  {
+   "key": "M9-cutout",
+   "kind": "task",
+   "milestone": "M9",
+   "title": "Cutout and chroma key",
+   "goal": "Person masks per frame cached by media id; edge refine and hair detail; behind modes; chroma key with eyedropper.",
+   "acceptance": [
+    "Cutout goldens match",
+    "Cutout runs in real time on a 1080p preview on the reference machine"
+   ],
+   "depends": [
+    "M9-onnx-models",
+    "M4-masks-color"
+   ],
+   "epic": "E-M9",
+   "labels": [
+    "type:task",
+    "milestone:M9"
+   ]
+  },
+  {
+   "key": "M9-face-reframe",
+   "kind": "task",
+   "milestone": "M9",
+   "title": "Follow face and auto-reframe",
+   "goal": "Face tracks for masks; reframe copies with Subject, Face and Fixed paths and keyframes.",
+   "acceptance": [
+    "Face tracking and reframe tests match the mobile numbers"
+   ],
+   "depends": [
+    "M9-onnx-models"
+   ],
+   "epic": "E-M9",
+   "labels": [
+    "type:task",
+    "milestone:M9"
+   ]
+  },
+  {
+   "key": "M9-stabilize",
+   "kind": "task",
+   "milestone": "M9",
+   "title": "Stabilize on the GPU",
+   "goal": "Port the motion estimator to wgpu compute; correction with crop.",
+   "acceptance": [
+    "Motion estimates match the CPU port within tolerance"
+   ],
+   "depends": [
+    "M2-compositor"
+   ],
+   "epic": "E-M9",
+   "labels": [
+    "type:task",
+    "milestone:M9"
+   ]
+  },
+  {
+   "key": "M10-budgets",
+   "kind": "task",
+   "milestone": "M10",
+   "title": "Meet the budgets on both machines",
+   "goal": "cargo xtask budgets on the reference and minimum machines; profile and fix.",
+   "acceptance": [
+    "Every budget of ADR 0006 holds"
+   ],
+   "depends": [
+    "M6-export",
+    "M8-whisper",
+    "M9-cutout"
+   ],
+   "epic": "E-M10",
+   "labels": [
+    "type:task",
+    "milestone:M10"
+   ]
+  },
+  {
+   "key": "M10-a11y",
+   "kind": "task",
+   "milestone": "M10",
+   "title": "Accessibility",
+   "goal": "Accessible names, clip announcements, focus order, contrast checks.",
+   "acceptance": [
+    "Orca reads every control and timeline clip"
+   ],
+   "depends": [
+    "M3-input"
+   ],
+   "epic": "E-M10",
+   "labels": [
+    "type:task",
+    "milestone:M10"
+   ]
+  },
+  {
+   "key": "M10-onboarding",
+   "kind": "task",
+   "milestone": "M10",
+   "title": "Onboarding and first-run checks",
+   "goal": "Onboarding with model choice; GPU and codec checks with explanations.",
+   "acceptance": [
+    "Matches Onboarding",
+    "Missing H.264 hardware decode is explained once"
+   ],
+   "depends": [
+    "M8-models"
+   ],
+   "epic": "E-M10",
+   "labels": [
+    "type:task",
+    "milestone:M10"
+   ]
+  },
+  {
+   "key": "M10-update-check",
+   "kind": "task",
+   "milestone": "M10",
+   "title": "Check for updates",
+   "goal": "Settings, About: version and a click-only GitHub latest release check.",
+   "acceptance": [
+    "No network request happens without a click"
+   ],
+   "depends": [
+    "M3-settings-i18n"
+   ],
+   "epic": "E-M10",
+   "labels": [
+    "type:task",
+    "milestone:M10"
+   ]
+  },
+  {
+   "key": "M11-ffmpeg-build",
+   "kind": "task",
+   "milestone": "M11",
+   "title": "LGPL FFmpeg build",
+   "goal": "xtask ffmpeg builds FFmpeg 9.x as shared libraries without GPL parts, with Vulkan, VA-API, dav1d, SVT-AV1, openh264 and libopus.",
+   "acceptance": [
+    "configure shows no gpl, version3 or nonfree",
+    "The app runs against it"
+   ],
+   "depends": [
+    "M6-export"
+   ],
+   "epic": "E-M11",
+   "labels": [
+    "type:task",
+    "milestone:M11"
+   ]
+  },
+  {
+   "key": "M11-flatpak",
+   "kind": "task",
+   "milestone": "M11",
+   "title": "Flatpak for Flathub",
+   "goal": "tech.idct.Clipra manifest on the freedesktop runtime with vendored crates and our FFmpeg module.",
+   "acceptance": [
+    "The Flatpak decodes and encodes H.264 in hardware on stock Fedora Mesa through Mesa Extra"
+   ],
+   "depends": [
+    "M11-ffmpeg-build"
+   ],
+   "epic": "E-M11",
+   "labels": [
+    "type:task",
+    "milestone:M11"
+   ]
+  },
+  {
+   "key": "M11-packages",
+   "kind": "task",
+   "milestone": "M11",
+   "title": "GitHub release packages",
+   "goal": "tar.gz, rpm and deb with the private FFmpeg, SHA256SUMS and an SPDX SBOM, built by a release workflow on tags.",
+   "acceptance": [
+    "Packages install and run on Fedora and Ubuntu"
+   ],
+   "depends": [
+    "M11-ffmpeg-build"
+   ],
+   "epic": "E-M11",
+   "labels": [
+    "type:task",
+    "milestone:M11"
+   ]
+  },
+  {
+   "key": "M11-licenses",
+   "kind": "task",
+   "milestone": "M11",
+   "title": "Open source licenses screen",
+   "goal": "Generated from the dependency tree; FFmpeg source offer; Slint attribution.",
+   "acceptance": [
+    "Every shipped component is listed"
+   ],
+   "depends": [
+    "M0-licenses"
+   ],
+   "epic": "E-M11",
+   "labels": [
+    "type:task",
+    "milestone:M11"
+   ]
+  }
+ ]
+}
