@@ -53,8 +53,10 @@ component KeyframeStrip inherits Rectangle {
         private property <float> shown-at: root.dragging == i ? root.drag-at : mark.at;
         x: root.inset + self.shown-at * root.span - self.width / 2;
         y: (parent.height - self.height) / 2;
-        width: 20px;
-        height: 20px;
+        // 24 x 24 around the 10 px diamond: the smallest target a pointer should get (WCAG
+        // 2.5.8).
+        width: 24px;
+        height: 24px;
         accessible-label: @tr("Keyframe");
         accessible-item-selected: mark.current;
         clicked => {

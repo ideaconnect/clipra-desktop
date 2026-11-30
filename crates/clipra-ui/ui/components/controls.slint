@@ -230,6 +230,15 @@ export component NumericField inherits Rectangle {
         }
     }
 
+    // A click anywhere in the field, its label too, goes to the value.
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
     TextKeys {
         HorizontalLayout {
 
@@ -261,6 +270,8 @@ export component NumericField inherits Rectangle {
                     horizontal-alignment: right;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    // At least 24 px tall, the smallest pointer target (WCAG 2.5.8).
+                    min-height: 24px;
                     single-line: true;
                     input-type: InputType.decimal;
                     accessible-label: root.label;

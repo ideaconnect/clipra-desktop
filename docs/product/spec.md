@@ -198,6 +198,7 @@ Screens: `Reframe`, `Reframe--square-face`.
 - Creates a copy of a project in a new ratio (9:16, 1:1, 4:5) with a crop window that follows the subject.
 - Follow: Subject, Face, Fixed. Camera motion from smooth to quick. Keep titles and captions inside the frame.
 - The crop path can be adjusted later with keyframes.
+- Desktop: the same, a copy opened in the editor; the open project stays as it was (the owner kept the copy on 2026-11-30).
 
 ## 16. Export
 
@@ -260,6 +261,7 @@ Screens: all `Tablet*` boards.
 ## 23. Languages and accessibility
 
 - English and Polish, as on mobile: the same strings, sentence case, fixed feature names, regular hyphens. The language follows the system, with an override in Settings.
+- Pointer targets at least 24 × 24 px (WCAG 2.5.8): where a mark is drawn smaller (a keyframe diamond, a trim handle), the area that takes the pointer is 24 px around it. The accessibility tests check every control on every screen.
 - Text contrast at least 4.5:1. Icon-only controls have accessible names; timeline clips announce type, name, duration, layer, and linked or selected state; disabled options stay visible and say why.
 - Screen readers are supported through Slint's accessibility (AccessKit / AT-SPI).
 

@@ -61,7 +61,8 @@ export struct TransitionView {
 
 // A hide, mute or lock toggle in the layer header: tertiary when off, accent when on. Screen
 // readers hear the same name either way ("Hide layer L2") with its state; the tooltip says
-// what a click does ("Show layer L2").
+// what a click does ("Show layer L2"). 24 x 24, the smallest target a pointer should get
+// (WCAG 2.5.8).
 component LayerToggle inherits Pressable {
     in property <image> icon;
     in property <bool> on;
@@ -70,8 +71,8 @@ component LayerToggle inherits Pressable {
     in property <string> action: root.label;
     in property <length> icon-size: 13px;
 
-    width: 18px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     border-radius: Theme.radius-thumb;
     background: self.hovered ? Theme.surface-raised : transparent;
     accessible-label: root.label;
@@ -675,29 +676,45 @@ export component Timeline inherits Rectangle {
             if c.missing: Rectangle {
                 background: Theme.danger.with-alpha(0.28);
             }
-            if c.missing: missing := Rectangle {
-                x: clip.label-left;
-                y: clip.height - self.height - 3px;
-                width: min(missing-text.preferred-width + 10px, max(0px, clip.width - 22px));
-                height: missing-text.preferred-height + 2px;
-                border-radius: Theme.radius-clip - 2px;
-                // As on mobile: danger words on the dark label chip, which keeps them legible
-                // (8:1; white on the danger fill is under 3:1).
-                background: missing-touch.has-hover ? Theme.background : Theme.background.with-alpha(0.8);
-                border-width: missing-touch.has-hover ? 1px : 0;
-                border-color: Theme.danger;
-                missing-text := Text {
-                    x: 5px;
-                    width: parent.width - 10px;
-                    text: @tr("Clip" => "Missing media");
-                    color: Theme.danger;
-                    font-family: Theme.clip-label-family;
-                    font-size: Theme.clip-label-size;
-                    font-weight: Theme.clip-label-weight;
-                    overflow: elide;
-                    accessible-role: none;
+            // The Missing media label: the chip, and what takes the pointer around it.
+            if c.missing: Rectangle {
+                missing := Rectangle {
+                    x: clip.label-left;
+                    y: clip.height - self.height - 3px;
+                    width: min(missing-text.preferred-width + 10px, max(0px, clip.width - 22px));
+                    height: missing-text.preferred-height + 2px;
+                    border-radius: Theme.radius-clip - 2px;
+                    // As on mobile: danger words on the dark label chip, which keeps them legible
+                    // (8:1; white on the danger fill is under 3:1).
+                    background: missing-touch.has-hover ? Theme.background : Theme.background.with-alpha(0.8);
+                    border-width: missing-touch.has-hover ? 1px : 0;
+                    border-color: Theme.danger;
+                    missing-text := Text {
+                        x: 5px;
+                        width: parent.width - 10px;
+                        text: @tr("Clip" => "Missing media");
+                        color: Theme.danger;
+                        font-family: Theme.clip-label-family;
+                        font-size: Theme.clip-label-size;
+                        font-weight: Theme.clip-label-weight;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    if missing-keys.has-focus: FocusRing {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        radius: max(0px, parent.border-radius - 3px);
+                    }
                 }
+                // What takes the pointer: the chip's width, 24 px tall along the clip's bottom
+                // (WCAG 2.5.8), as far as the lane is.
                 missing-touch := TouchArea {
+                    x: missing.x;
+                    y: max(0px, parent.height - 24px);
+                    width: missing.width;
+                    height: min(24px, parent.height);
                     mouse-cursor: MouseCursor.pointer;
                     accessible-role: button;
                     accessible-label: @tr("Clip" => "Missing media");
@@ -722,26 +739,22 @@ export component Timeline inherits Rectangle {
                         }
                     }
                 }
-                if missing-keys.has-focus: FocusRing {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    radius: max(0px, parent.border-radius - 3px);
-                }
             }
 
             // Keyframes on the selected clip (#21): click one to go to it, drag it to move it.
+            // The diamond is 10 px; what takes the pointer is 24 x 24 around it (WCAG 2.5.8).
             if c.selected: Rectangle {
                 for k[j] in c.keyframes: marker := Rectangle {
                     property <length> drag-dx;
-                    x: k + self.drag-dx - 5px;
-                    y: 2px;
-                    width: 10px;
-                    height: 10px;
+                    x: k + self.drag-dx - 12px;
+                    y: 0;
+                    width: 24px;
+                    height: 24px;
                     Path {
-                        width: parent.width;
-                        height: parent.height;
+                        x: 7px;
+                        y: 2px;
+                        width: 10px;
+                        height: 10px;
                         viewbox-width: 10;
                         viewbox-height: 10;
                         commands: "M 5 0 L 10 5 L 5 10 L 0 5 Z";
@@ -786,7 +799,10 @@ export component Timeline inherits Rectangle {
                 }
             }
 
-            // Trim handles on the selected clip: drag one to move that edge.
+            // Trim handles on the selected clip: drag one to move that edge. The bars are 12 px;
+            // what takes the pointer reaches 24 px into the clip (WCAG 2.5.8) when the clip is
+            // wide enough to keep a middle to move it by.
+            property <length> trim-reach: max(12px, min(24px, (self.width - 24px) / 2));
             if c.selected: Rectangle {
                 x: 0;
                 width: 12px;
@@ -796,23 +812,6 @@ export component Timeline inherits Rectangle {
                     height: 16px;
                     border-radius: 1px;
                     background: Theme.on-accent;
-                }
-                TouchArea {
-                    mouse-cursor: MouseCursor.ew-resize;
-                    accessible-role: none;
-                    moved => {
-                        if self.pressed {
-                            clip.trim-start = min(clip.trim-start + self.mouse-x - self.pressed-x, c.width - 14px);
-                        }
-                    }
-                    pointer-event(event) => {
-                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                            if clip.trim-start != 0 {
-                                root.clip-trimmed(i, true, clip.trim-start);
-                            }
-                            clip.trim-start = 0;
-                        }
-                    }
                 }
             }
             if c.selected: Rectangle {
@@ -825,21 +824,42 @@ export component Timeline inherits Rectangle {
                     border-radius: 1px;
                     background: Theme.on-accent;
                 }
-                TouchArea {
-                    mouse-cursor: MouseCursor.ew-resize;
-                    accessible-role: none;
-                    moved => {
-                        if self.pressed {
-                            clip.trim-end = max(clip.trim-end + self.mouse-x - self.pressed-x, 14px - c.width);
-                        }
+            }
+            if c.selected: TouchArea {
+                x: 0;
+                width: clip.trim-reach;
+                mouse-cursor: MouseCursor.ew-resize;
+                accessible-role: none;
+                moved => {
+                    if self.pressed {
+                        clip.trim-start = min(clip.trim-start + self.mouse-x - self.pressed-x, c.width - 14px);
                     }
-                    pointer-event(event) => {
-                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                            if clip.trim-end != 0 {
-                                root.clip-trimmed(i, false, clip.trim-end);
-                            }
-                            clip.trim-end = 0;
+                }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                        if clip.trim-start != 0 {
+                            root.clip-trimmed(i, true, clip.trim-start);
                         }
+                        clip.trim-start = 0;
+                    }
+                }
+            }
+            if c.selected: TouchArea {
+                x: parent.width - self.width;
+                width: clip.trim-reach;
+                mouse-cursor: MouseCursor.ew-resize;
+                accessible-role: none;
+                moved => {
+                    if self.pressed {
+                        clip.trim-end = max(clip.trim-end + self.mouse-x - self.pressed-x, 14px - c.width);
+                    }
+                }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                        if clip.trim-end != 0 {
+                            root.clip-trimmed(i, false, clip.trim-end);
+                        }
+                        clip.trim-end = 0;
                     }
                 }
             }
@@ -888,12 +908,12 @@ export component Timeline inherits Rectangle {
             }
         }
 
-        // Transitions on cuts: a light tile with the transition icon.
+        // Transitions on cuts: a light tile with the transition icon, 24 x 24 (WCAG 2.5.8).
         for t[i] in root.transitions: Pressable {
             x: t.x - root.scroll - self.width / 2;
             y: root.lane-top(t.lane) + (root.lane-height(t.lane) - self.height) / 2;
-            width: 22px;
-            height: 22px;
+            width: 24px;
+            height: 24px;
             border-radius: Theme.radius-thumb;
             background: self.hovered ? Theme.accent : Theme.text-primary;
             drop-shadow-offset-y: 2px;

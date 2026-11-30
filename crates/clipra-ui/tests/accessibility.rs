@@ -237,6 +237,20 @@ fn audit(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
         if label.contains('—') {
             problems.push(format!("{screen}: an em dash in {label:?}"));
         }
+        // A pointer target is at least 24 x 24 (WCAG 2.5.8); hidden ones are 0 x 0.
+        let size = e.size();
+        if is_control(role)
+            && size.width > 0.0
+            && size.height > 0.0
+            && (size.width < 24.0 || size.height < 24.0)
+        {
+            problems.push(format!(
+                "{screen}: {role:?} {label:?} is {} x {}, under 24 x 24: {}",
+                size.width,
+                size.height,
+                what()
+            ));
+        }
     }
 }
 
