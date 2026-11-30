@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use clipra_engine::TimelineCompositor;
@@ -37,6 +38,8 @@ use crate::{
     ClipInspectorView, ClipKind, ClipMenu, EditorMessage, EditorState, InspectorTab, LayerView,
     MediaItemView, MediaSource, TimelineClipView, TimelineTool, TransformField, TransitionView,
 };
+
+mod proxies;
 
 /// A photo lasts 3 s on the timeline (mobile `PHOTO_DURATION_US`).
 const PHOTO_US: i64 = 3_000_000;
@@ -152,6 +155,11 @@ pub struct EditorVm {
     exporting: Option<Exporting>,
     /// Media whose camera motion is being analysed, and when that was last checked.
     stabilizing: HashSet<String>,
+    /// Videos whose need for a proxy was checked, and the proxies being made.
+    proxies_checked: HashSet<String>,
+    proxies_making: HashSet<String>,
+    /// Set when the editor closes: background work for it stops.
+    cancel: Arc<AtomicBool>,
     stabilize_checked: Instant,
 }
 
@@ -208,12 +216,17 @@ impl EditorVm {
             waves: HashMap::new(),
             exporting: None,
             stabilizing: HashSet::new(),
+            proxies_checked: HashSet::new(),
+            proxies_making: HashSet::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
             stabilize_checked: Instant::now(),
         }
     }
 
     /// Saves what is pending; the editor is closing.
     pub fn close(self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(e) = &self.exporting {
             e.control.cancel();
         }
@@ -246,6 +259,7 @@ impl EditorVm {
 
     /// The project changed: draws it again and refreshes the panels.
     pub(crate) fn changed(&mut self, ui: &Rc<Ui>) {
+        self.request_proxies(ui);
         let project = self.project();
         let live: HashSet<&str> = project
             .layers
@@ -1016,7 +1030,7 @@ impl EditorVm {
         let project = self.project();
         let state = ui.window.global::<EditorState>();
         state.set_project_name(project.name.clone().into());
-        let proxies = ui.ctx.settings.borrow().proxies == ProxyMode::Always;
+        let proxies = self.proxy_state(ui);
         let line = match &self.exporting {
             Some(e) => trf("Exporting · {}%", &[&((e.fraction * 100.0).round() as i32)]),
             None => labels::format_line(&project.format, proxies),

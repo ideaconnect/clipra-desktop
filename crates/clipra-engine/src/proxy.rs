@@ -67,8 +67,24 @@ pub fn proxy_size(width: u32, height: u32, short: u32) -> (u32, u32) {
 }
 
 /// Makes the proxy of `source` at `out` (`short` pixels on the short side). Stops early when
-/// `cancel` is set. Returns the encoder used.
+/// `cancel` is set. Returns the encoder used. The file appears only when it is complete; a
+/// failed or stopped proxy leaves nothing behind.
 pub fn make_proxy(
+    gpu: &Arc<SharedDevice>,
+    hw: Option<&HwDevice>,
+    source: &Path,
+    out: &Path,
+    short: u32,
+    cancel: &AtomicBool,
+) -> Result<&'static str, MediaError> {
+    let made = write_proxy(gpu, hw, source, out, short, cancel);
+    if made.is_err() {
+        let _ = std::fs::remove_file(out.with_extension("part.mp4"));
+    }
+    made
+}
+
+fn write_proxy(
     gpu: &Arc<SharedDevice>,
     hw: Option<&HwDevice>,
     source: &Path,

@@ -65,22 +65,36 @@ pub fn format_badge(format: &Format) -> String {
     }
 }
 
+/// Whether the preview plays proxies (ADR 0004, point 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proxies {
+    /// None in use: the preview plays the originals.
+    None,
+    /// Some are being made.
+    Making,
+    /// Some play in the preview.
+    InUse,
+}
+
 /// The editor header's format line (mobile `formatLine`): "16:9 · 3840×2160 · 30 fps ·
-/// auto-saved", with "proxies" before "auto-saved" while proxies are in use.
-pub fn format_line(format: &Format, proxies: bool) -> String {
+/// auto-saved", with "proxies" or "making proxies" before "auto-saved" while proxies are in use.
+pub fn format_line(format: &Format, proxies: Proxies) -> String {
     let size = format.output_size();
     let (ratio, fps) = (format.ratio.label(), format.frame_rate.fps());
-    if proxies {
-        trf(
-            "{} · {}×{} · {} fps · {} · auto-saved",
-            &[&ratio, &size.width, &size.height, &fps, &tr("proxies")],
-        )
-    } else {
-        trf(
-            "{} · {}×{} · {} fps · auto-saved",
-            &[&ratio, &size.width, &size.height, &fps],
-        )
-    }
+    let state = match proxies {
+        Proxies::None => {
+            return trf(
+                "{} · {}×{} · {} fps · auto-saved",
+                &[&ratio, &size.width, &size.height, &fps],
+            );
+        }
+        Proxies::Making => tr("making proxies"),
+        Proxies::InUse => tr("proxies"),
+    };
+    trf(
+        "{} · {}×{} · {} fps · {} · auto-saved",
+        &[&ratio, &size.width, &size.height, &fps, &state],
+    )
 }
 
 /// How long ago a project was edited (mobile `EditedAgo`).
@@ -194,8 +208,16 @@ mod tests {
         };
         assert_eq!(format_badge(&f), "16:9 · 4K");
         assert_eq!(
-            format_line(&f, true),
+            format_line(&f, Proxies::InUse),
             "16:9 · 3840×2160 · 30 fps · proxies · auto-saved"
+        );
+        assert_eq!(
+            format_line(&f, Proxies::Making),
+            "16:9 · 3840×2160 · 30 fps · making proxies · auto-saved"
+        );
+        assert_eq!(
+            format_line(&f, Proxies::None),
+            "16:9 · 3840×2160 · 30 fps · auto-saved"
         );
         let m = Format {
             layout: Layout::Grid2x2,

@@ -276,7 +276,11 @@ impl EncodeBridge {
             vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw(),
             )));
-            vkf.access[0] = vk::AccessFlags2::TRANSFER_WRITE.as_raw();
+            // The copy is waited for on the CPU before FFmpeg encodes (its fence makes the
+            // writes available), so nothing is left for FFmpeg's barrier to flush. Saying
+            // TRANSFER_WRITE would make it name a transfer access on the encode queue, which has
+            // no transfer stage.
+            vkf.access[0] = vk::AccessFlags2::NONE.as_raw();
             state
         });
         let mut encoder = self

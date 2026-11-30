@@ -79,6 +79,9 @@ impl VideoDecoder {
             )?;
             (*ctx).pkt_timebase = (*st).time_base;
             let mut wants_vulkan = false;
+            // Video decoders on the GPU take 4:2:0 at 8 or 10 bits; anything else (4:2:2,
+            // 4:4:4, 12 bits) decodes in software without asking.
+            let hw = hw.filter(|_| gpu_decodable(sys::AVPixelFormat((*par).format)));
             if let Some(hw) = hw {
                 let mut i = 0;
                 loop {
@@ -165,4 +168,19 @@ impl Drop for VideoDecoder {
     fn drop(&mut self) {
         unsafe { sys::avcodec_free_context(&mut self.ctx) };
     }
+}
+
+/// Whether a stream in `format` can be decoded by video queues: 4:2:0 at 8 or 10 bits. An
+/// unknown format (not set by the demuxer) is tried.
+fn gpu_decodable(format: sys::AVPixelFormat) -> bool {
+    use sys::AVPixelFormat as F;
+    matches!(
+        format,
+        F::AV_PIX_FMT_NONE
+            | F::AV_PIX_FMT_YUV420P
+            | F::AV_PIX_FMT_YUVJ420P
+            | F::AV_PIX_FMT_YUV420P10LE
+            | F::AV_PIX_FMT_NV12
+            | F::AV_PIX_FMT_P010LE
+    )
 }

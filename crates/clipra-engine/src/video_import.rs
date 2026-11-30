@@ -262,7 +262,12 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
     let ten_bit = match format {
         F::AV_PIX_FMT_YUV420P | F::AV_PIX_FMT_YUVJ420P | F::AV_PIX_FMT_NV12 => false,
         F::AV_PIX_FMT_YUV420P10LE | F::AV_PIX_FMT_P010LE => true,
-        other => return Err(ImportError::Format(other.0)),
+        // Any other layout (4:2:2, 4:4:4, RGB) is converted to NV12 or P010 first.
+        other => {
+            let converted =
+                clipra_media::to_nv12(frame).map_err(|_| ImportError::Format(other.0))?;
+            return upload_frame(gpu, &converted);
+        }
     };
     let (width, height) = (frame.width() as u32, frame.height() as u32);
     let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
