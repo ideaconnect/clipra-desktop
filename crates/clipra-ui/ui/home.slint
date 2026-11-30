@@ -11,12 +11,16 @@ import { MonoBadge } from "components/chips.slint";
 import { SegmentedControl } from "components/segmented.slint";
 import { SearchField, SectionLabel } from "components/controls.slint";
 import { ChoiceCard } from "components/cards.slint";
+import { ConfirmDialog } from "components/rows.slint";
 
 // The project formats (spec section 2), named by their use.
 export enum ProjectRatio { reels, youtube, square, feed, classic, cinema }
 export enum MosaicLayout { single, split2, split3, grid2x2, grid3x3 }
 export enum ProjectResolution { hd, fhd, qhd, uhd }
 export enum ProjectBackground { black, white, yellow, blur }
+
+// A question over Home.
+export enum HomeDialog { none, rename, delete }
 
 // A project in the library grid.
 export struct ProjectCardView {
@@ -59,6 +63,16 @@ export global HomeState {
     callback open-project(index: int);
     callback show-in-file-manager(index: int);
     callback import-project();
+    // A project's menu: Rename (asks the name), Duplicate, Delete (asks first).
+    callback rename-project(index: int);
+    callback duplicate-project(index: int);
+    callback delete-project(index: int);
+    // The question on screen, its title, and the name being typed for Rename.
+    in property <HomeDialog> dialog: HomeDialog.none;
+    in property <string> dialog-title;
+    in-out property <string> dialog-name;
+    callback dialog-confirmed();
+    callback dialog-cancelled();
 
     // New project.
     in-out property <ProjectRatio> ratio: ProjectRatio.youtube;
@@ -489,6 +503,25 @@ component ProjectsPane inherits Rectangle {
                                 HomeState.show-in-file-manager(i);
                             }
                         }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: @tr("Rename");
+                            activated => {
+                                HomeState.rename-project(i);
+                            }
+                        }
+                        MenuItem {
+                            title: @tr("Duplicate");
+                            activated => {
+                                HomeState.duplicate-project(i);
+                            }
+                        }
+                        MenuItem {
+                            title: @tr("Delete");
+                            activated => {
+                                HomeState.delete-project(i);
+                            }
+                        }
                     }
                 }
             }
@@ -813,6 +846,89 @@ component NewProjectPanel inherits Rectangle {
     }
 }
 
+// Rename project: the name in a field, Save and Cancel. Enter saves, Esc cancels.
+component RenameDialog inherits Rectangle {
+    background: #000000a0;
+    TouchArea {
+        clicked => {
+            HomeState.dialog-cancelled();
+        }
+    }
+    Rectangle {
+        width: min(440px, root.width - 48px);
+        height: box.preferred-height;
+        border-radius: Theme.radius-card-large;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: groupbox;
+        accessible-label: @tr("Rename project");
+        TouchArea { }
+        box := VerticalLayout {
+            padding: Theme.space-9;
+            spacing: Theme.space-5;
+            Text {
+                text: @tr("Rename project");
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size + 3px;
+                font-weight: Theme.button-weight;
+            }
+            Rectangle {
+                height: Theme.size-touch-target - 4px;
+                border-radius: Theme.radius-button;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: name.has-focus ? Theme.accent : Theme.border;
+                name := TextInput {
+                    x: Theme.space-5;
+                    width: parent.width - 2 * Theme.space-5;
+                    text <=> HomeState.dialog-name;
+                    color: Theme.text-primary;
+                    font-size: Theme.body-size;
+                    vertical-alignment: center;
+                    single-line: true;
+                    selection-background-color: Theme.accent-selected-border;
+                    accessible-label: @tr("Name");
+                    init => {
+                        self.focus();
+                        self.select-all();
+                    }
+                    accepted => {
+                        HomeState.dialog-confirmed();
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            HomeState.dialog-cancelled();
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: Theme.space-3;
+                spacing: Theme.space-3;
+                alignment: end;
+                SecondaryButton {
+                    text: @tr("Cancel");
+                    padding-x: Theme.space-8;
+                    clicked => {
+                        HomeState.dialog-cancelled();
+                    }
+                }
+                PrimaryButton {
+                    compact: true;
+                    height: Theme.size-secondary-button-height;
+                    text: @tr("Save");
+                    clicked => {
+                        HomeState.dialog-confirmed();
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component HomeScreen inherits Rectangle {
     background: Theme.background;
 
@@ -823,6 +939,19 @@ export component HomeScreen inherits Rectangle {
                 horizontal-stretch: 1;
             }
             NewProjectPanel { }
+        }
+    }
+
+    if HomeState.dialog == HomeDialog.rename: RenameDialog { }
+    if HomeState.dialog == HomeDialog.delete: ConfirmDialog {
+        title: HomeState.dialog-title;
+        body: @tr("This can't be undone. Your photos and videos stay where they are.");
+        confirm-text: @tr("Delete");
+        confirmed => {
+            HomeState.dialog-confirmed();
+        }
+        cancelled => {
+            HomeState.dialog-cancelled();
         }
     }
 }

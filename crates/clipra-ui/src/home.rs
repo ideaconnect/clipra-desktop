@@ -18,9 +18,10 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::{Ui, post, with_ui};
 use crate::labels;
-use crate::tr::tr;
+use crate::tr::{tr, trf};
 use crate::{
-    HomeState, MosaicLayout, ProjectBackground, ProjectCardView, ProjectRatio, ProjectResolution,
+    HomeDialog, HomeState, MosaicLayout, ProjectBackground, ProjectCardView, ProjectRatio,
+    ProjectResolution,
 };
 
 /// How the library is ordered.
@@ -40,6 +41,8 @@ pub struct HomeVm {
     order: Order,
     /// The cards on screen, in their order: the project and its file.
     shown: Vec<ProjectEntry>,
+    /// The project a Rename or Delete question is about.
+    asking: Option<ProjectEntry>,
 }
 
 impl HomeVm {
@@ -225,9 +228,70 @@ fn shown(ui: &Rc<Ui>, index: i32) -> Option<ProjectEntry> {
         .and_then(|i| home.shown.get(i).cloned())
 }
 
+/// Asks `dialog` about the project at `index`.
+fn ask(ui: &Rc<Ui>, index: i32, dialog: HomeDialog) {
+    let Some(entry) = shown(ui, index) else {
+        return;
+    };
+    let state = ui.window.global::<HomeState>();
+    state.set_dialog_name(entry.project.name.clone().into());
+    state.set_dialog_title(trf("Delete \"{}\"?", &[&entry.project.name]).into());
+    state.set_dialog(dialog);
+    ui.home.borrow_mut().asking = Some(entry);
+}
+
+/// The answer to Rename or Delete (mobile `HomeViewModel.rename`, `delete`). A disk too full
+/// to write leaves the library as it was.
+fn answered(ui: &Rc<Ui>, confirmed: bool) {
+    let state = ui.window.global::<HomeState>();
+    let dialog = state.get_dialog();
+    state.set_dialog(HomeDialog::None);
+    let Some(entry) = ui.home.borrow_mut().asking.take() else {
+        return;
+    };
+    if confirmed {
+        let done = match dialog {
+            HomeDialog::Rename => {
+                let name = state.get_dialog_name().trim().to_string();
+                if name.is_empty() {
+                    Ok(())
+                } else {
+                    ui.ctx.library.rename(&entry.project.id, &name).map(|_| ())
+                }
+            }
+            HomeDialog::Delete => ui.ctx.library.delete(&entry.project.id),
+            HomeDialog::None => Ok(()),
+        };
+        if let Err(e) = done {
+            log::warn!("can't change the project {}: {e}", entry.project.id);
+        }
+    }
+    ui.home.borrow_mut().refresh(ui);
+    ui.window.invoke_focus_shortcuts();
+}
+
 /// Connects Home's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<HomeState>();
+    state.on_rename_project(|index| with_ui(|ui| ask(ui, index, HomeDialog::Rename)));
+    state.on_delete_project(|index| with_ui(|ui| ask(ui, index, HomeDialog::Delete)));
+    state.on_dialog_confirmed(|| with_ui(|ui| answered(ui, true)));
+    state.on_dialog_cancelled(|| with_ui(|ui| answered(ui, false)));
+    state.on_duplicate_project(|index| {
+        with_ui(|ui| {
+            let Some(entry) = shown(ui, index) else {
+                return;
+            };
+            let name = trf("{} copy", &[&entry.project.name]);
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            if let Err(e) = ui.ctx.library.duplicate(&entry.project.id, &name, now) {
+                log::warn!("can't duplicate {}: {e}", entry.project.id);
+            }
+            ui.home.borrow_mut().refresh(ui);
+        })
+    });
     state.on_search_changed(|_| with_ui(|ui| ui.home.borrow_mut().refresh(ui)));
     state.on_sort_clicked(|| {
         with_ui(|ui| {

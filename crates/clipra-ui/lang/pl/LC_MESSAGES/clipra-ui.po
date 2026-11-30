@@ -2223,3 +2223,19 @@ msgstr "lektor.m4a"
 
 msgid "voiceover {}.m4a"
 msgstr "lektor {}.m4a"
+
+# Home: a project's menu (home.slint, src/home.rs)
+msgid "Rename"
+msgstr "Zmień nazwę"
+
+msgid "Rename project"
+msgstr "Zmień nazwę projektu"
+
+msgid "Delete \"{}\"?"
+msgstr "Usunąć „{}”?"
+
+msgid "This can't be undone. Your photos and videos stay where they are."
+msgstr "Tego nie można cofnąć. Twoje zdjęcia i filmy zostaną na miejscu."
+
+msgid "{} copy"
+msgstr "{} - kopia"

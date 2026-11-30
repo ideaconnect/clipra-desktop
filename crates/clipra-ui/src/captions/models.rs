@@ -11,13 +11,9 @@ use clipra_ml::AiModel;
 
 use crate::app::Ui;
 
-/// Asks for `model` to be downloaded.
-///
-/// HOOK (M8-models): open the AI models screen at `model` (or start its download through the
-/// screen's download manager) once that screen is part of the app. Until then this only logs.
-pub(crate) fn request_download(_ui: &Rc<Ui>, model: &AiModel) {
-    log::info!(
-        "{} is not on this machine: get it on the AI models screen (not built yet)",
-        model.id
-    );
+/// Asks for `model` to be downloaded: it joins the AI models screen's download queue, which
+/// fetches it from its official source, checks it, and asks first on a metered connection
+/// (mobile "Download 148 MB and generate").
+pub(crate) fn request_download(ui: &Rc<Ui>, model: &AiModel) {
+    ui.models.borrow().manager().download(model);
 }
