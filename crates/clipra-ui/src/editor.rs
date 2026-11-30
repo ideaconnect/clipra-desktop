@@ -22,8 +22,9 @@ use clipra_model::export::ExportSettings;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, BlendMode, Clip, ClipType, DeleteClip, DuplicateClip,
     Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
-    MediaKind, MediaRef, Project, Reason, SetBlend, SetLayerHidden, SetLayerLocked, SetLayerMuted,
-    SetStabilize, SetTransform, SplitClip, Stabilization, TrimClip, UnlinkClip, random_id,
+    MediaKind, MediaRef, MoveClip, Project, Reason, SetBlend, SetLayerHidden, SetLayerLocked,
+    SetLayerMuted, SetStabilize, SetTransform, Snapping, SplitClip, Stabilization, TrimClip,
+    UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files, pick_save_path};
 use slint::platform::Key;
@@ -33,7 +34,7 @@ use crate::app::{Ui, post, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
-    ClipInspectorView, ClipKind, EditorMessage, EditorState, InspectorTab, LayerView,
+    ClipInspectorView, ClipKind, ClipMenu, EditorMessage, EditorState, InspectorTab, LayerView,
     MediaItemView, MediaSource, TimelineClipView, TimelineTool, TransformField, TransitionView,
 };
 
@@ -131,6 +132,11 @@ pub struct EditorVm {
     clip_ids: Vec<String>,
     media_ids: Vec<String>,
     zoom: f32,
+    /// Timeline pixels scrolled off the left.
+    scroll: f32,
+    /// The models on screen, kept so a refresh updates rows in place (a clip being dragged
+    /// keeps its element).
+    models: Models,
     /// Drawing again until then (decoders catching up after a seek or an edit).
     settle_until: Instant,
     /// The time last drawn.
@@ -179,6 +185,7 @@ impl EditorVm {
         state.set_media_source(MediaSource::Project);
         state.set_inspector_tab(InspectorTab::Clip);
         state.set_timeline_zoom(0.45);
+        state.set_timeline_scroll(0.0);
         state.set_message(EditorMessage::None);
         Self {
             session: Session::open(ctx.library.clone(), project),
@@ -190,6 +197,8 @@ impl EditorVm {
             clip_ids: Vec::new(),
             media_ids: Vec::new(),
             zoom: 0.45,
+            scroll: 0.0,
+            models: Models::bind(&state),
             settle_until: Instant::now() + SETTLE,
             shown_us: -1,
             reverse: None,
@@ -826,11 +835,128 @@ impl EditorVm {
     }
 
     fn set_zoom(&mut self, ui: &Rc<Ui>, zoom: f32) {
+        // Zooming from the toolbar or the keys keeps the playhead where it is on screen.
+        let at = self.playhead() as f32 / 1e6 * pixels_per_second(self.zoom);
+        self.zoom_around(ui, zoom, at);
+    }
+
+    /// Zooms to `zoom`, keeping the time at timeline pixel `at` under the same screen spot.
+    fn zoom_around(&mut self, ui: &Rc<Ui>, zoom: f32, at: f32) {
+        let old = pixels_per_second(self.zoom);
         self.zoom = zoom.clamp(0.0, 1.0);
+        let new = pixels_per_second(self.zoom);
+        let on_screen = at - self.scroll;
+        let scroll = at / old * new - on_screen;
         ui.window
             .global::<EditorState>()
             .set_timeline_zoom(self.zoom);
+        self.scroll_to(ui, scroll);
         self.refresh(ui);
+    }
+
+    /// Scrolls the timeline to `scroll` pixels, within the project and a screen past its end.
+    fn scroll_to(&mut self, ui: &Rc<Ui>, scroll: f32) {
+        let state = ui.window.global::<EditorState>();
+        let view = state.get_timeline_view_width().max(1.0);
+        let end = self.project().duration_us() as f32 / 1e6 * pixels_per_second(self.zoom);
+        self.scroll = scroll.clamp(0.0, (end - view * 0.5).max(0.0));
+        state.set_timeline_scroll(self.scroll);
+    }
+
+    /// While playing, turns the page when the playhead nears the right edge.
+    fn follow_playhead(&mut self, ui: &Rc<Ui>) {
+        let view = ui.window.global::<EditorState>().get_timeline_view_width();
+        if view <= 0.0 {
+            return;
+        }
+        let x = self.playhead() as f32 / 1e6 * pixels_per_second(self.zoom);
+        if x > self.scroll + view * 0.95 || x < self.scroll {
+            self.scroll_to(ui, x - view * 0.1);
+        }
+    }
+
+    // Timeline gestures.
+
+    /// The snapping distance: 8 px at the current zoom when Snap is on (mobile `thresholdUs`).
+    fn snap_threshold(&self, ui: &Rc<Ui>) -> i64 {
+        if ui.window.global::<EditorState>().get_snap() {
+            (8.0 / pixels_per_second(self.zoom) * 1e6) as i64
+        } else {
+            0
+        }
+    }
+
+    fn clip_at(&self, index: i32) -> Option<String> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.clip_ids.get(i))
+            .cloned()
+    }
+
+    /// A clip dragged `dx` pixels along onto `lane` (mobile `Timeline` drag end): snapped, and
+    /// past the last layer onto a new one on top.
+    fn clip_moved(&mut self, ui: &Rc<Ui>, index: i32, dx: f32, lane: i32) {
+        let Some(id) = self.clip_at(index) else {
+            return;
+        };
+        let project = self.project();
+        let Some((layer, clip)) = project.find_clip(&id) else {
+            return;
+        };
+        let wanted = clip.start_us + (dx / pixels_per_second(self.zoom) * 1e6) as i64;
+        let targets = Snapping::targets(&project, self.playhead(), Some(&id), &[]);
+        let start =
+            Snapping::snap_move(wanted, clip.duration_us, &targets, self.snap_threshold(ui)).max(0);
+        let from = project.layer_index_of(&layer.id);
+        let target = match usize::try_from(lane) {
+            Ok(to) if to as i32 != from && to >= project.layers.len() => {
+                LayerTarget::new_on_top(random_id())
+            }
+            Ok(to) if to as i32 != from => LayerTarget::existing(project.layers[to].id.clone()),
+            _ => LayerTarget::existing(layer.id.clone()),
+        };
+        self.edit(ui, MoveClip::new(id, start).to(target));
+    }
+
+    /// A trim handle dragged `dx` pixels: that edge moves to the snapped time.
+    fn clip_trimmed(&mut self, ui: &Rc<Ui>, index: i32, start: bool, dx: f32) {
+        let Some(id) = self.clip_at(index) else {
+            return;
+        };
+        let project = self.project();
+        let Some((_, clip)) = project.find_clip(&id) else {
+            return;
+        };
+        let edge_us = if start { clip.start_us } else { clip.end_us() };
+        let targets = Snapping::targets(&project, self.playhead(), Some(&id), &[]);
+        let to = Snapping::snap(
+            edge_us + (dx / pixels_per_second(self.zoom) * 1e6) as i64,
+            &targets,
+            self.snap_threshold(ui),
+        );
+        let edge = if start { Edge::Start } else { Edge::End };
+        self.edit(ui, TrimClip::new(id, edge, to));
+    }
+
+    /// An entry of a clip's menu: on that clip.
+    fn clip_menu(&mut self, ui: &Rc<Ui>, index: i32, action: ClipMenu) {
+        let Some(id) = self.clip_at(index) else {
+            return;
+        };
+        if !self.selection.contains(&id) {
+            self.select(ui, id);
+        }
+        match action {
+            ClipMenu::Split => self.tool(ui, TimelineTool::Split),
+            ClipMenu::Duplicate => self.tool(ui, TimelineTool::Duplicate),
+            ClipMenu::Freeze => self.tool(ui, TimelineTool::Freeze),
+            ClipMenu::DetachAudio => self.tool(ui, TimelineTool::DetachAudio),
+            ClipMenu::Linked => self.tool(ui, TimelineTool::Linked),
+            ClipMenu::Cut => self.copy(true, ui),
+            ClipMenu::Copy => self.copy(false, ui),
+            ClipMenu::Paste => self.paste(ui),
+            ClipMenu::Delete => self.tool(ui, TimelineTool::Delete),
+        }
     }
 
     // Drawing.
@@ -859,6 +985,9 @@ impl EditorVm {
             state.set_timecode(labels::timecode(t).into());
             state.set_playhead(t as f32 / 1e6 * pixels_per_second(self.zoom));
             state.set_playing(playing);
+            if playing {
+                self.follow_playhead(ui);
+            }
             let image = &self.preview.textures[(self.preview.next + 2) % 3];
             if let Ok(image) = slint::Image::try_from(image.clone()) {
                 state.set_frame(image);
@@ -947,7 +1076,7 @@ impl EditorVm {
                 used: used.contains(m.id.as_str()),
             })
             .collect();
-        state.set_media(ModelRc::new(VecModel::from(media)));
+        update_rows(&self.models.media, media);
 
         // The timeline.
         let pps = pixels_per_second(self.zoom);
@@ -995,7 +1124,7 @@ impl EditorVm {
                 self.clip_ids.push(clip.id.clone());
             }
         }
-        state.set_clips(ModelRc::new(VecModel::from(clips)));
+        update_rows(&self.models.clips, clips);
         let layers: Vec<LayerView> = project
             .layers
             .iter()
@@ -1005,7 +1134,7 @@ impl EditorVm {
                 locked: l.locked,
             })
             .collect();
-        state.set_layers(ModelRc::new(VecModel::from(layers)));
+        update_rows(&self.models.layers, layers);
         let transitions: Vec<TransitionView> = project
             .transitions
             .iter()
@@ -1015,7 +1144,7 @@ impl EditorVm {
                 name: t.r#type.clone().into(),
             })
             .collect();
-        state.set_transitions(ModelRc::new(VecModel::from(transitions)));
+        update_rows(&self.models.transitions, transitions);
         state.set_playhead(px(self.playhead()));
 
         // The inspector.
@@ -1146,6 +1275,45 @@ impl EditorVm {
                 wave.peak_between(a, b)
             })
             .collect()
+    }
+}
+
+/// The editor's lists on screen.
+struct Models {
+    media: Rc<VecModel<MediaItemView>>,
+    clips: Rc<VecModel<TimelineClipView>>,
+    layers: Rc<VecModel<LayerView>>,
+    transitions: Rc<VecModel<TransitionView>>,
+}
+
+impl Models {
+    fn bind(state: &EditorState<'_>) -> Self {
+        let models = Self {
+            media: Rc::new(VecModel::default()),
+            clips: Rc::new(VecModel::default()),
+            layers: Rc::new(VecModel::default()),
+            transitions: Rc::new(VecModel::default()),
+        };
+        state.set_media(ModelRc::from(models.media.clone()));
+        state.set_clips(ModelRc::from(models.clips.clone()));
+        state.set_layers(ModelRc::from(models.layers.clone()));
+        state.set_transitions(ModelRc::from(models.transitions.clone()));
+        models
+    }
+}
+
+/// Puts `rows` in `model`: changed rows in place when the count is the same (their elements
+/// stay, so a gesture on one goes on), all of them otherwise.
+fn update_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    use slint::Model;
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return;
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
     }
 }
 
@@ -1376,6 +1544,17 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_layer_mute_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Muted));
     });
+    state.on_clip_moved(|index, dx, lane| {
+        with_editor(|e, ui| e.clip_moved(ui, index, dx, lane));
+    });
+    state.on_clip_trimmed(|index, start, dx| {
+        with_editor(|e, ui| e.clip_trimmed(ui, index, start, dx));
+    });
+    state.on_timeline_scrolled(|dx| with_editor(|e, ui| e.scroll_to(ui, e.scroll + dx)));
+    state.on_timeline_zoomed(|steps, at| {
+        with_editor(|e, ui| e.zoom_around(ui, e.zoom + steps * 0.05, at));
+    });
+    state.on_clip_menu(|index, action| with_editor(|e, ui| e.clip_menu(ui, index, action)));
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
     });

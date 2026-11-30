@@ -40,6 +40,9 @@ export struct LayerView {
     locked: bool,
 }
 
+// What the clip menu (right click) does.
+export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete }
+
 // A transition on a cut.
 export struct TransitionView {
     // The cut, in timeline pixels.
@@ -98,6 +101,19 @@ export component Timeline inherits Rectangle {
     callback layer-visibility-toggled(layer: int);
     callback layer-mute-toggled(layer: int);
     callback layer-lock-toggled(layer: int);
+    // A clip was dragged `dx` timeline pixels along and onto lane `lane` (its own when not moved
+    // up or down; past the last layer, a new layer on top).
+    callback clip-moved(index: int, dx: length, lane: int);
+    // A trim handle of the selected clip was dragged by `dx` (`start`: the left one).
+    callback clip-trimmed(index: int, start: bool, dx: length);
+    // The wheel: scroll by `dx` timeline pixels, or (with Ctrl) zoom by `steps` around the
+    // timeline pixel `at`.
+    callback scrolled(dx: length);
+    callback zoomed(steps: float, at: length);
+    // An entry of a clip's menu.
+    callback clip-menu(index: int, action: ClipMenu);
+    // The width of the lanes on screen, for the view model to keep the playhead in view.
+    out property <length> view-width: root.lanes-width;
 
     // The board's body height: lanes keep their token positions at this height.
     private property <length> reference-height: Theme.lane-l1-top + Theme.lane-l1-height + 9px;
@@ -116,6 +132,17 @@ export component Timeline inherits Rectangle {
     }
     pure function lane-height(i: int) -> length {
         i == 0 ? Theme.lane-l1-height : i == 1 ? Theme.lane-l2-height : i == 2 ? Theme.lane-l3-height : i == 3 ? Theme.lane-l4-height : i == 4 ? Theme.lane-l5-height : Theme.lane-l6-height
+    }
+    // The lane at `y` (lanes coordinates): the one whose band, with half the gap around it,
+    // holds `y`; above the top lane, the lanes a new layer would take.
+    pure function lane-at(y: length) -> int {
+        if y >= root.lane-top(0) - 3px { return 0; }
+        if y >= root.lane-top(1) - 3px { return 1; }
+        if y >= root.lane-top(2) - 3px { return 2; }
+        if y >= root.lane-top(3) - 3px { return 3; }
+        if y >= root.lane-top(4) - 3px { return 4; }
+        if y >= root.lane-top(5) - 3px { return 5; }
+        5 + ceil((root.lane-top(5) - 3px - y) / (Theme.lane-l6-height + Theme.space-2))
     }
     pure function clip-color(kind: ClipKind) -> color {
         if kind == ClipKind.photo { return Theme.clip-photo; }
@@ -185,6 +212,19 @@ export component Timeline inherits Rectangle {
         width: root.lanes-width;
         clip: true;
 
+        // The wheel scrolls the timeline; with Ctrl it zooms around the pointer.
+        TouchArea {
+            scroll-event(event) => {
+                if event.modifiers.control {
+                    root.zoomed(event.delta-y / 120px, self.mouse-x + root.scroll);
+                    return accept;
+                }
+                // A plain wheel scrolls along; a sideways wheel or touchpad too.
+                root.scrolled(-(abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : event.delta-y));
+                accept
+            }
+        }
+
         // The ruler: minor ticks every quarter label step, major ticks every half, labels.
         ruler := TouchArea {
             y: 0;
@@ -221,7 +261,14 @@ export component Timeline inherits Rectangle {
         }
 
         for c[i] in root.clips: clip := Rectangle {
-            property <length> left: c.x - root.scroll + 1px;
+            // A drag in progress: how far along, onto which lane (-1: none), and the trim
+            // handles' offsets.
+            property <length> drag-dx;
+            property <int> drag-lane: -1;
+            property <length> trim-start;
+            property <length> trim-end;
+            property <int> lane: self.drag-lane >= 0 ? self.drag-lane : c.lane;
+            property <length> left: c.x - root.scroll + 1px + self.drag-dx + self.trim-start;
             property <bool> on-screen: self.left + self.width > 0 && self.left < root.lanes-width;
             // The part of the clip inside the view, in clip coordinates.
             property <length> view-start: max(0px, -self.left);
@@ -231,10 +278,11 @@ export component Timeline inherits Rectangle {
             property <bool> strip: c.kind == ClipKind.video && c.wave.length > 0;
 
             x: self.left;
-            y: root.lane-top(c.lane);
-            width: max(2px, c.width - 2px);
-            height: root.lane-height(c.lane);
+            y: root.lane-top(self.lane);
+            width: max(2px, c.width - 2px - self.trim-start + self.trim-end);
+            height: root.lane-height(self.lane);
             visible: self.on-screen;
+            opacity: self.drag-lane >= 0 ? 0.85 : 1;
             border-radius: Theme.radius-clip;
             background: root.clip-color(c.kind);
             clip: true;
@@ -371,7 +419,87 @@ export component Timeline inherits Rectangle {
                 border-color: c.selected ? Theme.accent : c.kind == ClipKind.adjustment ? Theme.clip-adjustment-border : Theme.clip-text-card-border;
             }
 
-            // Trim handles on the selected clip.
+            // Click selects; a drag moves the clip along and between layers; right click
+            // opens the clip menu.
+            ContextMenuArea {
+                Menu {
+                    MenuItem {
+                        title: @tr("Split");
+                        activated => { root.clip-menu(i, ClipMenu.split); }
+                    }
+                    MenuItem {
+                        title: @tr("Duplicate");
+                        activated => { root.clip-menu(i, ClipMenu.duplicate); }
+                    }
+                    MenuItem {
+                        title: @tr("Freeze");
+                        activated => { root.clip-menu(i, ClipMenu.freeze); }
+                    }
+                    MenuItem {
+                        title: @tr("Detach audio");
+                        activated => { root.clip-menu(i, ClipMenu.detach-audio); }
+                    }
+                    MenuItem {
+                        title: @tr("Linked");
+                        activated => { root.clip-menu(i, ClipMenu.linked); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Cut");
+                        activated => { root.clip-menu(i, ClipMenu.cut); }
+                    }
+                    MenuItem {
+                        title: @tr("Copy");
+                        activated => { root.clip-menu(i, ClipMenu.copy); }
+                    }
+                    MenuItem {
+                        title: @tr("Paste");
+                        activated => { root.clip-menu(i, ClipMenu.paste); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Delete");
+                        activated => { root.clip-menu(i, ClipMenu.delete); }
+                    }
+                }
+
+                body := TouchArea {
+                    property <bool> moving;
+                    mouse-cursor: self.moving ? MouseCursor.grabbing : MouseCursor.default;
+                    pointer-event(event) => {
+                        if event.button != PointerEventButton.left {
+                            return;
+                        }
+                        if event.kind == PointerEventKind.down {
+                            root.clicked(i);
+                        }
+                        if event.kind == PointerEventKind.up && self.moving {
+                            root.clip-moved(i, clip.drag-dx, clip.drag-lane);
+                        }
+                        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                            self.moving = false;
+                            clip.drag-dx = 0;
+                            clip.drag-lane = -1;
+                        }
+                    }
+                    moved => {
+                        if !self.pressed {
+                            return;
+                        }
+                        if !self.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
+                            self.moving = true;
+                            clip.drag-lane = c.lane;
+                        }
+                        if self.moving {
+                            // The clip follows the pointer, so the step is measured from the press.
+                            clip.drag-dx += self.mouse-x - self.pressed-x;
+                            clip.drag-lane = root.lane-at(clip.y + self.mouse-y);
+                        }
+                    }
+                }
+            }
+
+            // Trim handles on the selected clip: drag one to move that edge.
             if c.selected: Rectangle {
                 x: 0;
                 width: 12px;
@@ -381,6 +509,23 @@ export component Timeline inherits Rectangle {
                     height: 16px;
                     border-radius: 1px;
                     background: Theme.on-accent;
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.ew-resize;
+                    accessible-role: none;
+                    moved => {
+                        if self.pressed {
+                            clip.trim-start = min(clip.trim-start + self.mouse-x - self.pressed-x, c.width - 14px);
+                        }
+                    }
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                            if clip.trim-start != 0 {
+                                root.clip-trimmed(i, true, clip.trim-start);
+                            }
+                            clip.trim-start = 0;
+                        }
+                    }
                 }
             }
             if c.selected: Rectangle {
@@ -392,6 +537,23 @@ export component Timeline inherits Rectangle {
                     height: 16px;
                     border-radius: 1px;
                     background: Theme.on-accent;
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.ew-resize;
+                    accessible-role: none;
+                    moved => {
+                        if self.pressed {
+                            clip.trim-end = max(clip.trim-end + self.mouse-x - self.pressed-x, 14px - c.width);
+                        }
+                    }
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                            if clip.trim-end != 0 {
+                                root.clip-trimmed(i, false, clip.trim-end);
+                            }
+                            clip.trim-end = 0;
+                        }
+                    }
                 }
             }
 
@@ -429,11 +591,6 @@ export component Timeline inherits Rectangle {
                 }
             }
 
-            TouchArea {
-                clicked => {
-                    root.clicked(i);
-                }
-            }
         }
 
         // Transitions on cuts: a light tile with the transition icon.

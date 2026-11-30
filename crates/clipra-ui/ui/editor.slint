@@ -11,7 +11,7 @@ import { AddChip, EffectChip, MonoBadge } from "components/chips.slint";
 import { TabStrip } from "components/segmented.slint";
 import { DropdownField, NumericField, SectionLabel, Slider } from "components/controls.slint";
 import { ToolRailItem } from "components/cards.slint";
-import { ClipKind, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
+import { ClipKind, ClipMenu, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
 
 // The tool rail: which panel the library column shows.
 export enum EditorTool { media, audio, text, effects, transitions, captions }
@@ -178,6 +178,14 @@ export global EditorState {
     callback layer-visibility-toggled(layer: int);
     callback layer-mute-toggled(layer: int);
     callback layer-lock-toggled(layer: int);
+    // Gestures on the timeline (see `Timeline`).
+    callback clip-moved(index: int, dx: length, lane: int);
+    callback clip-trimmed(index: int, start: bool, dx: length);
+    callback timeline-scrolled(dx: length);
+    callback timeline-zoomed(steps: float, at: length);
+    callback clip-menu(index: int, action: ClipMenu);
+    // The width of the timeline's lanes on screen.
+    in-out property <length> timeline-view-width;
 
     // The toast; `none` hides it.
     in property <EditorMessage> message: EditorMessage.none;
@@ -1094,6 +1102,27 @@ export component EditorScreen inherits Rectangle {
                     }
                     layer-lock-toggled(l) => {
                         EditorState.layer-lock-toggled(l);
+                    }
+                    clip-moved(i, dx, lane) => {
+                        EditorState.clip-moved(i, dx, lane);
+                    }
+                    clip-trimmed(i, start, dx) => {
+                        EditorState.clip-trimmed(i, start, dx);
+                    }
+                    scrolled(dx) => {
+                        EditorState.timeline-scrolled(dx);
+                    }
+                    zoomed(steps, at) => {
+                        EditorState.timeline-zoomed(steps, at);
+                    }
+                    clip-menu(i, action) => {
+                        EditorState.clip-menu(i, action);
+                    }
+                    changed view-width => {
+                        EditorState.timeline-view-width = self.view-width;
+                    }
+                    init => {
+                        EditorState.timeline-view-width = self.view-width;
                     }
                 }
             }

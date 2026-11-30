@@ -591,3 +591,13 @@ msgstr "Znaleziono: jego klipy znów grają"
 
 msgid "That's another kind of file. Pick one like the missing one."
 msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."
+
+# Timeline: the clip menu (timeline.slint)
+msgid "Cut"
+msgstr "Wytnij"
+
+msgid "Copy"
+msgstr "Kopiuj"
+
+msgid "Paste"
+msgstr "Wklej"

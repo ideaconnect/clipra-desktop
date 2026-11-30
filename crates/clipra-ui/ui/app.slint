@@ -1,9 +1,9 @@
 import { Theme } from "theme.slint";
-import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
+import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
 
-export { TimelineClipView, ClipKind, LayerView, TransitionView }
+export { TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
 
@@ -116,5 +116,33 @@ export component TimelineSpikeWindow inherits Window {
         text: root.info;
         color: Theme.text-secondary;
         font-size: Theme.meta-size;
+    }
+}
+
+// The timeline alone, for tests of its gestures: lanes at their board positions (the window is
+// the board's body height), the header column 120 px wide.
+export component TimelineTestWindow inherits Window {
+    width: 1000px;
+    height: 271px;
+    in property <[TimelineClipView]> clips;
+    in property <[LayerView]> layers;
+    in property <length> scroll;
+    callback clicked(index: int);
+    callback clip-moved(index: int, dx: length, lane: int);
+    callback clip-trimmed(index: int, start: bool, dx: length);
+    callback scrolled(dx: length);
+    callback zoomed(steps: float, at: length);
+
+    Timeline {
+        width: parent.width;
+        height: parent.height;
+        clips: root.clips;
+        layers: root.layers;
+        scroll: root.scroll;
+        clicked(i) => { root.clicked(i); }
+        clip-moved(i, dx, lane) => { root.clip-moved(i, dx, lane); }
+        clip-trimmed(i, start, dx) => { root.clip-trimmed(i, start, dx); }
+        scrolled(dx) => { root.scrolled(dx); }
+        zoomed(steps, at) => { root.zoomed(steps, at); }
     }
 }
