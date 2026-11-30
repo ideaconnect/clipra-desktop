@@ -1,8 +1,12 @@
-//! `CaptionText` (#46), from the mobile `CaptionEditTest`: retyping a word and replacing text
-//! across words. The tests of `EditCaptionWord`, `SplitCaption`, `MergeCaptions`,
-//! `ReplaceInCaptions` and `ImportCaptions` are ported with the edit commands.
+//! The mobile `CaptionEditTest` (#46): retyping a word and replacing text across words
+//! (`CaptionText`), and `EditCaptionWord`, `SplitCaption`, `MergeCaptions`, `ReplaceInCaptions`
+//! and `ImportCaptions`. Its .srt tests are in `srt.rs`.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
 
 use clipra_model::caption_text::CaptionText;
+use clipra_model::srt::{Cue, Srt};
 use clipra_model::*;
 
 const SEC: i64 = 1_000_000;
@@ -80,4 +84,199 @@ fn words_share_their_time_by_kotlin_length() {
     );
     let replaced = CaptionText::replace(&words("Zażółć gęślą jaźń"), "GĘŚLĄ", "x").unwrap();
     assert_eq!("Zażółć x jaźń", texts(&replaced));
+}
+
+fn ids(values: &[&str]) -> impl Fn() -> String + Send + Sync + 'static {
+    let queue = Mutex::new(
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<VecDeque<_>>(),
+    );
+    move || queue.lock().unwrap().pop_front().expect("an id")
+}
+
+fn caption(id: &str, start: i64, text: &str) -> Clip {
+    Clip {
+        caption: Some(CaptionSpec {
+            style: CaptionStyle::Boxed,
+            position: CaptionPosition::Top,
+            ..CaptionSpec::new(words(text))
+        }),
+        ..Clip::new(
+            id,
+            ClipType::Caption,
+            start,
+            text.split(' ').count() as i64 * SEC,
+        )
+    }
+}
+
+// L1: the video the captions came from. L2: two captions linked to it.
+fn project() -> Project {
+    Project {
+        layers: vec![
+            Layer {
+                clips: vec![Clip {
+                    source: Some(MediaRef::new("m", 0, 20 * SEC)),
+                    ..Clip::new("v", ClipType::Video, 0, 20 * SEC)
+                }],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![
+                    caption("c1", 6 * SEC, "Tomorrow we take the tram up to Alfama"),
+                    caption("c2", 15 * SEC, "and then the train"),
+                ],
+                ..Layer::new("L2")
+            },
+        ],
+        links: vec![LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["v".into(), "c1".into(), "c2".into()],
+        }],
+        ..Project::new("p", "Lisbon")
+    }
+}
+
+fn spec<'a>(project: &'a Project, id: &str) -> &'a CaptionSpec {
+    project.find_clip(id).unwrap().1.caption.as_ref().unwrap()
+}
+
+fn text(project: &Project, id: &str) -> String {
+    spec(project, id).text()
+}
+
+fn apply_and_check_inverse(command: impl EditCommand, from: &Project) -> Project {
+    let mut history = EditHistory::new(from.clone());
+    let edited = history.apply(command).unwrap();
+    assert_eq!(*from, *history.undo());
+    assert_eq!(edited, history.redo());
+    (*edited).clone()
+}
+
+#[test]
+fn editing_a_word_checks_it_and_an_empty_caption_goes() {
+    let edited = apply_and_check_inverse(EditCaptionWord::new("c1", 7, "Alfama."), &project());
+    assert_eq!(
+        "Tomorrow we take the tram up to Alfama.",
+        text(&edited, "c1")
+    );
+    assert_eq!(1.0, spec(&edited, "c1").words[7].confidence);
+    // The look stays.
+    assert_eq!(CaptionStyle::Boxed, spec(&edited, "c1").style);
+
+    let mut gone = project();
+    for _ in 0..4 {
+        gone = EditCaptionWord::new("c2", 0, "").apply(&gone).unwrap();
+    }
+    assert!(gone.find_clip("c2").is_none());
+    assert_eq!(1, gone.links.len());
+    assert_eq!(vec!["v", "c1"], gone.links[0].clip_ids);
+}
+
+#[test]
+fn a_split_caption_starts_at_its_word_and_stays_linked() {
+    let split = apply_and_check_inverse(SplitCaption::new("c1", 5).ids(ids(&["c1b"])), &project());
+    assert_eq!("Tomorrow we take the tram", text(&split, "c1"));
+    assert_eq!("up to Alfama", text(&split, "c1b"));
+    let right = split.find_clip("c1b").unwrap().1;
+    assert_eq!(11 * SEC, right.start_us);
+    assert_eq!(3 * SEC, right.duration_us);
+    assert_eq!(0, right.caption.as_ref().unwrap().words[0].start_us);
+    assert_eq!(5 * SEC, split.find_clip("c1").unwrap().1.duration_us);
+    assert!(split.linked_partners("v").contains(&"c1b".to_string()));
+
+    assert!(SplitCaption::new("c1", 0).apply(&project()).is_err());
+    assert!(SplitCaption::new("c2", 4).apply(&project()).is_err());
+}
+
+#[test]
+fn merging_joins_the_next_caption_with_its_times() {
+    let merged = apply_and_check_inverse(MergeCaptions::new("c1"), &project());
+    assert!(merged.find_clip("c2").is_none());
+    let clip = merged.find_clip("c1").unwrap().1;
+    assert_eq!(6 * SEC, clip.start_us);
+    assert_eq!(13 * SEC, clip.duration_us);
+    assert_eq!(
+        "Tomorrow we take the tram up to Alfama and then the train",
+        clip.caption.as_ref().unwrap().text()
+    );
+    // "and" was at 15 s on the timeline: 9 s into the merged caption.
+    assert_eq!(9 * SEC, clip.caption.as_ref().unwrap().words[8].start_us);
+    assert!(MergeCaptions::new("c2").apply(&project()).is_err());
+}
+
+#[test]
+fn replace_all_is_one_step_over_every_caption() {
+    let replaced = apply_and_check_inverse(ReplaceInCaptions::new("the", "THE"), &project());
+    assert_eq!(
+        "Tomorrow we take THE tram up to Alfama",
+        text(&replaced, "c1")
+    );
+    assert_eq!("and THEn THE train", text(&replaced, "c2"));
+    // Nothing found, nothing changes.
+    assert_eq!(
+        project(),
+        ReplaceInCaptions::new("Sintra", "x")
+            .apply(&project())
+            .unwrap()
+    );
+}
+
+#[test]
+fn imported_captions_replace_the_old_ones_with_their_look() {
+    let cues = vec![
+        Cue::new(SEC, 4 * SEC, "We finally made it"),
+        // Overlaps the next: it ends where that one starts.
+        Cue::new(5 * SEC, 9 * SEC, "to Lisbon"),
+        Cue::new(8 * SEC, 10 * SEC, "today"),
+    ];
+    let imported = apply_and_check_inverse(
+        ImportCaptions::new(cues.clone()).ids(ids(&["a", "b", "c", "L9"])),
+        &project(),
+    );
+    assert!(imported.find_clip("c1").is_none());
+    let on_l2: Vec<&Layer> = imported.layers.iter().filter(|l| l.id == "L2").collect();
+    assert_eq!(1, on_l2.len());
+    let layer = on_l2[0];
+    assert_eq!(
+        vec!["a", "b", "c"],
+        layer
+            .clips
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(3 * SEC, layer.clips[1].duration_us);
+    let first = layer.clips[0].caption.as_ref().unwrap();
+    assert_eq!(CaptionStyle::Boxed, first.style);
+    assert_eq!(CaptionPosition::Top, first.position);
+    assert_eq!(
+        vec!["We", "finally", "made", "it"],
+        first
+            .words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(3 * SEC, first.words.last().unwrap().end_us);
+    assert_eq!(
+        cues.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
+        Srt::cues(&imported)
+            .into_iter()
+            .map(|c| c.text)
+            .collect::<Vec<_>>()
+    );
+
+    // With no captions yet, they go on a new layer at the top.
+    let mut bare = project();
+    bare.layers.truncate(1);
+    bare.links.clear();
+    let fresh = ImportCaptions::new(cues)
+        .ids(ids(&["a", "b", "c", "L9"]))
+        .apply(&bare)
+        .unwrap();
+    assert_eq!("L9", fresh.layers.last().unwrap().id);
+    assert!(ImportCaptions::new(Vec::new()).apply(&project()).is_err());
 }

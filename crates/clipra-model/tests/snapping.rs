@@ -1,0 +1,58 @@
+//! The mobile `SnappingTest`: snapping while dragging.
+
+use clipra_model::*;
+
+const SEC: i64 = 1_000_000;
+const THRESHOLD: i64 = 150_000;
+
+fn project() -> Project {
+    Project {
+        layers: vec![Layer {
+            clips: vec![
+                Clip::new("a", ClipType::Photo, 0, 2 * SEC),
+                Clip::new("b", ClipType::Photo, 3 * SEC, 2 * SEC),
+            ],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "Snap")
+    }
+}
+
+#[test]
+fn targets_are_the_playhead_cuts_and_beats_but_not_the_dragged_clip() {
+    let targets = Snapping::targets(&project(), 7 * SEC, Some("b"), &[6 * SEC]);
+    assert_eq!(vec![0, 2 * SEC, 6 * SEC, 7 * SEC], targets);
+}
+
+#[test]
+fn snaps_within_the_threshold_only() {
+    let targets = [0, 2 * SEC, 7 * SEC];
+    assert_eq!(
+        2 * SEC,
+        Snapping::snap(2 * SEC + 100_000, &targets, THRESHOLD)
+    );
+    assert_eq!(
+        2 * SEC + 200_000,
+        Snapping::snap(2 * SEC + 200_000, &targets, THRESHOLD)
+    );
+}
+
+#[test]
+fn a_moved_clip_snaps_by_whichever_edge_is_nearer() {
+    let targets = [0, 2 * SEC, 7 * SEC];
+    // Start 2.1 s is 0.1 s from the cut at 2 s; the end 4.1 s is near nothing.
+    assert_eq!(
+        2 * SEC,
+        Snapping::snap_move(2 * SEC + 100_000, 2 * SEC, &targets, THRESHOLD)
+    );
+    // End 6.95 s is 0.05 s from the playhead at 7 s.
+    assert_eq!(
+        5 * SEC,
+        Snapping::snap_move(4 * SEC + 950_000, 2 * SEC, &targets, THRESHOLD)
+    );
+    // Nothing close: unchanged.
+    assert_eq!(
+        3 * SEC + 500_000,
+        Snapping::snap_move(3 * SEC + 500_000, 2 * SEC, &targets, THRESHOLD)
+    );
+}

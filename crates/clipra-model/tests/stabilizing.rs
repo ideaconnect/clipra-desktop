@@ -1,8 +1,8 @@
-//! Video stabilization's arithmetic (#54): steadier, pans kept, and never an edge showing.
-//! Ported from the mobile `StabilizingTest`; its command test (`onlyVideoClipsAreSteadied`)
-//! comes with the edit commands.
+//! The mobile `StabilizingTest`: video stabilization's arithmetic (#54), steadier, pans kept and
+//! never an edge showing, and `SetStabilize`.
 
-use clipra_model::stabilizing::{CameraStep, Correction, FaceBox, Stabilized, Stabilizing};
+use clipra_model::face_tracking::FaceBox;
+use clipra_model::stabilizing::{CameraStep, Correction, Stabilized, Stabilizing};
 
 const ASPECT: f32 = 16.0 / 9.0;
 const FRAME_US: i64 = 33_333;
@@ -242,4 +242,50 @@ fn a_face_follows_the_frame_onto_the_path() {
         face,
         Stabilizing::steady(&face, &Correction::NONE, 1.0, ASPECT)
     );
+}
+
+#[test]
+fn only_video_clips_are_steadied() {
+    use clipra_model::{
+        Clip, ClipType, EditCommand, Layer, MediaAsset, MediaKind, MediaRef, Project, ReplaceMedia,
+        SetStabilize, Stabilization,
+    };
+    let video = Clip {
+        source: Some(MediaRef::new("m", 0, 1_000_000)),
+        ..Clip::new("v", ClipType::Video, 0, 1_000_000)
+    };
+    let photo = Clip {
+        source: Some(MediaRef::new("m", 0, 0)),
+        ..Clip::new("p", ClipType::Photo, 1_000_000, 1_000_000)
+    };
+    let project = Project {
+        layers: vec![Layer {
+            clips: vec![video, photo],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "Shaky")
+    };
+    let stabilize = |p: &Project| p.find_clip("v").and_then(|(_, c)| c.stabilize);
+    let steadied = SetStabilize::new("v", Some(Stabilization { strength: 140 }))
+        .apply(&project)
+        .unwrap();
+    assert_eq!(Some(Stabilization { strength: 100 }), stabilize(&steadied));
+    let off = SetStabilize::new("v", None).apply(&steadied).unwrap();
+    assert_eq!(None, stabilize(&off));
+    assert!(
+        SetStabilize::new("p", Some(Stabilization::default()))
+            .apply(&project)
+            .is_err()
+    );
+    // A photo put in its place isn't steadied.
+    let with_photo = Project {
+        media: vec![MediaAsset::new(
+            "still",
+            "content://still",
+            MediaKind::Photo,
+        )],
+        ..steadied
+    };
+    let replaced = ReplaceMedia::new("v", "still").apply(&with_photo).unwrap();
+    assert_eq!(None, stabilize(&replaced));
 }

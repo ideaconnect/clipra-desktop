@@ -11,7 +11,7 @@
 use std::f64::consts::PI;
 
 use crate::clip::{Animation, Transform};
-use crate::kotlin::coerce_in;
+use crate::kotlin::{coerce_in, pow};
 
 pub struct Animations;
 
@@ -215,9 +215,4 @@ impl Animations {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
-}
-
-/// Kotlin's `Float.pow`, which works in `Double`.
-fn pow(x: f32, y: f32) -> f32 {
-    (x as f64).powf(y as f64) as f32
 }

@@ -1,5 +1,5 @@
-//! `Srt` (#46), from the mobile `CaptionEditTest` (.srt round trip and reading) and
-//! `CaptionTranslationTest` (the language Save .srt names).
+//! `Srt` (#46), from the mobile `CaptionEditTest`: the .srt round trip and reading. The language
+//! Save .srt names (`CaptionTranslationTest`) is tested in `caption_translation.rs`.
 
 use clipra_model::srt::{Cue, Srt};
 use clipra_model::*;
@@ -81,101 +81,6 @@ fn srt_reads_what_players_accept() {
             Cue::new(4 * SEC, 5 * SEC, "Up top"),
         ],
         Srt::read(text)
-    );
-}
-
-/// The `CaptionTranslationTest` project, with its captions translated into Polish as
-/// `TranslateCaptions("pl", ...)` leaves it: the translation on a new layer at the top, linked
-/// to the same source, the captions as heard hidden.
-fn translated_project(transcripts: bool) -> Project {
-    let caption = |id: &str, start: i64, duration: i64, language: &str, text: &[&str]| {
-        let mut clip = Clip::new(id, ClipType::Caption, start, duration);
-        clip.caption = Some(CaptionSpec {
-            style: CaptionStyle::Karaoke,
-            language: language.into(),
-            ..CaptionSpec::new(
-                text.iter()
-                    .enumerate()
-                    .map(|(i, t)| Word::new(*t, i as i64 * 100_000, (i as i64 + 1) * 100_000))
-                    .collect(),
-            )
-        });
-        clip
-    };
-    let mut source = Clip::new("src", ClipType::Video, 0, 10_000_000);
-    source.source = Some(MediaRef::new("m", 0, 10_000_000));
-    let mut project = Project::new("p", "Lisbon");
-    project.layers = vec![
-        Layer {
-            clips: vec![source],
-            ..Layer::new("L1")
-        },
-        Layer {
-            hidden: true,
-            clips: vec![
-                caption("c1", 0, 2_000_000, "", &["We", "made", "it"]),
-                caption("c2", 3_000_000, 1_000_000, "", &["Hello"]),
-            ],
-            ..Layer::new("L2")
-        },
-        Layer {
-            clips: vec![
-                caption("t1", 0, 2_000_000, "pl", &["Udało", "nam", "się"]),
-                caption("t2", 3_000_000, 1_000_000, "pl", &["Cześć"]),
-            ],
-            ..Layer::new("t0")
-        },
-    ];
-    project.links = vec![LinkGroup {
-        id: "g".into(),
-        clip_ids: ["src", "c1", "c2", "t1", "t2"].map(String::from).to_vec(),
-    }];
-    if transcripts {
-        project.transcripts = vec![Transcript::new("src", "en", Vec::new())];
-    }
-    project
-}
-
-/// `CaptionTranslationTest.saveSrtNamesTheLanguageItWrites`, with the translated project built
-/// by hand instead of by `TranslateCaptions` and `ShowCaptionLanguage`.
-#[test]
-fn save_srt_names_the_language_it_writes() {
-    let translated = translated_project(true);
-    // The captions as heard are in the transcript's language.
-    let mut heard = translated.clone();
-    heard.layers.truncate(2);
-    heard.layers[1].hidden = false;
-    assert_eq!(Some("en".to_string()), Srt::language(&heard));
-    assert_eq!(Some("pl".to_string()), Srt::language(&translated));
-    assert_eq!(
-        "Cześć",
-        Srt::cues(&translated).last().unwrap().text.as_str()
-    );
-    // The captions as heard shown again (ShowCaptionLanguage("")).
-    let mut shown = translated.clone();
-    shown.layers[1].hidden = false;
-    shown.layers[2].hidden = true;
-    assert_eq!(Some("en".to_string()), Srt::language(&shown));
-    // No caption layer shows: Save .srt writes the captions as heard.
-    let mut all_hidden = translated.clone();
-    for layer in &mut all_hidden.layers {
-        layer.hidden = true;
-    }
-    assert_eq!(Some("en".to_string()), Srt::language(&all_hidden));
-    assert_eq!(
-        vec!["We made it", "Hello"],
-        Srt::cues(&all_hidden)
-            .iter()
-            .map(|c| c.text.as_str())
-            .collect::<Vec<_>>()
-    );
-    // Captions imported from an .srt file have no transcript that says.
-    let mut imported = heard.clone();
-    imported.transcripts.clear();
-    assert_eq!(None, Srt::language(&imported));
-    assert_eq!(
-        Some("pl".to_string()),
-        Srt::language(&translated_project(false))
     );
 }
 

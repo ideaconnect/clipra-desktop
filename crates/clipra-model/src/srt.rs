@@ -1,9 +1,6 @@
 //! SubRip (.srt) captions (#46): what Save .srt writes and Import .srt reads.
 
-use std::collections::{BTreeSet, HashMap};
-
-use crate::caption_text::{is_java_space, is_kotlin_whitespace, kotlin_trim};
-use crate::clip::{Clip, ClipType};
+use crate::kotlin::{is_blank, is_java_space, kotlin_trim};
 use crate::project::Project;
 
 pub struct Srt;
@@ -30,8 +27,9 @@ impl Srt {
     /// The captions shown as cues, in time order, with the words as typed: the language chosen
     /// (#47), or the captions as heard when no caption layer shows.
     pub fn cues(project: &Project) -> Vec<Cue> {
-        let language = shown_caption_language(project).unwrap_or_default();
-        captions_in(project, &language)
+        let language = project.shown_caption_language().unwrap_or_default();
+        project
+            .captions_in(&language)
             .into_iter()
             .filter_map(|c| {
                 c.caption
@@ -45,9 +43,10 @@ impl Srt {
     /// heard were spoken in; `None` when nothing says, as for captions imported from an .srt
     /// file.
     pub fn language(project: &Project) -> Option<String> {
-        shown_caption_language(project)
+        project
+            .shown_caption_language()
             .filter(|l| !l.is_empty())
-            .or_else(|| spoken_caption_language(project))
+            .or_else(|| project.spoken_caption_language())
     }
 
     pub fn write(cues: &[Cue]) -> String {
@@ -124,10 +123,6 @@ impl Srt {
             ms % 1_000
         )
     }
-}
-
-fn is_blank(line: &str) -> bool {
-    line.chars().all(is_kotlin_whitespace)
 }
 
 /// `TIME`, `(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})`, matching all of `value` (trimmed).
@@ -260,98 +255,4 @@ fn collapse_spaces(text: &str) -> String {
         }
     }
     out
-}
-
-// From the mobile `edit/CaptionTranslation.kt` and `edit/Links.kt`, which the edit commands
-// share; only what Save .srt needs.
-
-/// The captions as heard (not translations), in time order.
-fn original_captions(project: &Project) -> Vec<&Clip> {
-    let mut captions: Vec<&Clip> = project
-        .layers
-        .iter()
-        .flat_map(|l| &l.clips)
-        .filter(|c| {
-            c.r#type == ClipType::Caption
-                && c.caption.as_ref().is_none_or(|s| s.language.is_empty())
-        })
-        .collect();
-    captions.sort_by_key(|c| c.start_us);
-    captions
-}
-
-/// The other clips in `clip_id`'s link groups.
-fn linked_partners<'a>(project: &'a Project, clip_id: &str) -> BTreeSet<&'a str> {
-    project
-        .links
-        .iter()
-        .filter(|g| g.clip_ids.iter().any(|id| id == clip_id))
-        .flat_map(|g| g.clip_ids.iter().map(String::as_str))
-        .filter(|id| *id != clip_id)
-        .collect()
-}
-
-/// The language the captions were heard in: their sources' transcripts' (the most common, when
-/// they differ), or `None` when no transcript says, as for captions imported from an .srt file.
-fn spoken_caption_language(project: &Project) -> Option<String> {
-    let languages: Vec<&str> = original_captions(project)
-        .into_iter()
-        .filter_map(|caption| {
-            let sources = linked_partners(project, &caption.id);
-            project
-                .transcripts
-                .iter()
-                .find(|t| sources.contains(t.clip_id.as_str()))
-                .map(|t| t.language.as_str())
-                .filter(|l| !l.is_empty())
-        })
-        .collect();
-    // The most common; between as common, the first heard.
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    let mut order: Vec<&str> = Vec::new();
-    for language in languages {
-        let count = counts.entry(language).or_insert(0);
-        if *count == 0 {
-            order.push(language);
-        }
-        *count += 1;
-    }
-    let mut best: Option<(&str, usize)> = None;
-    for language in order {
-        let count = counts[language];
-        if best.is_none_or(|(_, most)| count > most) {
-            best = Some((language, count));
-        }
-    }
-    best.map(|(language, _)| language.to_string())
-}
-
-/// The language shown: "" for the captions as heard, a translation's language, or `None` when
-/// no caption layer is visible.
-fn shown_caption_language(project: &Project) -> Option<String> {
-    project
-        .layers
-        .iter()
-        .find(|l| !l.hidden && l.clips.iter().any(|c| c.r#type == ClipType::Caption))?
-        .clips
-        .iter()
-        .find(|c| c.r#type == ClipType::Caption)?
-        .caption
-        .as_ref()
-        .map(|c| c.language.clone())
-}
-
-/// The captions in `language` ("" for the captions as heard), in time order.
-fn captions_in<'a>(project: &'a Project, language: &str) -> Vec<&'a Clip> {
-    let mut captions: Vec<&Clip> = project
-        .layers
-        .iter()
-        .flat_map(|l| &l.clips)
-        .filter(|c| {
-            c.r#type == ClipType::Caption
-                && c.caption.as_ref().map_or("", |s| s.language.as_str()) == language
-        })
-        .collect();
-    captions.sort_by_key(|c| c.start_us);
-    captions
 }

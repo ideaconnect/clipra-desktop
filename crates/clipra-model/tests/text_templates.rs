@@ -1,10 +1,11 @@
-//! Text templates (#34): the board's six, and saved looks kept and read back. Ported from the
-//! mobile `TextTemplateTest`: `savedTemplatesSurviveAsJson` and `theBuiltInsAreTheBoardsSix`
-//! whole, and the `TextTemplates.of` part of `aSavedTemplateKeepsTheClipsLookAndPlace`; the
-//! tests of `ApplyTextTemplate` come with the edit commands.
+//! The mobile `TextTemplateTest`: text templates (#34), the board's six, saved looks kept and
+//! read back, and `ApplyTextTemplate`.
 
 use clipra_model::text_templates::{TextTemplate, TextTemplates};
-use clipra_model::{Clip, ClipType, Keyframed, MediaRef, TextColors, TextSpec, Transform};
+use clipra_model::{
+    ApplyTextTemplate, Clip, ClipType, EditCommand, Keyframe, Keyframed, Layer, MediaRef, Project,
+    TextColors, TextSpec, Transform,
+};
 
 const SEC: i64 = 1_000_000;
 
@@ -33,7 +34,128 @@ fn card() -> Clip {
     clip
 }
 
-/// The `TextTemplates.of` part of `aSavedTemplateKeepsTheClipsLookAndPlace`.
+fn project() -> Project {
+    Project {
+        layers: vec![
+            Layer {
+                clips: vec![video()],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![overlay(), card()],
+                ..Layer::new("L2")
+            },
+        ],
+        ..Project::new("p", "p")
+    }
+}
+
+fn template(id: &str) -> TextTemplate {
+    let matching: Vec<&TextTemplate> = TextTemplates::built_in()
+        .iter()
+        .filter(|t| t.id == id)
+        .collect();
+    assert_eq!(1, matching.len());
+    matching[0].clone()
+}
+
+fn applied(project: &Project, clip_id: &str, template: TextTemplate) -> Clip {
+    ApplyTextTemplate::new(clip_id, template)
+        .apply(project)
+        .unwrap()
+        .find_clip(clip_id)
+        .unwrap()
+        .1
+        .clone()
+}
+
+#[test]
+fn a_template_gives_its_look_and_keeps_the_words() {
+    let lower_third = template("lower_third");
+    let clip = applied(&project(), "words", lower_third.clone());
+    assert_eq!(
+        Some(TextSpec {
+            text: "Day two".into(),
+            ..lower_third.spec
+        }),
+        clip.text
+    );
+    // Words over a video go where the template puts them, keeping their other placing.
+    assert_eq!(
+        Transform {
+            x: 0.1,
+            y: 0.3,
+            ..Transform::default()
+        },
+        clip.transform.value
+    );
+    assert_eq!(ClipType::Text, clip.r#type);
+}
+
+#[test]
+fn a_card_keeps_a_card_and_words_over_a_video_get_none() {
+    let project = project();
+    // Title has no card colour: the card keeps its red and stays a card.
+    let title = applied(&project, "card", template("title"));
+    let text = title.text.as_ref().unwrap();
+    assert_eq!(Some(TextColors::RED), text.background);
+    assert_eq!("Lisbon", text.text);
+    assert_eq!(ClipType::TextCard, title.r#type);
+    // Text card's black goes on a card, but never behind words over a video.
+    let black = applied(&project, "card", template("card"));
+    assert_eq!(
+        Some(TextColors::BLACK),
+        black.text.as_ref().unwrap().background
+    );
+    let words = applied(&project, "words", template("card"));
+    assert_eq!(None, words.text.as_ref().unwrap().background);
+    assert_eq!(ClipType::Text, words.r#type);
+}
+
+#[test]
+fn a_moving_clip_keeps_its_place() {
+    let moving = Clip {
+        transform: Keyframed::with_keyframes(
+            Transform::default(),
+            vec![
+                Keyframe::new(0, Transform::default()),
+                Keyframe::new(
+                    SEC,
+                    Transform {
+                        y: -0.2,
+                        ..Transform::default()
+                    },
+                ),
+            ],
+        ),
+        ..overlay()
+    };
+    let with_moving = project().replace_clip(&moving);
+    let clip = applied(&with_moving, "words", template("subtitle"));
+    assert_eq!(moving.transform, clip.transform);
+    assert_eq!(
+        Some("shadow"),
+        clip.text.as_ref().unwrap().effect.as_deref()
+    );
+}
+
+#[test]
+fn only_text_takes_a_template_and_not_on_a_locked_layer() {
+    let project = project();
+    assert!(
+        ApplyTextTemplate::new("v", template("title"))
+            .apply(&project)
+            .is_err()
+    );
+    let mut locked = project.clone();
+    locked.layers[1].locked = true;
+    assert!(
+        ApplyTextTemplate::new("words", template("title"))
+            .apply(&locked)
+            .is_err()
+    );
+}
+
 #[test]
 fn a_saved_template_keeps_the_clips_look_and_place() {
     let mut placed = overlay();
@@ -48,11 +170,22 @@ fn a_saved_template_keeps_the_clips_look_and_place() {
     });
     let saved = TextTemplates::of(&placed, "a").unwrap();
     assert_eq!("saved:a", saved.id);
-    assert_eq!(placed.text, Some(saved.spec));
+    assert_eq!(placed.text, Some(saved.spec.clone()));
     assert_eq!(Some(0.25), saved.y);
     // A card has no place to keep; it fills the frame.
     assert_eq!(None, TextTemplates::of(&card(), "b").unwrap().y);
     assert_eq!(None, TextTemplates::of(&video(), "c"));
+
+    // Applied to another clip, it gives that clip the same look in the same place.
+    let applied = applied(&project(), "words", saved);
+    assert_eq!(
+        Some(TextSpec {
+            text: "Day two".into(),
+            ..placed.text.unwrap()
+        }),
+        applied.text
+    );
+    assert_eq!(0.25, applied.transform.value.y);
 }
 
 #[test]

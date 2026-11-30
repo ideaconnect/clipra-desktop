@@ -1,12 +1,15 @@
-//! Colour (#28): `.cube` files, what a grade does to a pixel, and Auto. Ported from the mobile
-//! `ColorTest`; its command test (`theGradeIsSetPastedAndSaved`) comes with the edit commands.
+//! The mobile `ColorTest`: colour (#28), `.cube` files, what a grade does to a pixel, Auto,
+//! and `SetColor` and `PasteColor`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use clipra_model::color_math::{AutoColor, ColorMath, ColorStats};
 use clipra_model::cube_lut::{CubeLut, Luts};
-use clipra_model::{ColorGrade, HslShift, HueRange};
+use clipra_model::{
+    Clip, ClipType, ColorGrade, EditCommand, HslShift, HueRange, Layer, MediaRef, PasteColor,
+    Project, ProjectJson, SetColor,
+};
 
 const ORANGE: [f32; 3] = [0.9, 0.55, 0.2];
 const BLUE: [f32; 3] = [0.2, 0.35, 0.85];
@@ -233,4 +236,67 @@ fn auto_balances_exposure_and_casts() {
     let stats = ColorStats::of(&pixels);
     assert!(stats.blue > stats.red);
     assert!(stats.low < stats.high);
+}
+
+#[test]
+fn the_grade_is_set_pasted_and_saved() {
+    let clip = |id: &str, r#type: ClipType| Clip {
+        source: Some(MediaRef::new(id, 0, 1_000_000)),
+        ..Clip::new(id, r#type, 0, 1_000_000)
+    };
+    let project = Project {
+        layers: vec![
+            Layer {
+                clips: vec![clip("a", ClipType::Video), clip("b", ClipType::Photo)],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![clip("music", ClipType::Audio)],
+                ..Layer::new("L2")
+            },
+            Layer {
+                locked: true,
+                clips: vec![clip("c", ClipType::Video)],
+                ..Layer::new("L3")
+            },
+        ],
+        ..Project::new("p", "Colour")
+    };
+    let grade = ColorGrade {
+        exposure: 10.0,
+        hsl: hsl(
+            HueRange::Oranges,
+            HslShift {
+                hue: -8.0,
+                ..HslShift::default()
+            },
+        ),
+        lut: Some(Luts::built_in_id("warm_film")),
+        lut_strength: 0.6,
+        ..ColorGrade::default()
+    };
+    let color = |p: &Project, id: &str| p.find_clip(id).unwrap().1.color.clone();
+    let graded = SetColor::new("a", Some(grade.clone()))
+        .apply(&project)
+        .unwrap();
+    assert_eq!(Some(grade.clone()), color(&graded, "a"));
+    // A neutral grade takes it away; text and sound have no colour.
+    let neutral = SetColor::new("a", Some(ColorGrade::default()))
+        .apply(&graded)
+        .unwrap();
+    assert_eq!(None, color(&neutral, "a"));
+    assert!(
+        SetColor::new("music", Some(grade.clone()))
+            .apply(&project)
+            .is_err()
+    );
+
+    assert_eq!(1, PasteColor::targets(&graded, "a"));
+    let pasted = PasteColor::new("a").apply(&graded).unwrap();
+    assert_eq!(Some(grade), color(&pasted, "b"));
+    assert_eq!(None, color(&pasted, "music"));
+    assert_eq!(None, color(&pasted, "c"));
+
+    let json = ProjectJson::new();
+    assert_eq!(pasted, json.decode(&json.encode(&pasted)).unwrap());
 }

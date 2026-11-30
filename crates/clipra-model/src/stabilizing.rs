@@ -5,30 +5,10 @@
 //! scaled back.
 //!
 //! Ported from the mobile `Stabilizing.kt`. Kotlin's `Float` `sin`, `cos`, `exp` and `ln` work in
-//! `Double`, so they do here too.
+//! `Double`, so they do here too (`crate::kotlin`).
 
-/// A face's box in a clip's picture: its centre and size, in fractions of the picture.
-///
-/// Duplicated from the mobile `FaceTracking.kt` until `face_tracking` is ported; then this goes
-/// and `crate::face_tracking::FaceBox` is used instead.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FaceBox {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl FaceBox {
-    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-}
+use crate::face_tracking::FaceBox;
+use crate::kotlin::{cos, exp, ln, sin};
 
 /// The camera's motion into the frame at `time_us` (media time) from the one before (#54): moved
 /// by `dx`, `dy` (fractions of the picture's width, for both, so turns stay true), turned by
@@ -307,20 +287,4 @@ fn smooth(values: &[f32], sigma: f32) -> Vec<f32> {
             sum / total
         })
         .collect()
-}
-
-fn sin(x: f32) -> f32 {
-    (x as f64).sin() as f32
-}
-
-fn cos(x: f32) -> f32 {
-    (x as f64).cos() as f32
-}
-
-fn exp(x: f32) -> f32 {
-    (x as f64).exp() as f32
-}
-
-fn ln(x: f32) -> f32 {
-    (x as f64).ln() as f32
 }

@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::caption_text::{is_kotlin_whitespace, kotlin_trim, kotlin_trim_end, utf16_len};
 use crate::clip::TextFonts;
+use crate::kotlin::{is_kotlin_whitespace, kotlin_trim, kotlin_trim_end, utf16_len};
 use crate::project::Word;
 
 /// How captions look (#45, CaptionsEdit board).

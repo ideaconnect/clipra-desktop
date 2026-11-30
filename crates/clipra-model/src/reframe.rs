@@ -10,7 +10,7 @@ use crate::clip::{Clip, ClipType, Fit, Keyframe, Keyframed, Transform};
 use crate::face_tracking::FaceTracking;
 use crate::format::{AspectRatio, Format, Size};
 use crate::geometry::{ClipGeometry, Point};
-use crate::kotlin::coerce_in;
+use crate::kotlin::{coerce_in, exp, hypot};
 use crate::project::{Easing, Layer, Project};
 
 /// What the crop follows.
@@ -446,14 +446,4 @@ fn min_of(points: &[Point], value: impl Fn(&Point) -> f32) -> f32 {
 
 fn sq(v: f32) -> f32 {
     v * v
-}
-
-/// Kotlin's `exp(Float)`, worked out in doubles.
-fn exp(x: f32) -> f32 {
-    (x as f64).exp() as f32
-}
-
-/// Kotlin's `hypot(Float, Float)`, worked out in doubles.
-fn hypot(x: f32, y: f32) -> f32 {
-    (x as f64).hypot(y as f64) as f32
 }
