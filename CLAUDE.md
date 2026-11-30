@@ -22,6 +22,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 | `GLOSSARY.md` | The domain words. Use them in code, docs and UI |
 | `crates/` | The Cargo workspace (see `docs/architecture.md`, section 2) |
 | `xtask/` | Developer tasks (`cargo xtask <task>`) |
+| `Makefile` | Shortcuts for the everyday tasks: build, run, test, lint, clean (`make` lists them) |
 | `packaging/` | The Linux packaging: FFmpeg patches, the desktop file, metainfo and icons, the Flathub manifest |
 | `docs/release/publishing.md` | How to cut a release (`cargo xtask ffmpeg`, `cargo xtask package`, the release workflow) and submit to Flathub |
 | `docs/benchmarks.md` | The performance budgets measured on both machines (`cargo xtask budgets`), what misses and why |
@@ -52,7 +53,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 
 - Rust stable from `rust-toolchain.toml` (rustup).
 - System packages for development on Fedora: `ffmpeg-devel` (RPM Fusion), `clang-devel`, `cmake`, `gcc-c++`, `vulkan-headers`, `vulkan-loader-devel`, `libva-devel`, `wayland-devel`, `libxkbcommon-devel`, `fontconfig-devel`, `alsa-lib-devel`, `glslc`. On Ubuntu the matching `-dev` packages.
-- `cargo build` builds the app against the system FFmpeg; `cargo run -p clipra` starts it.
+- `cargo build` builds the app against the system FFmpeg; `cargo run -p clipra` starts it. `make` lists the same everyday tasks as shortcuts (`build`, `run`, `test`, `lint`, `check`, `clean`).
 - `clipra-ml` builds whisper.cpp with CMake from pinned tarballs, downloaded once into `~/.cache/clipra-dev` (see `crates/clipra-ml/build.rs`); `CLIPRA_NO_WHISPER=1` builds without it. The transcription test uses the Whisper models in `~/.cache/clipra-dev/models` and skips without them (`CLIPRA_FETCH_MODELS=1` downloads Tiny).
 - `clipra-ml` also builds Marian (browsermt, for offline caption translation on the CPU) with CMake from pinned GitHub archives in `~/.cache/clipra-dev/marian`; `CLIPRA_NO_MARIAN=1` builds without it. The translation test uses `translate-en-pl` in `~/.cache/clipra-dev/models` and skips without it (`CLIPRA_FETCH_MODELS=1` downloads it).
 - `clipra-ml` loads ONNX Runtime 1.31 at run time (ADR 0005): `cargo xtask onnxruntime` builds it once from source with the WebGPU provider (about half an hour; needs `git`, `patch` and Python 3 besides the packages above) into `~/.cache/clipra-dev/onnxruntime`. Without it the ONNX tests skip; `CLIPRA_NO_ONNX=1` turns it off. The DeepFilterNet and vision tests download their model and test portrait with `CLIPRA_FETCH_MODELS=1`. `cargo xtask models` converts the MediaPipe models in `assets/models/` (needs `uv`).
