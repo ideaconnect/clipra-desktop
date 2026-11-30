@@ -1,0 +1,143 @@
+// The segmented control (design/design-system.md, Components): a sunken container with equal
+// segments. `TabStrip` selects with a light fill and dark text (tabs), `SegmentedControl` with
+// the accent (a choice of one).
+
+import { Theme } from "../theme.slint";
+import { Pressable } from "base.slint";
+
+export struct SegmentItem {
+    label: string,
+    // An optional second line in Geist Mono ("2160p" under "4K").
+    detail: string,
+}
+
+// One segment: label and optional detail line.
+component Segment inherits Pressable {
+    in property <SegmentItem> item;
+    in property <bool> on;
+    in property <bool> light;
+    in property <bool> mono;
+    in property <length> font-size;
+    in property <int> font-weight;
+    private property <color> foreground: !root.on ? (root.hovered ? Theme.text-primary : Theme.text-secondary-alt) : root.light ? Theme.background : Theme.on-accent;
+
+    background: !root.on ? transparent : root.light ? Theme.text-primary : Theme.accent;
+    accessible-label: root.item.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.item.label;
+            color: root.foreground;
+            font-family: root.mono ? Theme.meta-family : Theme.body-family;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.item.detail != "": Text {
+            text: root.item.detail;
+            color: root.on && !root.light ? Theme.on-accent.with-alpha(0.78) : Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+component TabSegment inherits Segment {
+    accessible-role: tab;
+}
+
+component RadioSegment inherits Segment {
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+}
+
+// The geometry both strips share.
+component SegmentFrame inherits Rectangle {
+    in property <[SegmentItem]> items;
+    in-out property <int> current;
+    in property <bool> mono;
+    in property <length> segment-height: Theme.size-segment-height;
+    // Space between the container's edge and the segments.
+    in property <length> inset: Theme.space-1;
+    // Space between segments.
+    in property <length> gap: 0;
+    in property <length> container-radius: Theme.radius-segment-container;
+    in property <brush> container-fill: Theme.surface;
+    in property <length> font-size: Theme.caption-size;
+    in property <int> font-weight: Theme.chip-weight;
+    // The accessible name of the whole group ("Clip settings", "Frame rate").
+    in property <string> label;
+    callback changed(index: int);
+
+    out property <length> segment-width: (root.width - 2 * root.inset - (root.items.length - 1) * root.gap) / max(1, root.items.length);
+    // Concentric with the container.
+    out property <length> segment-radius: max(0, root.container-radius - root.inset);
+
+    height: root.segment-height + 2 * root.inset;
+    border-radius: root.container-radius;
+    background: root.container-fill;
+    accessible-label: root.label;
+
+    public function pick(i: int) {
+        if root.current != i {
+            root.current = i;
+            root.changed(i);
+        }
+    }
+}
+
+// Tabs: the selected tab has a light fill and dark text (media tabs, inspector tabs).
+export component TabStrip inherits SegmentFrame {
+    accessible-role: tab-list;
+
+    for item[i] in root.items: TabSegment {
+        x: root.inset + i * (root.segment-width + root.gap);
+        y: root.inset;
+        width: root.segment-width;
+        height: root.segment-height;
+        border-radius: root.segment-radius;
+        item: item;
+        on: i == root.current;
+        light: true;
+        mono: root.mono;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        accessible-item-index: i;
+        accessible-item-count: root.items.length;
+        clicked => {
+            root.pick(i);
+        }
+    }
+}
+
+// A choice of one: the selected segment has the accent fill (resolution, frame rate).
+export component SegmentedControl inherits SegmentFrame {
+    accessible-role: radio-group;
+
+    for item[i] in root.items: RadioSegment {
+        x: root.inset + i * (root.segment-width + root.gap);
+        y: root.inset;
+        width: root.segment-width;
+        height: root.segment-height;
+        border-radius: root.segment-radius;
+        item: item;
+        on: i == root.current;
+        mono: root.mono;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        accessible-item-index: i;
+        accessible-item-count: root.items.length;
+        clicked => {
+            root.pick(i);
+        }
+    }
+}

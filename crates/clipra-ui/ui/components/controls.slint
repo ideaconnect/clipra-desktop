@@ -1,0 +1,364 @@
+// Value controls (design/design-system.md, Components): slider, switch, the inspector's numeric
+// field and dropdown, section labels, the search field.
+
+import { Theme } from "../theme.slint";
+import { FocusRing, Icons, Pressable } from "base.slint";
+
+// A slider with the accent active track. Arrow keys step, Home and End jump to the ends.
+export component Slider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    in-out property <float> value;
+    in property <bool> enabled: true;
+    // The accessible name ("Opacity", "Timeline zoom").
+    in property <string> label;
+    callback changed(value: float);
+
+    private property <length> knob-size: 18px;
+    private property <float> fraction: (root.value - root.minimum) / max(0.000001, root.maximum - root.minimum);
+
+    min-height: Theme.size-touch-target - 24px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: round(root.value * 100) / 100;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.set-value(root.value + root.step); }
+    accessible-action-decrement => { root.set-value(root.value - root.step); }
+    forward-focus: focus;
+
+    public function set-value(v: float) {
+        let clamped = max(root.minimum, min(root.maximum, v));
+        if root.enabled && clamped != root.value {
+            root.value = clamped;
+            root.changed(clamped);
+        }
+    }
+
+    pure function value-at(x: length) -> float {
+        root.minimum + (x - root.knob-size / 2) / max(1px, root.width - root.knob-size) * (root.maximum - root.minimum)
+    }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.border-strong;
+    }
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.knob-size / 2 + root.fraction * (root.width - root.knob-size);
+        height: 6px;
+        border-radius: 3px;
+        background: root.enabled ? Theme.accent : Theme.text-disabled;
+    }
+
+    knob := Rectangle {
+        x: root.fraction * (root.width - root.knob-size);
+        y: (parent.height - self.height) / 2;
+        width: root.knob-size;
+        height: root.knob-size;
+        border-radius: self.height / 2;
+        background: root.enabled ? (touch.pressed || touch.has-hover ? Theme.accent-hover : Theme.accent) : Theme.text-disabled;
+        if focus.has-focus: FocusRing {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            radius: knob.border-radius;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.set-value(root.value-at(self.mouse-x));
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-value(root.value-at(self.mouse-x));
+            }
+        }
+    }
+
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.set-value(root.value + root.step);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.set-value(root.value - root.step);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.set-value(root.minimum);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.set-value(root.maximum);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// A switch (role switch): accent track and dark knob when on, a dark track and light knob when
+// off. `compact` is the 44 × 26 version.
+export component Switch inherits Pressable {
+    in-out property <bool> checked;
+    in property <string> label;
+    in property <bool> compact;
+    callback toggled(checked: bool);
+
+    width: root.compact ? 44px : 48px;
+    height: root.compact ? 26px : 28px;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent : Theme.border;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    clicked => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    Rectangle {
+        private property <length> size: root.compact ? Theme.size-switch-knob - 2px : Theme.size-switch-knob;
+        x: root.checked ? root.width - self.size - (root.height - self.size) / 2 : (root.height - self.size) / 2;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: root.checked ? Theme.on-accent : Theme.text-secondary-alt;
+        animate x { duration: 120ms; }
+    }
+}
+
+// A section label (13/600 secondary); `small` is the 12 px inspector version. `detail` follows
+// in a lighter weight ("Layout - mosaic splits the frame into cells").
+export component SectionLabel inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> small;
+    spacing: 0;
+    alignment: start;
+    Text {
+        text: root.text;
+        color: Theme.text-secondary;
+        font-size: root.small ? Theme.caption-size : Theme.section-label-size;
+        font-weight: Theme.section-label-weight;
+        vertical-alignment: center;
+    }
+    if root.detail != "": Text {
+        text: " - " + root.detail;
+        color: Theme.text-tertiary;
+        font-size: root.small ? Theme.caption-size : Theme.section-label-size;
+        font-weight: Theme.caption-weight;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// An inspector number box: label on the left, the value in Geist Mono on the right ("X 0 px").
+// The value is edited in place; `edited` reports the typed text on Enter or when focus leaves.
+export component NumericField inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    // Shown after the value: "px", "%", or "°" (which sits without a space).
+    in property <string> unit;
+    in property <bool> enabled: true;
+    callback edited(text: string);
+
+    height: 40px;
+    border-radius: Theme.radius-segment;
+    background: input.has-focus ? Theme.surface-raised : Theme.surface;
+    forward-focus: input;
+
+    changed value => {
+        if !input.has-focus {
+            input.text = root.value;
+        }
+    }
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        spacing: Theme.space-2;
+        Text {
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+            min-width: 14px;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            horizontal-stretch: 1;
+            // A space-wide gap before the unit, none before the degree sign.
+            spacing: root.unit == "°" ? 0 : Theme.space-1;
+            input := TextInput {
+                text: root.value;
+                enabled: root.enabled;
+                color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+                selection-background-color: Theme.accent-selected-border;
+                selection-foreground-color: Theme.text-primary;
+                font-family: Theme.meta-family;
+                font-size: Theme.section-label-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                single-line: true;
+                input-type: InputType.decimal;
+                accessible-label: root.label;
+                accepted => {
+                    root.edited(self.text);
+                }
+                changed has-focus => {
+                    if !self.has-focus {
+                        if self.text != root.value {
+                            root.edited(self.text);
+                        }
+                        self.text = root.value;
+                    }
+                }
+            }
+            if root.unit != "": Text {
+                text: root.unit;
+                color: Theme.text-primary;
+                font-family: Theme.meta-family;
+                font-size: Theme.section-label-size;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    if input.has-focus: FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius;
+    }
+}
+
+// The look of a dropdown ("Blend Normal ⌄"); `clicked` opens the list.
+export component DropdownField inherits Pressable {
+    in property <string> label;
+    in property <string> value;
+
+    height: Theme.size-segment-height;
+    border-radius: Theme.radius-segment;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-expandable: true;
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        spacing: Theme.space-2;
+        Text {
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.value;
+            color: Theme.text-primary;
+            font-size: Theme.section-label-size;
+            font-weight: Theme.chip-weight;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            source: Icons.chevron-down;
+            width: 14px;
+            height: 14px;
+            colorize: Theme.text-secondary;
+            accessible-role: none;
+        }
+    }
+}
+
+// The project search field on Home.
+export component SearchField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    callback edited(text: string);
+
+    height: Theme.size-touch-target - 4px;
+    border-radius: Theme.radius-button;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    forward-focus: input;
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-3;
+        Image {
+            source: Icons.search;
+            width: 18px;
+            height: 18px;
+            colorize: Theme.text-secondary;
+            accessible-role: none;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            cross-axis-self-alignment: stretch;
+            Text {
+                x: 0;
+                width: parent.width;
+                text: root.placeholder;
+                visible: input.text == "";
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            input := TextInput {
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent-selected-border;
+                accessible-label: root.placeholder;
+                accessible-placeholder-text: root.placeholder;
+                edited => {
+                    root.edited(self.text);
+                }
+            }
+        }
+    }
+}

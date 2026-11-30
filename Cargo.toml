@@ -21,7 +21,7 @@ anyhow = "1"
 wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
 wgpu-hal = { version = "30", features = ["vulkan"] }
 ash = "0.38"
-slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg-wgpu", "accessibility", "unstable-wgpu-30"] }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "accessibility", "unstable-wgpu-30"] }
 slint-build = "~1.19"
 bindgen = "0.72"
 pkg-config = "0.3"

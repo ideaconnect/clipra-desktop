@@ -1,0 +1,231 @@
+// Buttons (design/design-system.md, Components): primary, secondary, icon-only, the ghost
+// buttons of the timeline toolbar and the toggle pills (Snap, Ripple).
+
+import { Theme } from "../theme.slint";
+import { Pressable } from "base.slint";
+
+// The primary action: accent fill, dark text, an optional icon before or after the label.
+// `compact` is the 40 px header version (Export).
+export component PrimaryButton inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> icon-after;
+    in property <bool> compact;
+    private property <color> foreground: root.enabled ? Theme.on-accent : Theme.text-disabled;
+    private property <length> icon-size: root.compact ? 18px : 20px;
+
+    height: root.compact ? 40px : Theme.size-primary-button-height;
+    border-radius: root.compact ? Theme.radius-button : Theme.radius-button-large;
+    background: !root.enabled ? Theme.surface-raised : root.hovered ? Theme.accent-hover : Theme.accent;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: root.compact ? Theme.space-6 : Theme.space-8;
+        padding-right: root.compact ? Theme.space-7 : Theme.space-8;
+        spacing: root.compact ? Theme.space-2 : Theme.space-3;
+        alignment: center;
+        if !root.icon-after && root.icon.width > 0: Image {
+            source: root.icon;
+            width: root.icon-size;
+            height: root.icon-size;
+            colorize: root.foreground;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: root.compact ? Theme.body-size : Theme.button-size;
+            font-weight: Theme.button-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.icon-after && root.icon.width > 0: Image {
+            source: root.icon;
+            width: root.icon-size;
+            height: root.icon-size;
+            colorize: root.foreground;
+            accessible-role: none;
+        }
+    }
+}
+
+// A secondary action: a raised fill (or an outline) with an optional tinted icon.
+export component SecondaryButton inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <brush> icon-color: Theme.text-primary;
+    in property <length> icon-size: 18px;
+    in property <brush> text-color: Theme.text-primary;
+    in property <brush> fill: Theme.surface-raised;
+    in property <bool> outline;
+    // The label is a measurement ("Fit · 14%"): Geist Mono.
+    in property <bool> mono;
+    // A small icon after the label (the chevron of a menu button).
+    in property <image> trailing-icon;
+    in property <length> font-size: Theme.chip-size;
+    in property <int> font-weight: Theme.chip-weight;
+    in property <length> padding-x: Theme.space-5;
+
+    height: Theme.size-secondary-button-height;
+    border-radius: Theme.radius-button;
+    background: root.outline ? transparent : root.hovered ? Theme.border : root.fill;
+    border-width: root.outline ? 1.5px : 0;
+    border-color: Theme.border-strong;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: root.padding-x;
+        padding-right: root.padding-x;
+        spacing: Theme.space-2;
+        alignment: center;
+        if root.icon.width > 0: Image {
+            source: root.icon;
+            width: root.icon-size;
+            height: root.icon-size;
+            colorize: root.enabled ? root.icon-color : Theme.text-disabled;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? root.text-color : Theme.text-disabled;
+            font-family: root.mono ? Theme.meta-family : Theme.body-family;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.trailing-icon.width > 0: Image {
+            source: root.trailing-icon;
+            width: 14px;
+            height: 14px;
+            colorize: root.enabled ? root.text-color : Theme.text-disabled;
+            accessible-role: none;
+        }
+    }
+}
+
+// An icon-only button. `label` is required: it is the accessible name (spec 23).
+export component IconButton inherits Pressable {
+    in property <image> icon;
+    in property <string> label;
+    in property <length> icon-size: 20px;
+    in property <brush> icon-color: Theme.text-primary;
+    in property <brush> fill: transparent;
+    in property <bool> checked;
+
+    width: Theme.size-touch-target - 4px;
+    height: Theme.size-touch-target - 4px;
+    border-radius: Theme.radius-segment;
+    background: root.hovered && root.enabled ? Theme.surface-raised : root.fill;
+    accessible-label: root.label;
+    accessible-checkable: root.checked;
+    accessible-checked: root.checked;
+
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        colorize: !root.enabled ? Theme.text-disabled : root.checked ? Theme.accent : root.icon-color;
+        accessible-role: none;
+    }
+
+    if root.label != "": Tooltip {
+        text: @markdown("\{root.label}");
+    }
+}
+
+// A borderless icon and label button, as in the timeline toolbar. `checked` shows it in the
+// accent colour (Linked).
+export component GhostButton inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> checked;
+    // Without the label the button is icon-only; `text` stays its accessible name.
+    in property <bool> show-label: true;
+    private property <color> foreground: !root.enabled ? Theme.text-disabled : root.checked ? Theme.accent : Theme.text-primary;
+
+    height: Theme.size-touch-target - 4px;
+    border-radius: Theme.radius-segment;
+    background: root.hovered && root.enabled ? Theme.surface-raised : transparent;
+    accessible-label: root.text;
+    accessible-checkable: root.checked;
+    accessible-checked: root.checked;
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        spacing: Theme.space-2;
+        alignment: center;
+        Image {
+            source: root.icon;
+            width: 18px;
+            height: 18px;
+            colorize: root.foreground;
+            accessible-role: none;
+        }
+        if root.show-label: Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: Theme.chip-size;
+            font-weight: Theme.body-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    // Icon-only, the label shows on hover.
+    if !root.show-label: Tooltip {
+        text: @markdown("\{root.text}");
+    }
+}
+
+// An on/off pill with an icon (Snap, Ripple): accent on a tinted fill when on.
+export component TogglePill inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in-out property <bool> checked;
+    callback toggled(checked: bool);
+    private property <color> foreground: root.checked ? Theme.accent : Theme.text-secondary-alt;
+
+    height: Theme.size-chip-height;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent-chip-background : root.hovered ? Theme.surface-raised : transparent;
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    clicked => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        spacing: Theme.space-2;
+        alignment: center;
+        Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            colorize: root.foreground;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}

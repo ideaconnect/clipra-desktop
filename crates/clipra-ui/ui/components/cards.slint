@@ -1,0 +1,73 @@
+// Cards and navigation tiles (design/design-system.md, Components): card, choice card, the
+// tablet tool rail item.
+
+import { Theme } from "../theme.slint";
+import { Pressable } from "base.slint";
+
+// A surface for grouped content; children lay themselves out inside it.
+export component Card inherits Rectangle {
+    in property <bool> outlined;
+    background: Theme.surface;
+    border-radius: Theme.radius-card;
+    border-width: root.outlined ? 1px : 0;
+    border-color: Theme.border;
+}
+
+// A selectable card with a 1.5 border: accent border and a dark accent fill when selected
+// (aspect ratio, mosaic layout). Children draw the content.
+export component ChoiceCard inherits Pressable {
+    in property <bool> selected;
+    in property <string> label;
+
+    height: 62px;
+    border-radius: Theme.radius-button;
+    border-width: 1.5px;
+    border-color: root.selected ? Theme.accent : root.hovered ? Theme.border-strong : Theme.border;
+    background: root.selected ? Theme.accent-selected-background : Theme.surface;
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+}
+
+// A tool rail item: icon over label, the active item on an accent-tinted tile.
+export component ToolRailItem inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> active;
+    private property <color> foreground: root.active ? Theme.accent : root.hovered ? Theme.text-primary : Theme.text-secondary-alt;
+
+    width: 64px;
+    // Shrinks towards the touch target when the window is short.
+    preferred-height: 58px;
+    min-height: Theme.size-touch-target;
+    border-radius: Theme.radius-button - 2px;
+    background: root.active ? Theme.accent-chip-background : root.hovered ? Theme.surface : transparent;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-1;
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 22px;
+                height: 22px;
+                colorize: root.foreground;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: Theme.clip-title-size;
+            font-weight: Theme.clip-title-weight;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}

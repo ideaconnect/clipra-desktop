@@ -1,0 +1,709 @@
+//! Snapshot tests of the screens: Home and the editor rendered with sample data at the
+//! boards' 1280 × 800 through Slint's software renderer (no window system, so they run in CI),
+//! compared with the reference PNGs in `tests/snapshots/` within a small tolerance.
+//!
+//! `UPDATE_SNAPSHOTS=1 cargo test -p clipra-ui --test snapshots` rewrites the references. A
+//! failing comparison leaves the render next to the reference as `<name>.actual.png`.
+//!
+//! The sample data follows the TabletEditor and TabletHome boards
+//! (`design/canvas/TabletEditor.dc.html`, `TabletHome.dc.html`).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use clipra_ui::{
+    AppWindow, ClipInspectorView, ClipKind, EditorState, HomeState, LayerView, MediaItemView,
+    PreviewSelection, ProjectCardView, Screen, TimelineClipView, TransitionView,
+};
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
+use slint::platform::{Platform, WindowAdapter};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 800;
+
+/// A channel may differ by this much before the pixel counts as different (anti-aliasing and
+/// rounding differ slightly between machines).
+const CHANNEL_TOLERANCE: u8 = 24;
+/// At most this share of the pixels may differ.
+const MAX_DIFFERENT_PIXELS: f64 = 0.002;
+
+struct TestPlatform {
+    window: Rc<MinimalSoftwareWindow>,
+}
+
+impl Platform for TestPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+}
+
+/// Installs the software platform for this test's thread and returns its window.
+fn software_window() -> Rc<MinimalSoftwareWindow> {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+    }))
+    .expect("one platform per test thread");
+    window
+}
+
+/// Renders the window at 1280 × 800 into RGB bytes.
+fn render(window: &MinimalSoftwareWindow) -> Vec<u8> {
+    window.set_size(slint::PhysicalSize::new(WIDTH, HEIGHT));
+    slint::platform::update_timers_and_animations();
+    window.request_redraw();
+    let mut pixels = vec![PremultipliedRgbaColor::default(); (WIDTH * HEIGHT) as usize];
+    let drawn = window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, WIDTH as usize);
+    });
+    assert!(drawn, "the window drew nothing");
+    pixels
+        .iter()
+        .flat_map(|p| [p.red, p.green, p.blue])
+        .collect()
+}
+
+fn snapshot_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots")
+}
+
+fn write_png(path: &PathBuf, rgb: &[u8]) {
+    let file = std::fs::File::create(path).expect("create the PNG");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut w| w.write_image_data(rgb))
+        .expect("write the PNG");
+}
+
+fn read_png(path: &PathBuf) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if (info.width, info.height) != (WIDTH, HEIGHT) {
+        return None;
+    }
+    let channels = info.color_type.samples();
+    Some(
+        buf[..info.buffer_size()]
+            .chunks(channels)
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect(),
+    )
+}
+
+/// Compares the render with `tests/snapshots/<name>.png`, or rewrites it with
+/// `UPDATE_SNAPSHOTS=1`.
+fn check_snapshot(name: &str, rgb: &[u8]) {
+    let dir = snapshot_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let reference = dir.join(format!("{name}.png"));
+    let actual = dir.join(format!("{name}.actual.png"));
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some_and(|v| v != "0") {
+        write_png(&reference, rgb);
+        let _ = std::fs::remove_file(&actual);
+        return;
+    }
+    let Some(expected) = read_png(&reference) else {
+        write_png(&actual, rgb);
+        panic!(
+            "no reference {}: the render is in {}; run with UPDATE_SNAPSHOTS=1 to accept it",
+            reference.display(),
+            actual.display()
+        );
+    };
+    let different = rgb
+        .chunks(3)
+        .zip(expected.chunks(3))
+        .filter(|(a, b)| {
+            a.iter()
+                .zip(b.iter())
+                .any(|(x, y)| x.abs_diff(*y) > CHANNEL_TOLERANCE)
+        })
+        .count();
+    let share = different as f64 / (WIDTH * HEIGHT) as f64;
+    if share > MAX_DIFFERENT_PIXELS {
+        write_png(&actual, rgb);
+        panic!(
+            "{name}: {different} pixels ({:.2}%) differ from {}; the render is in {}",
+            share * 100.0,
+            reference.display(),
+            actual.display()
+        );
+    }
+    let _ = std::fs::remove_file(&actual);
+}
+
+// Sample images: gradients standing in for frames and thumbnails, as on the boards.
+
+type Rgb = [u8; 3];
+
+fn hex(v: u32) -> Rgb {
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
+}
+
+/// The colour at `t` (0..1) of a gradient given as (position, colour) stops. Two stops at
+/// the same position make a hard edge.
+fn stops_at(stops: &[(f32, u32)], t: f32) -> Rgb {
+    let mut prev = stops[0];
+    for &stop in stops {
+        if t < stop.0 {
+            let span = stop.0 - prev.0;
+            let f = if span > 0.0 { (t - prev.0) / span } else { 1.0 };
+            return mix(hex(prev.1), hex(stop.1), f.clamp(0.0, 1.0));
+        }
+        prev = stop;
+    }
+    hex(prev.1)
+}
+
+fn image(width: u32, height: u32, pixel: impl Fn(f32, f32) -> Rgb) -> Image {
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+    let bytes = buffer.make_mut_bytes();
+    for y in 0..height {
+        for x in 0..width {
+            let c = pixel(x as f32 / width as f32, y as f32 / height as f32);
+            let i = ((y * width + x) * 3) as usize;
+            bytes[i..i + 3].copy_from_slice(&c);
+        }
+    }
+    Image::from_rgb8(buffer)
+}
+
+fn vertical(width: u32, height: u32, stops: &'static [(f32, u32)]) -> Image {
+    image(width, height, move |_, y| stops_at(stops, y))
+}
+
+/// One filmstrip frame: the gradient with a dark frame line on the left.
+fn frame_tile(height: u32, stops: &'static [(f32, u32)]) -> Image {
+    let width = 54;
+    image(width, height, move |x, y| {
+        let c = stops_at(stops, y);
+        if x * (width as f32) < 1.0 {
+            mix(c, hex(0x0D0D0F), 0.55)
+        } else {
+            c
+        }
+    })
+}
+
+const SUNSET: &[(f32, u32)] = &[
+    (0.0, 0x2C3566),
+    (0.42, 0x8A5878),
+    (0.72, 0xE08A5C),
+    (0.73, 0x3A2645),
+    (1.0, 0x22192E),
+];
+const TRAM: &[(f32, u32)] = &[
+    (0.0, 0x16324F),
+    (0.46, 0x2F6FA8),
+    (0.46, 0xF2B705),
+    (0.74, 0xF2B705),
+    (0.74, 0x1A1A1A),
+    (1.0, 0x1A1A1A),
+];
+const SINTRA: &[(f32, u32)] = &[
+    (0.0, 0x7FB0D8),
+    (0.4, 0xB9D3E6),
+    (0.4, 0xE8C46A),
+    (0.58, 0xD9A441),
+    (0.58, 0x3E6A36),
+    (1.0, 0x2C4F27),
+];
+const BEACH: &[(f32, u32)] = &[
+    (0.0, 0x8FC9E8),
+    (0.45, 0xCFE6F2),
+    (0.45, 0x3E8FB0),
+    (0.62, 0x2F7393),
+    (0.62, 0xE8D8B0),
+    (1.0, 0xD9C08F),
+];
+const ALFAMA: &[(f32, u32)] = &[
+    (0.0, 0x8DB9DA),
+    (0.34, 0x8DB9DA),
+    (0.34, 0xC4643C),
+    (0.44, 0xC4643C),
+    (0.44, 0xF3E9D8),
+    (0.6, 0xF3E9D8),
+    (0.6, 0xE9B98C),
+    (0.76, 0xE9B98C),
+    (0.76, 0xD9A07A),
+    (1.0, 0xD9A07A),
+];
+const NIGHT: &[(f32, u32)] = &[
+    (0.0, 0x0B1020),
+    (0.52, 0x1B2648),
+    (0.52, 0xF2B705),
+    (0.7, 0xF2B705),
+    (0.7, 0x0B0B0B),
+    (1.0, 0x0B0B0B),
+];
+const ALFAMA_THUMB: &[(f32, u32)] = &[
+    (0.0, 0xF2D7B6),
+    (0.4, 0xE8A87C),
+    (0.4, 0xC4643C),
+    (0.7, 0x8C3F28),
+    (0.7, 0x4A2A20),
+    (1.0, 0x4A2A20),
+];
+const PREVIEW_SKY: &[(f32, u32)] = &[
+    (0.0, 0x23305C),
+    (0.36, 0x6B4D7A),
+    (0.66, 0xD9785A),
+    (1.0, 0xF3B064),
+];
+
+/// The preview frame: the board's sunset scene, simplified.
+fn preview_frame() -> Image {
+    image(960, 540, |x, y| {
+        let inside = |cx: f32, cy: f32, rx: f32, ry: f32| {
+            let dx = (x - cx) / rx;
+            let dy = (y - cy) / ry;
+            dx * dx + dy * dy <= 1.0
+        };
+        if inside(0.75, 0.25, 0.05, 0.089) {
+            hex(0xFFE6A8)
+        } else if inside(0.5, 1.0, 0.12, 0.3) {
+            hex(0x2F4A7A)
+        } else if inside(0.5, 0.51, 0.046, 0.1) {
+            hex(0xC98B6B)
+        } else if inside(0.7, 1.1, 0.6, 0.4) {
+            hex(0x22192E)
+        } else if inside(0.25, 1.0, 0.5, 0.4) {
+            hex(0x4A3355)
+        } else {
+            stops_at(PREVIEW_SKY, y)
+        }
+    })
+}
+
+/// Peaks with the board's waveform formula.
+fn wave(bars: usize, seed: f32, gaps: bool) -> ModelRc<f32> {
+    let peaks: Vec<f32> = (0..bars)
+        .map(|i| {
+            let i = i as f32;
+            if gaps && (i * 0.21).sin() < -0.7 {
+                return 0.0;
+            }
+            ((i + seed * 7.0) * 0.37).sin() * (i * 0.113).cos() + 0.35 * (i * 1.7 + seed).sin()
+        })
+        .map(|v: f32| v.abs().min(1.0))
+        .collect();
+    ModelRc::new(VecModel::from(peaks))
+}
+
+/// The audio strip of a video clip, as on the board.
+fn strip(bars: usize, t1: f32) -> ModelRc<f32> {
+    let peaks: Vec<f32> = (0..bars)
+        .map(|i| {
+            let i = i as f32;
+            ((i * 0.41 + t1).sin() * (i * 0.13).cos()).abs()
+        })
+        .collect();
+    ModelRc::new(VecModel::from(peaks))
+}
+
+fn strings(items: &[&str]) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        items
+            .iter()
+            .map(|s| SharedString::from(*s))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// Lanes of the board: 0 = L1 .. 5 = L6, with their heights.
+const LANE_HEIGHT: [u32; 6] = [32, 32, 56, 34, 28, 24];
+
+fn editor_sample(app: &AppWindow) {
+    let pps = 48.0_f32;
+    let e = app.global::<EditorState>();
+    e.set_project_name("Lisbon weekend".into());
+    e.set_format_line("16:9 · 3840×2160 · 30 fps · proxies · auto-saved".into());
+    e.set_format_label("16:9 · 4K".into());
+    e.set_can_undo(false);
+    e.set_can_redo(false);
+
+    let media = [
+        ("sunset.mp4", "0:09", ClipKind::Video, SUNSET),
+        ("tram.mp4", "0:06", ClipKind::Video, TRAM),
+        ("sintra.mp4", "0:12", ClipKind::Video, SINTRA),
+        ("beach.mp4", "0:15", ClipKind::Video, BEACH),
+        ("stamp.png", "", ClipKind::Photo, BEACH),
+        ("alfama.mp4", "0:21", ClipKind::Video, ALFAMA_THUMB),
+        ("night-tram.mp4", "0:08", ClipKind::Video, NIGHT),
+        ("voiceover.m4a", "0:09", ClipKind::Voice, NIGHT),
+        ("lisbon-guitar.mp3", "0:42", ClipKind::Audio, NIGHT),
+    ]
+    .into_iter()
+    .map(|(name, duration, kind, stops)| MediaItemView {
+        name: name.into(),
+        duration: duration.into(),
+        kind,
+        thumbnail: if name == "stamp.png" {
+            image(96, 54, |x, y| {
+                let (cx, cy) = ((x * 96.0 / 14.0).fract(), (y * 54.0 / 14.0).fract());
+                if (cx - 0.5).hypot(cy - 0.5) < 0.27 {
+                    hex(0x2B59A6)
+                } else {
+                    hex(0xEEF1F6)
+                }
+            })
+        } else {
+            vertical(96, 54, stops)
+        },
+        used: true,
+    })
+    .collect::<Vec<_>>();
+    e.set_media(ModelRc::new(VecModel::from(media)));
+
+    e.set_frame(preview_frame());
+    e.set_frame_aspect(16.0 / 9.0);
+    e.set_selection(PreviewSelection {
+        visible: true,
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    });
+    e.set_timecode("00:07.12".into());
+    e.set_duration("00:42.00".into());
+    e.set_playing(false);
+    e.set_zoom_label("Fit · 14%".into());
+
+    e.set_has_selection(true);
+    e.set_clip(ClipInspectorView {
+        name: "sunset.mp4".into(),
+        kind: ClipKind::Video,
+        layer: 2,
+        length: "9.2 s".into(),
+        x: "0".into(),
+        y: "0".into(),
+        scale: "100".into(),
+        rotation: "0".into(),
+        opacity: 1.0,
+        blend: "Normal".into(),
+        effects: strings(&["Cinematic", "Mosaic + mask"]),
+    });
+
+    e.set_clip_tools_enabled(true);
+    e.set_linked(true);
+    e.set_snap(true);
+    e.set_ripple(true);
+    e.set_timeline_zoom(0.45);
+
+    struct C {
+        lane: usize,
+        t1: f32,
+        t2: f32,
+        label: &'static str,
+        kind: ClipKind,
+        frames: Option<&'static [(f32, u32)]>,
+        linked: bool,
+        audio: Option<(f32, bool)>,
+    }
+    let c = |lane, t1, t2, label, kind| C {
+        lane,
+        t1,
+        t2,
+        label,
+        kind,
+        frames: None,
+        linked: false,
+        audio: None,
+    };
+    let video = |lane, t1, t2, label, frames, linked| C {
+        frames: Some(frames),
+        linked,
+        ..c(lane, t1, t2, label, ClipKind::Video)
+    };
+    let caption = |t1, t2, label| C {
+        linked: true,
+        ..c(5, t1, t2, label, ClipKind::Caption)
+    };
+    let clips = [
+        c(4, 1.5, 5.5, "Warm look", ClipKind::Adjustment),
+        c(4, 6.0, 9.0, "Day one", ClipKind::Text),
+        c(4, 14.5, 17.0, "SINTRA", ClipKind::Text),
+        c(3, 1.0, 4.6, "stamp.png", ClipKind::Photo),
+        video(3, 5.0, 8.6, "alfama.mp4", ALFAMA, false),
+        video(3, 15.5, 20.0, "night-tram.mp4", NIGHT, false),
+        C {
+            audio: Some((5.0, false)),
+            ..c(4, 9.0, 9.8, "whoosh.wav", ClipKind::Audio)
+        },
+        video(2, 0.0, 9.2, "sunset.mp4", SUNSET, true),
+        video(2, 9.2, 11.0, "tram.mp4", TRAM, true),
+        c(2, 11.0, 14.0, "Day two", ClipKind::TextCard),
+        video(2, 14.0, 21.5, "sintra.mp4", SINTRA, false),
+        video(2, 21.5, 30.0, "beach.mp4", BEACH, false),
+        C {
+            linked: true,
+            audio: Some((3.0, true)),
+            ..c(1, 12.0, 21.0, "voiceover.m4a", ClipKind::Voice)
+        },
+        C {
+            audio: Some((1.0, false)),
+            ..c(0, 0.0, 42.0, "lisbon-guitar.mp3", ClipKind::Audio)
+        },
+        caption(6.0, 8.8, "We finally made it to Lisbon"),
+        caption(9.4, 11.6, "The light here is unreal"),
+        caption(12.1, 15.0, "Tomorrow we’re taking the tram up to Alfama"),
+        caption(15.6, 18.2, "and then the train out to Sintra"),
+        caption(18.9, 21.0, "if the weather holds"),
+    ]
+    .into_iter()
+    .map(|c| {
+        let width = (c.t2 - c.t1) * pps;
+        let selected = c.label == "sunset.mp4";
+        let wave = match (c.audio, c.frames) {
+            (Some((seed, gaps)), _) => wave((width / 4.0) as usize, seed, gaps),
+            (None, Some(_)) => strip((width / 3.0) as usize, c.t1),
+            _ => ModelRc::default(),
+        };
+        let beats = if c.label == "lisbon-guitar.mp3" {
+            ModelRc::new(VecModel::from(
+                (0..(width / 30.0) as usize)
+                    .map(|i| i as f32 * 30.0)
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            ModelRc::default()
+        };
+        TimelineClipView {
+            x: c.t1 * pps,
+            width,
+            lane: c.lane as i32,
+            kind: c.kind,
+            label: c.label.into(),
+            selected,
+            duration: format!("{:.1} seconds", c.t2 - c.t1).into(),
+            linked: c.linked,
+            // The first caption shares the selected clip's link group.
+            partner: c.label == "We finally made it to Lisbon",
+            filmstrip: c
+                .frames
+                .map(|f| frame_tile(LANE_HEIGHT[c.lane], f))
+                .unwrap_or_default(),
+            wave,
+            beats,
+        }
+    })
+    .collect::<Vec<_>>();
+    e.set_clips(ModelRc::new(VecModel::from(clips)));
+    e.set_layers(ModelRc::new(VecModel::from(vec![LayerView::default(); 6])));
+    e.set_transitions(ModelRc::new(VecModel::from(vec![
+        TransitionView {
+            x: 9.2 * pps,
+            lane: 2,
+            name: "Whip pan".into(),
+        },
+        TransitionView {
+            x: 14.0 * pps,
+            lane: 2,
+            name: "Dissolve".into(),
+        },
+    ])));
+    e.set_current_layer(2);
+    e.set_timeline_scroll(0.0);
+    e.set_playhead(7.4 * pps);
+}
+
+fn home_sample(app: &AppWindow) {
+    let h = app.global::<HomeState>();
+    h.set_ai_ready(true);
+    h.set_ai_models_summary("Whisper Small, DeepFilterNet 3, RNNoise".into());
+    h.set_sort_label("Last edited".into());
+    h.set_output_size("3840 × 2160".into());
+
+    let sunset: &'static [(f32, u32)] = &[
+        (0.0, 0x23305C),
+        (0.36, 0x6B4D7A),
+        (0.66, 0xD9785A),
+        (0.76, 0xF3B064),
+        (0.77, 0x4A3355),
+        (1.0, 0x22192E),
+    ];
+    let teaser = image(160, 90, |x, y| {
+        let d = ((x - 0.5) * 16.0 / 9.0).hypot(y - 0.55);
+        if d < 0.14 {
+            hex(0xE8E4DA)
+        } else {
+            mix(
+                hex(0x3A6B73),
+                hex(0x0F1E24),
+                ((d - 0.15) / 0.57).clamp(0.0, 1.0),
+            )
+        }
+    });
+    let mosaic = image(160, 90, |x, y| {
+        let pair = |a: u32, b: u32| mix(hex(a), hex(b), (x.fract() + y) / 2.0);
+        let gap = (x - 0.5).abs() < 0.007 || (y - 0.5).abs() < 0.012;
+        if gap {
+            hex(0x0D0D0F)
+        } else {
+            match (x < 0.5, y < 0.5) {
+                (true, true) => pair(0xC8A27A, 0x7A5536),
+                (false, true) => pair(0x3E7CB1, 0x16324F),
+                (true, false) => pair(0xD9785A, 0x6B4D7A),
+                (false, false) => pair(0x8FBF7A, 0x3E6A36),
+            }
+        }
+    });
+    let podcast = image(85, 106, |x, y| {
+        if (0.36..0.54).contains(&y) && (x * 85.0 / 7.0).fract() < 0.43 {
+            hex(0xB9A6FF)
+        } else {
+            hex(0x2A1F4A)
+        }
+    });
+    let pastel = image(60, 106, |x, y| {
+        let d = ((x - 0.5) * 60.0 / 106.0).hypot(y - 0.55);
+        if d < 0.125 {
+            hex(0xF2C46A)
+        } else if d < 0.17 {
+            hex(0xC98B3A)
+        } else {
+            hex(0xEFE6D6)
+        }
+    });
+    let projects = vec![
+        (
+            "Lisbon weekend",
+            "16:9 · 4K",
+            "0:42",
+            "Edited 2 h ago",
+            vertical(160, 90, sunset),
+            16.0 / 9.0,
+        ),
+        (
+            "Lisbon weekend · Shorts",
+            "9:16 · FHD",
+            "0:42",
+            "Edited 3 h ago",
+            vertical(60, 106, sunset),
+            9.0 / 16.0,
+        ),
+        (
+            "Product teaser",
+            "16:9 · 4K",
+            "1:18",
+            "Edited yesterday",
+            teaser,
+            16.0 / 9.0,
+        ),
+        (
+            "Morning run",
+            "1:1 · HD",
+            "0:25",
+            "Edited 3 days ago",
+            vertical(
+                106,
+                106,
+                &[
+                    (0.0, 0x9CC9E8),
+                    (0.58, 0xE8D8B0),
+                    (0.58, 0x5C8A4E),
+                    (1.0, 0x3E6A36),
+                ],
+            ),
+            1.0,
+        ),
+        (
+            "Unboxing split-screen",
+            "Mosaic 2×2 · 2K",
+            "2:05",
+            "Edited last week",
+            mosaic,
+            16.0 / 9.0,
+        ),
+        (
+            "Podcast clip",
+            "4:5 · FHD",
+            "0:58",
+            "Edited last week",
+            podcast,
+            4.0 / 5.0,
+        ),
+        (
+            "Sintra from above",
+            "21:9 · 4K",
+            "1:32",
+            "Edited 2 weeks ago",
+            vertical(
+                160,
+                69,
+                &[
+                    (0.0, 0x7FB0D8),
+                    (0.4, 0xB9D3E6),
+                    (0.4, 0x3E6A36),
+                    (1.0, 0x2C4F27),
+                ],
+            ),
+            21.0 / 9.0,
+        ),
+        (
+            "Pastel de nata reel",
+            "9:16 · FHD",
+            "0:33",
+            "Edited 3 weeks ago",
+            pastel,
+            9.0 / 16.0,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(name, format, duration, edited, thumbnail, aspect)| ProjectCardView {
+            name: name.into(),
+            format: format.into(),
+            duration: duration.into(),
+            edited: edited.into(),
+            thumbnail,
+            aspect,
+        },
+    )
+    .collect::<Vec<_>>();
+    h.set_projects(ModelRc::new(VecModel::from(projects)));
+}
+
+/// The screens in English, whatever the machine's locale.
+fn english() {
+    slint::select_bundled_translation("en").expect("bundled translations");
+}
+
+#[test]
+fn editor_matches_the_board() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    editor_sample(&app);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("editor", &render(&window));
+}
+
+#[test]
+fn home_matches_the_board() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    home_sample(&app);
+    app.set_screen(Screen::Home);
+    app.show().unwrap();
+    check_snapshot("home", &render(&window));
+}
