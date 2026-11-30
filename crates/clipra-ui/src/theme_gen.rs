@@ -144,6 +144,8 @@ mod tests {
         }
         let tokens = std::fs::read_to_string(root.join("design/tokens.json")).unwrap();
         let theme = std::fs::read_to_string(root.join("crates/clipra-ui/ui/theme.slint")).unwrap();
+        // A checkout with CRLF line ends (Git on Windows without .gitattributes) is still in sync.
+        let theme = theme.replace("\r\n", "\n");
         assert_eq!(theme, super::generate(&tokens), "run `cargo xtask theme`");
     }
 }

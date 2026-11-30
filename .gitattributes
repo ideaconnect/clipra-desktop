@@ -1,0 +1,3 @@
+# Text files check out with LF everywhere, Windows too: generated files (theme.slint) and the
+# .po catalogs are compared byte for byte with what the code writes.
+* text=auto eol=lf

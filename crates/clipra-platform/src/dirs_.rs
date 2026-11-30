@@ -148,6 +148,8 @@ mod tests {
         assert!(system.videos.ends_with("Clipra"));
     }
 
+    /// `user-dirs.dirs` is read on Linux only (and `/home/b` is no absolute path on Windows).
+    #[cfg(not(windows))]
     #[test]
     fn user_dirs_are_read() {
         let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Pulpit\"\nXDG_VIDEOS_DIR=\"$HOME/Wideo\"\n";
