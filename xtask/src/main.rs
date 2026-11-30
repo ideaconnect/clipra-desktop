@@ -1,31 +1,66 @@
 //! Developer tasks: `cargo xtask <task>`.
 
-use std::path::PathBuf;
+mod ffmpeg;
+mod flatpak;
+mod package;
+mod sbom;
+mod util;
+
+use std::process::ExitCode;
 
 #[path = "../../crates/clipra-ui/src/theme_gen.rs"]
 #[allow(dead_code)]
 mod theme_gen;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
-}
+const HELP: &str = "cargo xtask <task>
 
-fn main() {
-    let task = std::env::args().nth(1);
-    match task.as_deref() {
-        Some("theme") => {
-            let tokens =
-                std::fs::read_to_string(root().join("design/tokens.json")).expect("tokens");
-            let out = root().join("crates/clipra-ui/ui/theme.slint");
-            std::fs::write(&out, theme_gen::generate(&tokens)).expect("write theme.slint");
-            println!("wrote {}", out.display());
+  theme             generate crates/clipra-ui/ui/theme.slint from design/tokens.json
+  ffmpeg            build the LGPL FFmpeg (shared, no GPL, version3 or nonfree parts)
+      --prefix DIR    install into DIR (default target/ffmpeg-9.1)
+      --programs      also build ffmpeg and ffprobe, for testing (default target/ffmpeg-9.1-programs)
+      --force         build again even when the prefix is up to date
+      --check         only check the license of an installed prefix
+  package           build the release binary against our FFmpeg and make dist/:
+                    clipra-<version>-x86_64.tar.gz, .rpm, .deb, the FFmpeg source,
+                    the SPDX SBOM and SHA256SUMS
+      --version X     the release version (default: the workspace version)
+      --ffmpeg DIR    the FFmpeg prefix (default target/ffmpeg-9.1, built when missing)
+      --skip-build    package the binary already in target/release
+  flatpak-sources   write packaging/flatpak/cargo-sources.json from Cargo.lock (the format
+                    of flatpak-cargo-generator)";
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let task = args.next();
+    let rest = util::Args::new(args);
+    let result = match task.as_deref() {
+        Some("theme") => theme(),
+        Some("ffmpeg") => ffmpeg::task(rest),
+        Some("package") => package::task(rest),
+        Some("flatpak-sources") => flatpak::task(rest),
+        None | Some("help" | "--help" | "-h") => {
+            println!("{HELP}");
+            Ok(())
         }
-        None | Some("help") => println!(
-            "cargo xtask <task>\n\n  theme    generate crates/clipra-ui/ui/theme.slint from design/tokens.json"
-        ),
         Some(other) => {
-            eprintln!("unknown task: {other}");
-            std::process::exit(2);
+            eprintln!("unknown task: {other}\n\n{HELP}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
         }
     }
+}
+
+fn theme() -> anyhow::Result<()> {
+    let root = util::root();
+    let tokens = std::fs::read_to_string(root.join("design/tokens.json"))?;
+    let out = root.join("crates/clipra-ui/ui/theme.slint");
+    std::fs::write(&out, theme_gen::generate(&tokens))?;
+    println!("wrote {}", out.display());
+    Ok(())
 }
