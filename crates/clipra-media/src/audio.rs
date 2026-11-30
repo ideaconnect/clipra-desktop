@@ -38,6 +38,9 @@ pub struct AudioDecoder {
     time_base: sys::AVRational,
     /// Where the next converted sample lands, when the decoder gives no timestamp.
     next_pts_us: Option<i64>,
+    /// A mono source: resampled as mono, then copied to both sides at full level, as on mobile
+    /// (swresample's mono-to-stereo puts each side 3 dB down).
+    mono: bool,
 }
 
 unsafe impl Send for AudioDecoder {}
@@ -64,6 +67,7 @@ impl AudioDecoder {
                 frame: sys::av_frame_alloc(),
                 time_base: (*st).time_base,
                 next_pts_us: None,
+                mono: false,
             };
             check(
                 "decoder parameters",
@@ -75,8 +79,10 @@ impl AudioDecoder {
                 sys::avcodec_open2(ctx, codec, ptr::null_mut()),
             )?;
 
+            decoder.mono = (*ctx).ch_layout.nb_channels == 1;
+            let out_channels = if decoder.mono { 1 } else { CHANNELS as i32 };
             let mut out_layout = sys::AVChannelLayout::default();
-            sys::av_channel_layout_default(&mut out_layout, CHANNELS as i32);
+            sys::av_channel_layout_default(&mut out_layout, out_channels);
             let mut in_layout = sys::AVChannelLayout::default();
             if (*ctx).ch_layout.nb_channels > 0 {
                 check(
@@ -144,6 +150,15 @@ impl AudioDecoder {
             let pts = (*self.frame).best_effort_timestamp;
             sys::av_frame_unref(self.frame);
             check("resample", converted)?;
+            if self.mono {
+                // Mono came out packed at the front: spread it to both sides, last first.
+                let n = converted as usize;
+                for i in (0..n).rev() {
+                    let v = samples[i];
+                    samples[i * 2] = v;
+                    samples[i * 2 + 1] = v;
+                }
+            }
             samples.truncate(converted as usize * CHANNELS);
             let pts_us = if pts != sys::AV_NOPTS_VALUE {
                 sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q)
