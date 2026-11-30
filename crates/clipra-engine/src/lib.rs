@@ -12,6 +12,7 @@ pub mod proxy;
 pub mod render;
 pub mod resolver;
 pub mod session;
+pub mod settings;
 pub mod source;
 pub mod video_import;
 
