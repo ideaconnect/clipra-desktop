@@ -276,16 +276,61 @@ pub fn still(
     to_rgba(&frame, w, h)
 }
 
-/// The thumbnail of a video or photo (a frame near the start), made once.
+/// Where a video's thumbnail is taken, in order, until one is not dark: the start, then a little
+/// way in. A film that fades in from black would otherwise show a black tile.
+const THUMBNAIL_TRIES_US: [i64; 4] = [0, 1_000_000, 3_000_000, 10_000_000];
+/// A picture whose mean level (0 to 1) is below this counts as dark.
+const DARK_LEVEL: f32 = 0.06;
+
+/// The thumbnail of a video or photo (a frame near the start that is not dark), made once.
 pub fn thumbnail(cache: &MediaCache, media_id: &str, path: &Path) -> Result<PathBuf, MediaError> {
     let out = cache.thumbnail(media_id);
     if out.exists() {
         return Ok(out);
     }
-    let frame = frame_at(path, 0)?;
-    let (w, h) = fit(frame.width() as u32, frame.height() as u32, THUMBNAIL_SIZE);
-    write_jpeg(&out, &to_rgba(&frame, w, h)?)?;
+    let mut tries = Vec::new();
+    for at in THUMBNAIL_TRIES_US {
+        // A photo has one picture: it cannot seek, and the first try is all there is.
+        let Ok(frame) = frame_at(path, at) else {
+            break;
+        };
+        let (w, h) = fit(frame.width() as u32, frame.height() as u32, THUMBNAIL_SIZE);
+        let picture = to_rgba(&frame, w, h)?;
+        let level = mean_level(&picture);
+        tries.push((level, picture));
+        if level >= DARK_LEVEL {
+            break;
+        }
+    }
+    let picture = first_lit(tries).ok_or_else(|| MediaError::Unsupported("no frame".into()))?;
+    write_jpeg(&out, &picture)?;
     Ok(out)
+}
+
+/// The mean of a picture's colour channels, 0 to 1.
+fn mean_level(picture: &clipra_media::RgbaImage) -> f32 {
+    let (sum, count) = picture
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold((0u64, 0u64), |(s, n), [r, g, b, _]| {
+            (s + *r as u64 + *g as u64 + *b as u64, n + 3)
+        });
+    sum as f32 / count.max(1) as f32 / 255.0
+}
+
+/// The first of `tries` (a level and a picture) that is not dark, or else the brightest.
+fn first_lit<T>(tries: Vec<(f32, T)>) -> Option<T> {
+    let lit = tries.iter().position(|(level, _)| *level >= DARK_LEVEL);
+    let pick = lit.or_else(|| {
+        tries
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
+            .map(|(i, _)| i)
+    })?;
+    tries.into_iter().nth(pick).map(|(_, picture)| picture)
 }
 
 /// Filmstrip frame `index` (at `index` seconds) of a video, 96 px tall, made once.
@@ -390,6 +435,28 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/media")
             .join(name)
+    }
+
+    #[test]
+    fn a_thumbnail_passes_over_a_dark_opening() {
+        // The start is black: the first lit try is taken.
+        assert_eq!(
+            Some("1 s"),
+            first_lit(vec![(0.0, "0 s"), (0.4, "1 s"), (0.5, "3 s")])
+        );
+        // A dim film all along: the brightest of the tries.
+        assert_eq!(
+            Some("3 s"),
+            first_lit(vec![(0.01, "0 s"), (0.02, "1 s"), (0.05, "3 s")])
+        );
+        assert_eq!(None, first_lit::<&str>(vec![]));
+        let picture = |level: u8| clipra_media::RgbaImage {
+            width: 2,
+            height: 1,
+            pixels: vec![level, level, level, 255, level, level, level, 255],
+        };
+        assert!(mean_level(&picture(0)) < DARK_LEVEL);
+        assert!((mean_level(&picture(255)) - 1.0).abs() < 1e-6);
     }
 
     #[test]
