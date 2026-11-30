@@ -2,19 +2,22 @@ import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
+import { ExportScreen, ExportQuestionDialog, ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView } from "export.slint";
+import { SegmentItem } from "components/segmented.slint";
 
 export { TimelineClipView, ClipKind, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
+export { ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView, SegmentItem }
 
-export enum Screen { home, editor }
+export enum Screen { home, editor, export }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
 export component AppWindow inherits Window {
     in-out property <Screen> screen: Screen.home;
 
-    title: EditorState.project-name != "" && root.screen == Screen.editor ? EditorState.project-name + " - Clipra" : "Clipra";
+    title: EditorState.project-name != "" && root.screen != Screen.home ? EditorState.project-name + " - Clipra" : "Clipra";
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 1280px;
@@ -44,6 +47,15 @@ export component AppWindow inherits Window {
             height: parent.height;
         }
         if root.screen == Screen.editor: EditorScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.export: ExportScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        // Asked before the window or the project closes during an export.
+        if ExportState.question != ExportQuestion.none: ExportQuestionDialog {
             width: parent.width;
             height: parent.height;
         }

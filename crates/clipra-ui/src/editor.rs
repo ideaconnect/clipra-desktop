@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use clipra_engine::TimelineCompositor;
 use clipra_engine::cache::{self, Waveform};
-use clipra_engine::export::{ExportControl, ExportRequest, export};
 use clipra_engine::import::{inspect, uri_path};
 use clipra_engine::jobs::Priority;
 use clipra_engine::player::Player;
@@ -18,14 +17,13 @@ use clipra_engine::render::project_render::ProjectRender;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::session::Session;
 use clipra_gpu::wgpu;
-use clipra_model::export::ExportSettings;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, BlendMode, Clip, ClipType, DeleteClip, DuplicateClip,
     Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
     MediaKind, MediaRef, Project, Reason, SetBlend, SetLayerHidden, SetLayerLocked, SetLayerMuted,
     SetTransform, SplitClip, TrimClip, UnlinkClip, random_id,
 };
-use clipra_platform::{FileKind, pick_files, pick_save_path};
+use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -74,12 +72,6 @@ fn fit_within((w, h): (u32, u32), max: (u32, u32)) -> (u32, u32) {
         .min(1.0);
     let even = |v: f64| ((v.round() as u32) / 2 * 2).max(2);
     (even(w as f64 * scale), even(h as f64 * scale))
-}
-
-/// A running export.
-struct Exporting {
-    control: Arc<ExportControl>,
-    fraction: f32,
 }
 
 /// The preview's targets: three, so Slint shows one while the next is drawn.
@@ -143,7 +135,6 @@ pub struct EditorVm {
     message: Option<Instant>,
     /// Waveforms by media id (`None`: no sound).
     waves: HashMap<String, Option<Arc<Waveform>>>,
-    exporting: Option<Exporting>,
 }
 
 impl EditorVm {
@@ -194,15 +185,11 @@ impl EditorVm {
             clipboard: Vec::new(),
             message: None,
             waves: HashMap::new(),
-            exporting: None,
         }
     }
 
     /// Saves what is pending; the editor is closing.
     pub fn close(self) {
-        if let Some(e) = &self.exporting {
-            e.control.cancel();
-        }
         self.session.flush();
     }
 
@@ -212,6 +199,12 @@ impl EditorVm {
 
     pub(crate) fn playhead(&self) -> i64 {
         self.player.position_us()
+    }
+
+    /// Stops playback (Export opens over the editor).
+    pub(crate) fn pause(&mut self) {
+        self.reverse = None;
+        self.player.pause();
     }
 
     // Edits.
@@ -550,114 +543,6 @@ impl EditorVm {
         }
     }
 
-    // Export.
-
-    /// Exports with the project's export settings to a file the user picks (spec section 17).
-    fn export(&mut self, _ui: &Rc<Ui>) {
-        if self.exporting.is_some() {
-            return;
-        }
-        let project = self.project();
-        let name = format!("{}.mp4", sanitize(&project.name));
-        let title = tr("Export");
-        slint::spawn_local(async move {
-            let folder = with_ui_value(|ui| ui.ctx.dirs.exports());
-            let _ = std::fs::create_dir_all(&folder);
-            let Some(out) = pick_save_path(&title, &folder, &name).await else {
-                return;
-            };
-            with_editor(|e, ui| e.start_export(ui, out));
-        })
-        .ok();
-    }
-
-    fn start_export(&mut self, ui: &Rc<Ui>, out: PathBuf) {
-        let project = self.project();
-        let settings = project
-            .export_settings
-            .clone()
-            .unwrap_or_else(|| ExportSettings::for_project(&project.format));
-        let drawn = settings.drawn(&project);
-        let size = settings.output_size(&project);
-        let fps = settings.frame_rate.fps();
-        let resolver =
-            DesktopResolver::new(ui.ctx.cache.clone(), ui.ctx.dirs.luts(), Purpose::Export);
-        let timeline =
-            ProjectRender::timeline_with(&drawn, &resolver, size.width, size.height, fps);
-        let request = ExportRequest {
-            timeline: Arc::new(timeline),
-            codec: settings.codec,
-            bitrate: settings.video_bitrate() as i64,
-            fps,
-            out,
-            extras: settings.saved_extras(&project),
-            project: Some(project.clone()),
-            cover_us: settings.cover_us,
-        };
-        let control = Arc::new(ExportControl::default());
-        self.exporting = Some(Exporting {
-            control: control.clone(),
-            fraction: 0.0,
-        });
-        self.player.pause();
-        let (gpu, hw, importer) = (
-            ui.ctx.gpu.clone(),
-            ui.ctx.hw.clone(),
-            ui.ctx.importer.clone(),
-        );
-        let max_side = size.width.max(size.height) as u32;
-        std::thread::Builder::new()
-            .name("export".into())
-            .spawn(move || {
-                let mut compositor = TimelineCompositor::new(max_side);
-                let mut last = Instant::now();
-                let result = export(
-                    &gpu,
-                    hw.as_ref(),
-                    &importer,
-                    &mut compositor,
-                    &request,
-                    &control,
-                    &mut |p| {
-                        if last.elapsed() > Duration::from_millis(200) {
-                            last = Instant::now();
-                            let fraction = p.fraction();
-                            post(move |_| {
-                                with_editor(|e, ui| {
-                                    if let Some(x) = e.exporting.as_mut() {
-                                        x.fraction = fraction;
-                                    }
-                                    e.refresh_header(ui);
-                                })
-                            });
-                        }
-                    },
-                );
-                post(move |_| {
-                    with_editor(|e, ui| {
-                        e.exporting = None;
-                        e.refresh_header(ui);
-                    });
-                    match result {
-                        Ok(done) => {
-                            log::info!(
-                                "exported {} frames with {} in {:.1} s",
-                                done.frames,
-                                done.encoder,
-                                done.elapsed.as_secs_f64()
-                            );
-                            if let Err(e) = clipra_platform::show_in_folder(&done.path) {
-                                log::warn!("can't show the export: {e}");
-                            }
-                        }
-                        Err(e) => log::warn!("export failed: {e}"),
-                    }
-                });
-            })
-            .expect("start the export");
-        self.refresh_header(ui);
-    }
-
     // Keys.
 
     /// A key no focused control took (spec section 3.1); whether it was a shortcut.
@@ -690,7 +575,7 @@ impl EditorVm {
             }
             _ if control && (text == "+" || text == "=") => self.set_zoom(ui, self.zoom + 0.1),
             _ if control && text == "-" => self.set_zoom(ui, self.zoom - 0.1),
-            _ if control && lower == "e" => self.export(ui),
+            _ if control && lower == "e" => crate::export_vm::open_later(),
             _ if control && lower == "i" => self.import_media(ui),
             _ if control => return false,
             _ if text == " " => self.play_pause(),
@@ -818,17 +703,13 @@ impl EditorVm {
         self.player.render(&mut self.compositor, &view, size);
     }
 
-    /// The header: name, format line (or the export's progress), undo and redo.
+    /// The header: name, format line, undo and redo (the export's progress is beside Export).
     pub(crate) fn refresh_header(&mut self, ui: &Rc<Ui>) {
         let project = self.project();
         let state = ui.window.global::<EditorState>();
         state.set_project_name(project.name.clone().into());
         let proxies = ui.ctx.settings.borrow().proxies == ProxyMode::Always;
-        let line = match &self.exporting {
-            Some(e) => trf("Exporting · {}%", &[&((e.fraction * 100.0).round() as i32)]),
-            None => labels::format_line(&project.format, proxies),
-        };
-        state.set_format_line(line.into());
+        state.set_format_line(labels::format_line(&project.format, proxies).into());
         state.set_format_label(labels::format_badge(&project.format).into());
         state.set_can_undo(self.session.can_undo());
         state.set_can_redo(self.session.can_redo());
@@ -1190,26 +1071,6 @@ fn effect_name(id: &str) -> String {
     }
 }
 
-/// A file name from a project name.
-fn sanitize(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || r#"\/:*?"<>|"#.contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let clean = clean.trim().trim_matches('.').to_string();
-    if clean.is_empty() {
-        tr("Untitled project")
-    } else {
-        clean
-    }
-}
-
 /// The toast for a refused edit (mobile `EditRejected.toMessage`).
 fn message_of(refused: &EditRejected) -> EditorMessage {
     match refused.reason {
@@ -1237,19 +1098,13 @@ pub fn with_editor(f: impl FnOnce(&mut EditorVm, &Rc<Ui>)) {
     });
 }
 
-fn with_ui_value<T: Default>(f: impl FnOnce(&Rc<Ui>) -> T) -> T {
-    let mut out = T::default();
-    with_ui(|ui| out = f(ui));
-    out
-}
-
 /// Connects the editor's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
-    state.on_close(|| with_ui(|ui| ui.show_home()));
+    state.on_close(|| with_ui(crate::export_vm::close_project));
     state.on_undo(|| with_editor(|e, ui| e.undo(ui)));
     state.on_redo(|| with_editor(|e, ui| e.redo(ui)));
-    state.on_export(|| with_editor(|e, ui| e.export(ui)));
+    state.on_export(crate::export_vm::open_later);
     state.on_format_clicked(|| log::info!("project format: not built yet"));
     state.on_tool_changed(|tool| {
         with_ui(|ui| ui.window.global::<EditorState>().set_tool(tool));
@@ -1335,7 +1190,5 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(effect_name("vivid"), "Vivid");
-        assert_eq!(sanitize("Lisbon: day/one"), "Lisbon_ day_one");
-        assert_eq!(sanitize("..."), "Untitled project");
     }
 }

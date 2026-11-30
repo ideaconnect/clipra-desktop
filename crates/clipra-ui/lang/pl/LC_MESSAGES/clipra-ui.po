@@ -591,3 +591,229 @@ msgstr "Znaleziono: jego klipy znów grają"
 
 msgid "That's another kind of file. Pick one like the missing one."
 msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."
+
+# Export screens (export.slint, src/export_vm.rs; mobile feature/export values-pl). Desktop strings say GPU where mobile says phone.
+msgid "Back to editor"
+msgstr "Wróć do edytora"
+
+msgid "Back to editor, the export continues"
+msgstr "Wróć do edytora, eksport trwa dalej"
+
+msgid "Back to editing"
+msgstr "Wróć do edycji"
+
+msgid "Codec"
+msgstr "Kodek"
+
+msgid "Plays everywhere"
+msgstr "Działa wszędzie"
+
+msgid "Smaller files"
+msgstr "Mniejsze pliki"
+
+msgid "Smallest files"
+msgstr "Najmniejsze pliki"
+
+msgid "Not on this GPU"
+msgstr "Niedostępny"
+
+msgid "This GPU can't encode {}: Clipra uses a slower software encoder."
+msgstr "Ta karta graficzna nie koduje {}: Clipra użyje wolniejszego kodera programowego."
+
+msgid "Quality"
+msgstr "Jakość"
+
+msgid "Smaller"
+msgstr "Mniejszy"
+
+msgid "Recommended"
+msgstr "Zalecana"
+
+msgid "High"
+msgstr "Wysoka"
+
+msgid "Burn in"
+msgstr "Wtopione"
+
+msgid "Separate .srt"
+msgstr "Osobny .srt"
+
+msgid "Off"
+msgstr "Wyłączone"
+
+msgid "Also save"
+msgstr "Zapisz też"
+
+msgid "Captions .srt"
+msgstr "Napisy .srt"
+
+msgid "Audio only .m4a"
+msgstr "Sam dźwięk .m4a"
+
+msgid "Cover .jpg"
+msgstr "Okładka .jpg"
+
+msgid "Project .otio"
+msgstr "Projekt .otio"
+
+msgid "The project's frames: click one to make it the cover"
+msgstr "Klatki projektu: kliknij jedną, aby była okładką"
+
+msgid "Cover at {}"
+msgstr "Okładka w chwili {}"
+
+msgid "Cover frame"
+msgstr "Kadr okładki"
+
+msgid "Save to"
+msgstr "Zapisz w"
+
+msgid "Change"
+msgstr "Zmień"
+
+msgid "Choose where to save the video"
+msgstr "Wybierz, gdzie zapisać film"
+
+msgid "Estimated size"
+msgstr "Rozmiar"
+
+msgid "{} MB"
+msgstr "{} MB"
+
+msgid "{} Mbps · {}"
+msgstr "{} Mb/s · {}"
+
+msgid "Renders from original media, not proxies. Keeps going in the background."
+msgstr "Renderuje z oryginałów, nie z proxy. Działa dalej w tle."
+
+msgid "{n} layer"
+msgid_plural "{n} layers"
+msgstr[0] "{n} warstwa"
+msgstr[1] "{n} warstwy"
+msgstr[2] "{n} warstw"
+
+msgid "Some media is missing"
+msgstr "Brakuje plików"
+
+msgid "Clipra can't open the files of these clips any more. The video would be made without them."
+msgstr "Clipra nie może już otworzyć plików tych klipów. Film powstanie bez nich."
+
+msgid "Sound"
+msgstr "Dźwięk"
+
+msgid "Export anyway"
+msgstr "Eksportuj mimo to"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "Exporting"
+msgstr "Eksportowanie"
+
+msgid "Export paused"
+msgstr "Eksport wstrzymany"
+
+msgid "Export paused · {}%"
+msgstr "Eksport wstrzymany · {}%"
+
+msgid "Export progress"
+msgstr "Postęp eksportu"
+
+msgid "Frame {} of {}"
+msgstr "Klatka {} z {}"
+
+msgid "About {} s left"
+msgstr "Zostało około {} s"
+
+msgid "Paused"
+msgstr "Wstrzymano"
+
+msgid "Starting"
+msgstr "Rozpoczynanie"
+
+msgid "{} · {}×{} · {} fps · from originals"
+msgstr "{} · {}×{} · {} kl./s · z oryginałów"
+
+msgid "You can keep editing"
+msgstr "Możesz edytować dalej"
+
+msgid "The export keeps going in the background. A notification says when the video is saved."
+msgstr "Eksport trwa w tle. Powiadomienie da znać, gdy film zostanie zapisany."
+
+msgid "Saving"
+msgstr "Zapisywanie"
+
+msgid "Keep editing"
+msgstr "Edytuj dalej"
+
+msgid "Resume"
+msgstr "Wznów"
+
+msgid "Cancel export"
+msgstr "Anuluj eksport"
+
+msgid "The export didn't finish"
+msgstr "Eksport się nie zakończył"
+
+msgid "This GPU can't encode that format. Try H.264 or a lower resolution."
+msgstr "Ta karta graficzna nie koduje tego formatu. Wybierz H.264 lub niższą rozdzielczość."
+
+msgid "A clip's photo or video can't be read any more. Check the clips marked as missing."
+msgstr "Nie da się już odczytać zdjęcia lub filmu z klipu. Sprawdź klipy oznaczone jako brakujące."
+
+msgid "There is not enough space to save the video. Free some space and try again."
+msgstr "Brakuje miejsca na film. Zwolnij trochę miejsca i spróbuj ponownie."
+
+msgid "Something went wrong while exporting. Try again."
+msgstr "Coś poszło nie tak podczas eksportu. Spróbuj ponownie."
+
+msgid "Video saved"
+msgstr "Film zapisany"
+
+msgid "captions burned in"
+msgstr "napisy wtopione"
+
+msgid "{n} clip was left out: its file is missing"
+msgid_plural "{n} clips were left out: their files are missing"
+msgstr[0] "Pominięto {n} klip: brak jego pliku"
+msgstr[1] "Pominięto {n} klipy: brak ich plików"
+msgstr[2] "Pominięto {n} klipów: brak ich plików"
+
+msgid "captions"
+msgstr "napisy"
+
+msgid "audio"
+msgstr "dźwięk"
+
+msgid "cover"
+msgstr "okładka"
+
+msgid "project"
+msgstr "projekt"
+
+msgid "Show in folder"
+msgstr "Pokaż w folderze"
+
+msgid "Copy path"
+msgstr "Kopiuj ścieżkę"
+
+msgid "Path copied"
+msgstr "Skopiowano ścieżkę"
+
+msgid "Export failed"
+msgstr "Eksport nieudany"
+
+msgid "Quit and cancel export?"
+msgstr "Zakończyć i anulować eksport?"
+
+msgid "Close project and cancel export?"
+msgstr "Zamknąć projekt i anulować eksport?"
+
+msgid "The export stops and the video is not saved."
+msgstr "Eksport się zatrzyma, a film nie zostanie zapisany."
+
+msgid "Keep exporting"
+msgstr "Eksportuj dalej"
+
+msgid "Quit"
+msgstr "Zakończ"

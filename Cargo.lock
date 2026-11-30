@@ -931,6 +931,7 @@ dependencies = [
  "log",
  "open",
  "rfd",
+ "zbus",
 ]
 
 [[package]]
@@ -958,6 +959,7 @@ dependencies = [
  "clipra-media",
  "clipra-model",
  "clipra-platform",
+ "icu_normalizer",
  "image",
  "jiff",
  "log",
@@ -4811,6 +4813,7 @@ dependencies = [
  "i-slint-backend-android-activity",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

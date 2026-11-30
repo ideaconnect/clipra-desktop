@@ -16,3 +16,8 @@ workspace = true
 rfd.workspace = true
 open.workspace = true
 log.workspace = true
+
+# Desktop notifications over the session bus (zbus is already in the build through Slint and
+# AccessKit).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }

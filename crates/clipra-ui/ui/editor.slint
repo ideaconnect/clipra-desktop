@@ -12,6 +12,7 @@ import { TabStrip } from "components/segmented.slint";
 import { DropdownField, NumericField, SectionLabel, Slider } from "components/controls.slint";
 import { ToolRailItem } from "components/cards.slint";
 import { ClipKind, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
+import { ExportState, ExportStatus, ExportStatusPill } from "export.slint";
 
 // The tool rail: which panel the library column shows.
 export enum EditorTool { media, audio, text, effects, transitions, captions }
@@ -256,6 +257,8 @@ component EditorHeader inherits Rectangle {
                 EditorState.format-clicked();
             }
         }
+        // The export running in the background, or its result (spec section 16).
+        if ExportState.status != ExportStatus.none: ExportStatusPill { }
         PrimaryButton {
             compact: true;
             text: @tr("Export");
