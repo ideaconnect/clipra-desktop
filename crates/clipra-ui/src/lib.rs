@@ -18,6 +18,7 @@ mod export_run;
 pub mod export_vm;
 pub mod home;
 pub mod labels;
+pub mod library;
 pub mod licenses;
 pub mod models_vm;
 pub mod onboarding;

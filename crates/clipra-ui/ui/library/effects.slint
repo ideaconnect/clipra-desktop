@@ -1,0 +1,390 @@
+// The Filters library and the effect stack (TabletEffects board,
+// design/canvas/TabletEffects.dc.html; spec section 6; mobile `FiltersLibrary` and
+// `EffectStack`): the 24 filters by category, as pictures of the selected clip at the playhead,
+// on the left; the clip's effects in the order they apply, with their strengths, on the right.
+
+import { Theme } from "../theme.slint";
+import { Icons, Pressable } from "../components/base.slint";
+import { Chip, ChipLook } from "../components/chips.slint";
+import { SectionLabel } from "../components/controls.slint";
+import { IconButton, SecondaryButton } from "../components/buttons.slint";
+import { LibraryState } from "state.slint";
+import { CategoryPill, LabelledSlider, LibraryIcons, PanelTitle, PickerTile, ProjectSwitch } from "parts.slint";
+
+export component FiltersLibrary inherits Rectangle {
+    private property <length> gap: Theme.space-3;
+
+    Flickable {
+        mouse-drag-pan-enabled: false;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Theme.space-5;
+            padding-bottom: Theme.space-5;
+            padding-left: Theme.space-6;
+            padding-right: Theme.space-6;
+            spacing: Theme.space-5;
+
+            PanelTitle {
+                title: @tr("Filters");
+                count: 24;
+                note: @tr("Click to apply");
+            }
+
+            // The categories scroll sideways when they don't fit (mobile `horizontalScroll`).
+            Flickable {
+                height: Theme.size-chip-height;
+                min-width: 0;
+                content-width: pills.preferred-width;
+                mouse-drag-pan-enabled: true;
+                pills := HorizontalLayout {
+                    width: self.preferred-width;
+                    height: Theme.size-chip-height;
+                    spacing: Theme.space-2;
+                    alignment: start;
+                    for category[i] in [
+                        { text: @tr("All"), count: 24 },
+                        { text: @tr("Looks"), count: 13 },
+                        { text: @tr("Stylized"), count: 11 },
+                    ]: CategoryPill {
+                        text: category.text;
+                        count: category.count;
+                        selected: LibraryState.filter-category == i;
+                        clicked => {
+                            LibraryState.filter-category = i;
+                            LibraryState.filter-category-changed(i);
+                        }
+                    }
+                }
+            }
+
+            if LibraryState.can-filter: grid := Rectangle {
+                private property <length> tile-width: (self.width - 2 * root.gap) / 3;
+                private property <length> tile-height: 50px + 22px;
+                height: ceil(LibraryState.filters.length / 3) * (self.tile-height + root.gap) - root.gap;
+                for filter[i] in LibraryState.filters: PickerTile {
+                    x: mod(i, 3) * (grid.tile-width + root.gap);
+                    y: floor(i / 3) * (grid.tile-height + root.gap);
+                    width: grid.tile-width;
+                    height: grid.tile-height;
+                    name: filter.name;
+                    tile: filter.tile;
+                    selected: filter.selected;
+                    clicked => {
+                        LibraryState.filter-clicked(i);
+                    }
+                }
+            }
+            if !LibraryState.can-filter: Text {
+                text: @tr("Select a video or photo to give it a filter.");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                SecondaryButton {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    text: @tr("Apply to all");
+                    enabled: LibraryState.can-filter;
+                    clicked => {
+                        LibraryState.apply-filter-to-all();
+                    }
+                }
+                SecondaryButton {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    text: @tr("Adjustment clip");
+                    icon: Icons.add;
+                    icon-size: 16px;
+                    clicked => {
+                        LibraryState.add-adjustment();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Move up or Move down: the chevron, turned up for up.
+component MoveButton inherits Pressable {
+    in property <bool> up;
+
+    width: 36px;
+    height: 36px;
+    border-radius: Theme.radius-segment;
+    background: root.hovered && root.enabled ? Theme.surface-raised : transparent;
+    accessible-label: root.up ? @tr("Move up") : @tr("Move down");
+
+    Image {
+        width: 18px;
+        height: 18px;
+        source: root.up ? LibraryIcons.chevron-up : Icons.chevron-down;
+        colorize: root.enabled ? Theme.text-primary : Theme.text-disabled;
+        accessible-role: none;
+    }
+}
+
+// One effect of the stack: its place, name and switch, its strength (and Mosaic's block size),
+// and how to move or remove it (mobile `EffectCard`).
+component EffectCard inherits Rectangle {
+    in property <int> index;
+    in property <int> count;
+    in property <string> name;
+    in property <bool> enabled;
+    in property <float> strength;
+    in property <bool> masked;
+    in property <bool> mosaic;
+    in property <float> block;
+
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    height: column.preferred-height;
+
+    column := VerticalLayout {
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-3;
+        padding-top: Theme.space-2;
+        padding-bottom: Theme.space-2;
+        HorizontalLayout {
+            height: 40px;
+            spacing: Theme.space-2;
+            Text {
+                width: 18px;
+                text: root.index + 1;
+                color: Theme.text-secondary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.name;
+                color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+                font-size: Theme.body-size;
+                font-weight: Theme.button-weight;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.masked: Text {
+                text: @tr("masked");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+            }
+            ProjectSwitch {
+                y: (parent.height - self.height) / 2;
+                checked: root.enabled;
+                label: root.name;
+                toggled(on) => {
+                    LibraryState.effect-enabled(root.index, on);
+                }
+            }
+        }
+        LabelledSlider {
+            label: @tr("Strength");
+            value: root.strength;
+            enabled: root.enabled;
+            value-text: round(self.shown * 100);
+            label-width: 72px;
+            released(v) => {
+                LibraryState.effect-strength(root.index, v);
+            }
+        }
+        if root.mosaic: LabelledSlider {
+            label: @tr("Block");
+            minimum: 0.02;
+            maximum: 0.2;
+            step: 0.005;
+            value: root.block;
+            enabled: root.enabled;
+            value-text: @tr("{}%", round(self.shown * 100));
+            label-width: 72px;
+            released(v) => {
+                LibraryState.effect-block(root.index, v);
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.space-1;
+            MoveButton {
+                up: true;
+                enabled: root.index > 0;
+                clicked => {
+                    LibraryState.effect-moved(root.index, root.index - 1);
+                }
+            }
+            MoveButton {
+                up: false;
+                enabled: root.index < root.count - 1;
+                clicked => {
+                    LibraryState.effect-moved(root.index, root.index + 1);
+                }
+            }
+            IconButton {
+                width: 36px;
+                height: 36px;
+                icon: Icons.delete;
+                icon-size: 18px;
+                icon-color: Theme.danger;
+                label: @tr("Remove");
+                clicked => {
+                    LibraryState.effect-removed(root.index);
+                }
+            }
+        }
+    }
+}
+
+// The effects the clip doesn't have yet, Looks then Stylized; a click adds one on top.
+component AddPicker inherits VerticalLayout {
+    callback added();
+
+    spacing: Theme.space-2;
+    if LibraryState.addable-looks.length > 0: SectionLabel {
+        text: @tr("Looks");
+    }
+    if LibraryState.addable-looks.length > 0: FlexboxLayout {
+        spacing: Theme.space-2;
+        for look[i] in LibraryState.addable-looks: Chip {
+            height: 32px;
+            text: look;
+            look: ChipLook.filled;
+            accessible-role: button;
+            clicked => {
+                root.added();
+                LibraryState.effect-added(false, i);
+            }
+        }
+    }
+    if LibraryState.addable-stylized.length > 0: SectionLabel {
+        text: @tr("Stylized");
+    }
+    if LibraryState.addable-stylized.length > 0: FlexboxLayout {
+        spacing: Theme.space-2;
+        for effect[i] in LibraryState.addable-stylized: Chip {
+            height: 32px;
+            text: effect;
+            look: ChipLook.filled;
+            accessible-role: button;
+            clicked => {
+                root.added();
+                LibraryState.effect-added(true, i);
+            }
+        }
+    }
+}
+
+export component EffectStack inherits Rectangle {
+    private property <bool> adding;
+    private property <bool> addable: LibraryState.addable-looks.length + LibraryState.addable-stylized.length > 0;
+
+    accessible-role: groupbox;
+    accessible-label: @tr("Effect stack");
+
+    // A new clip closes the picker.
+    private property <string> stack-clip: LibraryState.stack-clip;
+    changed stack-clip => {
+        root.adding = false;
+    }
+
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-7;
+        spacing: Theme.space-4;
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            height: 44px;
+            Text {
+                text: @tr("Effect stack");
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.button-weight;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: LibraryState.stack-clip;
+                color: Theme.text-secondary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            // Add, as the board's "+": the picker opens below the cards.
+            IconButton {
+                icon: Icons.add;
+                label: @tr("Add effect");
+                fill: Theme.surface-raised;
+                checked: root.adding;
+                enabled: root.addable;
+                clicked => {
+                    root.adding = !root.adding;
+                }
+            }
+        }
+
+        Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-height: cards.preferred-height;
+            cards := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                spacing: Theme.space-4;
+                if LibraryState.effects.length == 0: Text {
+                    text: @tr("No effects yet. Add one, and add more to stack them: each applies on top of the ones before.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                for effect[i] in LibraryState.effects: EffectCard {
+                    index: i;
+                    count: LibraryState.effects.length;
+                    name: effect.name;
+                    enabled: effect.enabled;
+                    strength: effect.strength;
+                    masked: effect.masked;
+                    mosaic: effect.mosaic;
+                    block: effect.block;
+                }
+                if root.adding && root.addable: AddPicker {
+                    added => {
+                        root.adding = false;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            SecondaryButton {
+                horizontal-stretch: 1;
+                height: 40px;
+                text: @tr("Copy");
+                enabled: LibraryState.effects.length > 0;
+                clicked => {
+                    LibraryState.copy-effects();
+                }
+            }
+            SecondaryButton {
+                horizontal-stretch: 1;
+                height: 40px;
+                text: @tr("Paste");
+                enabled: LibraryState.can-paste;
+                clicked => {
+                    LibraryState.paste-effects();
+                }
+            }
+        }
+    }
+}

@@ -674,6 +674,70 @@ msgstr "Dół"
 msgid "Boxed"
 msgstr "W ramce"
 
+# Library panels: Text (ui/library/text.slint, src/library/text.rs)
+msgid "Add text"
+msgstr "Dodaj tekst"
+
+msgid "Templates"
+msgstr "Szablony"
+
+msgid "Save as template"
+msgstr "Zapisz szablon"
+
+msgid "Delete template"
+msgstr "Usuń szablon"
+
+msgid "Text effect"
+msgstr "Efekt tekstu"
+
+msgid "Select a text clip to change its look, or click a template to add text in it."
+msgstr "Zaznacz tekst, aby zmienić jego wygląd, albo kliknij szablon, aby dodać nowy."
+
+msgid "Font {}"
+msgstr "Czcionka {}"
+
+msgid "Align to the start"
+msgstr "Wyrównaj do początku"
+
+msgid "Align to the centre"
+msgstr "Wyśrodkuj"
+
+msgid "Align to the end"
+msgstr "Wyrównaj do końca"
+
+msgid "Card color"
+msgstr "Kolor planszy"
+
+msgid "Text color"
+msgstr "Kolor tekstu"
+
+msgid "Black"
+msgstr "Czarny"
+
+msgid "White"
+msgstr "Biały"
+
+msgid "Yellow"
+msgstr "Żółty"
+
+msgid "Red"
+msgstr "Czerwony"
+
+msgid "Blue"
+msgstr "Niebieski"
+
+msgid "Green"
+msgstr "Zielony"
+
+msgid "No card, text over the video"
+msgstr "Bez planszy, tekst na wideo"
+
+msgid "Custom color"
+msgstr "Własny kolor"
+
+msgid "Shade"
+msgstr "Jasność"
+
 msgid "Cancel"
 msgstr "Anuluj"
 
@@ -1121,6 +1185,36 @@ msgstr "Importuj tabelę LUT .cube"
 msgid "Strength"
 msgstr "Siła"
 
+msgid "Use color"
+msgstr "Użyj koloru"
+
+msgid "Size"
+msgstr "Rozmiar"
+
+msgid "{} px"
+msgstr "{} px"
+
+msgid "Weight"
+msgstr "Grubość"
+
+msgid "Regular"
+msgstr "Zwykły"
+
+msgid "Medium"
+msgstr "Średni"
+
+msgid "Bold"
+msgstr "Gruby"
+
+msgid "Heavy"
+msgstr "Ciężki"
+
+msgid "Animation in"
+msgstr "Animacja wejścia"
+
+msgid "Animation out"
+msgstr "Animacja wyjścia"
+
 msgid "None"
 msgstr "Brak"
 
@@ -1327,6 +1421,7 @@ msgstr "Drżenie"
 
 msgid "Pulse"
 msgstr "Puls"
+
 
 msgid "Typewriter"
 msgstr "Maszynopis"
@@ -1592,9 +1687,6 @@ msgstr "Zapisz .srt"
 msgid "Search and replace"
 msgstr "Szukaj i zamień"
 
-msgid "Size"
-msgstr "Rozmiar"
-
 msgid "Small or larger is noticeably more accurate for Polish."
 msgstr "Small lub większy jest wyraźnie dokładniejszy dla polskiego."
 
@@ -1642,6 +1734,298 @@ msgstr "Tłumacz na angielski"
 
 msgid "Translating…"
 msgstr "Tłumaczenie…"
+
+msgid "L{} · {} s"
+msgstr "L{} · {} s"
+
+msgid "Title"
+msgstr "Tytuł"
+
+msgid "Lower third"
+msgstr "Belka"
+
+msgid "Subtitle"
+msgstr "Napis"
+
+msgid "Callout"
+msgstr "Dymek"
+
+msgid "End credits"
+msgstr "Napisy końcowe"
+
+# The words the template tiles show, and new text from a template says.
+msgid "DAY TWO"
+msgstr "DZIEŃ DRUGI"
+
+msgid "TITLE"
+msgstr "TYTUŁ"
+
+msgid "Lisbon, PT"
+msgstr "Lizbona, PT"
+
+msgid "Hello there"
+msgstr "Cześć"
+
+msgid "Look!"
+msgstr "Patrz!"
+
+msgid "The end"
+msgstr "Koniec"
+
+msgid "Your text"
+msgstr "Twój tekst"
+
+msgid "Outline"
+msgstr "Kontur"
+
+msgid "Shadow"
+msgstr "Cień"
+
+msgid "Glow"
+msgstr "Poświata"
+
+msgid "Neon"
+msgstr "Neon"
+
+msgid "Box"
+msgstr "Pole"
+
+msgid "Gradient"
+msgstr "Gradient"
+
+msgid "Extrude"
+msgstr "Głębia"
+
+msgid "Glitch"
+msgstr "Glitch"
+
+msgid "Hollow"
+msgstr "Obrys"
+
+msgid "Retro"
+msgstr "Retro"
+
+msgid "Marker"
+msgstr "Zakreślacz"
+
+# Library panels: Effects (ui/library/effects.slint, src/library/effects.rs)
+msgid "Filters"
+msgstr "Filtry"
+
+msgid "Click to apply"
+msgstr "Kliknij, aby nałożyć"
+
+msgid "All"
+msgstr "Wszystkie"
+
+msgid "Looks"
+msgstr "Wygląd"
+
+msgid "Stylized"
+msgstr "Styl"
+
+msgid "Select a video or photo to give it a filter."
+msgstr "Zaznacz wideo lub zdjęcie, aby nałożyć filtr."
+
+msgid "Apply to all"
+msgstr "Do wszystkich"
+
+msgid "Vivid"
+msgstr "Żywy"
+
+msgid "Warm"
+msgstr "Ciepły"
+
+msgid "Cool"
+msgstr "Chłodny"
+
+msgid "Cinematic"
+msgstr "Kinowy"
+
+msgid "Matte"
+msgstr "Matowy"
+
+msgid "Mono"
+msgstr "Mono"
+
+msgid "Noir"
+msgstr "Noir"
+
+msgid "Sepia"
+msgstr "Sepia"
+
+msgid "Vintage"
+msgstr "Vintage"
+
+msgid "Film"
+msgstr "Film"
+
+msgid "Night"
+msgstr "Noc"
+
+msgid "Pastel"
+msgstr "Pastel"
+
+msgid "Mosaic"
+msgstr "Mozaika"
+
+msgid "Blur"
+msgstr "Rozmycie"
+
+msgid "VHS"
+msgstr "VHS"
+
+msgid "Grain"
+msgstr "Ziarno"
+
+msgid "Vignette"
+msgstr "Winieta"
+
+msgid "RGB split"
+msgstr "Rozbicie RGB"
+
+msgid "Light leak"
+msgstr "Prześwit"
+
+msgid "Halftone"
+msgstr "Raster"
+
+msgid "Duotone"
+msgstr "Duotone"
+
+msgid "Soft glow"
+msgstr "Poświata"
+
+msgid "Effect stack"
+msgstr "Stos efektów"
+
+msgid "Look: {}"
+msgstr "Wygląd: {}"
+
+msgid "masked"
+msgstr "z maską"
+
+msgid "Block"
+msgstr "Blok"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Move up"
+msgstr "Przesuń w górę"
+
+msgid "Move down"
+msgstr "Przesuń w dół"
+
+msgid "No effects yet. Add one, and add more to stack them: each applies on top of the ones before."
+msgstr "Brak efektów. Dodaj jeden, a potem kolejne: każdy działa na tych przed nim."
+
+# Library panels: Transitions (ui/library/transitions.slint, src/library/transitions.rs)
+msgid "Transition"
+msgstr "Przejście"
+
+msgid "Basic"
+msgstr "Podstawowe"
+
+msgid "Motion"
+msgstr "Ruch"
+
+msgid "Duration"
+msgstr "Czas"
+
+msgid "Ease out"
+msgstr "Wyhamowanie"
+
+msgid "Remove transition"
+msgstr "Usuń przejście"
+
+msgid "Apply to all {n} cut"
+msgid_plural "Apply to all {n} cuts"
+msgstr[0] "Zastosuj do {n} cięcia"
+msgstr[1] "Zastosuj do wszystkich {n} cięć"
+msgstr[2] "Zastosuj do wszystkich {n} cięć"
+
+msgid "Tip: click a transition on the timeline to change that cut."
+msgstr "Wskazówka: kliknij przejście na osi czasu, aby zmienić to cięcie."
+
+msgid "{} → {} · {}"
+msgstr "{} → {} · {}"
+
+msgid "Dissolve"
+msgstr "Przenikanie"
+
+msgid "Fade black"
+msgstr "Do czerni"
+
+msgid "Fade white"
+msgstr "Do bieli"
+
+msgid "Wipe left"
+msgstr "Zasłona w lewo"
+
+msgid "Wipe down"
+msgstr "Zasłona w dół"
+
+msgid "Clock"
+msgstr "Zegar"
+
+msgid "Iris"
+msgstr "Przesłona"
+
+msgid "Slide left"
+msgstr "Wsuń w lewo"
+
+msgid "Push"
+msgstr "Wypchnięcie"
+
+msgid "Whip pan"
+msgstr "Panorama"
+
+msgid "Cube"
+msgstr "Sześcian"
+
+msgid "Flash"
+msgstr "Błysk"
+
+msgid "Pixelate"
+msgstr "Pikselizacja"
+
+msgid "Film burn"
+msgstr "Spalona taśma"
+
+msgid "Ink"
+msgstr "Atrament"
+
+# Library panels: Audio and the voiceover (ui/library/audio.slint, src/library/audio.rs)
+msgid "Import sound"
+msgstr "Importuj dźwięk"
+
+msgid "No sound yet. Import music, or record a voiceover."
+msgstr "Nie ma jeszcze dźwięku. Zaimportuj muzykę albo nagraj lektora."
+
+msgid "Record voiceover"
+msgstr "Nagraj lektora"
+
+msgid "Recording lands on the first free layer at the playhead. Cleanup runs offline while you keep editing."
+msgstr "Nagranie trafia na pierwszą wolną warstwę przy głowicy. Oczyszczanie działa offline, a ty edytujesz dalej."
+
+msgid "AI clean"
+msgstr "AI czysty"
+
+msgid "Voice"
+msgstr "Głos"
+
+msgid "Music"
+msgstr "Muzyka"
+
+msgid "Clip audio"
+msgstr "Dźwięk klipu"
+
+msgid "{} audio"
+msgstr "Dźwięk {}"
+
+msgid "recorded"
+msgstr "nagrane"
 
 msgid "Voiceover"
 msgstr "Lektor"
@@ -1805,3 +2189,37 @@ msgid_plural "{n} words to check"
 msgstr[0] "Słowa do sprawdzenia: {n}"
 msgstr[1] "Słowa do sprawdzenia: {n}"
 msgstr[2] "Słowa do sprawdzenia: {n}"
+
+msgid "Close voiceover"
+msgstr "Zamknij lektora"
+
+msgid "Microphone"
+msgstr "Mikrofon"
+
+msgid "No microphone found"
+msgstr "Nie znaleziono mikrofonu"
+
+msgid "Recording"
+msgstr "Nagrywanie"
+
+msgid "Recorded {}"
+msgstr "Nagrano {}"
+
+msgid "Level {} dB"
+msgstr "Poziom {} dB"
+
+msgid "Discard"
+msgstr "Odrzuć"
+
+msgid "Stop"
+msgstr "Zatrzymaj"
+
+msgid "Placing the voiceover"
+msgstr "Dodawanie nagrania"
+
+# The voiceover's name in the project; the file keeps its own.
+msgid "voiceover.m4a"
+msgstr "lektor.m4a"
+
+msgid "voiceover {}.m4a"
+msgstr "lektor {}.m4a"

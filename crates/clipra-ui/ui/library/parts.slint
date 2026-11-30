@@ -1,0 +1,567 @@
+// Pieces the library panels share (Text, Effects, Transitions, Audio): a slider that reports
+// where a drag ends, the category pills and picture tiles of the pickers, the panel header and
+// its small button, colour swatches.
+
+import { Theme } from "../theme.slint";
+import { FocusRing, Pressable } from "../components/base.slint";
+
+// Icons only the library panels use (the shared set is `Icons` in components/base.slint).
+export global LibraryIcons {
+    out property <image> microphone: @image-url("../icons/microphone.svg");
+    out property <image> video: @image-url("../icons/video.svg");
+    out property <image> align-start: @image-url("../icons/align-left.svg");
+    out property <image> align-center: @image-url("../icons/align-center.svg");
+    out property <image> align-end: @image-url("../icons/align-right.svg");
+    out property <image> none: @image-url("../icons/mask-none.svg");
+    // Chevron down turned up (mobile: `ChevronDown` rotated for Move up).
+    out property <image> chevron-up: @image-url("../icons/chevron-up.svg");
+}
+
+// A slider whose value comes from the project: it follows a drag (`moved`) and reports where it
+// ends (`released`), so one drag is one edit (mobile `onValueChangeFinished`). Arrow keys step
+// and commit each step. `shown` is the value on screen, the drag's while it goes on.
+export component LiveSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    in property <float> value;
+    in property <bool> enabled: true;
+    // The accessible name ("Strength").
+    in property <string> label;
+    out property <float> shown: root.dragging ? root.drag-value : root.value;
+    callback moved(value: float);
+    callback released(value: float);
+
+    private property <bool> dragging;
+    private property <float> drag-value;
+    private property <length> knob-size: 18px;
+    private property <float> fraction: max(0, min(1, (root.shown - root.minimum) / max(0.000001, root.maximum - root.minimum)));
+
+    min-height: 24px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: round(root.shown * 100) / 100;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.step-by(1); }
+    accessible-action-decrement => { root.step-by(-1); }
+    forward-focus: focus;
+
+    pure function clamped(v: float) -> float {
+        max(root.minimum, min(root.maximum, v))
+    }
+
+    pure function value-at(x: length) -> float {
+        root.clamped(root.minimum + (x - root.knob-size / 2) / max(1px, root.width - root.knob-size) * (root.maximum - root.minimum))
+    }
+
+    function step-by(steps: int) {
+        if root.enabled {
+            let v = root.clamped(root.value + steps * root.step);
+            if v != root.value {
+                root.released(v);
+            }
+        }
+    }
+
+    function jump(v: float) {
+        if root.enabled && v != root.value {
+            root.released(v);
+        }
+    }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.border-strong;
+    }
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.knob-size / 2 + root.fraction * (root.width - root.knob-size);
+        height: 6px;
+        border-radius: 3px;
+        background: root.enabled ? Theme.accent : Theme.text-disabled;
+    }
+
+    knob := Rectangle {
+        x: root.fraction * (root.width - root.knob-size);
+        y: (parent.height - self.height) / 2;
+        width: root.knob-size;
+        height: root.knob-size;
+        border-radius: self.height / 2;
+        background: root.enabled ? (touch.pressed || touch.has-hover ? Theme.accent-hover : Theme.accent) : Theme.text-disabled;
+        if focus.has-focus: FocusRing {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            radius: knob.border-radius;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.dragging = true;
+                root.drag-value = root.value-at(self.mouse-x);
+                root.moved(root.drag-value);
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false;
+                root.released(root.drag-value);
+            } else if event.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed && root.dragging {
+                root.drag-value = root.value-at(self.mouse-x);
+                root.moved(root.drag-value);
+            }
+        }
+    }
+
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.step-by(1);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.step-by(-1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.jump(root.minimum);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.jump(root.maximum);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// A label, a `LiveSlider` and its value ("Strength ━━━━○── 80"), as the mobile
+// `LabelledSlider`.
+export component LabelledSlider inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    in property <float> value;
+    in property <bool> enabled: true;
+    // The value as shown, worked out by the caller from `shown`.
+    in property <string> value-text;
+    in property <length> label-width: 72px;
+    out property <float> shown: slider.shown;
+    callback moved(value: float);
+    callback released(value: float);
+
+    spacing: Theme.space-4;
+    height: 36px;
+    Text {
+        width: root.label-width;
+        text: root.label;
+        color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+        font-size: Theme.caption-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    slider := LiveSlider {
+        horizontal-stretch: 1;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        value: root.value;
+        enabled: root.enabled;
+        label: root.label;
+        moved(v) => {
+            root.moved(v);
+        }
+        released(v) => {
+            root.released(v);
+        }
+    }
+    Text {
+        min-width: 40px;
+        text: root.value-text;
+        color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+        font-family: Theme.meta-family;
+        font-size: Theme.caption-size;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// The panel's title row: the title, an optional count ("24") and an optional note on the right
+// ("Click to apply").
+export component PanelTitle inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> count;
+    in property <string> note;
+
+    spacing: Theme.space-3;
+    height: Theme.size-chip-height;
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: Theme.header-title-size;
+        font-weight: Theme.button-weight;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.count;
+        color: Theme.text-secondary;
+        font-family: Theme.meta-family;
+        font-size: Theme.meta-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        text: root.note;
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+// The small raised button of a panel's title row ("+ Add text", "+ Import"): 36 high.
+export component PanelButton inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+
+    height: Theme.size-chip-height;
+    border-radius: Theme.radius-segment;
+    background: root.hovered && root.enabled ? Theme.border : Theme.surface-raised;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-2;
+        alignment: center;
+        if root.icon.width > 0: Image {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: root.icon;
+            colorize: root.enabled ? Theme.text-primary : Theme.text-disabled;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+            font-size: Theme.chip-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// A category pill with its count, as on Filters and Transitions: the selected one light.
+export component CategoryPill inherits Pressable {
+    in property <string> text;
+    in property <int> count;
+    in property <bool> selected;
+    private property <color> content: root.selected ? Theme.background : Theme.text-primary;
+
+    height: Theme.size-chip-height;
+    width: row.preferred-width;
+    border-radius: self.height / 2;
+    background: root.selected ? Theme.text-primary : root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+
+    row := HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-2;
+        Text {
+            text: root.text;
+            color: root.content;
+            font-size: Theme.chip-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.count;
+            color: root.content.with-alpha(0.7);
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// A choice in a picker grid: its picture and its name below (mobile `PickerTile`).
+export component PickerTile inherits Pressable {
+    in property <string> name;
+    in property <image> tile;
+    in property <bool> selected;
+    in property <length> tile-height: 50px;
+
+    border-radius: Theme.radius-segment;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    Rectangle {
+        y: 0;
+        height: root.tile-height;
+        border-radius: Theme.radius-segment;
+        border-width: root.selected ? 2px : root.hovered ? 1px : 0;
+        border-color: root.selected ? Theme.accent : Theme.border-strong;
+        Rectangle {
+            private property <length> inset: root.selected ? 4px : 0;
+            x: self.inset;
+            y: self.inset;
+            width: parent.width - 2 * self.inset;
+            height: parent.height - 2 * self.inset;
+            border-radius: Theme.radius-segment - self.inset / 2;
+            clip: true;
+            background: Theme.surface-raised;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.tile;
+                image-fit: cover;
+                accessible-role: none;
+            }
+        }
+    }
+    Text {
+        y: root.tile-height + 5px;
+        width: parent.width;
+        height: parent.height - self.y;
+        text: root.name;
+        color: root.selected ? Theme.accent : Theme.text-secondary-alt;
+        font-size: Theme.meta-size;
+        font-weight: Theme.clip-title-weight;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+// A look in the Text library (a template or a text effect): its picture, drawn by the renderer
+// that draws the clip, over its name, in a bordered tile (mobile `TemplateTile`, `EffectTile`).
+export component LookTile inherits Pressable {
+    in property <string> name;
+    in property <image> tile;
+    in property <bool> selected;
+    in property <length> tile-height: 46px;
+    // The Save as template tile: a "+" instead of a picture.
+    in property <bool> adds;
+    // A saved template: right click offers Delete template.
+    in property <bool> deletable;
+    callback delete();
+
+    border-radius: Theme.radius-button;
+    clip: true;
+    background: Theme.surface;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checkable: !root.adds;
+    accessible-checked: root.selected;
+
+    Rectangle {
+        y: 0;
+        height: root.tile-height;
+        background: root.adds ? Theme.surface-sunken : Theme.background;
+        if !root.adds: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.tile;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if root.adds: Text {
+            text: "+";
+            color: Theme.text-secondary;
+            font-size: 22px;
+            accessible-role: none;
+        }
+    }
+    Text {
+        x: Theme.space-1;
+        y: root.tile-height;
+        width: parent.width - 2 * Theme.space-1;
+        height: parent.height - root.tile-height;
+        text: root.name;
+        color: root.selected ? Theme.accent : Theme.text-secondary;
+        font-size: Theme.caption-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: root.selected ? Theme.accent : root.hovered ? Theme.border-strong : Theme.border;
+    }
+
+    if root.deletable: ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("Delete template");
+                activated => {
+                    root.delete();
+                }
+            }
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A choice of one in a row of segments, the selected one in the accent (weight, easing). The
+// choice comes from the project, so undo moves it: `picked` reports a click and the view model
+// sets `selected`.
+export component ChoiceRow inherits Rectangle {
+    in property <[string]> items;
+    in property <int> selected;
+    in property <bool> enabled: true;
+    // The accessible name of the group ("Weight", "Easing").
+    in property <string> label;
+    callback picked(index: int);
+
+    private property <length> inset: 3px;
+    private property <length> segment-width: (root.width - 2 * root.inset) / max(1, root.items.length);
+
+    height: 36px + 2 * root.inset;
+    border-radius: Theme.radius-segment;
+    background: Theme.surface;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    for item[i] in root.items: Pressable {
+        x: root.inset + i * root.segment-width;
+        y: root.inset;
+        width: root.segment-width;
+        height: root.height - 2 * root.inset;
+        enabled: root.enabled;
+        border-radius: Theme.radius-segment - root.inset;
+        background: i == root.selected ? (root.enabled ? Theme.text-primary : Theme.border-strong) : self.hovered && root.enabled ? Theme.surface-raised : transparent;
+        accessible-role: radio-button;
+        accessible-label: item;
+        accessible-checkable: true;
+        accessible-checked: i == root.selected;
+        clicked => {
+            root.picked(i);
+        }
+        Text {
+            width: parent.width - 4px;
+            text: item;
+            color: !root.enabled ? Theme.text-disabled : i == root.selected ? Theme.background : Theme.text-secondary-alt;
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+// A colour swatch, the chosen one ringed: `fill` (`empty` shows the no-card icon), `custom`
+// the colour wheel with a "+" until a custom colour is chosen.
+export component Swatch inherits Pressable {
+    in property <color> fill;
+    in property <bool> empty;
+    in property <bool> custom;
+    in property <bool> selected;
+    in property <string> label;
+
+    width: 32px;
+    height: 32px;
+    border-radius: self.width / 2;
+    border-width: 2px;
+    border-color: root.selected ? Theme.accent : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    Rectangle {
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: root.empty ? transparent : root.custom && !root.selected ? @radial-gradient(circle, #FFFFFF 0%, #FF5A4A 35%, #FFD23F 55%, #5EE0C8 75%, #2F4FE0 100%) : root.fill;
+        if root.empty: Image {
+            width: 14px;
+            height: 14px;
+            source: LibraryIcons.none;
+            colorize: Theme.text-secondary;
+            accessible-role: none;
+        }
+        if root.custom && !root.selected: Text {
+            text: "+";
+            color: Theme.background;
+            font-size: 14px;
+            font-weight: Theme.button-weight;
+            accessible-role: none;
+        }
+    }
+}
+
+// A compact switch whose state comes from the project (an effect on or off): `toggled` reports
+// a click and the view model sets `checked`, so undo moves it too (the look of `Switch`).
+export component ProjectSwitch inherits Pressable {
+    in property <bool> checked;
+    in property <string> label;
+    callback toggled(checked: bool);
+
+    width: 44px;
+    height: 26px;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent : Theme.border;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    clicked => {
+        root.toggled(!root.checked);
+    }
+
+    Rectangle {
+        private property <length> size: Theme.size-switch-knob - 2px;
+        x: root.checked ? root.width - self.size - (root.height - self.size) / 2 : (root.height - self.size) / 2;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: root.checked ? Theme.on-accent : Theme.text-secondary-alt;
+    }
+}
