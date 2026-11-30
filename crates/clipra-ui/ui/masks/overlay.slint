@@ -5,6 +5,7 @@
 // and what a drag does; this draws it and reports the pointer.
 
 import { Theme } from "../theme.slint";
+import { KeyboardFocus } from "../components/base.slint";
 import { MaskCursor, MaskState } from "state.slint";
 import { ToolIcons } from "parts.slint";
 
@@ -121,6 +122,8 @@ export component MaskOverlay inherits Rectangle {
         mouse-cursor: MaskState.cursor == MaskCursor.move ? MouseCursor.move : MaskState.cursor == MaskCursor.resize-ew ? MouseCursor.ew-resize : MaskState.cursor == MaskCursor.resize-ns ? MouseCursor.ns-resize : MaskState.cursor == MaskCursor.rotate ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                // A click on the preview gives the keyboard back to the shortcuts (spec 3.1).
+                KeyboardFocus.to-shortcuts();
                 MaskState.overlay-pressed(self.mouse-x, self.mouse-y);
             } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
                 MaskState.overlay-released(self.mouse-x, self.mouse-y);

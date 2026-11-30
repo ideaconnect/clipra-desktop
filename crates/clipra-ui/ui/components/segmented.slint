@@ -41,7 +41,7 @@ component Segment inherits Pressable {
         }
         if root.item.detail != "": Text {
             text: root.item.detail;
-            color: root.on && !root.light ? Theme.on-accent.with-alpha(0.78) : Theme.text-secondary;
+            color: !root.on ? Theme.text-secondary : root.light ? Theme.background.with-alpha(0.78) : Theme.on-accent.with-alpha(0.78);
             font-family: Theme.meta-family;
             font-size: Theme.meta-size;
             horizontal-alignment: center;

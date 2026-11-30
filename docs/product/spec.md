@@ -71,6 +71,10 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Ctrl+E | Export |
 | Ctrl+I | Import media |
 | Ctrl+, | Settings |
+| Menu, Shift+F10 | The right-click menu of the focused clip or project |
+
+- Focus: Tab and Shift+Tab move through the controls in reading order (on the timeline: the layers' toggles, then the clips); Space or Enter presses the focused control. Esc on a control, or a click on the preview or the timeline, gives the keyboard back to the shortcuts, so Space plays again. A text field keeps its keys: typing never reaches the shortcuts, except Ctrl+E, Ctrl+I and Ctrl+,.
+- Dialogs keep the keyboard while they are open: their first control takes the focus, Tab goes round their controls only, Esc closes them, and the focus goes back where it was. A dropdown opens onto its first entry.
 
 - Files open with native dialogs (the file chooser portal on Linux). Touchscreens are not a v1 target.
 - Videos, photos and sounds open in Clipra from the file manager ("Open with", `clipra <files>`): a new project with them. Dragging files in from the file manager waits for drop support in winit's Wayland backend, which Slint uses; media already in the library drags onto any layer.
@@ -160,7 +164,7 @@ Screens: `TabletAudio`, `TabletAudio--music-selected`, `Audio`, `Audio--before`.
 Screens: `TabletCaptions`, `TabletCaptions--transcribe-tab`, `CaptionsSetup`, `CaptionsSetup--small-model`, `CaptionsEdit`, `CaptionsEdit--karaoke`.
 
 - Whisper runs on the machine (whisper.cpp, on the GPU). Models: Tiny 78 MB, Base 148 MB (recommended, default), Small 488 MB, Large v3 Turbo (quantized) 574 MB. Choosing a model that is not installed offers "Download N MB and generate".
-- Listen to: Main clips, Voiceover, All tracks. Spoken language: auto-detect or pick. Optional translate to English (Whisper translate task).
+- Listen to: Main clips, Voiceover, All layers. Spoken language: auto-detect or pick. Optional translate to English (Whisper translate task).
 - Options: highlight each word as it is spoken, remove filler words, put captions on a new top layer.
 - Captions are clips on a layer, linked to the source clip they came from.
 - Styles: Clean, Bold pop, Boxed, Karaoke, Minimal. Position Top, Middle, Bottom; size; max 2 lines per caption.

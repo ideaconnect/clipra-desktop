@@ -1,6 +1,8 @@
-# Polish strings of the Clipra Desktop UI (crates/clipra-ui/ui). Bundled at build time
-# (build.rs); the language follows the system, English is the source.
-# The strings have no context: one English string has one Polish translation everywhere.
+# Polish strings of the Clipra Desktop UI: the Slint files (crates/clipra-ui/ui, @tr) and the
+# view models (crates/clipra-ui/src, tr.rs). Bundled at build time (build.rs); the language
+# follows the system, English is the source.
+# One English string has one Polish translation everywhere, except where Polish needs two words
+# for it: those carry a context (msgctxt), as `@tr("Transition" => "Split")` and `trc` do.
 msgid ""
 msgstr ""
 "Project-Id-Version: clipra-ui\n"
@@ -25,6 +27,10 @@ msgstr "Format {}"
 
 msgid "Export"
 msgstr "Eksportuj"
+
+msgctxt "Screen"
+msgid "Export"
+msgstr "Eksport"
 
 # Tool rail and library
 msgid "Tools"
@@ -67,7 +73,7 @@ msgid "Files"
 msgstr "Pliki"
 
 msgid "IMG"
-msgstr "IMG"
+msgstr "ZDJ"
 
 msgid "photo"
 msgstr "zdjęcie"
@@ -83,7 +89,7 @@ msgid "Preview"
 msgstr "Podgląd"
 
 msgid "Preview at {}"
-msgstr "Podgląd w {}"
+msgstr "Podgląd w chwili {}"
 
 msgid "of {}"
 msgstr "z {}"
@@ -128,6 +134,10 @@ msgstr "Kolor"
 msgid "Speed"
 msgstr "Tempo"
 
+msgctxt "Tool"
+msgid "Speed"
+msgstr "Prędkość"
+
 msgid "Animate"
 msgstr "Animacja"
 
@@ -152,6 +162,10 @@ msgstr "Tryb"
 msgid "Crop"
 msgstr "Kadruj"
 
+msgctxt "Stabilize"
+msgid "Crop"
+msgstr "Przycięcie"
+
 msgid "Flip horizontally"
 msgstr "Odbij w poziomie"
 
@@ -171,6 +185,10 @@ msgstr "Dodaj efekt"
 msgid "Split"
 msgstr "Podziel"
 
+msgctxt "Transition"
+msgid "Split"
+msgstr "Rozsunięcie"
+
 msgid "Delete"
 msgstr "Usuń"
 
@@ -181,7 +199,7 @@ msgid "Freeze"
 msgstr "Stopklatka"
 
 msgid "Stabilize"
-msgstr "Stabilizuj"
+msgstr "Stabilizacja"
 
 msgid "Detach audio"
 msgstr "Odłącz dźwięk"
@@ -227,7 +245,7 @@ msgid "Caption"
 msgstr "Napis"
 
 msgid "Adjustment clip"
-msgstr "Klip korekcyjny"
+msgstr "Klip korekcji"
 
 msgid "layer L{}"
 msgstr "warstwa L{}"
@@ -288,7 +306,7 @@ msgid "{} · works offline"
 msgstr "{} · działa offline"
 
 msgid "Download a model to use Auto captions and AI voice cleanup"
-msgstr "Pobierz model, aby używać automatycznych napisów i oczyszczania głosu AI"
+msgstr "Pobierz model, aby używać Automatycznych napisów i Czyszczenia głosu AI"
 
 msgid "Manage models"
 msgstr "Zarządzaj modelami"
@@ -337,19 +355,19 @@ msgid "Square"
 msgstr "Kwadrat"
 
 msgid "Feed"
-msgstr "Kanał"
+msgstr "Post"
 
 msgid "Classic"
-msgstr "Klasyczne"
+msgstr "Klasyczny"
 
 msgid "Cinema"
-msgstr "Kinowe"
+msgstr "Kino"
 
 msgid "Layout"
 msgstr "Układ"
 
 msgid "mosaic splits the frame into cells"
-msgstr "mozaika dzieli kadr na komórki"
+msgstr "mozaika dzieli kadr na pola"
 
 msgid "Single"
 msgstr "Pojedynczy"
@@ -495,9 +513,6 @@ msgstr[2] "{n} sekund"
 msgid "{} seconds"
 msgstr "{} sekundy"
 
-msgid "Adjustment"
-msgstr "Klip korekcji"
-
 msgid "Normal"
 msgstr "Normalny"
 
@@ -596,6 +611,10 @@ msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."
 msgid "Cut"
 msgstr "Wytnij"
 
+msgctxt "Word"
+msgid "Cut"
+msgstr "Wycięte"
+
 msgid "Copy"
 msgstr "Kopiuj"
 
@@ -659,8 +678,8 @@ msgstr "Wbudowany"
 # The words and plurals follow the mobile feature/captions values-pl; "phone" becomes "computer".
 # ---------------------------------------------------------------------------------------------
 
-msgid "All tracks"
-msgstr "Wszystkie ścieżki"
+msgid "All layers"
+msgstr "Wszystkie warstwy"
 
 msgid "Auto-detect"
 msgstr "Wykryj"
@@ -827,6 +846,10 @@ msgstr "Whisper {}"
 msgid "Missing media"
 msgstr "Brakujące pliki"
 
+msgctxt "Clip"
+msgid "Missing media"
+msgstr "Brak pliku"
+
 msgid "Clipra can't open these files. Find each one again and all its clips come back with their cuts, speed and effects."
 msgstr "Clipra nie może otworzyć tych plików. Wskaż każdy z nich ponownie, a wszystkie jego klipy wrócą z cięciami, prędkością i efektami."
 
@@ -960,10 +983,14 @@ msgid "Quality"
 msgstr "Jakość"
 
 msgid "Smaller"
-msgstr "Mniejszy"
+msgstr "Mniejsza"
 
 msgid "Recommended"
 msgstr "Zalecana"
+
+msgctxt "Whisper model"
+msgid "Recommended"
+msgstr "Polecany"
 
 msgid "High"
 msgstr "Wysoka"
@@ -1035,7 +1062,7 @@ msgid "Your media, transcripts and edits never leave this computer."
 msgstr "Twoje nagrania, transkrypcje i zmiany nigdy nie opuszczają tego komputera."
 
 msgid "No account and no telemetry. Clipra goes online only to download AI models and when you click Check for updates."
-msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by pobrać modele AI, i gdy klikniesz Sprawdź aktualizacje."
+msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by pobrać modele AI, i wtedy, gdy klikniesz Sprawdź aktualizacje."
 
 msgid "About"
 msgstr "O aplikacji"
@@ -1077,10 +1104,10 @@ msgid "No watermark."
 msgstr "Bez znaku wodnego."
 
 msgid "Clipra edits and runs its AI right on this computer. Your footage stays with you."
-msgstr "Clipra edytuje i uruchamia AI na tym komputerze. Twoje nagrania zostają u Ciebie."
+msgstr "Clipra edytuje i uruchamia AI na tym komputerze. Twoje nagrania zostają u ciebie."
 
 msgid "Captions and editing by text, even offline"
-msgstr "Napisy i edycja tekstem, nawet offline"
+msgstr "Napisy i edycja przez tekst, nawet offline"
 
 msgid "Voice cleanup that removes wind and traffic"
 msgstr "Czyszczenie głosu, które usuwa wiatr i hałas ulicy"
@@ -1120,7 +1147,7 @@ msgid "Rust crates ({})"
 msgstr "Biblioteki Rust ({})"
 
 msgid "Clipra uses FFmpeg under the LGPL, built without its GPL parts and linked dynamically. The FFmpeg source code and the configure line of this build are published with each release."
-msgstr "Clipra używa FFmpeg na licencji LGPL, w wersji zbudowanej bez części GPL i dołączanej dynamicznie. Kod źródłowy FFmpeg i opcje konfiguracji tej wersji są publikowane z każdym wydaniem."
+msgstr "Clipra używa FFmpeg na licencji LGPL, w wersji zbudowanej bez części GPL i linkowanej dynamicznie. Kod źródłowy FFmpeg i opcje konfiguracji tej wersji są publikowane z każdym wydaniem."
 
 msgid "Their license texts come with the FFmpeg source of each release."
 msgstr "Ich teksty licencji są dołączone do kodu źródłowego FFmpeg każdego wydania."
@@ -1128,8 +1155,39 @@ msgstr "Ich teksty licencji są dołączone do kodu źródłowego FFmpeg każdeg
 msgid "Used under {}"
 msgstr "Używana na licencji {}"
 
+# Open-source licenses: what each component is
+msgid "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linked dynamically"
+msgstr "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linkowany dynamicznie"
+
+msgid "dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build"
+msgstr "dav1d, SVT-AV1, openh264 i libopus, w naszej kompilacji FFmpeg"
+
+msgid "BSD-2-Clause, BSD-3-Clause with the AOM patent license"
+msgstr "BSD-2-Clause, BSD-3-Clause z licencją patentową AOM"
+
+msgid "whisper.cpp and ggml"
+msgstr "whisper.cpp i ggml"
+
+msgid "Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in"
+msgstr "Marian NMT z SentencePiece, ruy, intgemm i kodem, który wbudowuje"
+
+msgid "DeepFilterNet (libDF, ported to Rust) and the DeepFilterNet 3 model"
+msgstr "DeepFilterNet (libDF, przeniesiony do Rusta) i model DeepFilterNet 3"
+
+msgid "Sonic, as in AndroidX Media3, ported to Rust"
+msgstr "Sonic, jak w AndroidX Media3, przeniesiony do Rusta"
+
+msgid "OpenAI Whisper models (ggml conversions), downloaded"
+msgstr "Modele OpenAI Whisper (konwersje ggml), pobierane"
+
+msgid "MediaPipe selfie segmenter and face detectors"
+msgstr "Segmentator selfie i detektory twarzy MediaPipe"
+
+msgid "Firefox Translations models (Mozilla), downloaded unmodified"
+msgstr "Modele Firefox Translations (Mozilla), pobierane bez zmian"
+
 msgid "Nothing to download now. Get models any time in AI models."
-msgstr "Nic do pobrania teraz. Modele pobierzesz w każdej chwili w Modelach AI."
+msgstr "Na razie nic do pobrania. Modele pobierzesz w każdej chwili w Modelach AI."
 
 msgid "Downloads {}, asking first on a metered connection. Change this any time in AI models."
 msgstr "Pobierze {}, a przy połączeniu taryfowym najpierw zapyta. Zmienisz to w każdej chwili w Modelach AI."
@@ -1321,7 +1379,7 @@ msgid "Edit word"
 msgstr "Edytuj słowo"
 
 msgid "Fastest, rough on accents and noise"
-msgstr "Najszybszy, słabszy przy szumie"
+msgstr "Najszybszy, słabszy przy akcentach i szumie"
 
 msgid "Find"
 msgstr "Znajdź"
@@ -1339,7 +1397,7 @@ msgid "Get {}"
 msgstr "Pobierz {}"
 
 msgid "Good balance for most computers"
-msgstr "Dobry kompromis"
+msgstr "Dobry kompromis dla większości komputerów"
 
 msgid "Highlight each word as it is spoken"
 msgstr "Podświetlaj słowo, które właśnie pada"
@@ -1405,7 +1463,7 @@ msgid "Slide up"
 msgstr "Wsuń w górę"
 
 msgid "Spin"
-msgstr "Obrót"
+msgstr "Wirowanie"
 
 msgid "Zoom out"
 msgstr "Oddalenie"
@@ -1419,12 +1477,16 @@ msgstr "Ken Burns"
 msgid "Shake"
 msgstr "Drżenie"
 
+msgctxt "Transition"
+msgid "Shake"
+msgstr "Wstrząs"
+
 msgid "Pulse"
 msgstr "Puls"
 
 
 msgid "Typewriter"
-msgstr "Maszynopis"
+msgstr "Maszyna do pisania"
 
 msgid "Fade up"
 msgstr "Uniesienie"
@@ -1450,7 +1512,7 @@ msgstr "Zapisz też"
 msgid "Captions .srt"
 msgstr "Napisy .srt"
 
-msgid "Audio only .m4a"
+msgid "Audio-only .m4a"
 msgstr "Sam dźwięk .m4a"
 
 msgid "Cover .jpg"
@@ -1466,7 +1528,7 @@ msgid "Cover at {}"
 msgstr "Okładka w chwili {}"
 
 msgid "Cover frame"
-msgstr "Kadr okładki"
+msgstr "Klatka okładki"
 
 msgid "Save to"
 msgstr "Zapisz w"
@@ -1478,7 +1540,7 @@ msgid "Choose where to save the video"
 msgstr "Wybierz, gdzie zapisać film"
 
 msgid "Estimated size"
-msgstr "Rozmiar"
+msgstr "Szacowany rozmiar"
 
 msgid "{} MB"
 msgstr "{} MB"
@@ -1621,8 +1683,8 @@ msgstr "Minimalny"
 msgid "More accurate, a few times slower"
 msgstr "Dokładniejszy, wolniejszy"
 
-msgid "No captions yet. Auto captions writes them from the speech, on this device."
-msgstr "Nie ma jeszcze napisów. Automatyczne napisy zapiszą je z mowy, na tym urządzeniu."
+msgid "No captions yet. Auto captions writes them from the speech, on this computer."
+msgstr "Nie ma jeszcze napisów. Automatyczne napisy zapiszą je z mowy, na tym komputerze."
 
 msgid "No clips with sound to listen to"
 msgstr "Brak klipów z dźwiękiem do odsłuchania"
@@ -1649,7 +1711,7 @@ msgid "Put captions on a new top layer"
 msgstr "Umieść napisy na nowej górnej warstwie"
 
 msgid "Quantized. Most accurate, needs a fast GPU"
-msgstr "Najdokładniejszy, wymaga szybkiego GPU"
+msgstr "Skwantyzowany. Najdokładniejszy, wymaga szybkiego GPU"
 
 msgid "Regenerate with {}"
 msgstr "Utwórz ponownie modelem {}"
@@ -1724,7 +1786,7 @@ msgid "Transcription failed. Try again."
 msgstr "Transkrypcja nie powiodła się. Spróbuj ponownie."
 
 msgid "Translate"
-msgstr "Tłumacz"
+msgstr "Przetłumacz"
 
 msgid "Translate captions"
 msgstr "Przetłumacz napisy"
@@ -1745,7 +1807,7 @@ msgid "Lower third"
 msgstr "Belka"
 
 msgid "Subtitle"
-msgstr "Napis"
+msgstr "Podtytuł"
 
 msgid "Callout"
 msgstr "Dymek"
@@ -1894,7 +1956,7 @@ msgid "Duotone"
 msgstr "Duotone"
 
 msgid "Soft glow"
-msgstr "Poświata"
+msgstr "Miękka poświata"
 
 msgid "Effect stack"
 msgstr "Stos efektów"
@@ -1931,7 +1993,7 @@ msgid "Motion"
 msgstr "Ruch"
 
 msgid "Duration"
-msgstr "Czas"
+msgstr "Czas trwania"
 
 msgid "Ease out"
 msgstr "Wyhamowanie"
@@ -2007,7 +2069,7 @@ msgid "Record voiceover"
 msgstr "Nagraj lektora"
 
 msgid "Recording lands on the first free layer at the playhead. Cleanup runs offline while you keep editing."
-msgstr "Nagranie trafia na pierwszą wolną warstwę przy głowicy. Oczyszczanie działa offline, a ty edytujesz dalej."
+msgstr "Nagranie trafia na pierwszą wolną warstwę przy głowicy. Czyszczenie działa offline, a ty edytujesz dalej."
 
 msgid "AI clean"
 msgstr "AI czysty"
@@ -2025,7 +2087,7 @@ msgid "{} audio"
 msgstr "Dźwięk {}"
 
 msgid "recorded"
-msgstr "nagrane"
+msgstr "nagrany"
 
 msgid "Voiceover"
 msgstr "Lektor"
@@ -2034,7 +2096,7 @@ msgid "Waiting"
 msgstr "Czeka"
 
 msgid "Waiting for the model…"
-msgstr "Czekam na model…"
+msgstr "Czeka na model…"
 
 msgid "Whisper model"
 msgstr "Model Whisper"
@@ -2043,7 +2105,7 @@ msgid "Whisper model (on this computer)"
 msgstr "Model Whisper (na tym komputerze)"
 
 msgid "Whisper transcribes on this computer. Your audio never leaves it, and it works offline."
-msgstr "Whisper transkrybuje na tym komputerze. Dźwięk nigdy go nie opuszcza i działa offline."
+msgstr "Whisper transkrybuje na tym komputerze. Twój dźwięk nigdy go nie opuszcza, a Whisper działa offline."
 
 msgid "Word"
 msgstr "Słowo"
@@ -2191,7 +2253,7 @@ msgstr[1] "Słowa do sprawdzenia: {n}"
 msgstr[2] "Słowa do sprawdzenia: {n}"
 
 msgid "Close voiceover"
-msgstr "Zamknij lektora"
+msgstr "Zamknij nagrywanie lektora"
 
 msgid "Microphone"
 msgstr "Mikrofon"
@@ -2523,7 +2585,7 @@ msgid "Show behind the subject"
 msgstr "Za postacią pokaż"
 
 msgid "Layer below"
-msgstr "Warstwa"
+msgstr "Warstwa poniżej"
 
 msgid "Transparent"
 msgstr "Przezroczyste"

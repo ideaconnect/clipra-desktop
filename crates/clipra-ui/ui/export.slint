@@ -7,7 +7,7 @@
 // The Rust view model (src/export_vm.rs) fills `ExportState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { Divider, Icons, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, Icons, Pressable } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { SegmentedControl, SegmentItem } from "components/segmented.slint";
 import { ChoiceCard } from "components/cards.slint";
@@ -162,6 +162,7 @@ component ExportHeader inherits Rectangle {
                 root.back();
             }
         }
+        // The screen's title, read out by screen readers.
         Text {
             text: root.title;
             color: Theme.text-primary;
@@ -169,7 +170,6 @@ component ExportHeader inherits Rectangle {
             font-size: Theme.screen-title-size;
             font-weight: Theme.screen-title-weight;
             vertical-alignment: center;
-            accessible-role: none;
         }
         Rectangle {
             horizontal-stretch: 1;
@@ -405,7 +405,7 @@ component SettingsPage inherits Rectangle {
 
     VerticalLayout {
         ExportHeader {
-            title: @tr("Export");
+            title: @tr("Screen" => "Export");
             back-label: @tr("Back to editor");
             show-project: true;
             back => {
@@ -1118,31 +1118,14 @@ component SavedPage inherits Rectangle {
     }
 }
 
-// A modal card over the window, which keeps the keyboard from what is under it.
+// A modal card over the window. Each dialog opens it in a popup with `DialogKeys`, which keeps
+// the keyboard in the dialog (Tab goes round its buttons, Esc dismisses it, nothing reaches the
+// editor's shortcuts).
 component Dialog inherits Rectangle {
     in property <string> title;
     in property <length> card-width: 460px;
-    callback dismissed();
 
     background: #000000a0;
-
-    TouchArea { }
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.dismissed();
-                return accept;
-            }
-            // Tab moves through the dialog's buttons; nothing reaches the editor's shortcuts.
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                return reject;
-            }
-            accept
-        }
-        init => {
-            self.focus();
-        }
-    }
 
     Rectangle {
         x: (root.width - self.width) / 2;
@@ -1157,6 +1140,7 @@ component Dialog inherits Rectangle {
         drop-shadow-color: #00000099;
         accessible-role: groupbox;
         accessible-label: root.title;
+        TouchArea { }
 
         card := VerticalLayout {
             padding: Theme.space-9;
@@ -1175,89 +1159,127 @@ component Dialog inherits Rectangle {
 }
 
 // Asks before an export would leave out clips whose media can't be read (#212).
-component LeftOutDialog inherits Dialog {
-    title: @tr("Some media is missing");
-    card-width: 520px;
-    dismissed => {
-        ExportState.keep-left-out();
+component LeftOutDialog inherits Rectangle {
+    init => {
+        popup.show();
     }
 
-    Text {
-        text: @tr("Clipra can't open the files of these clips any more. The video would be made without them.");
-        color: Theme.text-secondary;
-        font-size: Theme.body-size;
-        wrap: word-wrap;
-    }
-    Flickable {
-        height: min(clips.preferred-height, 300px);
-        content-height: clips.preferred-height;
-        clips := VerticalLayout {
-            spacing: Theme.space-4;
-            for clip in ExportState.left-out: VerticalLayout {
-                Text {
-                    text: clip.title;
-                    color: Theme.text-primary;
-                    font-size: Theme.body-size;
-                    font-weight: Theme.header-title-weight;
-                }
-                if clip.file != "": Text {
-                    text: clip.file;
-                    color: Theme.text-secondary;
-                    font-family: Theme.meta-family;
-                    font-size: Theme.meta-size;
-                    overflow: elide;
-                }
-            }
-        }
-    }
-    HorizontalLayout {
-        alignment: end;
-        spacing: Theme.space-4;
-        padding-top: Theme.space-3;
-        SecondaryButton {
-            text: @tr("Cancel");
-            clicked => {
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            // The answers are explicit: a click outside does nothing.
+            click-outside-dismisses: false;
+            dismissed => {
                 ExportState.keep-left-out();
             }
-        }
-        SecondaryButton {
-            text: @tr("Export anyway");
-            text-color: Theme.accent;
-            clicked => {
-                ExportState.export-anyway();
+
+            Dialog {
+                title: @tr("Some media is missing");
+                card-width: 520px;
+
+                Text {
+                    text: @tr("Clipra can't open the files of these clips any more. The video would be made without them.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                Flickable {
+                    height: min(clips.preferred-height, 300px);
+                    content-height: clips.preferred-height;
+                    clips := VerticalLayout {
+                        spacing: Theme.space-4;
+                        for clip in ExportState.left-out: VerticalLayout {
+                            Text {
+                                text: clip.title;
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.header-title-weight;
+                            }
+                            if clip.file != "": Text {
+                                text: clip.file;
+                                color: Theme.text-secondary;
+                                font-family: Theme.meta-family;
+                                font-size: Theme.meta-size;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.space-4;
+                    padding-top: Theme.space-3;
+                    SecondaryButton {
+                        text: @tr("Cancel");
+                        clicked => {
+                            ExportState.keep-left-out();
+                        }
+                    }
+                    SecondaryButton {
+                        text: @tr("Export anyway");
+                        text-color: Theme.accent;
+                        clicked => {
+                            ExportState.export-anyway();
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 // Asks before the window or the project closes during an export (spec section 16).
-export component ExportQuestionDialog inherits Dialog {
-    title: ExportState.question == ExportQuestion.quit ? @tr("Quit and cancel export?") : @tr("Close project and cancel export?");
-    dismissed => {
-        ExportState.keep-exporting();
+export component ExportQuestionDialog inherits Rectangle {
+    init => {
+        popup.show();
     }
 
-    Text {
-        text: @tr("The export stops and the video is not saved.");
-        color: Theme.text-secondary;
-        font-size: Theme.body-size;
-        wrap: word-wrap;
-    }
-    HorizontalLayout {
-        alignment: end;
-        spacing: Theme.space-4;
-        padding-top: Theme.space-3;
-        SecondaryButton {
-            text: @tr("Keep exporting");
-            clicked => {
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            // The answers are explicit: a click outside does nothing.
+            click-outside-dismisses: false;
+            dismissed => {
                 ExportState.keep-exporting();
             }
-        }
-        SecondaryButton {
-            text: ExportState.question == ExportQuestion.quit ? @tr("Quit") : @tr("Close project");
-            text-color: Theme.danger;
-            clicked => {
-                ExportState.stop-export();
+
+            Dialog {
+                title: ExportState.question == ExportQuestion.quit ? @tr("Quit and cancel export?") : @tr("Close project and cancel export?");
+
+                Text {
+                    text: @tr("The export stops and the video is not saved.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.space-4;
+                    padding-top: Theme.space-3;
+                    SecondaryButton {
+                        text: @tr("Keep exporting");
+                        clicked => {
+                            ExportState.keep-exporting();
+                        }
+                    }
+                    SecondaryButton {
+                        text: ExportState.question == ExportQuestion.quit ? @tr("Quit") : @tr("Close project");
+                        text-color: Theme.danger;
+                        clicked => {
+                            ExportState.stop-export();
+                        }
+                    }
+                }
             }
         }
     }

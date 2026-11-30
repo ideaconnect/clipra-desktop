@@ -8,7 +8,7 @@
 // The Rust view model (src/models_vm.rs) fills `ModelsState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { Divider, Metrics, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, Metrics, Pressable } from "components/base.slint";
 import { IconButton } from "components/buttons.slint";
 import { Switch } from "components/controls.slint";
 
@@ -296,7 +296,8 @@ component SwitchRow inherits HorizontalLayout {
     }
 }
 
-// A question over the screen: a title, a sentence and two answers; Escape gives the first.
+// A question over the screen: a title, a sentence and two answers. A dialog opens it in a popup
+// with `DialogKeys`, which keeps the keyboard in it; Escape gives the first answer.
 component Question inherits Rectangle {
     in property <string> title;
     in property <string> body;
@@ -309,69 +310,53 @@ component Question inherits Rectangle {
     background: #000000a0;
     accessible-role: none;
 
-    // Clicks outside the card do nothing (the answers are explicit).
-    TouchArea { }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 420px;
+        height: card.preferred-height;
+        border-radius: Theme.radius-card-large;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: groupbox;
+        accessible-label: root.title;
 
-    keys := FocusScope {
-        init => {
-            self.focus();
-        }
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.dismissed();
-                return accept;
+        card := VerticalLayout {
+            padding: Theme.space-9;
+            spacing: Theme.space-5;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-family: Theme.screen-title-family;
+                font-size: 20px;
+                font-weight: Theme.screen-title-weight;
+                wrap: word-wrap;
             }
-            reject
-        }
-
-        Rectangle {
-            x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
-            width: 420px;
-            height: card.preferred-height;
-            border-radius: Theme.radius-card-large;
-            background: Theme.surface-raised;
-            border-width: 1px;
-            border-color: Theme.border;
-            accessible-role: groupbox;
-            accessible-label: root.title;
-
-            card := VerticalLayout {
-                padding: Theme.space-9;
-                spacing: Theme.space-5;
-                Text {
-                    text: root.title;
-                    color: Theme.text-primary;
-                    font-family: Theme.screen-title-family;
-                    font-size: 20px;
-                    font-weight: Theme.screen-title-weight;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: root.body;
-                    color: Theme.text-secondary;
-                    font-size: Theme.body-size;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    padding-top: Theme.space-3;
-                    spacing: Theme.space-3;
-                    alignment: end;
-                    ModelButton {
-                        height: 40px;
-                        text: root.dismiss-text;
-                        text-color: Theme.text-primary;
-                        clicked => {
-                            root.dismissed();
-                        }
+            Text {
+                text: root.body;
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                padding-top: Theme.space-3;
+                spacing: Theme.space-3;
+                alignment: end;
+                ModelButton {
+                    height: 40px;
+                    text: root.dismiss-text;
+                    text-color: Theme.text-primary;
+                    clicked => {
+                        root.dismissed();
                     }
-                    ModelButton {
-                        height: 40px;
-                        text: root.confirm-text;
-                        text-color: root.confirm-color;
-                        clicked => {
-                            root.confirmed();
-                        }
+                }
+                ModelButton {
+                    height: 40px;
+                    text: root.confirm-text;
+                    text-color: root.confirm-color;
+                    clicked => {
+                        root.confirmed();
                     }
                 }
             }
@@ -380,16 +365,78 @@ component Question inherits Rectangle {
 }
 
 // Before a download on a metered connection (spec section 18), over whatever screen is open.
-export component MeteredPrompt inherits Question {
-    title: @tr("Download on a metered connection?");
-    body: @tr("This connection is metered, so downloading {} may cost you data.", ModelsState.metered-size);
-    dismiss-text: @tr("Not now");
-    confirm-text: @tr("Download");
-    dismissed => {
-        ModelsState.metered-decline();
+export component MeteredPrompt inherits Rectangle {
+    init => {
+        popup.show();
     }
-    confirmed => {
-        ModelsState.metered-allow();
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            // The answers are explicit: a click outside does nothing.
+            click-outside-dismisses: false;
+            dismissed => {
+                ModelsState.metered-decline();
+            }
+
+            Question {
+                title: @tr("Download on a metered connection?");
+                body: @tr("This connection is metered, so downloading {} may cost you data.", ModelsState.metered-size);
+                dismiss-text: @tr("Not now");
+                confirm-text: @tr("Download");
+                dismissed => {
+                    ModelsState.metered-decline();
+                }
+                confirmed => {
+                    ModelsState.metered-allow();
+                }
+            }
+        }
+    }
+}
+
+// Before a model's files are removed; Cancel or Esc keeps them.
+component RemovePrompt inherits Rectangle {
+    in-out property <string> removing-id;
+    in property <string> removing-name;
+
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            click-outside-dismisses: false;
+            dismissed => {
+                root.removing-id = "";
+            }
+
+            Question {
+                title: @tr("Remove {}?", root.removing-name);
+                body: @tr("Its files are deleted from this computer. You can download it again at any time.");
+                dismiss-text: @tr("Cancel");
+                confirm-text: @tr("Remove");
+                confirm-color: Theme.danger;
+                dismissed => {
+                    root.removing-id = "";
+                }
+                confirmed => {
+                    ModelsState.remove(root.removing-id);
+                    root.removing-id = "";
+                }
+            }
+        }
     }
 }
 
@@ -419,7 +466,6 @@ component ModelsHeader inherits Rectangle {
             font-size: Theme.screen-title-size;
             font-weight: Theme.screen-title-weight;
             vertical-alignment: center;
-            accessible-role: none;
         }
     }
 
@@ -509,20 +555,10 @@ export component ModelsScreen inherits Rectangle {
         }
     }
 
-    if root.removing-id != "": Question {
+    if root.removing-id != "": RemovePrompt {
         width: parent.width;
         height: parent.height;
-        title: @tr("Remove {}?", root.removing-name);
-        body: @tr("Its files are deleted from this computer. You can download it again at any time.");
-        dismiss-text: @tr("Cancel");
-        confirm-text: @tr("Remove");
-        confirm-color: Theme.danger;
-        dismissed => {
-            root.removing-id = "";
-        }
-        confirmed => {
-            ModelsState.remove(root.removing-id);
-            root.removing-id = "";
-        }
+        removing-id <=> root.removing-id;
+        removing-name: root.removing-name;
     }
 }

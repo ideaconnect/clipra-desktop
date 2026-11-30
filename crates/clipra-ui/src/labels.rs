@@ -30,9 +30,9 @@ pub fn timecode(us: i64) -> String {
     format!("{m:02}:{s:02}.{c:02}")
 }
 
-/// "9.2 s": a clip's length in the inspector.
+/// "9.2 s": a clip's length in the inspector (Polish "9,2 s").
 pub fn seconds(us: i64) -> String {
-    trf("{} s", &[&format!("{:.1}", us as f64 / 1e6)])
+    trf("{} s", &[&crate::tr::decimal(us as f64 / 1e6, 1)])
 }
 
 /// "9.2 seconds", for screen readers.
@@ -41,7 +41,10 @@ pub fn seconds_spoken(us: i64) -> String {
     if tenths % 10 == 0 {
         tr_n("{n} second", "{n} seconds", tenths / 10)
     } else {
-        trf("{} seconds", &[&format!("{:.1}", tenths as f64 / 10.0)])
+        trf(
+            "{} seconds",
+            &[&crate::tr::decimal(tenths as f64 / 10.0, 1)],
+        )
     }
 }
 

@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { KeyboardFocus } from "components/base.slint";
 import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerMenu, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView } from "editor.slint";
 import { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor } from "inspector/state.slint";
@@ -53,10 +54,29 @@ export component AppWindow inherits Window {
     // Keyboard shortcuts (spec 3.1): keys no focused control takes come here.
     callback key-pressed(text: string, control: bool, shift: bool, alt: bool) -> bool;
 
+    // A control asked to give the keyboard back to the shortcuts (`KeyboardFocus`).
+    private property <int> shortcuts-requests: KeyboardFocus.shortcuts-requests;
+    changed shortcuts-requests => {
+        keys.focus();
+    }
+    // Another screen: the control that had the keyboard is gone, so the shortcuts take it.
+    changed screen => {
+        keys.focus();
+    }
+
     keys := FocusScope {
         width: parent.width;
         height: parent.height;
         key-pressed(event) => {
+            // Esc on a control (a text field, a button reached with Tab) gives the keyboard back
+            // to the shortcuts first; the next Esc goes back or cancels.
+            if event.text == Key.Escape && !self.has-focus {
+                self.focus();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                return reject;
+            }
             if root.key-pressed(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
                 return accept;
             }

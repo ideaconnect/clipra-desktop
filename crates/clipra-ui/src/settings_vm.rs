@@ -11,7 +11,7 @@ use clipra_engine::jobs::Priority;
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::settings::{Language, Settings};
 use clipra_engine::updates::{self, CheckError, RELEASES_URL, Release, Status};
-use clipra_ml::{ModelCatalog, ModelStore, decimal_size};
+use clipra_ml::{ModelCatalog, ModelStore};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -237,9 +237,9 @@ fn measure(ui: &Rc<Ui>) {
                 .sum();
             post(move |ui| {
                 let state = ui.window.global::<SettingsState>();
-                state.set_cache_size(decimal_size(cache_bytes).into());
+                state.set_cache_size(crate::tr::size(cache_bytes).into());
                 state.set_cache_empty(cache_bytes == 0);
-                state.set_models_size(decimal_size(model_bytes).into());
+                state.set_models_size(crate::tr::size(model_bytes).into());
             });
         });
 }

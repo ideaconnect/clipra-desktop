@@ -9,15 +9,7 @@ fn decimal_comma() -> bool {
     tr::locale() == "pl"
 }
 
-/// `value` with `places` decimals, in the interface language ("0.5", Polish "0,5").
-pub fn decimal(value: f64, places: usize) -> String {
-    let text = format!("{value:.places$}");
-    if decimal_comma() {
-        text.replace('.', ",")
-    } else {
-        text
-    }
-}
+pub use crate::tr::decimal;
 
 /// "+10", "0" or "-8": a grade value as the board shows it.
 pub fn signed(value: i32) -> String {

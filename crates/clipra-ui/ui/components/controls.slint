@@ -2,7 +2,7 @@
 // field and dropdown, section labels, the search field.
 
 import { Theme } from "../theme.slint";
-import { FocusRing, Icons, Pressable } from "base.slint";
+import { FocusRing, Icons, Pressable, TextKeys } from "base.slint";
 
 // A slider with the accent active track. Arrow keys step, Home and End jump to the ends, and
 // the mouse wheel moves it (spec 3.1).
@@ -229,58 +229,60 @@ export component NumericField inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
-
-        cross-axis-alignment: center;
-        padding-left: Theme.space-4;
-        padding-right: Theme.space-4;
-        spacing: Theme.space-2;
-        Text {
-            text: root.label;
-            color: Theme.text-secondary;
-            font-size: Theme.caption-size;
-            vertical-alignment: center;
-            min-width: 14px;
-            accessible-role: none;
-        }
+    TextKeys {
         HorizontalLayout {
+
             cross-axis-alignment: center;
-            horizontal-stretch: 1;
-            // A space-wide gap before the unit, none before the degree sign.
-            spacing: root.unit == "°" ? 0 : Theme.space-1;
-            input := TextInput {
-                text: root.value;
-                enabled: root.enabled;
-                color: root.enabled ? Theme.text-primary : Theme.text-disabled;
-                selection-background-color: Theme.accent-selected-border;
-                selection-foreground-color: Theme.text-primary;
-                font-family: Theme.meta-family;
-                font-size: Theme.section-label-size;
-                horizontal-alignment: right;
+            padding-left: Theme.space-4;
+            padding-right: Theme.space-4;
+            spacing: Theme.space-2;
+            Text {
+                text: root.label;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
                 vertical-alignment: center;
+                min-width: 14px;
+                accessible-role: none;
+            }
+            HorizontalLayout {
+                cross-axis-alignment: center;
                 horizontal-stretch: 1;
-                single-line: true;
-                input-type: InputType.decimal;
-                accessible-label: root.label;
-                accepted => {
-                    root.edited(self.text);
-                }
-                changed has-focus => {
-                    if !self.has-focus {
-                        if self.text != root.value {
-                            root.edited(self.text);
+                // A space-wide gap before the unit, none before the degree sign.
+                spacing: root.unit == "°" ? 0 : Theme.space-1;
+                input := TextInput {
+                    text: root.value;
+                    enabled: root.enabled;
+                    color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+                    selection-background-color: Theme.accent-selected-border;
+                    selection-foreground-color: Theme.text-primary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.section-label-size;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    single-line: true;
+                    input-type: InputType.decimal;
+                    accessible-label: root.label;
+                    accepted => {
+                        root.edited(self.text);
+                    }
+                    changed has-focus => {
+                        if !self.has-focus {
+                            if self.text != root.value {
+                                root.edited(self.text);
+                            }
+                            self.text = root.value;
                         }
-                        self.text = root.value;
                     }
                 }
-            }
-            if root.unit != "": Text {
-                text: root.unit;
-                color: Theme.text-primary;
-                font-family: Theme.meta-family;
-                font-size: Theme.section-label-size;
-                vertical-alignment: center;
-                accessible-role: none;
+                if root.unit != "": Text {
+                    text: root.unit;
+                    color: Theme.text-primary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.section-label-size;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
             }
         }
     }
@@ -350,47 +352,49 @@ export component SearchField inherits Rectangle {
     height: Theme.size-touch-target - 4px;
     border-radius: Theme.radius-button;
     background: Theme.surface;
-    border-width: 1px;
+    border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Theme.accent : Theme.border;
     forward-focus: input;
 
-    HorizontalLayout {
+    TextKeys {
+        HorizontalLayout {
 
-        cross-axis-alignment: center;
-        padding-left: Theme.space-5;
-        padding-right: Theme.space-5;
-        spacing: Theme.space-3;
-        Image {
-            source: Icons.search;
-            width: 18px;
-            height: 18px;
-            colorize: Theme.text-secondary;
-            accessible-role: none;
-        }
-        Rectangle {
-            horizontal-stretch: 1;
-            cross-axis-self-alignment: stretch;
-            Text {
-                x: 0;
-                width: parent.width;
-                text: root.placeholder;
-                visible: input.text == "";
-                color: Theme.text-secondary;
-                font-size: Theme.body-size;
-                vertical-alignment: center;
-                overflow: elide;
+            cross-axis-alignment: center;
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            spacing: Theme.space-3;
+            Image {
+                source: Icons.search;
+                width: 18px;
+                height: 18px;
+                colorize: Theme.text-secondary;
                 accessible-role: none;
             }
-            input := TextInput {
-                color: Theme.text-primary;
-                font-size: Theme.body-size;
-                vertical-alignment: center;
-                single-line: true;
-                selection-background-color: Theme.accent-selected-border;
-                accessible-label: root.placeholder;
-                accessible-placeholder-text: root.placeholder;
-                edited => {
-                    root.edited(self.text);
+            Rectangle {
+                horizontal-stretch: 1;
+                cross-axis-self-alignment: stretch;
+                Text {
+                    x: 0;
+                    width: parent.width;
+                    text: root.placeholder;
+                    visible: input.text == "";
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                input := TextInput {
+                    color: Theme.text-primary;
+                    font-size: Theme.body-size;
+                    vertical-alignment: center;
+                    single-line: true;
+                    selection-background-color: Theme.accent-selected-border;
+                    accessible-label: root.placeholder;
+                    accessible-placeholder-text: root.placeholder;
+                    edited => {
+                        root.edited(self.text);
+                    }
                 }
             }
         }

@@ -57,6 +57,44 @@ const FFMPEG_LIBRARIES: usize = 1;
 /// Slint's row: its text is the `slint` crate's.
 const SLINT: usize = 2;
 
+/// A component's name or license in the interface language: the words around the products'
+/// names are translated, the names stay as they are.
+fn translated(text: &'static str) -> String {
+    match text {
+        "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linked dynamically" => {
+            tr(
+                "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linked dynamically",
+            )
+        }
+        "dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build" => {
+            tr("dav1d, SVT-AV1, openh264 and libopus, inside our FFmpeg build")
+        }
+        "BSD-2-Clause, BSD-3-Clause with the AOM patent license" => {
+            tr("BSD-2-Clause, BSD-3-Clause with the AOM patent license")
+        }
+        "whisper.cpp and ggml" => tr("whisper.cpp and ggml"),
+        "Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in" => {
+            tr("Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in")
+        }
+        "DeepFilterNet (libDF, ported to Rust) and the DeepFilterNet 3 model" => {
+            tr("DeepFilterNet (libDF, ported to Rust) and the DeepFilterNet 3 model")
+        }
+        "Sonic, as in AndroidX Media3, ported to Rust" => {
+            tr("Sonic, as in AndroidX Media3, ported to Rust")
+        }
+        "OpenAI Whisper models (ggml conversions), downloaded" => {
+            tr("OpenAI Whisper models (ggml conversions), downloaded")
+        }
+        "MediaPipe selfie segmenter and face detectors" => {
+            tr("MediaPipe selfie segmenter and face detectors")
+        }
+        "Firefox Translations models (Mozilla), downloaded unmodified" => {
+            tr("Firefox Translations models (Mozilla), downloaded unmodified")
+        }
+        other => other.to_string(),
+    }
+}
+
 /// What the app ships besides its Rust crates, as docs/third-party.md lists it.
 pub const COMPONENTS: &[Component] = &[
     Component {
@@ -208,8 +246,8 @@ pub fn refresh(ui: &Rc<Ui>) {
                 heading: true,
             },
             Row::Component(i) => LicenseRow {
-                title: COMPONENTS[i].name.into(),
-                license: COMPONENTS[i].license.into(),
+                title: translated(COMPONENTS[i].name).into(),
+                license: translated(COMPONENTS[i].license).into(),
                 heading: false,
             },
             Row::Crate(i) => {
@@ -246,8 +284,8 @@ fn select(ui: &Rc<Ui>, index: usize) {
                 String::new()
             };
             (
-                COMPONENTS[i].name.to_string(),
-                COMPONENTS[i].license.to_string(),
+                translated(COMPONENTS[i].name),
+                translated(COMPONENTS[i].license),
                 note,
             )
         }

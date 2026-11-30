@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clipra_ml::{CaptionTranslator, ModelStore, TranslateError, decimal_size};
+use clipra_ml::{CaptionTranslator, ModelStore, TranslateError};
 use clipra_model::kotlin::utf16_len;
 use clipra_model::{CaptionSentences, TranslateCaptions};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -100,7 +100,7 @@ impl EditorVm {
                 let detail = match busy {
                     Some(b) if b.waiting => tr("Downloading…"),
                     Some(_) => tr("Translating…"),
-                    None if missing > 0 => trf("Download {}", &[&decimal_size(missing)]),
+                    None if missing > 0 => trf("Download {}", &[&crate::tr::size(missing)]),
                     None => tr("On this computer"),
                 };
                 TranslateTargetView {

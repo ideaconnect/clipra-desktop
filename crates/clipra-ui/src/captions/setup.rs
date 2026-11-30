@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clipra_engine::transcribe::{TranscribeError, TranscribeRequest, transcribe};
-use clipra_ml::{AiModel, ModelCatalog, ModelStore, decimal_size};
+use clipra_ml::{AiModel, ModelCatalog, ModelStore};
 use clipra_model::{
     AllOf, CaptionOptions, Clip, ClipType, CreateCaptions, EditCommand, Project, SetTranscripts,
 };
@@ -106,7 +106,7 @@ impl Setup {
 }
 
 /// The clips `listen_to` picks in `project`: the video clips with sound on the lowest layer that
-/// has any (Main clips), sound clips (Voiceover), or every clip with sound (All tracks). Muted
+/// has any (Main clips), sound clips (Voiceover), or every clip with sound (All layers). Muted
 /// layers are left out.
 pub(crate) fn sources(project: &Project, listen_to: ListenTo) -> Vec<&Clip> {
     let has_sound = |clip: &Clip| {
@@ -231,7 +231,7 @@ impl EditorVm {
                 };
                 crate::WhisperModelView {
                     name: m.name.clone().into(),
-                    size: decimal_size(bytes).into(),
+                    size: crate::tr::size(bytes).into(),
                     note: notes
                         .iter()
                         .find(|(id, _)| **id == m.id)
@@ -283,7 +283,7 @@ impl EditorVm {
             _ if setup.waiting_for_model => tr("Waiting for the model…"),
             _ if !installed => trf(
                 "Download {} and generate",
-                &[&decimal_size(model.download_bytes())],
+                &[&crate::tr::size(model.download_bytes())],
             ),
             _ => idle,
         };

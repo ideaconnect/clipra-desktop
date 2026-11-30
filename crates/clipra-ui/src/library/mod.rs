@@ -25,7 +25,7 @@ use slint::{
 
 use crate::app::{Ui, with_ui};
 use crate::editor::{EditorVm, with_editor};
-use crate::tr::{locale, tr};
+use crate::tr::tr;
 use crate::{
     EditorTool, EffectView, LibraryInspector, LibraryState, SoundView, TemplateView, TileView,
 };
@@ -188,12 +188,7 @@ fn image_of(tile: &Tile) -> Image {
 
 /// `value` with one decimal, in the interface's language ("3.0", Polish "3,0").
 fn tenths(value: f64) -> String {
-    let text = format!("{value:.1}");
-    if locale() == "pl" {
-        text.replace('.', ",")
-    } else {
-        text
-    }
+    crate::tr::decimal(value, 1)
 }
 
 /// What a panel calls a clip: its media's file name, "Adjustment clip" for one with no media of

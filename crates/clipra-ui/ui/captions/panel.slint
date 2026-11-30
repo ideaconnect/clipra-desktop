@@ -306,7 +306,7 @@ export component CaptionsLibrary inherits Rectangle {
         if CaptionsState.captions.length == 0: VerticalLayout {
             spacing: Theme.space-4;
             Text {
-                text: @tr("No captions yet. Auto captions writes them from the speech, on this device.");
+                text: @tr("No captions yet. Auto captions writes them from the speech, on this computer.");
                 color: Theme.text-secondary;
                 font-size: Theme.caption-size;
                 wrap: word-wrap;
@@ -419,7 +419,7 @@ component StyleTab inherits VerticalLayout {
     spacing: Theme.space-5;
 
     if !CaptionsState.has-look: Text {
-        text: @tr("No captions yet. Auto captions writes them from the speech, on this device.");
+        text: @tr("No captions yet. Auto captions writes them from the speech, on this computer.");
         color: Theme.text-secondary;
         font-size: Theme.caption-size;
         wrap: word-wrap;

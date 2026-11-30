@@ -1,0 +1,1371 @@
+//! Keyboard and screen reader tests (spec 3.1 and 23), on Slint's headless testing backend.
+//!
+//! - Every control on every screen and dialog has a role and a name, as AccessKit hands them to
+//!   Orca; decorative pictures are hidden from it.
+//! - Tab reaches the controls of each screen in reading order, each one shows a focus ring, and
+//!   Tab comes back round to the shortcuts.
+//! - Dialogs keep the keyboard while they are open, Esc closes them, and the keyboard goes back
+//!   to where it was, so Space plays again.
+//! - Text fields keep their keys from the editor shortcuts, and the reverse.
+//!
+//! The focused control is read the way the AccessKit adapter reads it: the focus item, then the
+//! nearest accessible element up from it. Finding elements needs the UI's debug info, which
+//! builds with debug assertions keep (build.rs).
+#![cfg(debug_assertions)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use clipra_ui::*;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
+use i_slint_core::accessibility::{AccessibleStringProperty, nearest_accessible_item};
+use i_slint_core::window::WindowInner;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+
+const WIDTH: f32 = 1280.0;
+const HEIGHT: f32 = 800.0;
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn strings(items: &[&str]) -> ModelRc<SharedString> {
+    model(items.iter().map(|s| SharedString::from(*s)).collect())
+}
+
+/// A small picture, so image elements have something to show.
+fn picture() -> Image {
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(8, 8);
+    pixels
+        .make_mut_slice()
+        .fill(slint::Rgb8Pixel::new(90, 120, 150));
+    Image::from_rgb8(pixels)
+}
+
+/// Runs the timers and change handlers after a change, and makes the elements that change
+/// shows (as the next frame would).
+fn settle(app: &AppWindow) {
+    slint::platform::update_timers_and_animations();
+    WindowInner::from_pub(app.window()).ensure_tree_instantiated();
+}
+
+/// The app window at the boards' 1280 × 800, on the testing backend, in English, with the keys
+/// the shortcuts get recorded in `keys`.
+fn window() -> (AppWindow, Rc<RefCell<Vec<String>>>) {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = AppWindow::new().unwrap();
+    slint::select_bundled_translation("").unwrap();
+    app.window()
+        .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
+    app.show().unwrap();
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let log = keys.clone();
+    app.on_key_pressed(move |text, control, shift, _| {
+        let mut name = String::new();
+        if control {
+            name.push_str("Ctrl+");
+        }
+        if shift {
+            name.push_str("Shift+");
+        }
+        name.push_str(&text);
+        log.borrow_mut().push(name);
+        // As the editor does: the letters and Space are shortcuts.
+        true
+    });
+    settle(&app);
+    (app, keys)
+}
+
+fn press(app: &AppWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    // A control that takes the focus out of view scrolls in, smoothly.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+    settle(app);
+}
+
+/// `text` with a modifier held (`Key::Shift`, `Key::Control`).
+fn press_with(app: &AppWindow, modifier: Key, text: impl Into<SharedString>) {
+    let modifier = SharedString::from(modifier);
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.clone(),
+    });
+    press(app, text);
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: modifier });
+    settle(app);
+}
+
+/// The element Orca hears about when the focus moves: its role, name and place.
+#[derive(Clone, Debug, PartialEq)]
+struct Focus {
+    role: AccessibleRole,
+    label: String,
+    rect: (f32, f32, f32, f32),
+}
+
+impl Focus {
+    /// The app's own focus scope, which takes the keys no control takes (the shortcuts).
+    fn is_shortcuts(&self) -> bool {
+        self.role == AccessibleRole::None && self.rect == (0.0, 0.0, WIDTH, HEIGHT)
+    }
+}
+
+fn focus(app: &AppWindow) -> Option<Focus> {
+    let inner = WindowInner::from_pub(app.window());
+    let item = inner.focus_item.borrow().upgrade()?;
+    let shown = nearest_accessible_item(item);
+    let geometry = shown.geometry();
+    let origin = shown.map_to_window(geometry.origin);
+    Some(Focus {
+        role: shown.accessible_role(),
+        label: shown
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .unwrap_or_default()
+            .to_string(),
+        rect: (
+            origin.x,
+            origin.y,
+            geometry.size.width,
+            geometry.size.height,
+        ),
+    })
+}
+
+fn focused_label(app: &AppWindow) -> String {
+    focus(app).map(|f| f.label).unwrap_or_default()
+}
+
+/// Whether a focus ring is drawn on the focused control (text fields show their focus with an
+/// accent border and the caret instead).
+fn ring_shown(app: &AppWindow, f: &Focus) -> bool {
+    if f.role == AccessibleRole::TextInput {
+        return true;
+    }
+    let (x, y, w, h) = f.rect;
+    ElementHandle::find_by_element_type_name(app, "FocusRing").any(|ring| {
+        let p = ring.absolute_position();
+        let s = ring.size();
+        p.x < x + w && x < p.x + s.width && p.y < y + h && y < p.y + s.height
+    })
+}
+
+/// The controls Tab stops at, from the shortcuts round to the shortcuts again, and whether each
+/// showed a focus ring.
+fn tab_stops(app: &AppWindow) -> Vec<(Focus, bool)> {
+    app.invoke_focus_shortcuts();
+    settle(app);
+    let mut stops: Vec<(Focus, bool)> = Vec::new();
+    for _ in 0..400 {
+        press(app, Key::Tab);
+        let Some(f) = focus(app) else {
+            panic!("Tab left nothing focused after {stops:#?}");
+        };
+        if f.is_shortcuts() || stops.first().is_some_and(|(first, _)| *first == f) {
+            return stops;
+        }
+        let ring = ring_shown(app, &f);
+        stops.push((f, ring));
+    }
+    panic!("Tab never came back round: {stops:#?}");
+}
+
+/// Checks that every Tab stop is a named control with a ring, and returns their names.
+fn check_tab_stops(app: &AppWindow, screen: &str, problems: &mut Vec<String>) -> Vec<String> {
+    let stops = tab_stops(app);
+    for (f, ring) in &stops {
+        if f.label.trim().is_empty() {
+            problems.push(format!("{screen}: a Tab stop has no name: {f:?}"));
+        }
+        if f.role == AccessibleRole::None || f.role == AccessibleRole::Text {
+            problems.push(format!("{screen}: a Tab stop has no control role: {f:?}"));
+        }
+        if !ring {
+            problems.push(format!("{screen}: no focus ring on {f:?}"));
+        }
+    }
+    stops.into_iter().map(|(f, _)| f.label).collect()
+}
+
+/// The roles of things a screen reader user acts on.
+fn is_control(role: AccessibleRole) -> bool {
+    matches!(
+        role,
+        AccessibleRole::Button
+            | AccessibleRole::Checkbox
+            | AccessibleRole::Combobox
+            | AccessibleRole::Slider
+            | AccessibleRole::Spinbox
+            | AccessibleRole::Tab
+            | AccessibleRole::TextInput
+            | AccessibleRole::Switch
+            | AccessibleRole::ListItem
+            | AccessibleRole::RadioButton
+    )
+}
+
+/// Every control on screen has a name, and pictures either say what they show or are hidden
+/// from screen readers.
+fn audit(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
+    settle(app);
+    for e in app.root_element().query_descendants().find_all() {
+        let Some(role) = e.accessible_role() else {
+            continue;
+        };
+        let label = e.accessible_label().unwrap_or_default();
+        let what = || {
+            format!(
+                "{} {}",
+                e.type_name().unwrap_or_default(),
+                e.id().unwrap_or_default()
+            )
+        };
+        if is_control(role) && label.trim().is_empty() {
+            problems.push(format!("{screen}: {role:?} without a name: {}", what()));
+        }
+        if role == AccessibleRole::Image && label.trim().is_empty() {
+            problems.push(format!(
+                "{screen}: a picture without a name (decorative ones take accessible-role: none): {}",
+                what()
+            ));
+        }
+        if label.contains('—') {
+            problems.push(format!("{screen}: an em dash in {label:?}"));
+        }
+    }
+}
+
+// The sample data: enough for every list on every screen to show a few rows.
+
+fn home_sample(app: &AppWindow) {
+    let h = app.global::<HomeState>();
+    h.set_projects(model(vec![
+        ProjectCardView {
+            name: "Lisbon weekend".into(),
+            format: "16:9 · 4K".into(),
+            duration: "0:42".into(),
+            edited: "Edited 2 h ago".into(),
+            thumbnail: picture(),
+            aspect: 16.0 / 9.0,
+        },
+        ProjectCardView {
+            name: "Morning run".into(),
+            format: "9:16 · FHD".into(),
+            duration: "0:18".into(),
+            edited: "Edited yesterday".into(),
+            thumbnail: picture(),
+            aspect: 9.0 / 16.0,
+        },
+    ]));
+    h.set_ai_ready(true);
+    h.set_ai_models_summary("Whisper Small".into());
+    h.set_sort_label("Last edited".into());
+    h.set_output_size("3840 × 2160".into());
+}
+
+fn editor_sample(app: &AppWindow) {
+    app.set_screen(Screen::Editor);
+    let e = app.global::<EditorState>();
+    e.set_project_name("Lisbon weekend".into());
+    e.set_format_line("16:9 · 3840×2160 · 30 fps".into());
+    e.set_format_label("16:9 · 4K".into());
+    e.set_can_undo(true);
+    e.set_can_redo(true);
+    e.set_media(model(vec![
+        MediaItemView {
+            name: "sunset.mp4".into(),
+            duration: "0:09".into(),
+            kind: ClipKind::Video,
+            thumbnail: picture(),
+            used: true,
+        },
+        MediaItemView {
+            name: "stamp.png".into(),
+            duration: "".into(),
+            kind: ClipKind::Photo,
+            thumbnail: picture(),
+            used: false,
+        },
+        MediaItemView {
+            name: "guitar.mp3".into(),
+            duration: "0:42".into(),
+            kind: ClipKind::Audio,
+            thumbnail: Image::default(),
+            used: false,
+        },
+    ]));
+    e.set_frame(picture());
+    e.set_timecode("00:07.12".into());
+    e.set_duration("00:42.00".into());
+    e.set_zoom_label("Fit · 14%".into());
+    e.set_clip_tools_enabled(true);
+    let clip = |x: f32, width: f32, lane: i32, kind, label: &str, selected| TimelineClipView {
+        x,
+        width,
+        lane,
+        kind,
+        label: label.into(),
+        selected,
+        duration: "9.2 seconds".into(),
+        linked: false,
+        partner: false,
+        filmstrip: picture(),
+        wave: ModelRc::default(),
+        beats: ModelRc::default(),
+        missing: false,
+        keyframes: model(vec![30.0, 120.0]),
+    };
+    e.set_clips(model(vec![
+        clip(0.0, 440.0, 2, ClipKind::Video, "sunset.mp4", true),
+        TimelineClipView {
+            missing: true,
+            ..clip(442.0, 90.0, 2, ClipKind::Video, "tram.mp4", false)
+        },
+        clip(0.0, 600.0, 0, ClipKind::Audio, "guitar.mp3", false),
+        clip(100.0, 120.0, 5, ClipKind::Caption, "We made it", false),
+    ]));
+    e.set_layers(model(vec![LayerView::default(); 6]));
+    e.set_transitions(model(vec![TransitionView {
+        x: 441.0,
+        lane: 2,
+        name: "Whip pan".into(),
+    }]));
+    e.set_current_layer(2);
+    e.set_playhead(200.0);
+
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_clip(ClipInspectorView {
+        name: "sunset.mp4".into(),
+        kind: ClipKind::Video,
+        layer: 2,
+        length: "9.2 s".into(),
+        ..Default::default()
+    });
+    i.set_blends(strings(&["Normal", "Multiply", "Screen", "Overlay"]));
+    i.set_color(ColorTabView {
+        luts: model(vec![
+            ChoiceView {
+                label: "None".into(),
+                selected: true,
+            },
+            ChoiceView {
+                label: "Cinematic".into(),
+                selected: false,
+            },
+        ]),
+        ..Default::default()
+    });
+
+    let l = app.global::<LibraryState>();
+    let tile = |name: &str, selected| TileView {
+        name: name.into(),
+        tile: picture(),
+        selected,
+    };
+    l.set_templates(model(vec![TemplateView {
+        name: "Title".into(),
+        tile: picture(),
+        selected: true,
+        saved: false,
+    }]));
+    l.set_text_effects(model(vec![tile("Shadow", true), tile("Neon", false)]));
+    l.set_fonts(strings(&["Geist", "Geist Mono", "Bricolage Grotesque"]));
+    l.set_filters(model(vec![tile("None", true), tile("Cinematic", false)]));
+    l.set_effects(model(vec![EffectView {
+        name: "Cinematic".into(),
+        enabled: true,
+        strength: 0.8,
+        ..Default::default()
+    }]));
+    l.set_addable_looks(strings(&["Vivid", "Fade"]));
+    l.set_addable_stylized(strings(&["Mosaic", "Glitch"]));
+    l.set_transitions(model(vec![tile("None", false), tile("Dissolve", true)]));
+    l.set_sounds(model(vec![SoundView {
+        name: "guitar.mp3".into(),
+        details: "0:42 · music".into(),
+        kind: ClipKind::Audio,
+        selected: true,
+        cleaned: false,
+    }]));
+    l.set_input_devices(strings(&["Built-in microphone"]));
+
+    let c = app.global::<CaptionsState>();
+    c.set_captions(model(vec![CaptionRowView {
+        time: "00:06.0".into(),
+        active: true,
+        words: model(vec![
+            CaptionWordView {
+                text: "We".into(),
+                ..Default::default()
+            },
+            CaptionWordView {
+                text: "made".into(),
+                unsure: true,
+                ..Default::default()
+            },
+        ]),
+    }]));
+    c.set_languages(model(vec![CaptionLanguageView {
+        label: "English".into(),
+        selected: true,
+    }]));
+    c.set_language_names(strings(&["Detect", "English", "Polish"]));
+    c.set_models(model(vec![WhisperModelView {
+        name: "Whisper Small".into(),
+        size: "488 MB".into(),
+        note: "Balanced".into(),
+        recommended: true,
+        state: WhisperModelState::Installed,
+        percent: 0,
+    }]));
+    c.set_generate_text("Generate captions".into());
+    c.set_translate_sources(strings(&["English", "Polish"]));
+    c.set_translate_targets(model(vec![TranslateTargetView {
+        name: "Polish".into(),
+        detail: "Ready".into(),
+        busy: false,
+    }]));
+    c.set_sources(model(vec![TranscriptSourceView {
+        time: "00:00".into(),
+        title: "sunset.mp4".into(),
+        tokens: model(vec![TranscriptTokenView {
+            text: "Hello".into(),
+            ..Default::default()
+        }]),
+    }]));
+
+    let m = app.global::<MaskState>();
+    m.set_effects(strings(&["Mosaic"]));
+}
+
+fn export_sample(app: &AppWindow) {
+    app.set_screen(Screen::Export);
+    let x = app.global::<ExportState>();
+    x.set_resolutions(model(vec![
+        SegmentItem {
+            label: "1080p".into(),
+            detail: "".into(),
+        },
+        SegmentItem {
+            label: "4K".into(),
+            detail: "".into(),
+        },
+    ]));
+    x.set_codecs(model(vec![
+        ExportCodecView {
+            name: "H.264".into(),
+            note: "Plays everywhere".into(),
+            available: true,
+        },
+        ExportCodecView {
+            name: "AV1".into(),
+            note: "No AV1 encoder on this GPU".into(),
+            available: false,
+        },
+    ]));
+    x.set_extras(model(vec![ExportExtraView {
+        label: "Burn in captions".into(),
+        checked: true,
+        fixed: false,
+    }]));
+    x.set_strip(model(vec![picture(), picture()]));
+    x.set_saved_lines(strings(&["1080p · 30 fps"]));
+    x.set_saved_extras(strings(&["Captions burned in"]));
+}
+
+fn models_sample(app: &AppWindow) {
+    app.set_screen(Screen::Models);
+    let m = app.global::<ModelsState>();
+    m.set_groups(model(vec![ModelGroupView {
+        title: "Captions".into(),
+        models: model(vec![
+            ModelRowView {
+                id: "whisper-small".into(),
+                name: "Whisper Small".into(),
+                detail: "488 MB · on this computer".into(),
+                action: ModelAction::Installed,
+                ..Default::default()
+            },
+            ModelRowView {
+                id: "whisper-medium".into(),
+                name: "Whisper Medium".into(),
+                detail: "1.5 GB".into(),
+                action: ModelAction::Get,
+                ..Default::default()
+            },
+        ]),
+    }]));
+}
+
+/// Every screen and dialog, one after the other, each audited.
+#[test]
+fn every_control_has_a_role_and_a_name() {
+    let (app, _) = window();
+    let mut problems = Vec::new();
+
+    home_sample(&app);
+    audit(&app, "Home", &mut problems);
+    let h = app.global::<HomeState>();
+    h.set_dialog(HomeDialog::Rename);
+    h.set_dialog_name("Lisbon weekend".into());
+    audit(&app, "Rename project", &mut problems);
+    h.set_dialog(HomeDialog::Delete);
+    h.set_dialog_title("Delete Lisbon weekend?".into());
+    audit(&app, "Delete project", &mut problems);
+    h.set_dialog(HomeDialog::None);
+
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    let i = app.global::<InspectorState>();
+    for (tool, name) in [
+        (EditorTool::Media, "Media"),
+        (EditorTool::Audio, "Audio"),
+        (EditorTool::Text, "Text"),
+        (EditorTool::Effects, "Effects"),
+        (EditorTool::Transitions, "Transitions"),
+        (EditorTool::Captions, "Captions"),
+    ] {
+        e.set_tool(tool);
+        audit(&app, &format!("Editor, {name}"), &mut problems);
+    }
+    e.set_tool(EditorTool::Media);
+    for (tab, name) in [
+        (InspectorTab::Clip, "Clip"),
+        (InspectorTab::Color, "Color"),
+        (InspectorTab::Audio, "Audio"),
+        (InspectorTab::Speed, "Speed"),
+        (InspectorTab::Animate, "Animate"),
+    ] {
+        i.set_tab(tab);
+        audit(&app, &format!("Inspector, {name}"), &mut problems);
+    }
+    i.set_tab(InspectorTab::Clip);
+    let l = app.global::<LibraryState>();
+    for (inspector, name) in [
+        (LibraryInspector::Text, "Text inspector"),
+        (LibraryInspector::EffectStack, "Effect stack"),
+        (LibraryInspector::Transition, "Transition inspector"),
+    ] {
+        l.set_inspector(inspector);
+        audit(&app, name, &mut problems);
+    }
+    l.set_inspector(LibraryInspector::None);
+    for (stage, name) in [
+        (VoiceoverStage::Ready, "Voiceover, ready"),
+        (VoiceoverStage::Recording, "Voiceover, recording"),
+        (VoiceoverStage::Saving, "Voiceover, saving"),
+    ] {
+        l.set_voiceover(stage);
+        audit(&app, name, &mut problems);
+    }
+    l.set_voiceover(VoiceoverStage::Closed);
+
+    let mask = app.global::<MaskState>();
+    mask.set_open(true);
+    audit(&app, "Mask", &mut problems);
+    mask.set_open(false);
+    let cutout = app.global::<CutoutState>();
+    cutout.set_open(true);
+    audit(&app, "Cutout", &mut problems);
+    cutout.set_open(false);
+    let stabilize = app.global::<StabilizeState>();
+    stabilize.set_shown(true);
+    audit(&app, "Stabilize", &mut problems);
+    stabilize.set_shown(false);
+
+    let c = app.global::<CaptionsState>();
+    e.set_tool(EditorTool::Captions);
+    c.set_edit_by_text(true);
+    audit(&app, "Edit by text", &mut problems);
+    c.set_edit_by_text(false);
+    c.set_setup_open(true);
+    audit(&app, "Auto captions", &mut problems);
+    c.set_setup_open(false);
+    c.set_translate_open(true);
+    audit(&app, "Translate captions", &mut problems);
+    c.set_translate_open(false);
+    c.set_ask_import(true);
+    audit(&app, "Replace the captions", &mut problems);
+    c.set_ask_import(false);
+    e.set_tool(EditorTool::Media);
+
+    e.set_missing_files(model(vec![MissingFileView {
+        name: "tram.mp4".into(),
+        kind: ClipKind::Video,
+        details: "Video · 0:06".into(),
+        usage: "1 clip".into(),
+    }]));
+    e.set_missing_shown(true);
+    audit(&app, "Missing media", &mut problems);
+    e.set_missing_shown(false);
+    e.set_relink_body("It is shorter than the missing file.".into());
+    e.set_relink_shown(true);
+    audit(&app, "Not the same file", &mut problems);
+    e.set_relink_shown(false);
+    e.set_message(EditorMessage::LayerLocked);
+    audit(&app, "Toast", &mut problems);
+    e.set_message(EditorMessage::None);
+
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    for (page, name) in [
+        (ExportPage::Settings, "Export settings"),
+        (ExportPage::Progress, "Export progress"),
+        (ExportPage::Saved, "Export saved"),
+    ] {
+        x.set_page(page);
+        audit(&app, name, &mut problems);
+    }
+    x.set_page(ExportPage::Settings);
+    x.set_left_out(model(vec![LeftOutView {
+        title: "Video · tram.mp4".into(),
+        file: "/home/me/tram.mp4".into(),
+    }]));
+    audit(&app, "Some media is missing", &mut problems);
+    x.set_left_out(ModelRc::default());
+    x.set_question(ExportQuestion::Quit);
+    audit(&app, "Quit and cancel export", &mut problems);
+    x.set_question(ExportQuestion::None);
+
+    models_sample(&app);
+    audit(&app, "AI models", &mut problems);
+    app.global::<ModelsState>().set_metered_prompt(true);
+    audit(&app, "Metered prompt", &mut problems);
+    app.global::<ModelsState>().set_metered_prompt(false);
+
+    app.set_screen(Screen::Settings);
+    app.global::<SettingsState>()
+        .set_folders(model(vec![FolderView {
+            name: "Projects".into(),
+            path: "/home/me/Videos/Clipra".into(),
+        }]));
+    audit(&app, "Settings", &mut problems);
+    app.set_screen(Screen::Licenses);
+    app.global::<LicensesState>().set_rows(model(vec![
+        LicenseRow {
+            title: "Components".into(),
+            license: "".into(),
+            heading: true,
+        },
+        LicenseRow {
+            title: "Slint".into(),
+            license: "Royalty-free 2.0".into(),
+            heading: false,
+        },
+    ]));
+    audit(&app, "Licenses", &mut problems);
+    app.set_screen(Screen::Onboarding);
+    let o = app.global::<OnboardingState>();
+    o.set_choices(model(vec![ModelChoice {
+        title: "Whisper Small".into(),
+        detail: "Balanced".into(),
+        size: "488 MB".into(),
+        selected: true,
+        installed: false,
+    }]));
+    o.set_notices(model(vec![FirstRunNotice {
+        title: "No hardware H.264 decoding".into(),
+        body: "Clipra decodes H.264 on the CPU.".into(),
+    }]));
+    audit(&app, "Onboarding", &mut problems);
+    app.set_screen(Screen::Reframe);
+    app.global::<ReframeState>().set_ratios(model(vec![
+        SegmentItem {
+            label: "9:16".into(),
+            detail: "".into(),
+        },
+        SegmentItem {
+            label: "1:1".into(),
+            detail: "".into(),
+        },
+    ]));
+    let r = app.global::<ReframeState>();
+    r.set_source_description("Source frame with a 9:16 crop window".into());
+    r.set_result_description("Reframed 9:16 result".into());
+    r.set_create_label("Create 9:16 copy".into());
+    audit(&app, "Auto-reframe", &mut problems);
+
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Tab goes through Home in reading order: header, quick actions, the AI status, the projects,
+/// then New project; every stop shows a ring; Space and Enter press the focused control.
+#[test]
+fn tab_goes_through_home_in_order() {
+    let (app, keys) = window();
+    home_sample(&app);
+    let mut problems = Vec::new();
+    let stops = check_tab_stops(&app, "Home", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let at = |label: &str| {
+        stops
+            .iter()
+            .position(|s| s == label)
+            .unwrap_or_else(|| panic!("Tab never reaches {label:?}: {stops:?}"))
+    };
+    let order = [
+        "Search projects",
+        "AI models",
+        "Settings",
+        "Auto captions",
+        "Text card",
+        "Mosaic layout",
+        "Import media",
+        "Manage AI models",
+        "Import project",
+        "Sort by Last edited",
+        "Lisbon weekend, 16:9 · 4K, 0:42, Edited 2 h ago",
+        "Morning run, 9:16 · FHD, 0:18, Edited yesterday",
+        "9:16 Reels",
+        "16:9 YouTube",
+        "Single",
+        "HD",
+        "24",
+        "Black background",
+        "Create project",
+    ];
+    let positions: Vec<usize> = order.iter().map(|l| at(l)).collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "out of order: {stops:#?}"
+    );
+
+    // Enter on a project opens it; Space on a quick action presses it.
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let h = app.global::<HomeState>();
+    h.on_open_project(move |i| log.borrow_mut().push(i));
+    let captions = Rc::new(RefCell::new(0));
+    let count = captions.clone();
+    h.on_auto_captions(move || *count.borrow_mut() += 1);
+    app.invoke_focus_shortcuts();
+    while focused_label(&app) != "Morning run, 9:16 · FHD, 0:18, Edited yesterday" {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    assert_eq!(*opened.borrow(), [1]);
+    while focused_label(&app) != "Auto captions" {
+        press(&app, Key::Tab);
+    }
+    press(&app, " ");
+    assert_eq!(*captions.borrow(), 1);
+    // The keys a control takes don't reach the shortcuts.
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+
+    // The Menu key on a project opens its menu, as a right click does.
+    while focused_label(&app) != "Morning run, 9:16 · FHD, 0:18, Edited yesterday" {
+        press(&app, Key::Tab);
+    }
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Rename").count(),
+        0
+    );
+    press(&app, Key::Menu);
+    assert!(
+        ElementHandle::find_by_accessible_label(&app, "Rename").count() > 0,
+        "the project menu opened"
+    );
+    press(&app, Key::Escape);
+    while focused_label(&app) != "Auto captions" {
+        press(&app, Key::Tab);
+    }
+
+    // Shift+Tab goes back.
+    press_with(&app, Key::Shift, Key::Tab);
+    assert_eq!(focused_label(&app), "Settings");
+}
+
+/// Tab goes through the editor: header, tool rail, library, preview, inspector, timeline toolbar,
+/// the layers' toggles and the clips, each with a ring.
+#[test]
+fn tab_goes_through_the_editor_in_order() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let mut problems = Vec::new();
+    let stops = check_tab_stops(&app, "Editor", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let at = |label: &str| {
+        stops
+            .iter()
+            .position(|s| s.starts_with(label))
+            .unwrap_or_else(|| panic!("Tab never reaches {label:?}: {stops:#?}"))
+    };
+    let order = [
+        "Close project",
+        "Undo",
+        "Redo",
+        "Format 16:9 · 4K",
+        "Export",
+        "Media",
+        "Captions",
+        "Import media",
+        "This project",
+        "sunset.mp4, 0:09",
+        "Previous frame",
+        "Play",
+        "Next frame",
+        "Full screen preview",
+        "Clip",
+        "Split",
+        "Snap",
+        "Ripple",
+        "Timeline zoom",
+        "Hide layer L1",
+        "Lock layer L6",
+        "Video sunset.mp4",
+        "Video tram.mp4",
+        "Missing media",
+        "Transition Whip pan",
+    ];
+    let positions: Vec<usize> = order.iter().map(|l| at(l)).collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "out of order: {stops:#?}"
+    );
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+
+    // Enter on a clip selects it; the Menu key on it is taken (it opens the clip menu).
+    let clicked = Rc::new(RefCell::new(Vec::new()));
+    let log = clicked.clone();
+    app.global::<EditorState>()
+        .on_clip_clicked(move |i| log.borrow_mut().push(i));
+    app.invoke_focus_shortcuts();
+    while !focused_label(&app).starts_with("Audio guitar.mp3") {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    assert_eq!(*clicked.borrow(), [2]);
+}
+
+/// Space plays from the shortcuts; on a focused button it presses the button; Esc gives the
+/// keyboard back to the shortcuts, and so does a click on the timeline.
+#[test]
+fn esc_and_clicks_give_the_keyboard_back_to_the_shortcuts() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    app.invoke_focus_shortcuts();
+    press(&app, " ");
+    assert_eq!(*keys.borrow(), [" "]);
+
+    let undone = Rc::new(RefCell::new(0));
+    let count = undone.clone();
+    app.global::<EditorState>()
+        .on_undo(move || *count.borrow_mut() += 1);
+    while focused_label(&app) != "Undo" {
+        press(&app, Key::Tab);
+    }
+    press(&app, " ");
+    assert_eq!(*undone.borrow(), 1);
+    assert_eq!(keys.borrow().len(), 1);
+
+    press(&app, Key::Escape);
+    assert!(focus(&app).unwrap().is_shortcuts());
+    assert_eq!(
+        keys.borrow().len(),
+        1,
+        "the first Esc only leaves the button"
+    );
+    press(&app, " ");
+    assert_eq!(keys.borrow().last().unwrap(), " ");
+
+    // A click on a clip, while a field has the keyboard, gives it back to the shortcuts.
+    while focused_label(&app) != "Undo" {
+        press(&app, Key::Tab);
+    }
+    let clip =
+        ElementHandle::find_by_accessible_label(&app, "Audio guitar.mp3, 9.2 seconds, layer L1")
+            .next()
+            .expect("the guitar clip");
+    clip.mock_single_click(PointerEventButton::Left);
+    settle(&app);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+}
+
+/// A dialog keeps the keyboard: its first control takes the focus, Tab and Shift+Tab go round
+/// its controls only, keys don't reach the shortcuts behind it, Esc closes it, and the keyboard
+/// goes back to where it was.
+#[test]
+fn dialogs_keep_the_keyboard() {
+    let (app, keys) = window();
+    home_sample(&app);
+    let h = app.global::<HomeState>();
+    let cancelled = Rc::new(RefCell::new(0));
+    let count = cancelled.clone();
+    let weak = app.as_weak();
+    h.on_dialog_cancelled(move || {
+        *count.borrow_mut() += 1;
+        let app = weak.unwrap();
+        app.global::<HomeState>().set_dialog(HomeDialog::None);
+    });
+    app.invoke_focus_shortcuts();
+    h.set_dialog_title("Delete Lisbon weekend?".into());
+    h.set_dialog(HomeDialog::Delete);
+    settle(&app);
+    assert_eq!(
+        focused_label(&app),
+        "Cancel",
+        "the safe answer takes the focus"
+    );
+    let f = focus(&app).unwrap();
+    assert!(ring_shown(&app, &f));
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Delete");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Cancel", "Tab goes round the dialog");
+    press_with(&app, Key::Shift, Key::Tab);
+    assert_eq!(focused_label(&app), "Delete", "and so does Shift+Tab");
+    press(&app, "s");
+    press(&app, Key::Delete);
+    assert!(
+        keys.borrow().is_empty(),
+        "keys reached the shortcuts: {:?}",
+        keys.borrow()
+    );
+    press(&app, Key::Escape);
+    assert_eq!(*cancelled.borrow(), 1);
+    assert_eq!(h.get_dialog(), HomeDialog::None);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+    press(&app, " ");
+    assert_eq!(*keys.borrow(), [" "]);
+
+    // Rename: the name takes the focus with its text selected; typing stays in the field.
+    h.set_dialog_name("Lisbon weekend".into());
+    h.set_dialog(HomeDialog::Rename);
+    settle(&app);
+    assert_eq!(focus(&app).unwrap().role, AccessibleRole::TextInput);
+    assert_eq!(focused_label(&app), "Name");
+    press(&app, "x");
+    assert_eq!(h.get_dialog_name(), "x");
+    press_with(&app, Key::Control, "b");
+    press(&app, Key::Backspace);
+    assert_eq!(h.get_dialog_name(), "");
+    assert_eq!(keys.borrow().len(), 1, "{:?}", keys.borrow());
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Cancel");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Save");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Name");
+    press(&app, Key::Escape);
+    assert_eq!(*cancelled.borrow(), 2);
+
+    // A dialog over the editor: the Missing media sheet.
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    e.set_missing_files(model(vec![MissingFileView {
+        name: "tram.mp4".into(),
+        kind: ClipKind::Video,
+        details: "Video · 0:06".into(),
+        usage: "1 clip".into(),
+    }]));
+    app.invoke_focus_shortcuts();
+    e.set_missing_shown(true);
+    settle(&app);
+    assert_eq!(focused_label(&app), "Close");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Find file");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Close");
+    press(&app, Key::Escape);
+    assert!(!e.get_missing_shown());
+    settle(&app);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+}
+
+/// A text field keeps the keys it uses and the ones it refuses: typing in the inspector's
+/// numbers never plays, splits or deletes; Tab moves on; Esc gives the keyboard back.
+#[test]
+fn text_fields_keep_their_keys() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    app.invoke_focus_shortcuts();
+    while focus(&app).unwrap().role != AccessibleRole::TextInput {
+        press(&app, Key::Tab);
+    }
+    let field = focused_label(&app);
+    for k in ["s", " ", "n", "j", "1"] {
+        press(&app, k);
+    }
+    press(&app, Key::Backspace);
+    press(&app, Key::LeftArrow);
+    press(&app, Key::Home);
+    press_with(&app, Key::Control, "b");
+    press_with(&app, Key::Control, "d");
+    press_with(&app, Key::Control, "y");
+    assert!(
+        keys.borrow().is_empty(),
+        "keys typed in {field:?} reached the shortcuts: {:?}",
+        keys.borrow()
+    );
+    // Export, Import media and Settings still work from a field.
+    press_with(&app, Key::Control, "e");
+    assert_eq!(*keys.borrow(), ["Ctrl+e"]);
+    press(&app, Key::Escape);
+    assert!(focus(&app).unwrap().is_shortcuts());
+    press(&app, "s");
+    assert_eq!(keys.borrow().last().unwrap(), "s");
+}
+
+/// What a screen reader says about the controls whose state matters: toggles say whether they
+/// are on, tabs and choices which one is selected, sliders their value, clips their details.
+#[test]
+fn controls_tell_their_state() {
+    let (app, _) = window();
+    editor_sample(&app);
+    settle(&app);
+    let one = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .next()
+            .unwrap_or_else(|| panic!("no element named {label:?}"))
+    };
+    let snap = one("Snap");
+    assert_eq!(snap.accessible_role(), Some(AccessibleRole::Switch));
+    assert_eq!(snap.accessible_checked(), Some(true));
+    let media = one("Media");
+    assert_eq!(media.accessible_role(), Some(AccessibleRole::Tab));
+    assert_eq!(media.accessible_item_selected(), Some(true));
+    assert_eq!(one("Audio").accessible_item_selected(), Some(false));
+    let zoom = one("Timeline zoom");
+    assert_eq!(zoom.accessible_role(), Some(AccessibleRole::Slider));
+    assert_eq!(zoom.accessible_value_minimum(), Some(0.0));
+    assert_eq!(zoom.accessible_value_maximum(), Some(1.0));
+    assert!(zoom.accessible_value().is_some());
+    // The layer toggles keep their name and say their state.
+    let e = app.global::<EditorState>();
+    let hide = one("Hide layer L2");
+    assert_eq!(hide.accessible_checked(), Some(false));
+    e.set_layers(model(vec![
+        LayerView::default(),
+        LayerView {
+            hidden: true,
+            ..Default::default()
+        },
+    ]));
+    settle(&app);
+    assert_eq!(one("Hide layer L2").accessible_checked(), Some(true));
+    // A clip says its kind, name, length, layer and whether it is selected.
+    let clip = one("Video sunset.mp4, 9.2 seconds, layer L3, selected");
+    assert_eq!(clip.accessible_role(), Some(AccessibleRole::ListItem));
+    assert_eq!(clip.accessible_item_selected(), Some(true));
+    // Undo is announced as unavailable when there is nothing to undo.
+    e.set_can_undo(false);
+    settle(&app);
+    assert_eq!(one("Undo").accessible_enabled(), Some(false));
+    // The toast is a live region, so it is read when it appears.
+    e.set_message(EditorMessage::LayerLocked);
+    settle(&app);
+    let toast = one("That layer is locked");
+    assert_eq!(
+        toast.accessible_live_region(),
+        Some(i_slint_backend_testing::AccessibleLiveness::Polite)
+    );
+    // Screen readers can press buttons and clips.
+    let clicked = Rc::new(RefCell::new(Vec::new()));
+    let log = clicked.clone();
+    e.on_clip_clicked(move |i| log.borrow_mut().push(i));
+    one("Audio guitar.mp3, 9.2 seconds, layer L1").invoke_accessible_default_action();
+    assert_eq!(*clicked.borrow(), [2]);
+}
+
+/// From the focus a dialog opened with, the stops Tab goes round, and whether each showed a
+/// ring; panics when Tab leaves the dialog for a control behind it (`behind`).
+fn dialog_stops(app: &AppWindow, behind: &[&str]) -> Vec<(Focus, bool)> {
+    let mut stops: Vec<(Focus, bool)> = Vec::new();
+    let first = focus(app).expect("the dialog took the focus");
+    stops.push((first.clone(), ring_shown(app, &first)));
+    for _ in 0..60 {
+        press(app, Key::Tab);
+        let f = focus(app).expect("Tab left nothing focused");
+        assert!(
+            !f.is_shortcuts() && !behind.contains(&f.label.as_str()),
+            "Tab left the dialog for {f:?} after {stops:#?}"
+        );
+        if f == first {
+            return stops;
+        }
+        let ring = ring_shown(app, &f);
+        stops.push((f, ring));
+    }
+    panic!("Tab never came back round the dialog: {stops:#?}");
+}
+
+fn check_stops(stops: &[(Focus, bool)], screen: &str, problems: &mut Vec<String>) {
+    for (f, ring) in stops {
+        if f.label.trim().is_empty() {
+            problems.push(format!("{screen}: a Tab stop has no name: {f:?}"));
+        }
+        if f.role == AccessibleRole::None || f.role == AccessibleRole::Text {
+            problems.push(format!("{screen}: a Tab stop has no control role: {f:?}"));
+        }
+        if !ring {
+            problems.push(format!("{screen}: no focus ring on {f:?}"));
+        }
+    }
+}
+
+/// Every screen and panel can be used with the keyboard alone: each Tab stop is a named control
+/// with a ring, and every dialog keeps Tab inside it.
+#[test]
+fn every_screen_works_with_the_keyboard() {
+    let (app, keys) = window();
+    let mut problems = Vec::new();
+
+    home_sample(&app);
+    check_tab_stops(&app, "Home", &mut problems);
+
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    let i = app.global::<InspectorState>();
+    for (tool, name) in [
+        (EditorTool::Audio, "Audio"),
+        (EditorTool::Text, "Text"),
+        (EditorTool::Effects, "Effects"),
+        (EditorTool::Transitions, "Transitions"),
+        (EditorTool::Captions, "Captions"),
+    ] {
+        e.set_tool(tool);
+        check_tab_stops(&app, &format!("Editor, {name}"), &mut problems);
+    }
+    e.set_tool(EditorTool::Media);
+    for (tab, name) in [
+        (InspectorTab::Color, "Color"),
+        (InspectorTab::Audio, "Audio"),
+        (InspectorTab::Speed, "Speed"),
+        (InspectorTab::Animate, "Animate"),
+    ] {
+        i.set_tab(tab);
+        check_tab_stops(&app, &format!("Inspector, {name}"), &mut problems);
+    }
+    i.set_tab(InspectorTab::Clip);
+    let l = app.global::<LibraryState>();
+    for (inspector, name) in [
+        (LibraryInspector::Text, "Text inspector"),
+        (LibraryInspector::EffectStack, "Effect stack"),
+        (LibraryInspector::Transition, "Transition inspector"),
+    ] {
+        l.set_inspector(inspector);
+        check_tab_stops(&app, name, &mut problems);
+    }
+    l.set_inspector(LibraryInspector::None);
+    l.set_voiceover(VoiceoverStage::Ready);
+    check_tab_stops(&app, "Voiceover", &mut problems);
+    l.set_voiceover(VoiceoverStage::Closed);
+    let mask = app.global::<MaskState>();
+    mask.set_open(true);
+    check_tab_stops(&app, "Mask", &mut problems);
+    mask.set_open(false);
+    let cutout = app.global::<CutoutState>();
+    cutout.set_open(true);
+    check_tab_stops(&app, "Cutout", &mut problems);
+    cutout.set_open(false);
+    let stabilize = app.global::<StabilizeState>();
+    stabilize.set_shown(true);
+    let stops = check_tab_stops(&app, "Stabilize", &mut problems);
+    // The inspector under the panel can't be reached.
+    assert!(!stops.iter().any(|s| s == "Reset transform"), "{stops:#?}");
+    stabilize.set_shown(false);
+    let c = app.global::<CaptionsState>();
+    e.set_tool(EditorTool::Captions);
+    c.set_edit_by_text(true);
+    check_tab_stops(&app, "Edit by text", &mut problems);
+    c.set_edit_by_text(false);
+
+    let behind = ["Close project", "Export", "Media", "Split", "Snap"];
+    for (open, close, name) in [
+        (
+            &(|c: &CaptionsState| c.set_setup_open(true)) as &dyn Fn(&CaptionsState),
+            &(|c: &CaptionsState| c.set_setup_open(false)) as &dyn Fn(&CaptionsState),
+            "Auto captions",
+        ),
+        (
+            &|c: &CaptionsState| c.set_translate_open(true),
+            &|c: &CaptionsState| c.set_translate_open(false),
+            "Translate captions",
+        ),
+        (
+            &|c: &CaptionsState| c.set_ask_import(true),
+            &|c: &CaptionsState| c.set_ask_import(false),
+            "Replace the captions",
+        ),
+    ] {
+        app.invoke_focus_shortcuts();
+        open(&c);
+        settle(&app);
+        check_stops(&dialog_stops(&app, &behind), name, &mut problems);
+        close(&c);
+        settle(&app);
+    }
+    e.set_tool(EditorTool::Media);
+    app.invoke_focus_shortcuts();
+    e.set_relink_body("It is shorter than the missing file.".into());
+    e.set_relink_shown(true);
+    settle(&app);
+    check_stops(
+        &dialog_stops(&app, &behind),
+        "Not the same file",
+        &mut problems,
+    );
+    e.set_relink_shown(false);
+    settle(&app);
+
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    for (page, name) in [
+        (ExportPage::Settings, "Export settings"),
+        (ExportPage::Progress, "Export progress"),
+        (ExportPage::Saved, "Export saved"),
+    ] {
+        x.set_page(page);
+        check_tab_stops(&app, name, &mut problems);
+    }
+    x.set_page(ExportPage::Settings);
+    app.invoke_focus_shortcuts();
+    x.set_left_out(model(vec![LeftOutView {
+        title: "Video · tram.mp4".into(),
+        file: "/home/me/tram.mp4".into(),
+    }]));
+    settle(&app);
+    check_stops(
+        &dialog_stops(&app, &["Back to editor", "Export"]),
+        "Some media is missing",
+        &mut problems,
+    );
+    x.set_left_out(ModelRc::default());
+    settle(&app);
+    app.invoke_focus_shortcuts();
+    x.set_question(ExportQuestion::Quit);
+    settle(&app);
+    check_stops(
+        &dialog_stops(&app, &["Back to editor"]),
+        "Quit and cancel export",
+        &mut problems,
+    );
+    x.set_question(ExportQuestion::None);
+    settle(&app);
+
+    models_sample(&app);
+    check_tab_stops(&app, "AI models", &mut problems);
+    app.invoke_focus_shortcuts();
+    app.global::<ModelsState>().set_metered_prompt(true);
+    settle(&app);
+    check_stops(
+        &dialog_stops(&app, &["Back"]),
+        "Metered prompt",
+        &mut problems,
+    );
+    app.global::<ModelsState>().set_metered_prompt(false);
+    settle(&app);
+
+    app.set_screen(Screen::Settings);
+    app.global::<SettingsState>()
+        .set_folders(model(vec![FolderView {
+            name: "Projects".into(),
+            path: "/home/me/Videos/Clipra".into(),
+        }]));
+    check_tab_stops(&app, "Settings", &mut problems);
+    app.set_screen(Screen::Licenses);
+    app.global::<LicensesState>()
+        .set_rows(model(vec![LicenseRow {
+            title: "Slint".into(),
+            license: "Royalty-free 2.0".into(),
+            heading: false,
+        }]));
+    check_tab_stops(&app, "Licenses", &mut problems);
+    app.set_screen(Screen::Onboarding);
+    app.global::<OnboardingState>()
+        .set_choices(model(vec![ModelChoice {
+            title: "Whisper Small".into(),
+            detail: "Balanced".into(),
+            size: "488 MB".into(),
+            selected: true,
+            installed: false,
+        }]));
+    check_tab_stops(&app, "Onboarding", &mut problems);
+    app.set_screen(Screen::Reframe);
+    let r = app.global::<ReframeState>();
+    r.set_ratios(model(vec![
+        SegmentItem {
+            label: "9:16".into(),
+            detail: "".into(),
+        },
+        SegmentItem {
+            label: "1:1".into(),
+            detail: "".into(),
+        },
+    ]));
+    r.set_create_label("Create 9:16 copy".into());
+    check_tab_stops(&app, "Auto-reframe", &mut problems);
+
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        keys.borrow().is_empty(),
+        "Tab reached the shortcuts: {:?}",
+        keys.borrow()
+    );
+}
+
+/// A dropdown opens from the keyboard onto its first entry; Tab moves through the entries,
+/// Enter picks one and the focus goes back to the dropdown; Esc closes it without a pick.
+#[test]
+fn dropdowns_work_from_the_keyboard() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    app.global::<InspectorState>()
+        .on_blend_picked(move |i| log.borrow_mut().push(i));
+    app.invoke_focus_shortcuts();
+    while focused_label(&app) != "Blend" {
+        press(&app, Key::Tab);
+    }
+    assert_eq!(focus(&app).unwrap().role, AccessibleRole::Combobox);
+    press(&app, Key::Return);
+    assert_eq!(focused_label(&app), "Normal");
+    assert_eq!(focus(&app).unwrap().role, AccessibleRole::ListItem);
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Multiply");
+    press(&app, Key::Return);
+    assert_eq!(*picked.borrow(), [1]);
+    assert_eq!(focused_label(&app), "Blend");
+
+    press(&app, " ");
+    assert_eq!(focused_label(&app), "Normal");
+    press(&app, Key::Escape);
+    assert_eq!(focused_label(&app), "Blend");
+    assert_eq!(*picked.borrow(), [1]);
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+}
+
+/// One English word, two Polish ones: the strings with a context get theirs, and screen readers
+/// hear the Polish names.
+#[test]
+fn polish_names_follow_their_context() {
+    let (app, _) = window();
+    slint::select_bundled_translation("pl").unwrap();
+    editor_sample(&app);
+    settle(&app);
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    // The editor's button exports; the screen is the export.
+    assert_eq!(named("Eksportuj"), 1);
+    // The Speed tool on the timeline and the Speed tab of the inspector.
+    assert_eq!(named("Prędkość"), 1);
+    assert_eq!(named("Tempo"), 1);
+    // A clip whose file is gone says so on its label.
+    assert_eq!(named("Brak pliku"), 1);
+    export_sample(&app);
+    settle(&app);
+    assert!(
+        app.root_element()
+            .query_descendants()
+            .find_all()
+            .iter()
+            .any(|e| e.accessible_label().is_some_and(|l| l == "Eksport")),
+        "the Export screen's title"
+    );
+}
