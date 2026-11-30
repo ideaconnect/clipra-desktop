@@ -134,14 +134,17 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 - Slint files under `crates/clipra-ui/ui/`: a theme module from `design/tokens.json` (colours, type, radii, spacing, sizes), shared components (buttons, chips, segmented controls, sliders, switches, cards, tool rail, inspector), screens (Home, New project, Editor and its panels, Export, AI models, Settings, Onboarding).
 - The timeline is a custom component: lanes, clips, trim handles, transitions, beat markers, cut bands, waveforms and filmstrips, virtualized to the visible range.
 - View models in Rust translate between the Session and Slint properties and callbacks; they hold no project state of their own.
-- Strings use `@tr()`; translations are gettext `.po` files bundled at build time (English, Polish).
+  - `app.rs` holds the window, the `AppContext` (GPU, library, cache, jobs, settings, the background services) and `post`/`with_ui`, which bring work from job threads back to the UI thread.
+  - `home.rs`, `editor.rs` and one module per screen (`export_vm`, `models_vm`, `settings_vm`, `onboarding`, `licenses`, `reframe`). The editor's parts are modules of their own: `editor/` (inspector tabs, proxies, missing media, stabilize, sound), `library/` (Text, Effects, Transitions, Audio), `captions/`, `cutout/`, `masks/`.
+  - The editor keeps its list models (clips, layers, media) and updates rows in place, so a gesture on a clip survives the refresh it causes. Gestures in progress show through the player's live edits and land as one undo step.
+- Strings use `@tr()` in Slint and `tr`/`trf`/`tr_n` (`src/tr.rs`) in the view models, both from the same gettext `.po` files bundled at build time (English, Polish); `tests/translations.rs` checks that every string has a Polish translation and none is stale.
 
 ## 12. Testing
 
 - Unit tests next to the code; `clipra-model` carries the ported mobile tests.
 - Compatibility fixtures: project files produced by the mobile app under `crates/clipra-model/tests/fixtures/`.
 - Golden-image tests of every GPU pass and of text rendering, against the mobile reference images (`tests/golden/`) with the mobile tolerances, comparing noise-based effects by colour distribution. They run on lavapipe in CI and on real GPUs locally.
-- Slint screenshot tests against the design boards with a tolerance.
+- Slint screenshot tests against the design boards with a tolerance, and gesture tests that send pointer events to the timeline through Slint's software renderer (`crates/clipra-ui/tests/`).
 - Hardware tests (Vulkan Video decode and encode, budgets) run with `cargo xtask hw` on the reference and minimum machines.
 
 ## 13. Performance budgets
