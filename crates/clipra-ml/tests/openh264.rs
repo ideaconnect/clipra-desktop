@@ -178,3 +178,23 @@ fn cisco_s_binary_installs_loads_and_encodes() {
     openh264::configure(OpenH264Config::default());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The pinned archive from Cisco's server itself, through the app's own HTTP client, checked and
+/// installed. Network: runs only with `CLIPRA_FETCH_MODELS=1`, as the model downloads do.
+#[test]
+fn cisco_s_server_serves_the_pinned_archive() {
+    if std::env::var_os("CLIPRA_FETCH_MODELS").is_none_or(|v| v != "1") {
+        return println!("Skipped: set CLIPRA_FETCH_MODELS=1 to download from Cisco's server");
+    }
+    let Some(model) = codecs::openh264() else {
+        return println!("Skipped: no OpenH264 binary is pinned for this platform");
+    };
+    let dir = std::env::temp_dir().join(format!("clipra-openh264-net-{}", std::process::id()));
+    let store = ModelStore::new(dir.join("codecs"));
+    ModelDownloader::new(&store)
+        .download(model, &mut |_| {}, &|| false)
+        .unwrap();
+    let library = codecs::openh264_library(&store).expect("the installed library");
+    assert!(library.is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
