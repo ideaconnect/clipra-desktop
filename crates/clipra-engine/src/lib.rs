@@ -2,10 +2,13 @@
 //! (docs/architecture.md, section 6).
 
 pub mod audio_mix;
+pub mod cache;
 pub mod encode_frame;
 pub mod import;
+pub mod jobs;
 pub mod library;
 pub mod render;
+pub mod session;
 pub mod source;
 pub mod video_import;
 

@@ -23,6 +23,7 @@ wgpu-hal.workspace = true
 ash.workspace = true
 log.workspace = true
 thiserror.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

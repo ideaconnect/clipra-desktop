@@ -12,6 +12,7 @@ mod error;
 mod fingerprint;
 mod frame;
 mod hw;
+mod scale;
 
 pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
 pub use decode::{DecodePath, VideoDecoder};
@@ -23,6 +24,7 @@ pub use error::MediaError;
 pub use fingerprint::{fingerprint, fingerprint_reader};
 pub use frame::{ColorInfo, Frame, VkFrameRef};
 pub use hw::HwDevice;
+pub use scale::{RgbaImage, fit, to_rgba};
 
 /// Raw bindings, for the few places (GPU import) that need FFmpeg's structs directly.
 pub use clipra_media_sys as sys;
