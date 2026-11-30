@@ -77,18 +77,18 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     asset.size_bytes = size as i64;
-    if let Some(v) = &video {
-        if kind != MediaKind::Audio {
-            // Photos are stored upright, as they are drawn; videos keep their rotation.
-            let swap = v.rotation % 180 != 0;
-            if kind == MediaKind::Photo && swap {
-                asset.width = v.height;
-                asset.height = v.width;
-            } else {
-                asset.width = v.width;
-                asset.height = v.height;
-                asset.rotation = v.rotation;
-            }
+    if let Some(v) = &video
+        && kind != MediaKind::Audio
+    {
+        // Photos are stored upright, as they are drawn; videos keep their rotation.
+        let swap = v.rotation % 180 != 0;
+        if kind == MediaKind::Photo && swap {
+            asset.width = v.height;
+            asset.height = v.width;
+        } else {
+            asset.width = v.width;
+            asset.height = v.height;
+            asset.rotation = v.rotation;
         }
     }
     if kind != MediaKind::Photo {
