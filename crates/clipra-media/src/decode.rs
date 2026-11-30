@@ -99,7 +99,7 @@ impl VideoDecoder {
                     (*ctx).hw_device_ctx = sys::av_buffer_ref(hw.buf);
                     // Room for the frames ahead and on screen (docs/architecture.md, section 6).
                     (*ctx).extra_hw_frames = 8;
-                    (*ctx).opaque = 1 as *mut c_void;
+                    (*ctx).opaque = std::ptr::dangling_mut::<c_void>();
                     (*ctx).get_format = Some(get_format);
                 }
             }

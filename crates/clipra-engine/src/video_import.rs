@@ -271,8 +271,8 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
         let line = &y_data[row * y_stride..row * y_stride + width as usize * bpc];
         if format == F::AV_PIX_FMT_YUV420P10LE {
             // 10 bits in the low bits: move them up as P010 has them.
-            for px in line.chunks_exact(2) {
-                luma.extend_from_slice(&(u16::from_le_bytes([px[0], px[1]]) << 6).to_le_bytes());
+            for px in line.as_chunks::<2>().0 {
+                luma.extend_from_slice(&(u16::from_le_bytes(*px) << 6).to_le_bytes());
             }
         } else {
             luma.extend_from_slice(line);

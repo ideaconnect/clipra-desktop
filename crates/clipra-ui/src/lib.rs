@@ -5,9 +5,16 @@ use std::sync::Arc;
 use clipra_gpu::SharedDevice;
 use slint::wgpu_30::WGPUConfiguration;
 
-slint::include_modules!();
+#[allow(clippy::todo)]
+mod generated {
+    slint::include_modules!();
+}
+pub use generated::*;
 
 pub mod spike;
+
+#[cfg(test)]
+mod theme_gen;
 
 /// Makes Slint render with the app's shared device (ADR 0001), so frames from the engine are
 /// shown without a copy. Call before creating any window.

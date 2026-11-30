@@ -1,1 +1,15 @@
-{}
+{
+ "M0-workspace": "done",
+ "M0-ci": "in progress",
+ "M0-licenses": "done",
+ "M0-model-schema": "done",
+ "M0-model-maths": "done",
+ "M0-model-text-export": "done",
+ "M0-model-commands": "in progress",
+ "M1-gpu-device": "done",
+ "M1-ffmpeg-sys": "done",
+ "M1-vulkan-decode": "done",
+ "M1-slint-shell": "done",
+ "M1-timeline-proto": "done",
+ "M1-spike-report": "done"
+}

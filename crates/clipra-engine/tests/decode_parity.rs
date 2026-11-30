@@ -1,7 +1,7 @@
 //! M1 acceptance: a frame decoded by Vulkan Video and imported without a copy looks the same as
 //! the same frame decoded in software and uploaded, through the same YUV to RGB pass.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clipra_engine::{FrameImporter, GpuFrame, read_rgba, upload_frame};
@@ -26,7 +26,7 @@ fn gpu() -> Option<Arc<SharedDevice>> {
 }
 
 /// The `index`th frame of the file's video, decoded on `hw` or in software.
-fn decode_nth(path: &PathBuf, index: usize, hw: Option<&HwDevice>) -> Frame {
+fn decode_nth(path: &Path, index: usize, hw: Option<&HwDevice>) -> Frame {
     let mut demuxer = Demuxer::open(path).unwrap();
     let stream = demuxer.best_stream(StreamKind::Video).unwrap();
     let mut decoder = VideoDecoder::new(&demuxer, stream, hw).unwrap();

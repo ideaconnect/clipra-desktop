@@ -1,0 +1,104 @@
+// The timeline (TabletEditor board, design/canvas/TabletEditor.dc.html): a header column with
+// the layers, lanes at the design's heights, clips placed by time. Clips are given in timeline
+// pixels at the current zoom; the view scrolls them by `scroll`.
+
+import { Theme } from "theme.slint";
+
+export enum ClipKind { video, photo, text, caption, audio, voice, adjustment }
+
+export struct TimelineClipView {
+    x: length,          // start, in timeline pixels at the current zoom
+    width: length,
+    lane: int,          // 0 = L1 (bottom)
+    kind: ClipKind,
+    label: string,
+    selected: bool,
+}
+
+export component Timeline inherits Rectangle {
+    in property <[TimelineClipView]> clips;
+    in property <length> scroll;          // timeline pixels scrolled off the left edge
+    in property <length> playhead;        // timeline pixels
+    in property <int> layer-count: 6;
+    callback clicked(int);
+
+    background: Theme.timeline-background;
+    clip: true;
+
+    // Lane top and height of layer `i` (0 = L1), from the design tokens.
+    pure function lane-top(i: int) -> length {
+        if i == 0 { return Theme.lane-l1-top; }
+        if i == 1 { return Theme.lane-l2-top; }
+        if i == 2 { return Theme.lane-l3-top; }
+        if i == 3 { return Theme.lane-l4-top; }
+        if i == 4 { return Theme.lane-l5-top; }
+        return Theme.lane-l6-top;
+    }
+    pure function lane-height(i: int) -> length {
+        if i == 0 { return Theme.lane-l1-height; }
+        if i == 1 { return Theme.lane-l2-height; }
+        if i == 2 { return Theme.lane-l3-height; }
+        if i == 3 { return Theme.lane-l4-height; }
+        if i == 4 { return Theme.lane-l5-height; }
+        return Theme.lane-l6-height;
+    }
+    pure function clip-color(kind: ClipKind) -> color {
+        if kind == ClipKind.photo { return Theme.clip-photo; }
+        if kind == ClipKind.text { return Theme.clip-text; }
+        if kind == ClipKind.caption { return Theme.clip-caption; }
+        if kind == ClipKind.audio { return Theme.clip-music; }
+        if kind == ClipKind.voice { return Theme.clip-voice; }
+        if kind == ClipKind.adjustment { return Theme.clip-adjustment-stripe-a; }
+        return Theme.surface-raised;
+    }
+
+    lanes := Rectangle {
+        x: Theme.timeline-header-width;
+        width: parent.width - Theme.timeline-header-width;
+        clip: true;
+
+        for c[i] in root.clips: Rectangle {
+            x: c.x - root.scroll;
+            y: root.lane-top(c.lane);
+            width: max(2px, c.width - 2px);
+            height: root.lane-height(c.lane);
+            visible: self.x + self.width > 0 && self.x < parent.width;
+            border-radius: Theme.radius-clip;
+            background: root.clip-color(c.kind);
+            border-width: c.selected ? 2px : 0px;
+            border-color: Theme.accent;
+            Text {
+                x: 6px;
+                y: 3px;
+                text: c.label;
+                color: Theme.text-primary;
+                font-size: Theme.clip-label-size;
+                font-weight: Theme.clip-label-weight;
+                overflow: elide;
+                width: parent.width - 8px;
+            }
+            TouchArea {
+                clicked => { root.clicked(i); }
+            }
+        }
+
+        Rectangle {
+            x: root.playhead - root.scroll;
+            width: 2px;
+            background: Theme.accent;
+        }
+    }
+
+    Rectangle {
+        width: Theme.timeline-header-width;
+        background: Theme.layer-header-background;
+        for i in root.layer-count: Text {
+            x: 12px;
+            y: root.lane-top(i) + (root.lane-height(i) - self.height) / 2;
+            text: "L" + (i + 1);
+            color: Theme.text-secondary;
+            font-size: Theme.section-label-size;
+            font-weight: Theme.section-label-weight;
+        }
+    }
+}

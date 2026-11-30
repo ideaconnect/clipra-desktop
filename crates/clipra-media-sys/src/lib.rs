@@ -9,6 +9,7 @@
     clippy::all
 )]
 #![allow(unsafe_op_in_unsafe_fn, missing_debug_implementations, improper_ctypes)]
+#![allow(unnecessary_transmutes, dead_code)]
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 

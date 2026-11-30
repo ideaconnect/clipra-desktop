@@ -1,3 +1,7 @@
+import { Theme } from "theme.slint";
+import { Timeline, TimelineClipView, ClipKind } from "timeline.slint";
+export { TimelineClipView, ClipKind }
+
 // The M1 spike window: a decoded video shown from the shared GPU device.
 
 export component SpikeWindow inherits Window {
@@ -6,7 +10,7 @@ export component SpikeWindow inherits Window {
     preferred-height: 800px;
     min-width: 640px;
     min-height: 360px;
-    background: #0D0D0F;
+    background: Theme.background;
 
     in property <image> frame;
     in property <string> info;
@@ -24,12 +28,39 @@ export component SpikeWindow inherits Window {
         width: label.preferred-width + 24px;
         height: 32px;
         border-radius: 10px;
-        background: #131316E0;
+        background: Theme.surface-sunken.with-alpha(0.88);
         label := Text {
             text: root.info;
-            color: #F4F3EF;
+            color: Theme.text-primary;
             font-size: 13px;
             vertical-alignment: center;
         }
+    }
+}
+
+// M1 spike: the timeline with many clips, scrolled and zoomed by a timer.
+export component TimelineSpikeWindow inherits Window {
+    title: "Clipra timeline";
+    preferred-width: 1280px;
+    preferred-height: 320px;
+    background: Theme.background;
+    in property <[TimelineClipView]> clips;
+    in property <length> scroll;
+    in property <length> playhead;
+    in property <string> info;
+
+    Timeline {
+        y: 0;
+        height: 320px;
+        clips: root.clips;
+        scroll: root.scroll;
+        playhead: root.playhead;
+    }
+    Text {
+        x: parent.width - self.width - 16px;
+        y: 8px;
+        text: root.info;
+        color: Theme.text-secondary;
+        font-size: Theme.meta-size;
     }
 }

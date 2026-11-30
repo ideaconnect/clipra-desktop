@@ -26,6 +26,10 @@ fn main() -> anyhow::Result<()> {
         SharedDevice::software_allowed_by_env(),
     )?);
     clipra_ui::use_shared_device(&gpu)?;
+    if path == "--timeline-spike" {
+        clipra_ui::spike::timeline(8)?;
+        return Ok(());
+    }
     let hw = Arc::new(HwDevice::vulkan(gpu.clone())?);
     let importer = Arc::new(FrameImporter::new(gpu.clone())?);
 

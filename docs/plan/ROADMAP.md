@@ -8,8 +8,8 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 | Milestone | Goal | Tasks | Done |
 |---|---|---|---|
-| M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 0 |
-| M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 0 |
+| M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 5 |
+| M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 0 |
 | M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 0 |
 | M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 0 |
@@ -33,33 +33,33 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests.
 
-- [ ] `M0-workspace` Create the Cargo workspace and crate skeletons
+- [x] `M0-workspace` Create the Cargo workspace and crate skeletons
   - Set up the workspace of docs/architecture.md section 2 with a rust-toolchain file, shared lints and an xtask crate.
   - Done when: `cargo build --workspace` and `cargo test --workspace` pass
   - Done when: Every crate of the architecture exists with a README line and a doc comment
   - Done when: The dependency rules hold (only clipra-ui uses Slint, only clipra-platform has cfg(target_os))
-- [ ] `M0-ci` Set up CI: format, lint, tests, licenses and a Windows build - depends on M0-workspace
+- [~] `M0-ci` Set up CI: format, lint, tests, licenses and a Windows build - depends on M0-workspace
   - GitHub Actions on every pull request and on main.
   - Done when: Linux job runs fmt, clippy -D warnings, tests and cargo-deny
   - Done when: Windows job builds the workspace and runs the GPU-free tests
   - Done when: A pull request is ready only when CI is green
-- [ ] `M0-licenses` Enforce the license policy with cargo-deny - depends on M0-workspace
+- [x] `M0-licenses` Enforce the license policy with cargo-deny - depends on M0-workspace
   - deny.toml with the ADR 0002 allowlist and exceptions; docs/third-party.md.
   - Done when: `cargo deny check` passes and fails on a GPL crate
   - Done when: Every dependency is listed in docs/third-party.md
-- [ ] `M0-model-schema` Port the project schema and JSON format - depends on M0-workspace
+- [x] `M0-model-schema` Port the project schema and JSON format - depends on M0-workspace
   - Port core:model Project, Format, Layer, Clip, MediaAsset, Transition, LinkGroup, Transcript and their parts with the mobile JSON names and defaults.
   - Done when: Mobile project fixtures read and write back to equal JSON trees
   - Done when: Newer versions are refused, unknown keys ignored
   - Done when: The ported schema tests pass
-- [ ] `M0-model-commands` Port edit commands and undo/redo - depends on M0-model-schema
+- [~] `M0-model-commands` Port edit commands and undo/redo - depends on M0-model-schema
   - Port EditCommand, EditHistory and every command (clips, layers, links, keyframes, transitions, effects, colour, captions, mosaic, relink, snapping).
   - Done when: The ported command tests pass
   - Done when: Undo and redo restore equal projects
-- [ ] `M0-model-maths` Port timeline and look maths - depends on M0-model-schema
+- [x] `M0-model-maths` Port timeline and look maths - depends on M0-model-schema
   - Port keyframes, animations, speed curves, transitions, filters and recipes, colour maths, cube LUTs, cutout maths, stabilizing, face tracking, reframe and clip geometry.
   - Done when: The ported maths tests pass with the mobile numbers
-- [ ] `M0-model-text-export` Port captions, edit by text and export settings - depends on M0-model-schema
+- [x] `M0-model-text-export` Port captions, edit by text and export settings - depends on M0-model-schema
   - Port captions, caption text, text cuts, fillers, .srt, text templates, export settings and the size estimate, the left-out check and the OTIO writer.
   - Done when: The ported tests pass
   - Done when: .srt and .otio outputs match the mobile outputs for the fixtures
@@ -68,29 +68,29 @@ A Cargo workspace with CI, the license policy enforced, and the mobile project m
 
 Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps.
 
-- [ ] `M1-gpu-device` Create the shared Vulkan device with video queues - depends on M0-workspace
+- [x] `M1-gpu-device` Create the shared Vulkan device with video queues - depends on M0-workspace
   - clipra-gpu SharedDevice through wgpu-hal open_with_callback with graphics, compute, transfer, video decode and encode queues; GpuCaps from the device.
   - Done when: The device is created on RADV with decode and encode queues
   - Done when: GpuCaps lists the supported decode and encode codecs and profiles
   - Done when: Falls back to a device without video queues on lavapipe
-- [ ] `M1-ffmpeg-sys` Generate FFmpeg bindings and a safe wrapper - depends on M0-workspace
+- [x] `M1-ffmpeg-sys` Generate FFmpeg bindings and a safe wrapper - depends on M0-workspace
   - clipra-media-sys with bindgen against FFmpeg 9.x; Demuxer, decoders, encoders, muxer, frames, probe and fingerprint.
   - Done when: Probing the mobile golden clips returns their duration, size and streams
   - Done when: Software decode of a clip yields the expected frame count
   - Done when: fingerprint matches the mobile media id
-- [ ] `M1-vulkan-decode` Decode on our device and import frames without a copy - depends on M1-gpu-device, M1-ffmpeg-sys
+- [x] `M1-vulkan-decode` Decode on our device and import frames without a copy - depends on M1-gpu-device, M1-ffmpeg-sys
   - FFmpeg Vulkan hwcontext built from SharedDevice; AVVkFrame planes imported as wgpu textures with semaphore waits; NV12/P010 to RGB pass.
   - Done when: A 4K60 H.264 or HEVC clip decodes on the GPU at 60 fps or more on the reference machine
   - Done when: No CPU copy of the frame happens (checked by tracing)
   - Done when: The converted frame matches the software decode within tolerance
-- [ ] `M1-slint-shell` Show decoded frames in a Slint window on our device - depends on M1-vulkan-decode
+- [x] `M1-slint-shell` Show decoded frames in a Slint window on our device - depends on M1-vulkan-decode
   - clipra-ui window with Slint's wgpu renderer on WGPUConfiguration::Manual; the decoded frame shown as an Image.
   - Done when: A 4K60 clip plays in a Slint window on KDE Plasma Wayland without dropped frames
   - Done when: The window is Wayland-native
-- [ ] `M1-timeline-proto` Prototype the timeline component - depends on M1-slint-shell
+- [x] `M1-timeline-proto` Prototype the timeline component - depends on M1-slint-shell
   - A Slint timeline with lanes, 500 clips, zoom and scroll, virtualized.
   - Done when: Scrolling and zooming 500 clips stays at 60 fps on the reference machine
-- [ ] `M1-spike-report` Write the spike report and update the ADRs - depends on M1-slint-shell, M1-timeline-proto
+- [x] `M1-spike-report` Write the spike report and update the ADRs - depends on M1-slint-shell, M1-timeline-proto
   - docs/spikes/m1-shared-device.md with measurements; ADRs updated if a decision changes.
   - Done when: The report lists what worked, what did not and the numbers
 

@@ -166,7 +166,7 @@ impl VkFrameRef<'_> {
         unsafe {
             let fc = (*(*self.frame.ptr).hw_frames_ctx).data as *mut sys::AVHWFramesContext;
             let vkfc = (*fc).hwctx as *mut sys::AVVulkanFramesContext;
-            (*vkfc).format.map(|f| f.0 as u32)
+            (*vkfc).format.map(|f| f.0)
         }
     }
 
