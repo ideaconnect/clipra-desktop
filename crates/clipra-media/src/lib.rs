@@ -13,6 +13,7 @@ mod error;
 mod fingerprint;
 mod frame;
 mod hw;
+pub mod openh264;
 mod scale;
 
 pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};

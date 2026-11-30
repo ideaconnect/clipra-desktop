@@ -3,7 +3,8 @@
 //! Encoders are chosen by name from an allowlist, never by codec id, so a GPL encoder present in
 //! a system FFmpeg (libx264, libx265) or a non-free one (libfdk_aac) is never used (ADR 0002).
 //! Hardware first: Vulkan Video on the shared device; software only where an allowed encoder
-//! exists (openh264 for H.264, SVT-AV1 for AV1; none for HEVC).
+//! exists (OpenH264 for H.264, when the user allows it and it opens, see [`crate::openh264`];
+//! SVT-AV1 for AV1; none for HEVC).
 
 use std::ffi::CString;
 use std::path::Path;
@@ -14,6 +15,7 @@ use crate::demux::Packet;
 use crate::error::{MediaError, check};
 use crate::frame::Frame;
 use crate::hw::HwDevice;
+use crate::openh264::{self, Library};
 use crate::sys;
 
 /// The video codecs Clipra exports.
@@ -73,7 +75,8 @@ pub struct VideoEncoder {
 unsafe impl Send for VideoEncoder {}
 
 impl VideoEncoder {
-    /// The encoders this machine could use for `codec`, without opening them.
+    /// The encoders this machine could use for `codec`. Only OpenH264 is opened to find out
+    /// (once, see [`openh264::library`]): it counts only when the user allows it and it opens.
     pub fn available(
         codec: VideoCodecKind,
         hw: Option<&HwDevice>,
@@ -86,8 +89,13 @@ impl VideoEncoder {
                 let c = CString::new(*name).unwrap();
                 let found = unsafe { !sys::avcodec_find_encoder_by_name(c.as_ptr()).is_null() };
                 found
-                    && (*backend == EncoderBackend::Software
-                        || hw.is_some_and(|h| h.gpu.caps.has_video_encode()))
+                    && match backend {
+                        EncoderBackend::Vulkan => hw.is_some_and(|h| h.gpu.caps.has_video_encode()),
+                        EncoderBackend::Software if *name == openh264::ENCODER => {
+                            openh264::library().is_some()
+                        }
+                        EncoderBackend::Software => true,
+                    }
             })
             .collect()
     }
@@ -96,7 +104,12 @@ impl VideoEncoder {
     pub fn open(config: VideoEncoderConfig, hw: Option<&HwDevice>) -> Result<Self, MediaError> {
         let mut last = MediaError::Unsupported(format!("no allowed {:?} encoder", config.codec));
         for (name, backend) in Self::available(config.codec, hw) {
-            match Self::open_one(name, backend, config, hw) {
+            let library = if name == openh264::ENCODER {
+                openh264::library()
+            } else {
+                None
+            };
+            match Self::open_one(name, backend, config, hw, library.as_ref()) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     log::warn!("encoder {name} did not open: {e}");
@@ -107,11 +120,13 @@ impl VideoEncoder {
         Err(last)
     }
 
-    fn open_one(
+    /// Opens the encoder `name`; `openh264` is the library OpenH264 loads.
+    pub(crate) fn open_one(
         name: &'static str,
         backend: EncoderBackend,
         config: VideoEncoderConfig,
         hw: Option<&HwDevice>,
+        openh264: Option<&Library>,
     ) -> Result<Self, MediaError> {
         unsafe {
             let c_name = CString::new(name).unwrap();
@@ -181,10 +196,25 @@ impl VideoEncoder {
                     (*ctx).thread_count = 0;
                 }
             }
-            check(
-                "open the encoder",
-                sys::avcodec_open2(ctx, codec, ptr::null_mut()),
-            )?;
+            let mut opts = ptr::null_mut();
+            for (key, value) in openh264::open_options(name, openh264) {
+                sys::av_dict_set(&mut opts, key.as_ptr(), value.as_ptr(), 0);
+            }
+            let r = sys::avcodec_open2(ctx, codec, &mut opts);
+            // What is left was not used: a system FFmpeg has no `openh264_library` (it links
+            // OpenH264), which is harmless.
+            if !sys::av_dict_get(
+                opts,
+                c"".as_ptr(),
+                ptr::null(),
+                sys::AV_DICT_IGNORE_SUFFIX as i32,
+            )
+            .is_null()
+            {
+                log::debug!("encoder {name} ignored an option: FFmpeg links OpenH264");
+            }
+            sys::av_dict_free(&mut opts);
+            check("open the encoder", r)?;
             log::info!(
                 "video encoder {name} ({backend:?}) {}x{} at {} fps, {} b/s",
                 config.width,
