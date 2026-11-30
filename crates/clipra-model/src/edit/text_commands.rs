@@ -6,7 +6,7 @@
 use crate::clip::{Clip, ClipType, TextSpec};
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
-use crate::project::Project;
+use crate::project::{Layer, Project};
 
 /// Adds text clip `clip` on the first unlocked layer above L1 with room at its time, or on a new
 /// layer on top, so it shows over the video.
@@ -41,10 +41,23 @@ impl EditCommand for AddText {
             self.clip.r#type == ClipType::Text || self.clip.r#type == ClipType::TextCard,
             "Failed requirement."
         );
+        // Above every picture shown with it (desktop: a mosaic's cells, a picture in picture
+        // would cover it), at least above L1 as on mobile; on the first free layer from there.
+        let pictures = |layer: &Layer| {
+            layer.clips.iter().any(|c| {
+                matches!(c.r#type, ClipType::Video | ClipType::Photo) && c.overlaps(&self.clip)
+            })
+        };
+        let floor = project
+            .layers
+            .iter()
+            .rposition(pictures)
+            .map_or(1, |top| top + 1)
+            .max(1);
         let free = project
             .layers
             .iter()
-            .skip(1)
+            .skip(floor)
             .find(|layer| !layer.locked && !layer.clips.iter().any(|c| c.overlaps(&self.clip)));
         let target = match free {
             Some(l) => LayerTarget::Existing(l.id.clone()),

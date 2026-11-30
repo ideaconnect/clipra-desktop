@@ -56,6 +56,41 @@ fn text_goes_on_the_first_free_layer_above_the_video() {
     assert_eq!("t", top.clips[0].id);
 }
 
+/// Desktop: text goes above the pictures shown with it, such as a mosaic's cells on higher
+/// layers, so nothing covers it.
+#[test]
+fn text_goes_above_the_pictures_it_shows_with() {
+    let photo = |id: &str, cell: i32| Clip {
+        source: Some(MediaRef::new(id, 0, 10 * SEC)),
+        cell: Some(cell),
+        ..Clip::new(id, ClipType::Photo, 0, 10 * SEC)
+    };
+    let mosaic = Project {
+        layers: vec![
+            Layer {
+                clips: vec![photo("forest", 0)],
+                ..Layer::new("L1")
+            },
+            Layer::new("L2"),
+            Layer {
+                clips: vec![photo("mountain", 1)],
+                ..Layer::new("L3")
+            },
+            Layer::new("L4"),
+        ],
+        ..Project::new("p", "p")
+    };
+    let titled = AddText::new(text("t", SEC)).apply(&mosaic).unwrap();
+    assert_eq!(
+        "t", titled.layers[3].clips[0].id,
+        "on L4, above the mountain"
+    );
+    assert!(titled.layers[1].clips.is_empty());
+    // After the pictures end, the first free layer above L1 again.
+    let later = AddText::new(text("t", 20 * SEC)).apply(&mosaic).unwrap();
+    assert_eq!("t", later.layers[1].clips[0].id);
+}
+
 #[test]
 fn a_background_makes_a_card() {
     let card = SetText::new(
