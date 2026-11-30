@@ -23,7 +23,7 @@ use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, BlendMode, Clip, ClipType, DeleteClip, DuplicateClip,
     Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
     MediaKind, MediaRef, Project, Reason, SetBlend, SetLayerHidden, SetLayerLocked, SetLayerMuted,
-    SetTransform, SplitClip, TrimClip, UnlinkClip, random_id,
+    SetStabilize, SetTransform, SplitClip, Stabilization, TrimClip, UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files, pick_save_path};
 use slint::platform::Key;
@@ -144,6 +144,9 @@ pub struct EditorVm {
     /// Waveforms by media id (`None`: no sound).
     waves: HashMap<String, Option<Arc<Waveform>>>,
     exporting: Option<Exporting>,
+    /// Media whose camera motion is being analysed, and when that was last checked.
+    stabilizing: HashSet<String>,
+    stabilize_checked: Instant,
 }
 
 impl EditorVm {
@@ -195,6 +198,8 @@ impl EditorVm {
             message: None,
             waves: HashMap::new(),
             exporting: None,
+            stabilizing: HashSet::new(),
+            stabilize_checked: Instant::now(),
         }
     }
 
@@ -410,7 +415,7 @@ impl EditorVm {
                     .set_inspector_tab(InspectorTab::Speed);
             }
             TimelineTool::Freeze => self.on_selected(ui, |id| FreezeFrame::new(id, playhead)),
-            TimelineTool::Stabilize => self.say(ui, EditorMessage::NotAvailable),
+            TimelineTool::Stabilize => self.toggle_stabilize(ui),
             TimelineTool::DetachAudio => self.on_selected(ui, ExtractAudio::new),
             TimelineTool::Linked => {
                 let Some(id) = self.selected() else { return };
@@ -428,6 +433,64 @@ impl EditorVm {
                 self.edit(ui, AddLayer::new(random_id()));
             }
         }
+    }
+
+    /// Steadies the selected video clip (#54), or stops; turned on, its media's camera motion
+    /// is analysed in the background unless it is known (mobile `setStabilize` and
+    /// `cancelStabilize`).
+    fn toggle_stabilize(&mut self, ui: &Rc<Ui>) {
+        let Some(id) = self.selected() else { return };
+        let project = self.project();
+        let Some((_, clip)) = project.find_clip(&id) else {
+            return;
+        };
+        let asset = clip
+            .source
+            .as_ref()
+            .and_then(|s| project.asset(&s.media_id))
+            .cloned();
+        let Some(asset) = asset.filter(|_| clip.r#type == ClipType::Video) else {
+            self.say(ui, EditorMessage::NotAvailable);
+            return;
+        };
+        if clip.stabilize.is_some() {
+            ui.ctx.stabilizer.cancel(&asset.id);
+            self.stabilizing.remove(&asset.id);
+            self.edit(ui, SetStabilize::new(id, None));
+        } else if self.edit(ui, SetStabilize::new(id, Some(Stabilization::default())))
+            && ui.ctx.stabilizer.request(&ui.ctx.jobs, &asset)
+        {
+            self.stabilizing.insert(asset.id);
+        }
+    }
+
+    /// Draws the steadied clips once their analysis is done.
+    fn check_stabilizing(&mut self, ui: &Rc<Ui>) {
+        if self.stabilizing.is_empty()
+            || self.stabilize_checked.elapsed() < Duration::from_millis(500)
+        {
+            return;
+        }
+        self.stabilize_checked = Instant::now();
+        let failed = ui.ctx.stabilizer.failed();
+        let working = ui.ctx.stabilizer.progress();
+        let done: Vec<String> = self
+            .stabilizing
+            .iter()
+            .filter(|id| !working.contains_key(*id))
+            .filter(|id| failed.contains(*id) || ui.ctx.stabilizer.motion(id).is_some())
+            .cloned()
+            .collect();
+        if done.is_empty() {
+            return;
+        }
+        for id in &done {
+            self.stabilizing.remove(id);
+            if failed.contains(id) {
+                self.say(ui, EditorMessage::NotAvailable);
+            }
+        }
+        self.changed(ui);
     }
 
     fn clip_clicked(&mut self, ui: &Rc<Ui>, index: i32) {
@@ -774,6 +837,7 @@ impl EditorVm {
 
     /// Draws the preview when it plays or changed; called every few milliseconds.
     pub fn tick(&mut self, ui: &Rc<Ui>) {
+        self.check_stabilizing(ui);
         if let Some((speed, since)) = self.reverse {
             let back = (since.elapsed().as_secs_f64() * speed * 1e6) as i64;
             self.reverse = Some((speed, Instant::now()));

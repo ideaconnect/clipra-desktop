@@ -74,6 +74,19 @@ fn mono(stereo: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// Where `media_id` speaks, when [`speech`] has found it before; `None` until then.
+pub fn cached_speech(cache: &MediaCache, media_id: &str) -> Option<Vec<RangeInclusive<i64>>> {
+    let text = std::fs::read_to_string(cache.speech(media_id)).ok()?;
+    Some(
+        text.lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ').filter_map(|p| p.parse::<i64>().ok());
+                Some(parts.next()?..=parts.next()?)
+            })
+            .collect(),
+    )
+}
+
 /// Where `media_id` (at `path`) speaks, in microseconds of the media: from the cache, or found
 /// now and kept. `None` without sound.
 pub fn speech(
@@ -82,15 +95,8 @@ pub fn speech(
     path: &Path,
 ) -> Result<Option<Vec<RangeInclusive<i64>>>, MediaError> {
     let file = cache.speech(media_id);
-    if let Ok(text) = std::fs::read_to_string(&file) {
-        return Ok(Some(
-            text.lines()
-                .filter_map(|line| {
-                    let mut parts = line.split(' ').filter_map(|p| p.parse::<i64>().ok());
-                    Some(parts.next()?..=parts.next()?)
-                })
-                .collect(),
-        ));
+    if let Some(found) = cached_speech(cache, media_id) {
+        return Ok(Some(found));
     }
     let mut detector = SpeechDetector::new(SAMPLE_RATE);
     if !decode(path, 0, None, |block| detector.add(&mono(block)))? {

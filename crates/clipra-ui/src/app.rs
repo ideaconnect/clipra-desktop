@@ -11,6 +11,7 @@ use clipra_engine::cache::MediaCache;
 use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::library::Library;
 use clipra_engine::settings::Settings;
+use clipra_engine::stabilize::Stabilizer;
 use clipra_engine::{FrameImporter, ImportError};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
@@ -31,6 +32,8 @@ pub struct AppContext {
     pub cache: MediaCache,
     pub jobs: Arc<Jobs>,
     pub settings: RefCell<Settings>,
+    /// Camera motion analysis for Stabilize (#54), shared by every project.
+    pub stabilizer: Arc<Stabilizer>,
 }
 
 impl AppContext {
@@ -43,15 +46,22 @@ impl AppContext {
             .map(Arc::new);
         let importer = Arc::new(FrameImporter::new(gpu.clone())?);
         let settings = Settings::load(&dirs.settings_file());
+        let cache = MediaCache::new(dirs.cache.clone());
+        let stabilizer = Arc::new(Stabilizer::new(
+            cache.clone(),
+            Some(gpu.clone()),
+            hw.clone(),
+        ));
         let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 6));
         Ok(Self {
             gpu,
             hw,
             importer,
             library: Library::new(dirs.clone()),
-            cache: MediaCache::new(dirs.cache.clone()),
+            cache: cache.clone(),
             jobs: Arc::new(Jobs::new(workers)),
             settings: RefCell::new(settings),
+            stabilizer,
             dirs,
         })
     }

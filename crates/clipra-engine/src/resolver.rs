@@ -5,6 +5,7 @@
 //! compositor draws them.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,9 @@ use clipra_model::cube_lut::CubeLut;
 use clipra_model::{CaptionSpec, MediaAsset, TextSpec};
 
 use crate::cache::MediaCache;
+use crate::cutout_file::MaskFile;
 use crate::import::uri_path;
+use crate::render::media::{CameraMotion, CutoutMasks};
 use crate::render::project_render::{MediaResolver, built_in_lut};
 use crate::render::timeline::Picture;
 
@@ -73,6 +76,19 @@ impl DesktopResolver {
 }
 
 impl MediaResolver for DesktopResolver {
+    fn speech(&self, asset: &MediaAsset) -> Option<Vec<RangeInclusive<i64>>> {
+        crate::sound_analysis::cached_speech(&self.cache, &asset.id)
+    }
+
+    fn cutout(&self, asset: &MediaAsset) -> Option<Arc<dyn CutoutMasks>> {
+        let masks = MaskFile::open(&self.cache.cutout(&asset.id))?;
+        Some(Arc::new(masks))
+    }
+
+    fn camera_motion(&self, asset: &MediaAsset) -> Option<Arc<CameraMotion>> {
+        crate::stabilize::cached(&self.cache.stabilize(&asset.id))
+    }
+
     fn source(&self, asset: &MediaAsset) -> Option<PathBuf> {
         if let Purpose::Preview { proxies: true } = self.purpose {
             let proxy = self.cache.proxy(&asset.id);
