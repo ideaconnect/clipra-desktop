@@ -22,6 +22,7 @@ fn animation(enter: Option<&str>, exit: Option<&str>, r#loop: Option<&str>) -> A
         enter: enter.map(str::to_string),
         exit: exit.map(str::to_string),
         r#loop: r#loop.map(str::to_string),
+        ..Animation::default()
     }
 }
 
@@ -173,6 +174,125 @@ fn clips_are_animated_and_split_keeps_each_end() {
     );
     assert_eq!(
         Some(animation(None, Some("fade"), Some("pulse"))),
+        split.find_clip("v2").unwrap().1.animation
+    );
+}
+
+/// Desktop: In and Out last as long as they are set to, at most half the clip when it goes both
+/// ways and at most the whole clip when it goes one way; unset, they keep mobile's 0.6 s.
+#[test]
+fn in_and_out_last_as_long_as_they_are_set_to() {
+    let fade = Animation {
+        enter_us: Some(2 * SEC),
+        exit_us: Some(SEC),
+        ..animation(Some("fade"), Some("fade"), None)
+    };
+    assert_eq!(2 * SEC, Animations::enter_length_us(&fade, 10 * SEC));
+    assert_eq!(SEC, Animations::exit_length_us(&fade, 10 * SEC));
+    // Halfway through a 2 s fade in, and through a 1 s fade out.
+    assert_close(0.5, motion_in(&fade, SEC, 10 * SEC).opacity, 1e-5);
+    assert_close(1.0, motion_in(&fade, 2 * SEC, 10 * SEC).opacity, 1e-5);
+    assert_close(1.0, motion_in(&fade, 9 * SEC, 10 * SEC).opacity, 1e-5);
+    assert_close(0.5, motion_in(&fade, 9_500_000, 10 * SEC).opacity, 1e-5);
+    // Going both ways, each is at most half the clip.
+    assert_eq!(1_500_000, Animations::enter_length_us(&fade, 3 * SEC));
+    // Going one way, In can take the whole clip.
+    let slow_in = Animation {
+        enter_us: Some(5 * SEC),
+        ..animation(Some("fade"), None, None)
+    };
+    assert_eq!(4 * SEC, Animations::enter_length_us(&slow_in, 4 * SEC));
+    assert_close(0.5, motion_in(&slow_in, 2 * SEC, 4 * SEC).opacity, 1e-5);
+    // Unset is mobile's length; set, at least 0.1 s.
+    let plain = animation(Some("fade"), Some("fade"), None);
+    assert_eq!(600_000, Animations::enter_length_us(&plain, 10 * SEC));
+    assert_eq!(500_000, Animations::exit_length_us(&plain, SEC));
+    let blink = Animation {
+        exit_us: Some(10_000),
+        ..plain.clone()
+    };
+    assert_eq!(100_000, Animations::exit_length_us(&blink, 10 * SEC));
+    // Text moves over the length set too.
+    let typed = Animation {
+        enter_us: Some(2 * SEC),
+        ..animation(Some("typewriter"), Some("fade"), None)
+    };
+    assert_eq!(
+        Some(TextMotion::new("typewriter", 0.5, false)),
+        Animations::text_motion(Some(&typed), SEC, 10 * SEC),
+    );
+    assert_eq!(
+        Some(TextMotion::new("fade", 0.5, true)),
+        Animations::text_motion(Some(&typed), 9_700_000, 10 * SEC),
+    );
+}
+
+#[test]
+fn a_length_is_kept_to_what_the_clip_has_room_for() {
+    let fade = animation(Some("fade"), Some("fade"), None);
+    let longer = Animations::with_length(&fade, false, 3 * SEC, 10 * SEC);
+    assert_eq!(Some(3 * SEC), longer.enter_us);
+    assert_eq!(None, longer.exit_us);
+    let too_long = Animations::with_length(&fade, true, 8 * SEC, 10 * SEC);
+    assert_eq!(Some(5 * SEC), too_long.exit_us);
+    let too_short = Animations::with_length(&fade, true, 0, 10 * SEC);
+    assert_eq!(Some(100_000), too_short.exit_us);
+}
+
+/// The lengths are desktop fields: written only when set, so a mobile project reads and writes
+/// as it did.
+#[test]
+fn lengths_are_saved_only_when_set() {
+    let plain = animation(Some("fade"), None, None);
+    let json = serde_json::to_value(&plain).unwrap();
+    assert_eq!(json, serde_json::json!({ "enter": "fade" }));
+    let set = Animation {
+        enter_us: Some(1_500_000),
+        ..plain
+    };
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({ "enter": "fade", "enterUs": 1_500_000 })
+    );
+    assert_eq!(set, serde_json::from_value::<Animation>(json).unwrap());
+}
+
+/// A split part keeps the length of the end it keeps.
+#[test]
+fn a_split_keeps_each_ends_length() {
+    let clip = Clip {
+        source: Some(MediaRef::new("v", 0, 4 * SEC)),
+        animation: Some(Animation {
+            enter_us: Some(SEC),
+            exit_us: Some(2 * SEC),
+            ..animation(Some("fade"), Some("zoom_out"), None)
+        }),
+        ..Clip::new("v", ClipType::Video, 0, 4 * SEC)
+    };
+    let project = Project {
+        layers: vec![Layer {
+            clips: vec![clip],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "Lengths")
+    };
+    let split = SplitClip::new("v", 2 * SEC)
+        .ids(|| "v2".to_string())
+        .apply(&project)
+        .unwrap();
+    assert_eq!(
+        Some(Animation {
+            enter_us: Some(SEC),
+            ..animation(Some("fade"), None, None)
+        }),
+        split.find_clip("v").unwrap().1.animation
+    );
+    assert_eq!(
+        Some(Animation {
+            exit_us: Some(2 * SEC),
+            ..animation(None, Some("zoom_out"), None)
+        }),
         split.find_clip("v2").unwrap().1.animation
     );
 }

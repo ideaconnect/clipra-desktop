@@ -20,7 +20,7 @@ use slint::{Color, ComponentHandle, SharedString};
 
 use super::tenths;
 use crate::app::Ui;
-use crate::editor::{EditorVm, update_rows, with_editor};
+use crate::editor::{EditorVm, animation_lengths, update_rows, with_animation_length, with_editor};
 use crate::tr::{locale, tr, trf};
 use crate::{LibraryState, TemplateView, TextClipView, TileView};
 
@@ -485,6 +485,7 @@ impl EditorVm {
         let (card_hue, _, card_shade) = argb_to_hsv(card);
         let (text_hue, _, text_shade) = argb_to_hsv(spec.color);
         let words = &self.library.text.words;
+        let (enter_length, exit_length) = animation_lengths(clip);
         state.set_text(TextClipView {
             card: clip.r#type == ClipType::TextCard,
             place: trf(
@@ -516,6 +517,8 @@ impl EditorVm {
             text_shade: text_shade.max(0.2),
             enter: place(&Animations::TEXT_IN, &animation.enter),
             exit: place(&Animations::TEXT_OUT, &animation.exit),
+            enter_length: enter_length.into(),
+            exit_length: exit_length.into(),
         });
         state.set_output_height(project.format.output_size().height);
         let fonts: Vec<SharedString> = TextFonts::ALL.iter().map(|f| (*f).into()).collect();
@@ -584,6 +587,17 @@ impl EditorVm {
         if clip.animation.clone().unwrap_or_default() != animation {
             let animation = (!animation.is_empty()).then_some(animation);
             self.edit(ui, SetAnimation::new(clip.id, animation));
+        }
+    }
+
+    /// A length typed for the animation in, or out (`out`); a typo puts the length back.
+    fn text_animation_length(&mut self, ui: &Rc<Ui>, out: bool, text: &str) {
+        let Some(clip) = self.text_clip() else { return };
+        match with_animation_length(&clip, out, text) {
+            Some(animation) if Some(&animation) != clip.animation.as_ref() => {
+                self.edit(ui, SetAnimation::new(clip.id, Some(animation)));
+            }
+            _ => self.refresh_library(ui),
         }
     }
 
@@ -741,6 +755,9 @@ pub(super) fn bind(s: &LibraryState<'_>) {
         with_editor(|e, ui| {
             e.set_text_animation(ui, |a| a.exit = animation_at(&Animations::TEXT_OUT, i));
         })
+    });
+    s.on_animation_length_edited(|out, text| {
+        with_editor(|e, ui| e.text_animation_length(ui, out, &text));
     });
 }
 

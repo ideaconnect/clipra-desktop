@@ -3,10 +3,6 @@
 //! that service can't be reached (a sandbox that only allows the portals). Other systems show
 //! nothing yet. Nothing leaves the machine: both are local D-Bus services.
 
-/// The app id, which notification servers use to find the app's name and icon.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-const APP_ID: &str = "tech.idct.Clipra";
-
 /// Shows a notification with `title` and `body`. Blocks while the bus answers, so call it off
 /// the UI thread. Best effort: an error only says why nothing was shown.
 pub fn notify(title: &str, body: &str) -> std::io::Result<()> {
@@ -20,7 +16,7 @@ mod imp {
     use zbus::blocking::Connection;
     use zbus::zvariant::Value;
 
-    use super::APP_ID;
+    use crate::APP_ID;
 
     pub fn notify(title: &str, body: &str) -> std::io::Result<()> {
         let bus = Connection::session().map_err(std::io::Error::other)?;

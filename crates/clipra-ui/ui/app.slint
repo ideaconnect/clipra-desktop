@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { KeyboardFocus } from "components/base.slint";
+import { Icons, KeyboardFocus } from "components/base.slint";
 import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerMenu, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView } from "editor.slint";
 import { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor } from "inspector/state.slint";
@@ -45,6 +45,8 @@ export component AppWindow inherits Window {
     in-out property <Screen> screen: Screen.home;
 
     title: EditorState.project-name != "" && root.screen != Screen.home ? EditorState.project-name + " - Clipra" : "Clipra";
+    // Shown by X11 and Windows; Wayland takes the icon of the desktop file named by the app id.
+    icon: Icons.logo;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 1280px;

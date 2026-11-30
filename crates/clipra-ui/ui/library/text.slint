@@ -6,7 +6,7 @@
 import { Theme } from "../theme.slint";
 import { FocusRing, FocusStart, Icons, Pressable, TextKeys } from "../components/base.slint";
 import { Chip, ChipLook } from "../components/chips.slint";
-import { SectionLabel } from "../components/controls.slint";
+import { NumericField, SectionLabel } from "../components/controls.slint";
 import { PrimaryButton, SecondaryButton } from "../components/buttons.slint";
 import { LibraryState } from "state.slint";
 import { ChoiceRow, LabelledSlider, LibraryIcons, LookTile, PanelButton, Swatch } from "parts.slint";
@@ -390,16 +390,36 @@ component CustomColorCard inherits Rectangle {
     }
 }
 
-// None, then the text animations, as chips; the picked one filled (light).
+// None, then the text animations, as chips; the picked one filled (light). Desktop: how long
+// the picked one lasts, in seconds, beside the title.
 component AnimationChips inherits VerticalLayout {
     in property <string> title;
     in property <[string]> choices;
     in property <int> selected;
+    // "0.6"; empty for None.
+    in property <string> length;
     callback picked(index: int);
+    callback length-edited(text: string);
 
     spacing: Theme.space-3;
-    SectionLabel {
-        text: root.title;
+    HorizontalLayout {
+        // As tall with the length as without, so the chips stay put when it shows.
+        min-height: 32px;
+        spacing: Theme.space-3;
+        SectionLabel {
+            horizontal-stretch: 1;
+            text: root.title;
+        }
+        if root.length != "": NumericField {
+            width: 128px;
+            height: 32px;
+            label: @tr("Length");
+            value: root.length;
+            unit: "s";
+            edited(text) => {
+                root.length-edited(text);
+            }
+        }
     }
     FlexboxLayout {
         spacing: Theme.space-2;
@@ -547,16 +567,24 @@ export component TextInspector inherits Rectangle {
                     @tr("Glitch in"),
                 ];
                 selected: LibraryState.text.enter;
+                length: LibraryState.text.enter-length;
                 picked(i) => {
                     LibraryState.enter-picked(i);
+                }
+                length-edited(text) => {
+                    LibraryState.animation-length-edited(false, text);
                 }
             }
             AnimationChips {
                 title: @tr("Animation out");
                 choices: [@tr("None"), @tr("Fade"), @tr("Pop"), @tr("Slide")];
                 selected: LibraryState.text.exit;
+                length: LibraryState.text.exit-length;
                 picked(i) => {
                     LibraryState.exit-picked(i);
+                }
+                length-edited(text) => {
+                    LibraryState.animation-length-edited(true, text);
                 }
             }
         }

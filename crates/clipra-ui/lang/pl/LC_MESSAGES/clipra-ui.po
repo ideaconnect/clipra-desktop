@@ -1048,6 +1048,9 @@ msgstr "Polecany"
 msgid "High"
 msgstr "Wysoka"
 
+msgid "Bitrate"
+msgstr "Przepływność"
+
 msgid "Burn in"
 msgstr "Wtopione"
 

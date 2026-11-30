@@ -1,6 +1,7 @@
 //! Developer tasks: `cargo xtask <task>`.
 
 mod budgets;
+mod desktop;
 mod ffmpeg;
 mod flatpak;
 mod package;
@@ -33,6 +34,10 @@ const HELP: &str = "cargo xtask <task>
       --version X     the release version (default: the workspace version)
       --ffmpeg DIR    the FFmpeg prefix (default target/ffmpeg-9.1, built when missing)
       --skip-build    package the binary already in target/release
+  desktop           put the build in target/release in the application menu, with the desktop
+                    file and icons in ~/.local/share, so the desktop shows Clipra's name and
+                    icon for its window
+      --remove        take them out again
   flatpak-sources   write packaging/flatpak/cargo-sources.json from Cargo.lock (the format
                     of flatpak-cargo-generator)
   licenses          generate the crate list of the Open source licenses screen
@@ -58,6 +63,7 @@ fn main() -> ExitCode {
         Some("theme") => theme(),
         Some("ffmpeg") => ffmpeg::task(rest),
         Some("package") => package::task(rest),
+        Some("desktop") => desktop::task(rest),
         Some("flatpak-sources") => flatpak::task(rest),
         Some("budgets") => budgets::task(rest),
         None | Some("help" | "--help" | "-h") => {

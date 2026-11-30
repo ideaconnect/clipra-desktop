@@ -20,6 +20,7 @@ fn animation() -> Animation {
         enter: Some("zoom_in".into()),
         exit: Some("slide_down".into()),
         r#loop: Some("pulse".into()),
+        ..Animation::default()
     }
 }
 

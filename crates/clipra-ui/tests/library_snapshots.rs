@@ -332,6 +332,8 @@ fn text_panels_match_the_board() {
         text_shade: 1.0,
         enter: 1,
         exit: 1,
+        enter_length: "0.6".into(),
+        exit_length: "0.6".into(),
     });
     l.set_inspector(LibraryInspector::Text);
     app.set_screen(Screen::Editor);

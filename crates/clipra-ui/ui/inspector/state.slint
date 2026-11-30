@@ -168,8 +168,9 @@ export struct AnimateTabView {
     loop: [ChoiceView],
     // Text has its own animations in and out, and no loop.
     text: bool,
-    // "0.6 s": how long In and Out take on this clip.
-    length: string,
+    // "0.6": how long In and Out take on this clip, in seconds; empty when there is none.
+    enter-length: string,
+    exit-length: string,
 }
 
 // A point over the preview, from the overlay's top-left corner.
@@ -272,6 +273,8 @@ export global InspectorState {
     // Animate: `row` 0 is In, 1 Out, 2 Loop.
     in property <AnimateTabView> animate;
     callback animation-picked(row: int, index: int);
+    // A length typed for In (row 0) or Out (1).
+    callback animation-length-edited(row: int, text: string);
 
     // The handles on the preview. Positions are from the overlay's top-left corner.
     in property <TransformOverlayView> overlay;

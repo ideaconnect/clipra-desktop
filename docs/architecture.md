@@ -130,6 +130,7 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 - Directories: data (`projects/`, `models/`, `luts/`, `recordings/`, `templates.json`, `settings.json`), cache, default export folder (`~/Videos/Clipra`).
 - File chooser, notifications and network status (metered) through XDG desktop portals (`ashpd`) on Linux; Windows implementations come with the port.
 - "Show in file manager" and "Open" through the OpenURI portal.
+- The app id `tech.idct.Clipra` (`APP_ID`), the name of the desktop file in `packaging/linux`. The window sets it before it shows (`slint::set_xdg_app_id`): Wayland has no window icon of its own, so the desktop finds the window's name and icon through that desktop file. The window also carries the logo as its icon for X11 and Windows. A build run from the tree has no installed desktop file; `cargo xtask desktop` adds one, with the icons, to `~/.local/share` (`--remove` takes them out).
 
 ## 11. UI (`clipra-ui`)
 

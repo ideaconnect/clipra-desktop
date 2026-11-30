@@ -95,6 +95,7 @@ Screens: `TabletEditor--speed-tab`, `TabletEditor--animate-tab`.
 - Constant speed 0.25×, 0.5×, 1×, 1.5×, 2×, 4×. Pitch is kept.
 - Speed ramps: Montage, Hero, Bullet, Flash in, Flash out, Custom.
 - Clip animations: In (Fade, Zoom in, Slide up, Spin), Out (None, Fade, Zoom out, Slide down), Loop (Ken Burns, Shake, Pulse).
+- In and Out last 0.6 s, or half a shorter clip. Desktop: each has a Length, typed in seconds (at least 0.1 s; at most half the clip when it animates both ways, the whole clip when it animates one way). It is saved as the optional `enterUs` and `exitUs` of the animation; the mobile app ignores them and uses 0.6 s.
 - Freeze frame, reverse.
 
 ## 6. Filters
@@ -142,7 +143,7 @@ Screens: `TabletText`, `Text`.
 - Text card: a full-frame clip with a background colour (Black, White, Yellow, Red, Blue, Green, custom) and text.
 - Text on any layer over video. Font, weight, alignment, size. Fonts are the three bundled families (Bricolage Grotesque, Geist, Geist Mono).
 - Effects: None, Outline, Shadow, Glow, Neon, Box, Gradient, Extrude, Glitch, Hollow, Retro, Marker.
-- Animation in: None, Typewriter, Fade up, Pop, Slide, Bounce, Wave, Glitch in. Animation out.
+- Animation in: None, Typewriter, Fade up, Pop, Slide, Bounce, Wave, Glitch in. Animation out. Desktop: each has a Length, as clip animations do (section 5).
 - Templates: Text card, Title, Lower third, Subtitle, Callout, End credits. Save as template.
 - Safe area guides.
 
@@ -207,6 +208,7 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 - Resolution 720p, 1080p, 2K, 4K. Frame rate 24 to 60. Codec H.264 (plays everywhere), HEVC (smaller), AV1 (smallest). A codec the machine cannot encode is shown disabled with the reason (desktop: "Not on this GPU"); HEVC needs a hardware encoder, H.264 and AV1 fall back to slower software encoders with a notice.
 - Desktop: H.264 is encoded on the GPU first. Its software encoder is Cisco's OpenH264 binary, which Clipra never ships (ADR 0002): when the GPU cannot encode H.264 and no OpenH264 that the user allows works, the H.264 option says "Needs OpenH264" and offers to download it from Cisco, with its size ("Download · 629 kB"), the metered-connection prompt (section 18), progress and Cancel; once it is installed, H.264 encodes in software with the notice. When OpenH264 is downloaded but turned off, the offer turns it back on. The offer is never shown when the GPU encodes H.264. The download comes from Cisco's server, pinned to OpenH264 2.7.0 and checked (the archive and the unpacked library, SHA-256), into the data folder's `codecs`. Without a download, a system OpenH264 (Fedora's Cisco-built `openh264`) is used when the user allows it. Wherever the user controls it, the app shows "OpenH264 Video Codec provided by Cisco Systems, Inc."
 - Quality: Smaller, Recommended, High. Captions: Burn in, Separate `.srt`, Off.
+- Desktop: Quality also has Custom, a video bitrate typed in Mbps (0.5 to 200). It starts from the bitrate shown when it is picked and stays whatever the resolution, frame rate and codec. It is saved as the optional `customMbps`; the mobile app ignores it and exports at the preset under it.
 - Also save: captions `.srt`, audio-only `.m4a`, thumbnail `.jpg`, project `.otio`.
 - Estimated size. Base H.264 bitrates at 30 fps: 720p 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps. Multipliers: frame rate above 30 ×1.5; quality ×0.6 / ×1 / ×1.6; HEVC ×0.6; AV1 ×0.5. Size = bitrate × duration / 8 + about 1.3 MB of audio.
 - Desktop: the output file is chosen with a Save dialog; the default folder is `~/Videos/Clipra`.

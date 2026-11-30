@@ -131,6 +131,7 @@ impl SplitClip {
             .as_ref()
             .map(|a| Animation {
                 exit: None,
+                exit_us: None,
                 ..a.clone()
             })
             .filter(|a| !a.is_empty());
@@ -145,6 +146,7 @@ impl SplitClip {
             .as_ref()
             .map(|a| Animation {
                 enter: None,
+                enter_us: None,
                 ..a.clone()
             })
             .filter(|a| !a.is_empty());

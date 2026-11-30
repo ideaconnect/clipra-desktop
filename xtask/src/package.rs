@@ -603,33 +603,40 @@ fn stage_app(dest: &Path, binary: &Path, libs: &Libraries, with_codecs: bool) ->
     Ok(())
 }
 
-/// The desktop file, the metainfo and the icons, under a `share` directory.
-fn stage_share(share: &Path) -> Result<()> {
+/// The desktop file, the metainfo and the icons: each file, and where it goes under a `share`
+/// directory.
+pub fn share_files() -> Result<Vec<(PathBuf, PathBuf)>> {
     let root = util::root();
     let linux = root.join("packaging/linux");
-    util::install(
-        &linux.join(format!("{APP_ID}.desktop")),
-        &share.join(format!("applications/{APP_ID}.desktop")),
-        0o644,
-    )?;
-    util::install(
-        &linux.join(format!("{APP_ID}.metainfo.xml")),
-        &share.join(format!("metainfo/{APP_ID}.metainfo.xml")),
-        0o644,
-    )?;
-    util::install(
-        &root.join("design/logo/clipra-icon.svg"),
-        &share.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")),
-        0o644,
-    )?;
+    let mut files = vec![
+        (
+            linux.join(format!("{APP_ID}.desktop")),
+            PathBuf::from(format!("applications/{APP_ID}.desktop")),
+        ),
+        (
+            linux.join(format!("{APP_ID}.metainfo.xml")),
+            PathBuf::from(format!("metainfo/{APP_ID}.metainfo.xml")),
+        ),
+        (
+            root.join("design/logo/clipra-icon.svg"),
+            PathBuf::from(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")),
+        ),
+    ];
     for entry in fs::read_dir(linux.join("icons"))? {
         let size = entry?.file_name();
         let size = size.to_string_lossy();
-        util::install(
-            &linux.join(format!("icons/{size}/{APP_ID}.png")),
-            &share.join(format!("icons/hicolor/{size}/apps/{APP_ID}.png")),
-            0o644,
-        )?;
+        files.push((
+            linux.join(format!("icons/{size}/{APP_ID}.png")),
+            PathBuf::from(format!("icons/hicolor/{size}/apps/{APP_ID}.png")),
+        ));
+    }
+    Ok(files)
+}
+
+/// The desktop file, the metainfo and the icons, under a `share` directory.
+fn stage_share(share: &Path) -> Result<()> {
+    for (from, to) in share_files()? {
+        util::install(&from, &share.join(to), 0o644)?;
     }
     Ok(())
 }

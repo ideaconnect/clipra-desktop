@@ -71,9 +71,55 @@ impl Animations {
     const PULSE: f32 = 0.04;
     const PULSE_HZ: f32 = 1.2;
 
+    /// The shortest In or Out that can be set (desktop).
+    pub const MIN_LENGTH_US: i64 = 100_000;
+
     /// How long an animation in or out lasts: 0.6 s, or half a shorter clip.
     pub fn length_us(clip_duration_us: i64) -> i64 {
         Self::LENGTH_US.min(clip_duration_us / 2).max(1)
+    }
+
+    /// How long `animation`'s In lasts on a clip `duration_us` long: [`Self::length_us`], or,
+    /// desktop, the length set for it (at least 0.1 s), at most half the clip when it also goes
+    /// out and at most the whole clip when it doesn't.
+    pub fn enter_length_us(animation: &Animation, duration_us: i64) -> i64 {
+        Self::length_set(animation.enter_us, animation.exit.is_some(), duration_us)
+    }
+
+    /// How long `animation`'s Out lasts: as [`Self::enter_length_us`], with In the other side.
+    pub fn exit_length_us(animation: &Animation, duration_us: i64) -> i64 {
+        Self::length_set(animation.exit_us, animation.enter.is_some(), duration_us)
+    }
+
+    /// `animation` with In (Out when `out`) set to last `length_us` on a clip `duration_us` long,
+    /// kept to what it can last there (desktop).
+    pub fn with_length(
+        animation: &Animation,
+        out: bool,
+        length_us: i64,
+        duration_us: i64,
+    ) -> Animation {
+        let mut a = animation.clone();
+        if out {
+            a.exit_us = Some(length_us);
+            a.exit_us = Some(Self::exit_length_us(&a, duration_us));
+        } else {
+            a.enter_us = Some(length_us);
+            a.enter_us = Some(Self::enter_length_us(&a, duration_us));
+        }
+        a
+    }
+
+    fn length_set(set_us: Option<i64>, both_ways: bool, duration_us: i64) -> i64 {
+        let Some(set_us) = set_us else {
+            return Self::length_us(duration_us);
+        };
+        let room = if both_ways {
+            duration_us / 2
+        } else {
+            duration_us
+        };
+        set_us.max(Self::MIN_LENGTH_US).min(room).max(1)
     }
 
     /// The clip's `base` transform and full opacity, `offset_us` into a clip `duration_us`
@@ -92,7 +138,7 @@ impl Animations {
         };
         let mut t = base;
         let mut opacity = 1.0f32;
-        let length = Self::length_us(duration_us);
+        let length = Self::enter_length_us(animation, duration_us);
         if let Some(enter) = animation.enter.as_deref()
             && offset_us < length
         {
@@ -113,6 +159,7 @@ impl Animations {
                 _ => {}
             }
         }
+        let length = Self::exit_length_us(animation, duration_us);
         let exit_from = duration_us - length;
         if let Some(exit) = animation.exit.as_deref()
             && offset_us > exit_from
@@ -162,13 +209,14 @@ impl Animations {
         duration_us: i64,
     ) -> Option<TextMotion> {
         let animation = animation?;
-        let length = Self::length_us(duration_us);
+        let length = Self::enter_length_us(animation, duration_us);
         if let Some(enter) = &animation.enter
             && offset_us < length
         {
             let progress = coerce_in(offset_us as f32 / length as f32, 0.0, 1.0);
             return Some(TextMotion::new(enter.clone(), progress, false));
         }
+        let length = Self::exit_length_us(animation, duration_us);
         let exit_from = duration_us - length;
         if let Some(exit) = &animation.exit
             && offset_us >= exit_from

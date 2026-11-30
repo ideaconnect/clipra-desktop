@@ -635,7 +635,8 @@ fn inspector_sample(app: &AppWindow) {
         exit: choices(&["None", "Fade", "Zoom out", "Slide down"], 1),
         r#loop: choices(&["None", "Ken Burns", "Shake", "Pulse"], 0),
         text: false,
-        length: "0.6 s".into(),
+        enter_length: "0.6".into(),
+        exit_length: "0.6".into(),
     });
 }
 

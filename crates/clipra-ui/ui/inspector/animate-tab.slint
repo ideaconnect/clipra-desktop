@@ -1,24 +1,43 @@
 // The Animate tab (TabletEditor--animate-tab; mobile `AnimateControls`; spec sections 5 and
-// 10): how the clip comes in and goes out and, for clips that aren't text, a loop.
+// 10): how the clip comes in and goes out and, for clips that aren't text, a loop. Desktop: In
+// and Out have a length, typed in seconds.
 
 import { Theme } from "../theme.slint";
 import { Chip, ChipLook } from "../components/chips.slint";
-import { SectionLabel } from "../components/controls.slint";
+import { NumericField, SectionLabel } from "../components/controls.slint";
 import { ChoiceView, InspectorState } from "state.slint";
 
-// A title and its chips, None first; the picked one is filled.
+// A title and its chips, None first; the picked one is filled. With a `length`, how long the
+// picked animation lasts, in seconds, beside the title.
 component ChoiceRow inherits VerticalLayout {
     in property <string> title;
-    in property <string> detail;
     in property <[ChoiceView]> choices;
+    // "0.6"; empty without a length (nothing picked, or Loop).
+    in property <string> length;
     callback picked(index: int);
+    callback length-edited(text: string);
 
     spacing: Theme.space-3;
 
-    SectionLabel {
-        text: root.title;
-        detail: root.detail;
-        small: true;
+    HorizontalLayout {
+        // As tall with the length as without, so the chips stay put when it shows.
+        min-height: 32px;
+        spacing: Theme.space-3;
+        SectionLabel {
+            horizontal-stretch: 1;
+            text: root.title;
+            small: true;
+        }
+        if root.length != "": NumericField {
+            width: 128px;
+            height: 32px;
+            label: @tr("Length");
+            value: root.length;
+            unit: "s";
+            edited(text) => {
+                root.length-edited(text);
+            }
+        }
     }
     FlexboxLayout {
         spacing: Theme.space-2;
@@ -40,18 +59,24 @@ export component AnimateTab inherits VerticalLayout {
 
     ChoiceRow {
         title: @tr("In");
-        detail: InspectorState.animate.length;
+        length: InspectorState.animate.enter-length;
         choices: InspectorState.animate.enter;
         picked(i) => {
             InspectorState.animation-picked(0, i);
         }
+        length-edited(text) => {
+            InspectorState.animation-length-edited(0, text);
+        }
     }
     ChoiceRow {
         title: @tr("Out");
-        detail: InspectorState.animate.length;
+        length: InspectorState.animate.exit-length;
         choices: InspectorState.animate.exit;
         picked(i) => {
             InspectorState.animation-picked(1, i);
+        }
+        length-edited(text) => {
+            InspectorState.animation-length-edited(1, text);
         }
     }
     if !InspectorState.animate.text: ChoiceRow {

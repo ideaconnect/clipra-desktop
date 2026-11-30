@@ -614,6 +614,7 @@ fn animated_text_is_drawn_a_frame_at_a_time_while_its_letters_move() {
             enter: Some("pop".to_string()),
             exit: Some("fade".to_string()),
             r#loop: None,
+            ..Animation::default()
         }),
         ..text_clip("title", ClipType::Text, 1_000_000, 3_000_000)
     };

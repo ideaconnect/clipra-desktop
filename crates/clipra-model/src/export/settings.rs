@@ -112,6 +112,10 @@ pub struct ExportSettings {
     pub frame_rate: FrameRate,
     pub codec: VideoCodec,
     pub quality: ExportQuality,
+    /// Custom quality (desktop): the video bitrate in Mbps, used in place of `quality`'s. The
+    /// mobile app ignores it and exports at `quality`.
+    #[serde(rename = "customMbps", skip_serializing_if = "Option::is_none")]
+    pub custom_mbps: Option<f64>,
     pub captions: CaptionMode,
     /// What else to save next to the video (#59).
     pub extras: BTreeSet<ExportExtra>,
@@ -122,6 +126,10 @@ pub struct ExportSettings {
 
 impl ExportSettings {
     pub const AUDIO_MB: f64 = 1.3;
+
+    /// The bitrates Custom quality takes, in Mbps.
+    pub const CUSTOM_MBPS_MIN: f64 = 0.5;
+    pub const CUSTOM_MBPS_MAX: f64 = 200.0;
 
     /// Starts from the project's own resolution and frame rate.
     pub fn for_project(format: &Format) -> Self {
@@ -168,9 +176,26 @@ impl ExportSettings {
         saved
     }
 
-    /// The video bitrate: the H.264 base for the resolution at 30 fps (720p 7.5, 1080p 12,
-    /// 1440p 24, 2160p 45 Mbps), ×1.5 above 30 fps, times the quality and codec factors.
+    /// The video bitrate: the Custom one, or the H.264 base for the resolution at 30 fps (720p
+    /// 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps), ×1.5 above 30 fps, times the quality and codec
+    /// factors.
     pub fn video_mbps(&self) -> f64 {
+        match self.custom_mbps {
+            Some(mbps) => Self::custom(mbps),
+            None => self.preset_mbps(),
+        }
+    }
+
+    /// A Custom bitrate within what Custom takes.
+    pub fn custom(mbps: f64) -> f64 {
+        if mbps.is_nan() {
+            return Self::CUSTOM_MBPS_MIN;
+        }
+        mbps.clamp(Self::CUSTOM_MBPS_MIN, Self::CUSTOM_MBPS_MAX)
+    }
+
+    /// The bitrate of the `quality` preset (mobile `videoBitrate`).
+    pub fn preset_mbps(&self) -> f64 {
         let base = match self.resolution {
             Resolution::Hd => 7.5,
             Resolution::Fhd => 12.0,

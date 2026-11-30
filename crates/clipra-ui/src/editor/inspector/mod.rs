@@ -14,6 +14,9 @@ mod format;
 mod overlay;
 mod speed_tab;
 
+pub(crate) use animate_tab::{lengths as animation_lengths, with_length as with_animation_length};
+pub(crate) use format::parse_number;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -467,6 +470,9 @@ pub(super) fn bind(ui: &Rc<Ui>) {
 
     // Animate.
     state.on_animation_picked(|row, i| with_editor(|e, ui| e.animation_picked(ui, row, i)));
+    state.on_animation_length_edited(|row, text| {
+        with_editor(|e, ui| e.animation_length_edited(ui, row, &text))
+    });
 
     // The handles.
     state.on_overlay_resized(

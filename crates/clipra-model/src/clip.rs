@@ -778,9 +778,17 @@ pub struct Animation {
     pub exit: Option<String>,
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub r#loop: Option<String>,
+    /// Desktop: how long In lasts, `None` for the default (`Animations::enter_length_us`). The
+    /// mobile app ignores it.
+    #[serde(default, rename = "enterUs", skip_serializing_if = "Option::is_none")]
+    pub enter_us: Option<i64>,
+    /// Desktop: how long Out lasts, `None` for the default (`Animations::exit_length_us`).
+    #[serde(default, rename = "exitUs", skip_serializing_if = "Option::is_none")]
+    pub exit_us: Option<i64>,
 }
 
 impl Animation {
+    /// No animation in, out or in a loop (lengths alone animate nothing).
     pub fn is_empty(&self) -> bool {
         self.enter.is_none() && self.exit.is_none() && self.r#loop.is_none()
     }

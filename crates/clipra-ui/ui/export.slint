@@ -13,6 +13,7 @@ import { SegmentedControl, SegmentItem } from "components/segmented.slint";
 import { ChoiceCard } from "components/cards.slint";
 import { MonoBadge } from "components/chips.slint";
 import { OpenH264Offer } from "openh264.slint";
+import { NumericField } from "components/controls.slint";
 
 export enum ExportPage { settings, progress, saved }
 
@@ -63,13 +64,17 @@ export global ExportState {
     // The codec is H.264, which the GPU can't encode and no OpenH264 is there to: the offer to
     // download it (or turn it back on) shows under the codecs.
     in property <bool> codec-needs-openh264;
+    // Smaller, Recommended, High, or Custom (3).
     in property <int> quality;
+    // Custom's bitrate in Mbps, "30.0".
+    in property <string> custom-mbps;
     in property <int> captions;
     in property <[ExportExtraView]> extras;
     callback resolution-changed(index: int);
     callback frame-rate-changed(index: int);
     callback codec-changed(index: int);
     callback quality-changed(index: int);
+    callback custom-mbps-edited(text: string);
     callback captions-changed(index: int);
     callback extra-toggled(index: int);
 
@@ -679,21 +684,34 @@ component SettingsPage inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: Theme.space-2;
+                        // Quality has a row more than Captions (and the bitrate under Custom):
+                        // each stays its own height, from the top.
+                        alignment: start;
                         Label {
                             text: @tr("Quality");
                         }
                         ChoiceStack {
-                            items: [@tr("Smaller"), @tr("Recommended"), @tr("High")];
+                            items: [@tr("Smaller"), @tr("Recommended"), @tr("High"), @tr("Custom")];
                             current: ExportState.quality;
                             label: @tr("Quality");
                             changed(i) => {
                                 ExportState.quality-changed(i);
                             }
                         }
+                        // Custom: the video bitrate, typed.
+                        if ExportState.quality == 3: NumericField {
+                            label: @tr("Bitrate");
+                            value: ExportState.custom-mbps;
+                            unit: "Mbps";
+                            edited(text) => {
+                                ExportState.custom-mbps-edited(text);
+                            }
+                        }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: Theme.space-2;
+                        alignment: start;
                         Label {
                             text: @tr("Captions");
                         }

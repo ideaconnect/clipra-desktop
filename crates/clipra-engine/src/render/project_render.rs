@@ -399,7 +399,6 @@ impl ProjectRender {
         };
         let spec = Arc::new(spec.clone());
         let card = clip.r#type == ClipType::TextCard;
-        let length = Animations::length_us(clip.duration_us);
         // As large as the still text is drawn (larger when scaled up).
         let factor = match &still.source {
             RenderSource::Image(picture) => picture
@@ -452,9 +451,13 @@ impl ProjectRender {
                 })
                 .collect()
         };
-        let enter_end = if animation.enter.is_some() { length } else { 0 };
+        let enter_end = if animation.enter.is_some() {
+            Animations::enter_length_us(animation, clip.duration_us)
+        } else {
+            0
+        };
         let exit_start = if animation.exit.is_some() {
-            clip.duration_us - length
+            clip.duration_us - Animations::exit_length_us(animation, clip.duration_us)
         } else {
             clip.duration_us
         };

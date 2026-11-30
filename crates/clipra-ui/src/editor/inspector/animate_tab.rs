@@ -1,6 +1,7 @@
 //! The Animate tab (mobile `AnimateControls`; spec sections 5 and 10): how the clip comes in,
 //! goes out and, for clips that aren't text, moves in a loop. In and out last 0.6 s, or half a
-//! shorter clip (`Animations::length_us`).
+//! shorter clip (`Animations::length_us`); desktop: or the length typed for them
+//! (`Animations::enter_length_us`).
 
 use std::rc::Rc;
 
@@ -8,7 +9,7 @@ use clipra_model::animations::Animations;
 use clipra_model::{Animation, Clip, ClipType, SetAnimation};
 use slint::{ModelRc, VecModel};
 
-use super::EditorVm;
+use super::{EditorVm, format};
 use crate::app::Ui;
 use crate::tr::tr;
 use crate::{AnimateTabView, ChoiceView};
@@ -69,6 +70,53 @@ pub(super) fn picked(clip: &Clip, row: i32, index: usize) -> Option<Animation> {
     Some(animation)
 }
 
+/// How long In and Out last on `clip`, in seconds ("0.6"), each empty when it has no animation
+/// (the Animate tab's and the Text inspector's lengths).
+pub(crate) fn lengths(clip: &Clip) -> (String, String) {
+    let Some(animation) = &clip.animation else {
+        return Default::default();
+    };
+    let length = |set: bool, us: i64| {
+        if set {
+            format::seconds(us)
+        } else {
+            String::new()
+        }
+    };
+    (
+        length(
+            animation.enter.is_some(),
+            Animations::enter_length_us(animation, clip.duration_us),
+        ),
+        length(
+            animation.exit.is_some(),
+            Animations::exit_length_us(animation, clip.duration_us),
+        ),
+    )
+}
+
+/// The clip's animation with In (`out` false) or Out lasting the seconds typed, kept to what
+/// the clip has room for; `None` when the text isn't a number or nothing comes in (goes out).
+pub(crate) fn with_length(clip: &Clip, out: bool, text: &str) -> Option<Animation> {
+    let animation = clip.animation.as_ref()?;
+    let animates = if out {
+        animation.exit.is_some()
+    } else {
+        animation.enter.is_some()
+    };
+    if !animates {
+        return None;
+    }
+    let seconds = format::parse_number(text)?;
+    let us = (f64::from(seconds) * 1e6).round() as i64;
+    Some(Animations::with_length(
+        animation,
+        out,
+        us,
+        clip.duration_us,
+    ))
+}
+
 impl EditorVm {
     pub(super) fn animate_view(&self, clip: &Clip) -> AnimateTabView {
         let animation = clip.animation.clone().unwrap_or_default();
@@ -83,12 +131,27 @@ impl EditorVm {
                     .collect::<Vec<_>>(),
             ))
         };
+        let (enter_length, exit_length) = lengths(clip);
         AnimateTabView {
             enter: row(0, &animation.enter),
             exit: row(1, &animation.exit),
             r#loop: row(2, &animation.r#loop),
             text: is_text(clip),
-            length: crate::labels::seconds(Animations::length_us(clip.duration_us)).into(),
+            enter_length: enter_length.into(),
+            exit_length: exit_length.into(),
+        }
+    }
+
+    /// A length typed for In (row 0) or Out (1); a typo puts the length back.
+    pub(super) fn animation_length_edited(&mut self, ui: &Rc<Ui>, row: i32, text: &str) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        match with_length(&clip, row == 1, text) {
+            Some(animation) if Some(&animation) != clip.animation.as_ref() => {
+                self.edit(ui, SetAnimation::new(clip.id.clone(), Some(animation)));
+            }
+            _ => self.refresh_inspector(ui),
         }
     }
 
@@ -119,6 +182,7 @@ mod tests {
             enter: Some("zoom_in".into()),
             exit: None,
             r#loop: Some("ken_burns".into()),
+            ..Animation::default()
         });
         clip
     }
@@ -134,6 +198,7 @@ mod tests {
                 enter: Some("zoom_in".into()),
                 exit: Some("fade".into()),
                 r#loop: Some("ken_burns".into()),
+                ..Animation::default()
             }
         );
         let clip = Clip {
@@ -146,6 +211,7 @@ mod tests {
                 enter: None,
                 exit: Some("fade".into()),
                 r#loop: Some("ken_burns".into()),
+                ..Animation::default()
             }
         );
         assert_eq!(
@@ -159,6 +225,27 @@ mod tests {
             ]
         );
         assert_eq!(picked(&clip, 0, 9), None);
+    }
+
+    /// Desktop: In and Out show how long they last, and take a length typed in seconds.
+    #[test]
+    fn in_and_out_take_a_typed_length() {
+        let mut clip = sunset();
+        assert_eq!(lengths(&clip), ("0.6".to_string(), String::new()));
+        let slower = with_length(&clip, false, "2,5 s").unwrap();
+        assert_eq!(slower.enter_us, Some(2_500_000));
+        clip.animation = Some(slower);
+        assert_eq!(lengths(&clip), ("2.5".to_string(), String::new()));
+        // Nothing goes out, so Out takes no length; a typo changes nothing.
+        assert_eq!(with_length(&clip, true, "1"), None);
+        assert_eq!(with_length(&clip, false, "slow"), None);
+        // Going both ways on a 9.2 s clip, each is at most half of it.
+        let both = picked(&clip, 1, 1).unwrap();
+        clip.animation = Some(both);
+        let long = with_length(&clip, true, "8").unwrap();
+        assert_eq!(long.exit_us, Some(4_600_000));
+        clip.animation = Some(long);
+        assert_eq!(lengths(&clip), ("2.5".to_string(), "4.6".to_string()));
     }
 
     /// Mobile `AnimateScreenTest.textHasItsOwnAnimationsAndNoLoop`.

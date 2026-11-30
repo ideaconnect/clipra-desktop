@@ -86,6 +86,9 @@ export struct TextClipView {
     // Index in None + the animations in, and None + the animations out.
     enter: int,
     exit: int,
+    // How long they last, in seconds ("0.6"); empty for None.
+    enter-length: string,
+    exit-length: string,
 }
 
 // The cut the Transitions panel works on and its transition.
@@ -135,6 +138,8 @@ export global LibraryState {
     callback custom-color-picked(card: bool, hue: float, shade: float);
     callback enter-picked(index: int);
     callback exit-picked(index: int);
+    // A length typed for the animation in, or out (`out`).
+    callback animation-length-edited(out: bool, text: string);
 
     // Filters (mobile `FiltersLibrary`).
     in-out property <int> filter-category;

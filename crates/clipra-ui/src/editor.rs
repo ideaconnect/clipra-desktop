@@ -3,6 +3,8 @@
 
 mod inspector;
 
+pub(crate) use inspector::{animation_lengths, parse_number, with_animation_length};
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;

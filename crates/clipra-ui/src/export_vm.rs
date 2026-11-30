@@ -53,6 +53,8 @@ const QUALITIES: [ExportQuality; 3] = [
     ExportQuality::Recommended,
     ExportQuality::High,
 ];
+/// The Quality row after the presets: Custom (desktop), a bitrate typed in Mbps.
+const CUSTOM_QUALITY: usize = QUALITIES.len();
 const CAPTION_MODES: [CaptionMode; 3] = [CaptionMode::BurnIn, CaptionMode::Srt, CaptionMode::Off];
 
 /// How this machine encodes a codec.
@@ -138,6 +140,47 @@ pub fn fit(settings: ExportSettings, encodings: &[Encoding; 3]) -> ExportSetting
     } else {
         settings
     }
+}
+
+/// The Quality row the settings show: their preset, or Custom.
+pub fn quality_row(settings: &ExportSettings) -> usize {
+    match settings.custom_mbps {
+        Some(_) => CUSTOM_QUALITY,
+        None => QUALITIES
+            .iter()
+            .position(|q| *q == settings.quality)
+            .unwrap_or(1),
+    }
+}
+
+/// The settings with Quality row `row` picked: a preset, or Custom, which starts from the
+/// bitrate shown, to one decimal.
+pub fn with_quality(settings: &ExportSettings, row: usize) -> Option<ExportSettings> {
+    if let Some(&quality) = QUALITIES.get(row) {
+        return Some(ExportSettings {
+            quality,
+            custom_mbps: None,
+            ..settings.clone()
+        });
+    }
+    if row != CUSTOM_QUALITY {
+        return None;
+    }
+    let shown = (settings.video_mbps() * 10.0).round() / 10.0;
+    Some(ExportSettings {
+        custom_mbps: Some(ExportSettings::custom(shown)),
+        ..settings.clone()
+    })
+}
+
+/// The settings with a Custom bitrate typed in Mbps, kept within what Custom takes; `None` when
+/// the text isn't a number.
+pub fn with_custom_mbps(settings: &ExportSettings, text: &str) -> Option<ExportSettings> {
+    let mbps = crate::editor::parse_number(text)?;
+    Some(ExportSettings {
+        custom_mbps: Some(ExportSettings::custom(f64::from(mbps))),
+        ..settings.clone()
+    })
 }
 
 /// "720p", "1080p", "2K", "4K" (mobile `exportLabel`).
@@ -918,7 +961,8 @@ impl ExportVm {
             .into(),
         );
         state.set_codec_needs_openh264(self.encodings[codec] == Encoding::NeedsOpenH264);
-        state.set_quality(index(QUALITIES.iter().position(|q| *q == settings.quality)));
+        state.set_quality(quality_row(settings) as i32);
+        state.set_custom_mbps(one_decimal(settings.video_mbps(), decimal).into());
         state.set_captions(index(
             CAPTION_MODES.iter().position(|c| *c == settings.captions),
         ));
@@ -1298,9 +1342,18 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_quality_changed(|i| {
         on(|x, ui| {
-            if let Some(&q) = usize::try_from(i).ok().and_then(|i| QUALITIES.get(i)) {
-                x.change(ui, |s| s.quality = q);
+            if let Some(settings) = usize::try_from(i)
+                .ok()
+                .and_then(|i| with_quality(&x.settings, i))
+            {
+                x.change(ui, |s| *s = settings);
             }
+        })
+    });
+    state.on_custom_mbps_edited(|text| {
+        on(|x, ui| match with_custom_mbps(&x.settings, &text) {
+            Some(settings) => x.change(ui, |s| *s = settings),
+            None => x.show_settings(ui),
         })
     });
     state.on_captions_changed(|i| {
@@ -1553,6 +1606,39 @@ mod tests {
         assert_eq!(rate_text(&settings, ','), "7,5 Mbps · H.264");
         assert_eq!(size_text(64_300_000, '.'), "64.3 MB");
         assert_eq!(size_text(64_300_000, ','), "64,3 MB");
+    }
+
+    /// Desktop: Custom starts from the bitrate shown and takes the one typed, kept within 0.5 to
+    /// 200 Mbps; a preset picked again drops it.
+    #[test]
+    fn custom_quality_takes_a_typed_bitrate() {
+        let hevc_4k = ExportSettings {
+            resolution: Resolution::Uhd,
+            codec: VideoCodec::Hevc,
+            ..ExportSettings::default()
+        };
+        assert_eq!(quality_row(&hevc_4k), 1);
+        let custom = with_quality(&hevc_4k, 3).unwrap();
+        assert_eq!(custom.custom_mbps, Some(27.0));
+        assert_eq!(quality_row(&custom), 3);
+        assert_eq!(rate_text(&custom, '.'), "27.0 Mbps · HEVC");
+
+        let typed = with_custom_mbps(&custom, "35,5").unwrap();
+        assert_eq!(typed.custom_mbps, Some(35.5));
+        assert_eq!(estimate_text(&typed, 42_000_000, '.'), "~188 MB");
+        assert_eq!(
+            with_custom_mbps(&custom, "1000").unwrap().custom_mbps,
+            Some(200.0)
+        );
+        assert_eq!(with_custom_mbps(&custom, "fast"), None);
+        // Custom picked again keeps what was typed.
+        assert_eq!(with_quality(&typed, 3).unwrap(), typed);
+
+        let high = with_quality(&typed, 2).unwrap();
+        assert_eq!(high.custom_mbps, None);
+        assert_eq!(high.quality, ExportQuality::High);
+        assert_eq!(quality_row(&high), 2);
+        assert_eq!(with_quality(&typed, 4), None);
     }
 
     #[test]

@@ -17,6 +17,10 @@ pub use network::network_is_metered;
 pub use notify::notify;
 pub use uri::{file_uri, uri_path};
 
+/// The app id: the name of the desktop file (`packaging/linux`), which the desktop uses to find
+/// the app's name and icon for its window and its notifications.
+pub const APP_ID: &str = "tech.idct.Clipra";
+
 /// Opens a file with the system's default app (Saved screen: "Open").
 pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {
     open::that_detached(path)

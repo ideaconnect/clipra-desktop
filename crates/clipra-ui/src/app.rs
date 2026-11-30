@@ -204,6 +204,11 @@ fn report_first_frame(window: &AppWindow) {
 /// Runs the app until the window closes. With `files`, a new project with them opens.
 pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
+    // Before the window shows: on Wayland the desktop finds the window's icon and name by this id
+    // in Clipra's desktop file; without it the window shows a generic icon.
+    if let Err(e) = slint::set_xdg_app_id(clipra_platform::APP_ID) {
+        log::warn!("the app id can't be set: {e}");
+    }
     crate::tr::select(ctx.settings.borrow().language);
     let models = RefCell::new(ModelsVm::new(&ctx));
     let openh264 = RefCell::new(OpenH264Vm::new(&ctx));

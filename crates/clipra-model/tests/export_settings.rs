@@ -85,3 +85,49 @@ fn settings_start_from_the_project() {
     assert_eq!(Resolution::Qhd, settings.resolution);
     assert_eq!(FrameRate::Fps24, settings.frame_rate);
 }
+
+/// Desktop: Custom quality is the bitrate typed, whatever the codec, resolution and frame rate,
+/// kept between 0.5 and 200 Mbps.
+#[test]
+fn a_custom_bitrate_is_the_one_typed() {
+    let settings = ExportSettings {
+        resolution: Resolution::Uhd,
+        frame_rate: FrameRate::Fps60,
+        codec: VideoCodec::Av1,
+        custom_mbps: Some(30.0),
+        ..ExportSettings::default()
+    };
+    assert!(near(30.0, mbps(&settings)));
+    assert_eq!(30_000_000, settings.video_bitrate());
+    // 30 Mbps for 42 s is 157.5 MB, and 1.3 MB of audio.
+    assert_eq!(
+        "~159",
+        format_estimate(settings.estimated_megabytes(42_000_000), '.')
+    );
+    // The preset under it stays as it was.
+    assert!(near(33.75, settings.preset_mbps()));
+    let custom = |mbps| ExportSettings {
+        custom_mbps: Some(mbps),
+        ..ExportSettings::default()
+    };
+    assert!(near(0.5, custom(0.1).video_mbps()));
+    assert!(near(200.0, custom(900.0).video_mbps()));
+    assert!(near(0.5, custom(f64::NAN).video_mbps()));
+}
+
+/// Custom is a desktop field: written only when set, and a mobile project without it reads as
+/// its preset.
+#[test]
+fn a_custom_bitrate_is_saved_only_when_set() {
+    let preset = serde_json::to_value(ExportSettings::default()).unwrap();
+    assert!(preset.get("customMbps").is_none());
+    let custom = ExportSettings {
+        custom_mbps: Some(25.0),
+        ..ExportSettings::default()
+    };
+    let json = serde_json::to_value(&custom).unwrap();
+    assert_eq!(json["customMbps"], 25.0);
+    assert_eq!(json["quality"], "Recommended");
+    let back: ExportSettings = serde_json::from_value(json).unwrap();
+    assert_eq!(back, custom);
+}
