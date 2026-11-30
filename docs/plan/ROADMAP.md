@@ -11,13 +11,13 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 7 |
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
-| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 5 |
+| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 6 |
 | M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 5 |
 | M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 4 |
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 2 |
 | M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 5 |
-| M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 1 |
+| M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 2 |
 | M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
 | M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 1 |
 
@@ -139,7 +139,7 @@ The desktop editor from the tablet boards: Home, New project, the editor panes, 
   - The TabletEditor layout in a resizable window with remembered splitters; preview handles.
   - Done when: Matches TabletEditor at 1280x800
   - Done when: Resizes down to 1280x720 without overlap
-- [~] `M3-timeline` Timeline editing - depends on M3-editor-layout, M1-timeline-proto, M0-model-commands
+- [x] `M3-timeline` Timeline editing - depends on M3-editor-layout, M1-timeline-proto, M0-model-commands
   - Select, move, trim, split, ripple, snap, layers with hide, mute and lock, drag between layers, new layer above, linked clips, zoom.
   - Done when: Every edit is one undoable command
   - Done when: Matches the timeline geometry of TabletEditor
@@ -276,7 +276,7 @@ Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the
 - [~] `M9-face-reframe` Follow face and auto-reframe - depends on M9-onnx-models
   - Face tracks for masks; reframe copies with Subject, Face and Fixed paths and keyframes.
   - Done when: Face tracking and reframe tests match the mobile numbers
-- [~] `M9-stabilize` Stabilize on the GPU - depends on M2-compositor
+- [x] `M9-stabilize` Stabilize on the GPU - depends on M2-compositor
   - Port the motion estimator to wgpu compute; correction with crop.
   - Done when: Motion estimates match the CPU port within tolerance
 
