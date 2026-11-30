@@ -593,6 +593,12 @@ fn inspector_sample(app: &AppWindow) {
         target: "-14 LUFS".into(),
         cleanup_strength: 0.7,
         cleanup_strength_text: "70".into(),
+        noise_strength: 0.4,
+        noise_strength_text: "40".into(),
+        duck_depth: 12.0,
+        duck_depth_text: "-12 dB".into(),
+        duck_detail: "Other clips drop 12 dB while it speaks".into(),
+        beats_detail: "Marks the beat; cuts snap to it".into(),
         can_detach: true,
         ..Default::default()
     });

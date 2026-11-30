@@ -2,11 +2,14 @@
 //! and analysis, keyed by media id, always rebuildable. The layout is the mobile `MediaCache`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use clipra_media::{
     AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind, VideoDecoder, fit,
     to_rgba,
 };
+use clipra_model::{VoiceCleanup, VoiceEngine};
 
 /// Thumbnails fit a 320 px box (mobile `THUMBNAIL_SIZE`).
 pub const THUMBNAIL_SIZE: u32 = 320;
@@ -20,11 +23,69 @@ pub const WAVEFORM_BUCKET_US: i64 = 20_000;
 #[derive(Clone, Debug)]
 pub struct MediaCache {
     root: PathBuf,
+    /// Changes each time a cleaned voice or an analysis is ready (mobile `voiceVersion`), shared
+    /// by the cache's clones.
+    voices: Arc<AtomicU64>,
 }
 
 impl MediaCache {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            voices: Arc::default(),
+        }
+    }
+
+    /// Changes each time a cleaned voice (#39), a noise reduction (#38) or an analysis (#40) is
+    /// ready, or the cache is cleared, so the preview can pick them up.
+    pub fn voice_version(&self) -> u64 {
+        self.voices.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn voice_ready(&self) {
+        self.voices.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// AI voice cleanup (#39): the media's sound as recorded, mono at 48 kHz.
+    pub fn voice_recorded(&self, media_id: &str) -> PathBuf {
+        self.root.join("voice").join(format!("{media_id}.wav"))
+    }
+
+    /// The same sound as `engine` cleaned it, sample for sample.
+    pub fn voice_cleaned(&self, media_id: &str, engine: VoiceEngine) -> PathBuf {
+        self.root
+            .join("voice")
+            .join(format!("{media_id}-{}.wav", engine_name(engine)))
+    }
+
+    /// The cleaned sound mixed with the recorded one at a strength: what plays and exports.
+    pub fn voice_mix(&self, media_id: &str, cleanup: VoiceCleanup) -> PathBuf {
+        self.root.join("voice").join(format!(
+            "{media_id}-{}-{}.wav",
+            engine_name(cleanup.engine),
+            cleanup.percent()
+        ))
+    }
+
+    /// What plays with noise reduction (#38): the recorded sound, or its `cleanup` mix, through
+    /// the spectral gate at `percent` strength.
+    pub fn voice_gated(
+        &self,
+        media_id: &str,
+        cleanup: Option<VoiceCleanup>,
+        percent: i32,
+    ) -> PathBuf {
+        let cleaned = cleanup.map_or(String::new(), |c| {
+            format!("-{}-{}", engine_name(c.engine), c.percent())
+        });
+        self.root
+            .join("voice")
+            .join(format!("{media_id}{cleaned}-gate{percent}.wav"))
+    }
+
+    /// The waveform of a voice `mix`.
+    pub fn voice_waveform(mix: &Path) -> PathBuf {
+        mix.with_extension("peaks")
     }
 
     pub fn root(&self) -> &Path {
@@ -96,7 +157,16 @@ impl MediaCache {
         if self.root.exists() {
             std::fs::remove_dir_all(&self.root)?;
         }
+        self.voice_ready();
         Ok(())
+    }
+}
+
+/// The engine's name in the cache's file names, as mobile's enum names it.
+pub fn engine_name(engine: VoiceEngine) -> &'static str {
+    match engine {
+        VoiceEngine::DeepFilterNet => "DeepFilterNet",
+        VoiceEngine::RnNoise => "RNNoise",
     }
 }
 

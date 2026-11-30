@@ -1,14 +1,21 @@
 //! Sound analysis of a media (mobile `SoundAnalyzer`, `Loudness`): where it speaks and where its
 //! beats are (#40), worked out once and kept in the cache in the mobile formats, and its loudness
-//! for normalization (#37). Nothing leaves the machine.
+//! for normalization (#37). Nothing leaves the machine. [`SoundAnalyzer`] finds them in the
+//! background for the clips that need them.
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use clipra_audio::{BeatDetector, Beats, LoudnessMeter, SpeechDetector};
+pub use clipra_audio::Beats;
+use clipra_audio::{BeatDetector, LoudnessMeter, SpeechDetector};
 use clipra_media::{AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind};
+use clipra_model::{Clip, ClipType, MediaAsset, Project};
 
 use crate::cache::MediaCache;
+use crate::import::uri_path;
+use crate::jobs::{Jobs, Priority};
 
 /// Decodes the sound of `path` from `from_us` to `to_us` (media time; `None` for the end) and
 /// hands it over in stereo 48 kHz blocks. `Ok(false)` when there is no sound.
@@ -116,18 +123,21 @@ pub fn speech(
     Ok(Some(found))
 }
 
+/// The beats of `media_id`, when [`beats`] has found them before; `None` until then (mobile
+/// `SoundAnalyzer.readBeats`).
+pub fn cached_beats(cache: &MediaCache, media_id: &str) -> Option<Beats> {
+    let text = std::fs::read_to_string(cache.beats(media_id)).ok()?;
+    let mut lines = text.lines();
+    let bpm = lines.next()?.parse::<f32>().ok()?;
+    let times_us = lines.filter_map(|l| l.parse::<i64>().ok()).collect();
+    Some(Beats { times_us, bpm })
+}
+
 /// The beats of `media_id` (at `path`): from the cache, or found now and kept. `None` without
 /// sound; no beats (and 0 BPM) without a steady pulse.
 pub fn beats(cache: &MediaCache, media_id: &str, path: &Path) -> Result<Option<Beats>, MediaError> {
-    let file = cache.beats(media_id);
-    if let Ok(text) = std::fs::read_to_string(&file) {
-        let mut lines = text.lines();
-        let bpm = lines
-            .next()
-            .and_then(|l| l.parse::<f32>().ok())
-            .unwrap_or(0.0);
-        let times_us = lines.filter_map(|l| l.parse::<i64>().ok()).collect();
-        return Ok(Some(Beats { times_us, bpm }));
+    if let Some(found) = cached_beats(cache, media_id) {
+        return Ok(Some(found));
     }
     let mut detector = BeatDetector::new(SAMPLE_RATE);
     if !decode(path, 0, None, |block| detector.add(&mono(block)))? {
@@ -139,7 +149,7 @@ pub fn beats(cache: &MediaCache, media_id: &str, path: &Path) -> Result<Option<B
     });
     let mut lines = vec![found.bpm.to_string()];
     lines.extend(found.times_us.iter().map(|t| t.to_string()));
-    write(&file, &lines.join("\n"))?;
+    write(&cache.beats(media_id), &lines.join("\n"))?;
     Ok(Some(found))
 }
 
@@ -172,6 +182,174 @@ fn write(file: &Path, text: &str) -> Result<(), MediaError> {
     std::fs::write(&part, text)?;
     std::fs::rename(&part, file)?;
     Ok(())
+}
+
+/// Where the project's media speak and where their beats are (#40), found in the background
+/// for the clips that need them and kept in the cache (mobile `SoundAnalyzer`). Each find makes
+/// the cache's voice version change, so the preview picks it up.
+pub struct SoundAnalyzer {
+    cache: MediaCache,
+    /// Media that have no sound or can't be read, since the app started: not tried again.
+    unreadable: Mutex<HashSet<String>>,
+}
+
+impl SoundAnalyzer {
+    pub fn new(cache: MediaCache) -> Self {
+        Self {
+            cache,
+            unreadable: Mutex::default(),
+        }
+    }
+
+    /// The speech of `asset`, in microseconds of the media, once found.
+    pub fn speech(&self, asset: &MediaAsset) -> Option<Vec<RangeInclusive<i64>>> {
+        cached_speech(&self.cache, &asset.id)
+    }
+
+    /// The beats of `asset`, in microseconds of the media, once found.
+    pub fn beats(&self, asset: &MediaAsset) -> Option<Beats> {
+        cached_beats(&self.cache, &asset.id)
+    }
+
+    /// The media whose speech the project's ducking needs and that is not known: every voice
+    /// that ducks the others, and, once a clip ducks under all speech, every other clip with
+    /// sound (mobile `requestSpeech` and the export's `prepareVoices`).
+    pub fn speech_wanted<'a>(&self, project: &'a Project) -> Vec<&'a MediaAsset> {
+        let clips: Vec<&Clip> = project.layers.iter().flat_map(|l| &l.clips).collect();
+        let under_all = clips.iter().any(|c| c.audio.duck_under_speech.is_some());
+        let mut wanted: Vec<&MediaAsset> = Vec::new();
+        for clip in clips {
+            let ducks_others = clip.audio.ducking.is_some();
+            let heard_by_music = under_all && clip.audio.duck_under_speech.is_none();
+            if !ducks_others && !heard_by_music {
+                continue;
+            }
+            let Some(asset) = clip
+                .source
+                .as_ref()
+                .and_then(|s| project.asset(&s.media_id))
+            else {
+                continue;
+            };
+            if !asset.has_audio && clip.r#type != ClipType::Audio {
+                continue;
+            }
+            if self.speech(asset).is_none() && !wanted.iter().any(|a| a.id == asset.id) {
+                wanted.push(asset);
+            }
+        }
+        wanted
+    }
+
+    /// The media of the clips with beat markers on whose beats are not known.
+    pub fn beats_wanted<'a>(&self, project: &'a Project) -> Vec<&'a MediaAsset> {
+        let mut wanted: Vec<&MediaAsset> = Vec::new();
+        for clip in project.layers.iter().flat_map(|l| &l.clips) {
+            if !clip.audio.beats {
+                continue;
+            }
+            let Some(asset) = clip
+                .source
+                .as_ref()
+                .and_then(|s| project.asset(&s.media_id))
+            else {
+                continue;
+            };
+            if !asset.has_audio && clip.r#type != ClipType::Audio {
+                continue;
+            }
+            if self.beats(asset).is_none() && !wanted.iter().any(|a| a.id == asset.id) {
+                wanted.push(asset);
+            }
+        }
+        wanted
+    }
+
+    /// Finds, on `jobs`, the speech and the beats `project` needs and doesn't have.
+    pub fn request(self: &Arc<Self>, jobs: &Jobs, project: &Project) {
+        for asset in self.speech_wanted(project) {
+            if self.is_unreadable(&asset.id) {
+                continue;
+            }
+            let (this, asset) = (self.clone(), asset.clone());
+            jobs.add(
+                format!("speech-{}", asset.id),
+                Priority::Background,
+                move || {
+                    this.prepare_speech(&asset);
+                },
+            );
+        }
+        for asset in self.beats_wanted(project) {
+            if self.is_unreadable(&asset.id) {
+                continue;
+            }
+            let (this, asset) = (self.clone(), asset.clone());
+            jobs.add(
+                format!("beats-{}", asset.id),
+                Priority::Background,
+                move || {
+                    this.prepare_beats(&asset);
+                },
+            );
+        }
+    }
+
+    /// Finds the speech of every media `project` needs it of now (the export).
+    pub fn prepare(&self, project: &Project, stopped: &dyn Fn() -> bool) {
+        for asset in self.speech_wanted(project) {
+            if stopped() {
+                return;
+            }
+            self.prepare_speech(asset);
+        }
+    }
+
+    /// Finds the speech now unless it is known; `None` without sound or when it can't be read.
+    pub fn prepare_speech(&self, asset: &MediaAsset) -> Option<Vec<RangeInclusive<i64>>> {
+        if let Some(known) = self.speech(asset) {
+            return Some(known);
+        }
+        let path = uri_path(&asset.uri).filter(|p| p.is_file())?;
+        let found = self.found(asset, speech(&self.cache, &asset.id, &path));
+        if found.is_some() {
+            self.cache.voice_ready();
+        }
+        found
+    }
+
+    /// Finds the beats now unless they are known; `None` without sound or when it can't be
+    /// read.
+    pub fn prepare_beats(&self, asset: &MediaAsset) -> Option<Beats> {
+        if let Some(known) = self.beats(asset) {
+            return Some(known);
+        }
+        let path = uri_path(&asset.uri).filter(|p| p.is_file())?;
+        let found = self.found(asset, beats(&self.cache, &asset.id, &path));
+        if found.is_some() {
+            self.cache.voice_ready();
+        }
+        found
+    }
+
+    fn found<T>(&self, asset: &MediaAsset, result: Result<Option<T>, MediaError>) -> Option<T> {
+        match result {
+            Ok(Some(found)) => Some(found),
+            Ok(None) => {
+                self.unreadable.lock().unwrap().insert(asset.id.clone());
+                None
+            }
+            Err(e) => {
+                log::warn!("can't analyse the sound of {}: {e}", asset.id);
+                self.unreadable.lock().unwrap().insert(asset.id.clone());
+                None
+            }
+        }
+    }
+
+    fn is_unreadable(&self, media_id: &str) -> bool {
+        self.unreadable.lock().unwrap().contains(media_id)
+    }
 }
 
 #[cfg(test)]

@@ -40,6 +40,7 @@ use crate::{
 
 mod missing;
 mod proxies;
+mod sound;
 mod stabilize;
 
 /// A photo lasts 3 s on the timeline (mobile `PHOTO_DURATION_US`).
@@ -160,6 +161,8 @@ pub struct EditorVm {
     pub(crate) captions: crate::captions::CaptionsVm,
     /// The Audio, Text, Effects and Transitions panels (src/library).
     pub(crate) library: crate::library::Library,
+    /// Voice cleanup, speech and beats in the background (`sound`).
+    sound: sound::SoundWork,
 }
 
 impl EditorVm {
@@ -225,6 +228,7 @@ impl EditorVm {
             inspector: inspector::InspectorVm::new(ui),
             captions: crate::captions::CaptionsVm::new(ui),
             library: crate::library::Library::new(ui),
+            sound: sound::SoundWork::new(ctx.cache.voice_version()),
         }
     }
 
@@ -270,6 +274,7 @@ impl EditorVm {
     /// The project changed: draws it again and refreshes the panels.
     pub(crate) fn changed(&mut self, ui: &Rc<Ui>) {
         self.request_proxies(ui);
+        self.request_sound(ui);
         let project = self.project();
         let live: HashSet<&str> = project
             .layers
@@ -794,7 +799,8 @@ impl EditorVm {
             return;
         };
         let wanted = clip.start_us + (dx / pixels_per_second(self.zoom) * 1e6) as i64;
-        let targets = Snapping::targets(&project, self.playhead(), Some(&id), &[]);
+        let beats = self.beat_times(ui);
+        let targets = Snapping::targets(&project, self.playhead(), Some(&id), &beats);
         let start =
             Snapping::snap_move(wanted, clip.duration_us, &targets, self.snap_threshold(ui)).max(0);
         let from = project.layer_index_of(&layer.id);
@@ -818,7 +824,8 @@ impl EditorVm {
             return;
         };
         let edge_us = if start { clip.start_us } else { clip.end_us() };
-        let targets = Snapping::targets(&project, self.playhead(), Some(&id), &[]);
+        let beats = self.beat_times(ui);
+        let targets = Snapping::targets(&project, self.playhead(), Some(&id), &beats);
         let to = Snapping::snap(
             edge_us + (dx / pixels_per_second(self.zoom) * 1e6) as i64,
             &targets,
@@ -890,6 +897,7 @@ impl EditorVm {
     pub fn tick(&mut self, ui: &Rc<Ui>) {
         self.check_stabilizing(ui);
         self.tick_captions(ui);
+        self.tick_sound(ui);
         if let Some((speed, since)) = self.reverse {
             let back = (since.elapsed().as_secs_f64() * speed * 1e6) as i64;
             self.reverse = Some((speed, Instant::now()));
@@ -1053,7 +1061,7 @@ impl EditorVm {
                     partner: partners.contains(clip.id.as_str()),
                     filmstrip: self.filmstrip(ui, clip, asset).unwrap_or_default(),
                     wave: ModelRc::new(VecModel::from(self.wave(ui, clip, asset, width))),
-                    beats: ModelRc::default(),
+                    beats: ModelRc::new(VecModel::from(self.beats_view(ui, clip, pps))),
                     missing: asset.is_some_and(|a| self.missing.contains(&a.id)),
                     keyframes: if selected.contains(clip.id.as_str()) {
                         ModelRc::new(VecModel::from(

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use clipra_model::animations::TextMotion;
 use clipra_model::cube_lut::CubeLut;
-use clipra_model::{CaptionSpec, MediaAsset, TextSpec};
+use clipra_model::{CaptionSpec, MediaAsset, TextSpec, VoiceCleanup};
 
 use crate::cache::MediaCache;
 use crate::cutout_file::MaskFile;
@@ -80,6 +80,17 @@ impl DesktopResolver {
 }
 
 impl MediaResolver for DesktopResolver {
+    /// The cleaned or noise-reduced voice (#38, #39) once the background work made it, for the
+    /// preview and the export alike (mobile `ProjectMediaResolver.voice`).
+    fn voice(
+        &self,
+        asset: &MediaAsset,
+        cleanup: Option<VoiceCleanup>,
+        noise: Option<f32>,
+    ) -> Option<PathBuf> {
+        crate::voice_cleaner::played(&self.cache, &asset.id, cleanup, noise)
+    }
+
     fn speech(&self, asset: &MediaAsset) -> Option<Vec<RangeInclusive<i64>>> {
         crate::sound_analysis::cached_speech(&self.cache, &asset.id)
     }

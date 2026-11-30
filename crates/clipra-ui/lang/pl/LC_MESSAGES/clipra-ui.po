@@ -2262,3 +2262,45 @@ msgstr "Spróbuj ponownie"
 
 msgid "Done"
 msgstr "Gotowe"
+
+# ---------------------------------------------------------------------------------------------
+# Audio tools: noise reduction, AI voice cleanup progress, ducking and beat markers in the Audio
+# tab (ui/inspector/audio-tab.slint, src/editor/inspector/audio_tab.rs; M7-noise,
+# M7-ducking-beats). The words follow the mobile feature/audio values-pl.
+# ---------------------------------------------------------------------------------------------
+
+msgid "Noise reduction"
+msgstr "Redukcja szumów"
+
+msgid "Spectral gate for steady hum and hiss"
+msgstr "Bramka widmowa na stały przydźwięk i syk"
+
+msgid "Reducing noise · {}%"
+msgstr "Redukcja szumów · {}%"
+
+msgid "Cleaning up the voice… {}%"
+msgstr "Czyszczenie głosu… {}%"
+
+msgid "Duck music under this voice"
+msgstr "Ścisz muzykę pod tym głosem"
+
+msgid "Other clips drop {} dB while it speaks"
+msgstr "Inne klipy cichną o {} dB, gdy mówi"
+
+msgid "Auto-duck under speech"
+msgstr "Ściszaj pod mową"
+
+msgid "Drops {} dB while anyone speaks"
+msgstr "Cichnie o {} dB, gdy ktoś mówi"
+
+msgid "Lower by"
+msgstr "Ścisz o"
+
+msgid "Beat markers"
+msgstr "Znaczniki rytmu"
+
+msgid "Marks the beat; cuts snap to it"
+msgstr "Zaznacza uderzenia; cięcia się do nich przyciągają"
+
+msgid "{} BPM · cuts snap"
+msgstr "{} BPM · cięcia się przyciągają"

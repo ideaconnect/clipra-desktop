@@ -15,7 +15,7 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 5 |
 | M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 4 |
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
-| M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 2 |
+| M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 5 |
 | M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 5 |
 | M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 2 |
 | M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
@@ -222,14 +222,14 @@ Export H.264, HEVC or AV1 from originals with hardware encoders, in the backgrou
 
 Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording.
 
-- [~] `M7-loudness` Loudness normalization and gain - depends on M2-audio-playback
+- [x] `M7-loudness` Loudness normalization and gain - depends on M2-audio-playback
   - Port ClipGain and the loudness meter; volume, fades, normalization, limiter.
   - Done when: Loudness tests match the mobile LoudnessMeter numbers
-- [~] `M7-noise` Noise reduction and AI voice cleanup - depends on M7-loudness
+- [x] `M7-noise` Noise reduction and AI voice cleanup - depends on M7-loudness
   - Spectral gate; DeepFilterNet 3 on ONNX Runtime (WebGPU, CPU fallback); RNNoise.
   - Done when: DeepFilterNet output matches the mobile golden within tolerance
   - Done when: 10 s of audio cleans in under 1 s on the reference machine
-- [~] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
+- [x] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
   - Port speech and beat detectors; ducking envelopes; beat markers with snapping.
   - Done when: Detector tests match the mobile numbers
 - [x] `M7-voiceover` Voiceover recording and waveforms - depends on M2-audio-playback

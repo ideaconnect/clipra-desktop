@@ -21,6 +21,8 @@ export enum InspectorSlider {
     lut-strength,
     volume,
     cleanup-strength,
+    noise-strength,
+    duck-depth,
     ramp-start,
     ramp-middle,
     ramp-end,
@@ -121,6 +123,23 @@ export struct AudioTabView {
     // 0..1, and "70".
     cleanup-strength: float,
     cleanup-strength-text: string,
+    // "Cleaning up the voice… 42%" while the cleanup runs; empty otherwise.
+    cleaning: string,
+    // Noise reduction (#38): on, 0..1 and "40", and "Reducing noise · 42%" while it runs.
+    noise: bool,
+    noise-strength: float,
+    noise-strength-text: string,
+    noise-working: string,
+    // Ducking (#40): music ducks under all speech; a voice ducks the other clips.
+    music: bool,
+    ducking: bool,
+    // 3..24 dB, "-12 dB", and what it does.
+    duck-depth: float,
+    duck-depth-text: string,
+    duck-detail: string,
+    // Beat markers (#40): on, and the tempo once it is known.
+    beats: bool,
+    beats-detail: string,
     // A video's own sound can be detached to a free layer.
     can-detach: bool,
 }
@@ -237,6 +256,9 @@ export global InspectorState {
     callback fade-edited(out: bool, text: string);
     callback normalize-toggled(on: bool);
     callback cleanup-toggled(on: bool);
+    callback noise-toggled(on: bool);
+    callback ducking-toggled(on: bool);
+    callback beats-toggled(on: bool);
     callback engine-picked(index: int);
     callback cleanup-to-all();
     callback detach-audio();

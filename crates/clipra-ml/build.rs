@@ -25,6 +25,10 @@
 //! - `CLIPRA_NO_MARIAN=1`: no Marian; `Marian::open` says it is not available.
 //! - `CLIPRA_MARIAN_SOURCE=<folder>`: Marian's source tree with its submodules in place, to
 //!   build as it is (offline and Flatpak builds).
+//!
+//! And RNNoise (xiph/rnnoise v0.2, BSD-3-Clause), the lite engine of AI voice cleanup, from the
+//! sources and weights vendored in `native/rnnoise` (see its `SOURCE.md`):
+//! - `CLIPRA_NO_RNNOISE=1`: no RNNoise; `RnNoise::new` says it is not available.
 
 use std::env;
 use std::fs;
@@ -123,7 +127,9 @@ const MARIAN_REVISION: &str = "2781d735 2024-05-12";
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(clipra_whisper)");
     println!("cargo::rustc-check-cfg=cfg(clipra_marian)");
+    println!("cargo::rustc-check-cfg=cfg(clipra_rnnoise)");
     for var in [
+        "CLIPRA_NO_RNNOISE",
         "CLIPRA_NO_MARIAN",
         "CLIPRA_MARIAN_SOURCE",
         "CLIPRA_NO_WHISPER",
@@ -164,6 +170,44 @@ fn main() {
     if cpp {
         link_cpp_runtime();
     }
+    if is_set("CLIPRA_NO_RNNOISE") {
+        println!("cargo::warning=CLIPRA_NO_RNNOISE is set: building without RNNoise");
+    } else {
+        let lib = build_rnnoise(&out);
+        println!("cargo::rustc-link-search=native={}", lib.display());
+        println!("cargo::rustc-link-lib=static=clipra_rnnoise");
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+            println!("cargo::rustc-link-lib=dylib=m");
+        }
+        println!("cargo::rustc-cfg=clipra_rnnoise");
+    }
+}
+
+/// Configures and builds the vendored RNNoise with CMake; returns the folder of its static
+/// library.
+fn build_rnnoise(out: &Path) -> PathBuf {
+    let native = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("native")
+        .join("rnnoise");
+    let build = out.join("rnnoise-build");
+    let mut configure = Command::new("cmake");
+    configure.arg("-S").arg(&native).arg("-B").arg(&build);
+    if !build.join("CMakeCache.txt").is_file() && has_ninja() {
+        configure.args(["-G", "Ninja"]);
+    }
+    configure
+        .arg("-DCMAKE_BUILD_TYPE=Release")
+        // Linked into position-independent Rust executables.
+        .arg("-DCMAKE_POSITION_INDEPENDENT_CODE=ON");
+    run(&mut configure);
+    let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "4".to_owned());
+    run(Command::new("cmake").arg("--build").arg(&build).args([
+        "--config",
+        "Release",
+        "--parallel",
+        &jobs,
+    ]));
+    build.join("lib")
 }
 
 fn is_set(var: &str) -> bool {

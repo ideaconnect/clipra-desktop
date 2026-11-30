@@ -290,6 +290,11 @@ impl EditorVm {
         }
     }
 
+    /// Whether no gesture or slider is going: the inspector can be filled from the project.
+    pub(in crate::editor) fn inspector_idle(&self) -> bool {
+        self.inspector.gesture.is_none() && self.inspector.slider.is_none()
+    }
+
     /// Shows `tab`, as when it is picked (the toolbar's Speed opens the Speed tab).
     pub(in crate::editor) fn show_tab(&mut self, ui: &Rc<Ui>, tab: InspectorTab) {
         self.inspector.chosen = tab;
@@ -336,9 +341,10 @@ impl EditorVm {
             | InspectorSlider::Saturation
             | InspectorSlider::Temperature
             | InspectorSlider::LutStrength => self.grade_moved(ui),
-            InspectorSlider::Volume | InspectorSlider::CleanupStrength => {
-                self.audio_slider_moved(ui)
-            }
+            InspectorSlider::Volume
+            | InspectorSlider::CleanupStrength
+            | InspectorSlider::NoiseStrength
+            | InspectorSlider::DuckDepth => self.audio_slider_moved(ui),
             InspectorSlider::RampStart | InspectorSlider::RampMiddle | InspectorSlider::RampEnd => {
                 self.ramp_moved(ui)
             }
@@ -362,9 +368,12 @@ impl EditorVm {
             // Typed in percent.
             InspectorSlider::Opacity
             | InspectorSlider::LutStrength
-            | InspectorSlider::CleanupStrength => number / 100.0,
+            | InspectorSlider::CleanupStrength
+            | InspectorSlider::NoiseStrength => number / 100.0,
             // Typed in dB.
             InspectorSlider::Volume => format::volume_of_decibels(number),
+            // Shown as "-12 dB": typed with or without the sign.
+            InspectorSlider::DuckDepth => number.abs(),
             _ => number,
         };
         self.commit_slider(ui, slider, value);
@@ -378,9 +387,10 @@ impl EditorVm {
             | InspectorSlider::Saturation
             | InspectorSlider::Temperature
             | InspectorSlider::LutStrength => self.commit_grade(ui, slider, value),
-            InspectorSlider::Volume | InspectorSlider::CleanupStrength => {
-                self.commit_audio_slider(ui, slider, value)
-            }
+            InspectorSlider::Volume
+            | InspectorSlider::CleanupStrength
+            | InspectorSlider::NoiseStrength
+            | InspectorSlider::DuckDepth => self.commit_audio_slider(ui, slider, value),
             InspectorSlider::RampStart | InspectorSlider::RampMiddle | InspectorSlider::RampEnd => {
                 self.commit_ramp(ui, slider, value)
             }
@@ -443,6 +453,9 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_fade_edited(|out, t| with_editor(|e, ui| e.fade_edited(ui, out, &t)));
     state.on_normalize_toggled(|on| with_editor(|e, ui| e.normalize_toggled(ui, on)));
     state.on_cleanup_toggled(|on| with_editor(|e, ui| e.cleanup_toggled(ui, on)));
+    state.on_noise_toggled(|on| with_editor(|e, ui| e.noise_toggled(ui, on)));
+    state.on_ducking_toggled(|on| with_editor(|e, ui| e.ducking_toggled(ui, on)));
+    state.on_beats_toggled(|on| with_editor(|e, ui| e.beats_toggled(ui, on)));
     state.on_engine_picked(|i| with_editor(|e, ui| e.engine_picked(ui, i)));
     state.on_cleanup_to_all(|| with_editor(|e, ui| e.cleanup_to_all(ui)));
     state.on_detach_audio(|| with_editor(|e, ui| e.detach_audio(ui)));
