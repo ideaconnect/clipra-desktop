@@ -51,5 +51,8 @@
  "M11-licenses": "done",
  "M11-ffmpeg-build": "in progress",
  "M11-flatpak": "in progress",
- "M11-packages": "in progress"
+ "M11-packages": "in progress",
+ "M9-onnx-models": "done",
+ "M9-cutout": "in progress",
+ "M9-face-reframe": "in progress"
 }

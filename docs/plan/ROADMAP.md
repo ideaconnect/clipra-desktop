@@ -17,7 +17,7 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 0 |
 | M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 2 |
-| M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 0 |
+| M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 1 |
 | M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 2 |
 | M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 1 |
 
@@ -265,15 +265,15 @@ AI models catalog and downloads, Whisper on the GPU, Auto captions with styles a
 
 Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU.
 
-- [ ] `M9-onnx-models` Convert the MediaPipe models and run them on the GPU - depends on M8-models
+- [x] `M9-onnx-models` Convert the MediaPipe models and run them on the GPU - depends on M8-models
   - xtask models converts the pinned .tflite files to ONNX with provenance; ONNX Runtime WebGPU execution.
   - Done when: Converted outputs match the TFLite outputs within tolerance
   - Done when: CI checks the conversion is reproducible
-- [ ] `M9-cutout` Cutout and chroma key - depends on M9-onnx-models, M4-masks-color
+- [~] `M9-cutout` Cutout and chroma key - depends on M9-onnx-models, M4-masks-color
   - Person masks per frame cached by media id; edge refine and hair detail; behind modes; chroma key with eyedropper.
   - Done when: Cutout goldens match
   - Done when: Cutout runs in real time on a 1080p preview on the reference machine
-- [ ] `M9-face-reframe` Follow face and auto-reframe - depends on M9-onnx-models
+- [~] `M9-face-reframe` Follow face and auto-reframe - depends on M9-onnx-models
   - Face tracks for masks; reframe copies with Subject, Face and Fixed paths and keyframes.
   - Done when: Face tracking and reframe tests match the mobile numbers
 - [~] `M9-stabilize` Stabilize on the GPU - depends on M2-compositor

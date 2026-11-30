@@ -16,7 +16,10 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | ureq 3.5 and ureq-proto, with rustls 0.23, rustls-webpki, ring 0.17 and webpki-roots 1.0 (the Mozilla CA roots) | Model downloads over HTTPS with resumable range requests (`clipra-ml`); the "Check for updates" request to GitHub (`clipra-engine`) | MIT or Apache-2.0; rustls Apache-2.0, ISC or MIT; rustls-webpki ISC; ring Apache-2.0 and ISC; webpki-roots CDLA-Permissive-2.0 |
 | flate2 1.1 (miniz_oxide backend) | Unpacking gzipped model files (`clipra-ml`) | MIT or Apache-2.0 |
 | sha2 0.10 | SHA-256 checks of downloaded models and of the native sources (`clipra-ml`) | MIT or Apache-2.0 |
-| ONNX Runtime, through `ort` | DeepFilterNet 3 and the MediaPipe models (`clipra-ml`) | MIT |
+| ONNX Runtime 1.31.0 (source tarball of the tag `v1.31.0`, commit 402979ac1bef89dcd55add41eaa7277c407599eb, from pyke's copy of the repository: `github.com/pykeio/onnxruntime/archive/refs/tags/v1.31.0.tar.gz`, SHA-256 `a7e84230b5d509e48fbd6b73c2453a56345ccb22da34a46dac1f0cb4a2d6507b`; Microsoft's repository answers 404), built by `cargo xtask onnxruntime` as one shared library with the CPU and WebGPU execution providers and without telemetry, loaded at run time | DeepFilterNet 3 and the MediaPipe models (`clipra-ml`) | MIT |
+| Built into that library from ONNX Runtime's pinned `cmake/deps.txt`: Abseil, protobuf, ONNX, FlatBuffers, RE2, date, SafeInt, Microsoft GSL, Boost.Mp11, nlohmann/json, cpuinfo; and Eigen | ONNX Runtime's own code | Apache-2.0, BSD-3-Clause, Apache-2.0, Apache-2.0, BSD-3-Clause, MIT, MIT, MIT, BSL-1.0, MIT, BSD-2-Clause; Eigen MPL-2.0 (reviewed exception, ADR 0002), unmodified |
+| Dawn `v20260916.214021` (google/dawn, with Tint and the third-party code it builds: Abseil, SPIRV-Headers, SPIRV-Tools, Vulkan-Headers, Vulkan-Utility-Libraries, webgpu-headers), patched by ONNX Runtime's build, linked into the ONNX Runtime library | The WebGPU execution provider on Vulkan | BSD-3-Clause; Apache-2.0, MIT (Khronos), Apache-2.0, Apache-2.0 or MIT, Apache-2.0, BSD-3-Clause |
+| `ort` 2.0.0-rc.15 and `ort-sys` (pykeio/ort), `load-dynamic`, with libloading 0.9 and smallvec | The Rust binding to ONNX Runtime (`clipra-ml`) | MIT or Apache-2.0; libloading ISC |
 | Marian NMT, browsermt fork (`browsermt/marian-dev` at `2781d735`), with SentencePiece (`browsermt/sentencepiece` at `ae41b774`), intgemm (`kpu/intgemm` at `f7401513`), ruy (`google/ruy` at `2d950b3b`), cpuinfo and clog (`pytorch/cpuinfo` at `5916273f`) and simd_utils (`browsermt/simd_utils` at `d0793d86`), the commits the mobile app pins, each GitHub archive checked with SHA-256 and built by `crates/clipra-ml/build.rs` for the CPU (int8 products through intgemm, float products through ruy, no BLAS), linked statically; with the code Marian builds in (CLI11, cnpy, faiss, mio, phf, spdlog, yaml-cpp, zstr, pathie-cpp, zlib, half_float, sse_mathfun) | Offline caption translation (`clipra-ml`, ADR 0005) | MIT (Marian, intgemm); SentencePiece and ruy Apache-2.0; cpuinfo, clog, simd_utils and pathie-cpp BSD-2-Clause; CLI11 BSD-3-Clause; cnpy, faiss, mio, phf, spdlog, yaml-cpp and zstr MIT; zlib and sse_mathfun Zlib; half_float BSD-3-Clause |
 | RNNoise v0.2 | Lite voice cleanup (`clipra-audio`) | BSD-3-Clause |
 | dav1d, SVT-AV1, OpenH264, libopus (linked by our FFmpeg) | Software AV1 decode, AV1 and H.264 software encode, Opus | dav1d: BSD-2-Clause AND ISC; SVT-AV1: BSD-3-Clause-Clear with the Alliance for Open Media Patent License 1.0, AND MIT, ISC, BSD-2-Clause and public domain parts (Fedora's expression: `LicenseRef-BSD-3-Clause-Clear-WITH-AdditionRef-AOMPL-1.0 AND MIT AND ISC AND LicenseRef-Fedora-Public-Domain AND BSD-2-Clause`); OpenH264: BSD-2-Clause; libopus: BSD-3-Clause AND BSD-2-Clause |
@@ -37,6 +40,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | sys-locale | The system language, so the view models' words follow it as Slint's do (`clipra-ui`) | MIT or Apache-2.0 |
 | sha2 | Media fingerprints and model checksums (`clipra-media`) | MIT or Apache-2.0 |
 | bindgen (build time) | Generates the FFmpeg bindings (`clipra-media-sys`) | BSD-3-Clause |
+| tf2onnx 1.17.0, TensorFlow (CPU) 2.21.0, onnx 1.23.2, LiteRT (`ai-edge-litert`) 2.4.1, onnxruntime 1.31.0 (Python), NumPy, Pillow and their dependencies, pinned with hashes in `xtask/models/requirements.txt` (developer tool, not shipped) | Convert the MediaPipe models to ONNX and check them (`cargo xtask models`) | Apache-2.0; Apache-2.0; Apache-2.0; Apache-2.0; MIT; BSD-3-Clause; MIT-CMU |
 | tiny-skia, png (tests only) | Rebuild the mobile golden scenes, read and write golden images | BSD-3-Clause; MIT or Apache-2.0 |
 
 ## Models
@@ -45,7 +49,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 |---|---|---|---|
 | OpenAI Whisper, ggml conversions (tiny, base, small, large-v3-turbo q5_0), `ggerganov/whisper.cpp` on Hugging Face, pinned | Auto captions, Edit by text | MIT | Downloaded at run time, SHA-256 checked |
 | DeepFilterNet 3 (`Rikorose/DeepFilterNet` v0.5.6, ONNX) | AI voice cleanup | MIT or Apache-2.0 | Downloaded at run time, SHA-256 checked |
-| MediaPipe selfie segmenter, BlazeFace short range, BlazeFace full range | Cutout, Follow face, Reframe | Apache-2.0 | Converted to ONNX by `xtask models` and bundled, with provenance (ADR 0005) |
+| MediaPipe selfie segmenter (`selfie_segmenter/float16/1`), BlazeFace short range (`blaze_face_short_range/float16/1`), BlazeFace full range (`face_detection_full_range_sparse.tflite`, MediaPipe's pinned generation) | Cutout, Follow face, Reframe | Apache-2.0 | Converted to ONNX by `cargo xtask models`, committed in `assets/models/` and built into the app, with their provenance (`assets/models/PROVENANCE.md`, ADR 0005) |
 | Mozilla Firefox Translations models (en-pl, en-de) | Offline caption translation | MPL-2.0 (model data) | Downloaded at run time from Mozilla, unmodified (ADR 0002) |
 
 ## Test media
@@ -53,6 +57,8 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | File | Source | License |
 |---|---|---|
 | `tests/media/speech-english-16k.wav` | 42 s of LibriVox "Grim: The Story of a Pike", chapter 1 (archive.org `storyofapike_1304_librivox`): the mobile golden clip `golden/speech/english.flac`, decoded to 16 kHz mono 16-bit PCM | Public domain (CC0) |
+| `tests/golden/voice/speech.flac`, `wind.flac`, `traffic.flac` | The mobile voice cleanup test set (`core/engine/src/androidTest/assets/golden/voice/`): 10 s of the same reading at 48 kHz mono, alone and with synthetic wind and traffic noise at 0 dB SNR | Public domain (CC0); the noise is synthetic |
+| MediaPipe's test portrait (`storage.googleapis.com/mediapipe-assets/portrait.jpg`, SHA-256 `a6f11efaa834706db23f275b6115058fa87fc7f14362681e6abe14e82749de3e`) | The vision and cutout tests and the model conversion check; downloaded into the dev cache, not committed (as mobile does) | Public domain |
 
 ## Fonts
 

@@ -29,11 +29,12 @@ Dependency direction (an arrow means "may depend on"):
 
 ```
 clipra -> clipra-ui -> clipra-engine -> clipra-gpu, clipra-media, clipra-audio, clipra-text, clipra-ml -> clipra-model
-                \-> clipra-platform
+                \-> clipra-platform                                          clipra-ml -> clipra-audio
 ```
 
 Rules:
 
+- `clipra-ml` uses `clipra-audio` for the libDF signal processing around DeepFilterNet 3 (`DeepFilterModel`); `clipra-audio` knows nothing of the AI runtimes.
 - `clipra-model` has no I/O, no threads and no GPU. Everything in it is a pure function of its inputs and is unit tested; it is the port of the mobile `core:model`.
 - Only `clipra-ui` depends on Slint. Only `clipra-platform` contains `cfg(target_os)` code. `clipra-engine` never depends on the UI.
 - GPU features (video queues, codecs, formats, limits) are queried at run time and described by a `GpuCaps` value; no code checks a vendor name to decide behaviour.
@@ -89,6 +90,8 @@ Audio mixer thread --ring buffer--> cpal callback (audio clock = master clock)
 
 A background job queue with priorities runs proxies, thumbnails, filmstrips, waveforms, beat and speech analysis, stabilization analysis, cutout masks, transcription and voice cleanup. Results are cached by media id under `$XDG_CACHE_HOME/clipra` (layout as in mobile `MediaCache`).
 
+`Cutouts` (mobile `Cutouts`) runs the selfie segmenter over every frame of a media (its proxy when there is one) on a job, steadies each mask with `CutoutMath::smooth`, and writes the mobile CLPM mask file; `DesktopResolver::cutout` opens it for the compositor.
+
 ### Export
 
 An export takes a snapshot `Arc<Project>`, opens its own decoders on the originals, renders each frame at output size, converts to NV12 on the GPU, and encodes with the chosen encoder (Vulkan Video, VA-API or software). Audio is mixed at 48 kHz and encoded to AAC. The muxer writes MP4. Extras (`.srt`, `.m4a`, `.jpg`, `.otio`) are written after the video. Progress, pause, resume and cancel go through a channel.
@@ -110,7 +113,9 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 ## 9. AI (`clipra-ml`)
 
 - `Whisper`: our FFI to whisper.cpp built with the Vulkan backend; greedy decoding with token timestamps; word timing and language choice ported from mobile.
-- `OnnxModel`: `ort` with the WebGPU execution provider, falling back to CPU; used by DeepFilterNet 3 (with the libDF signal processing ported from mobile) and the converted MediaPipe models.
+- `onnx`: ONNX Runtime 1.31 through `ort` (`load-dynamic`): the shared library `cargo xtask onnxruntime` builds from source (WebGPU execution provider with Dawn on Vulkan, CPU provider, no telemetry) is loaded at run time, so the workspace builds without it and the tests skip without it (`CLIPRA_NO_ONNX=1` turns it off). `OnnxModel` is one session on a `Device` (GPU through WebGPU, or CPU); asking for the GPU falls back to the CPU when the GPU path is not available, and the model says where it runs. Each model's default device is the one ADR 0005 measured.
+- `deep_filter_net`: DeepFilterNet 3's three ONNX stages behind `clipra-audio`'s `DeepFilterModel`, so `DeepFilterNet` (the libDF signal processing ported from mobile) cleans a voice with them.
+- `vision`: the MediaPipe selfie segmenter and BlazeFace short and full range, converted to ONNX by `cargo xtask models` and built into the app (`assets/models/`, with `PROVENANCE.md`), with mobile's pre- and post-processing (squeeze, letterbox, anchors, weighted non-maximum suppression).
 - `Marian`: FFI to the browsermt Marian fork, CPU, int8 (intgemm).
 - `RnNoise`: the C library, vendored.
 - `ModelCatalog`, `ModelDownloader` (resumable range downloads, SHA-256 check, tar reader), `ModelStore` under `$XDG_DATA_HOME/clipra/models`; ported from mobile `core:models`.

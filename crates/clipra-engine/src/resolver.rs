@@ -34,6 +34,9 @@ pub struct DesktopResolver {
     luts_dir: PathBuf,
     purpose: Purpose,
     imported_luts: Mutex<HashMap<String, Option<Arc<CubeLut>>>>,
+    /// The person masks opened so far, by media id; a media without masks is looked for again
+    /// next time, as they may have been made since.
+    cutouts: Mutex<HashMap<String, Arc<MaskFile>>>,
 }
 
 impl DesktopResolver {
@@ -43,6 +46,7 @@ impl DesktopResolver {
             luts_dir: luts_dir.into(),
             purpose,
             imported_luts: Mutex::new(HashMap::new()),
+            cutouts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -78,11 +82,6 @@ impl DesktopResolver {
 impl MediaResolver for DesktopResolver {
     fn speech(&self, asset: &MediaAsset) -> Option<Vec<RangeInclusive<i64>>> {
         crate::sound_analysis::cached_speech(&self.cache, &asset.id)
-    }
-
-    fn cutout(&self, asset: &MediaAsset) -> Option<Arc<dyn CutoutMasks>> {
-        let masks = MaskFile::open(&self.cache.cutout(&asset.id))?;
-        Some(Arc::new(masks))
     }
 
     fn camera_motion(&self, asset: &MediaAsset) -> Option<Arc<CameraMotion>> {
@@ -146,6 +145,17 @@ impl MediaResolver for DesktopResolver {
             width,
             height,
         })
+    }
+
+    /// The person masks the cutout job made (#50), for the preview and the export alike.
+    fn cutout(&self, asset: &MediaAsset) -> Option<Arc<dyn CutoutMasks>> {
+        let mut open = self.cutouts.lock().unwrap();
+        if let Some(masks) = open.get(&asset.id) {
+            return Some(masks.clone());
+        }
+        let masks = Arc::new(MaskFile::open(&self.cache.cutout(&asset.id))?);
+        open.insert(asset.id.clone(), masks.clone());
+        Some(masks)
     }
 
     fn lut(&self, id: &str) -> Option<Arc<CubeLut>> {

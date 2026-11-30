@@ -1,0 +1,141 @@
+{
+  "check_picture": {
+    "sha256": "a6f11efaa834706db23f275b6115058fa87fc7f14362681e6abe14e82749de3e",
+    "url": "https://storage.googleapis.com/mediapipe-assets/portrait.jpg"
+  },
+  "converter": {
+    "checked_with": "ai-edge-litert 2.4.1 (the .tflite) and onnxruntime 1.31.0 CPU (the .onnx)",
+    "command": "cargo xtask models (python -I xtask/models/convert.py <model.tflite> <model.onnx> 17 <portrait.jpg> <work folder>)",
+    "onnx": "1.23.2",
+    "onnx_opset": 17,
+    "python": "3.12",
+    "requirements": "xtask/models/requirements.txt",
+    "requirements_sha256": "01637f98b5aa3fddfd6c053e50f3e0c26847f76087b9ac12d7b1d3a198989b36",
+    "tensorflow-cpu": "2.21.0",
+    "tf2onnx": "1.17.0"
+  },
+  "models": [
+    {
+      "bytes": 440282,
+      "input": {
+        "name": "input_1",
+        "shape": [
+          1,
+          256,
+          256,
+          3
+        ]
+      },
+      "license": "Apache-2.0",
+      "max_abs_diff": {
+        "activation_10": 0.00001627206802368164
+      },
+      "onnx": "selfie_segmenter.onnx",
+      "outputs": [
+        {
+          "name": "activation_10",
+          "shape": [
+            1,
+            256,
+            256,
+            1
+          ]
+        }
+      ],
+      "sha256": "f35e4784c2522fe2b7551a847ae33639202b5d5c2a81f7037b4e2e51df2e3784",
+      "source": {
+        "bytes": 249537,
+        "sha256": "191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b",
+        "url": "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite"
+      },
+      "use": "Cutout (#50)"
+    },
+    {
+      "bytes": 412708,
+      "input": {
+        "name": "input",
+        "shape": [
+          1,
+          128,
+          128,
+          3
+        ]
+      },
+      "license": "Apache-2.0",
+      "max_abs_diff": {
+        "classificators": 0.00054931640625,
+        "regressors": 0.000213623046875
+      },
+      "onnx": "blaze_face_short_range.onnx",
+      "outputs": [
+        {
+          "name": "regressors",
+          "shape": [
+            1,
+            896,
+            16
+          ]
+        },
+        {
+          "name": "classificators",
+          "shape": [
+            1,
+            896,
+            1
+          ]
+        }
+      ],
+      "sha256": "bc1d63215286b87a55fa7dc936eee9736a04b8d7e2b64ee2d3e2cbd288bb8b25",
+      "source": {
+        "bytes": 229746,
+        "sha256": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+        "url": "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"
+      },
+      "use": "Follow face (#52)"
+    },
+    {
+      "bytes": 2051679,
+      "input": {
+        "name": "input_1",
+        "shape": [
+          1,
+          192,
+          192,
+          3
+        ]
+      },
+      "license": "Apache-2.0",
+      "max_abs_diff": {
+        "Identity": 0.000091552734375,
+        "Identity_1": 0.0001220703125
+      },
+      "onnx": "face_detection_full_range_sparse.onnx",
+      "outputs": [
+        {
+          "name": "Identity",
+          "shape": [
+            1,
+            2304,
+            16
+          ]
+        },
+        {
+          "name": "Identity_1",
+          "shape": [
+            1,
+            2304,
+            1
+          ]
+        }
+      ],
+      "sha256": "2a06834a4dc4988dee1c00384da210d7a845e601f09863756b5bd58694f1aa1d",
+      "source": {
+        "bytes": 680736,
+        "sha256": "671dd2f9ed11a78436fc21cc42357a803dfc6f73e9fb86541be942d5716c2dce",
+        "url": "https://storage.googleapis.com/mediapipe-assets/modules/face_detection/face_detection_full_range_sparse.tflite?generation=1782183500697062"
+      },
+      "use": "Reframe, Face mode (#182)"
+    }
+  ],
+  "tolerance": 0.001
+}

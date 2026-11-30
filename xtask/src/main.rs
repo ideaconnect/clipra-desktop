@@ -10,6 +10,10 @@ use std::process::ExitCode;
 
 mod licenses;
 
+mod fetch;
+mod models;
+mod onnxruntime;
+
 #[path = "../../crates/clipra-ui/src/theme_gen.rs"]
 #[allow(dead_code)]
 mod theme_gen;
@@ -29,12 +33,18 @@ const HELP: &str = "cargo xtask <task>
       --ffmpeg DIR    the FFmpeg prefix (default target/ffmpeg-9.1, built when missing)
       --skip-build    package the binary already in target/release
   flatpak-sources   write packaging/flatpak/cargo-sources.json from Cargo.lock (the format
-                    of flatpak-cargo-generator)";
+                    of flatpak-cargo-generator)
+  licenses          generate the crate list of the Open source licenses screen
+      --check         fail when it is stale
+  onnxruntime       build ONNX Runtime with WebGPU into the dev cache
+      --prefix DIR    install into DIR
+  models            convert the MediaPipe models to assets/models
+      --check         verify they reproduce";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let task = args.next();
-    let mut rest = util::Args::new(args);
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    let task = all.first().cloned();
+    let mut rest = util::Args::new(all.iter().skip(1).cloned());
     let result = match task.as_deref() {
         Some("theme") => theme(),
         Some("ffmpeg") => ffmpeg::task(rest),
@@ -46,6 +56,14 @@ fn main() -> ExitCode {
         }
         Some("licenses") => {
             licenses::run(&util::root(), rest.flag("--check"));
+            Ok(())
+        }
+        Some("onnxruntime") => {
+            onnxruntime::main(&all[1..]);
+            Ok(())
+        }
+        Some("models") => {
+            models::main(&all[1..]);
             Ok(())
         }
         Some(other) => {

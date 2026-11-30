@@ -15,6 +15,9 @@ env:
   # clipra-ml without whisper.cpp: these machines have no glslc for ggml's Vulkan shaders.
   # Whisper::load says it is not available and the transcription tests skip.
   CLIPRA_NO_WHISPER: "1"
+  # ONNX Runtime is a shared library loaded at run time (`cargo xtask onnxruntime` builds it, in
+  # about half an hour); these machines do not have it, so the ONNX tests skip. The Rust side
+  # builds and is linted without it.
 
 jobs:
   linux:
@@ -57,6 +60,23 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses bans sources
+
+  models:
+    name: Converted models reproduce
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CLIPRA_DEV_CACHE: ${{ github.workspace }}/.clipra-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Downloads the pinned .tflite files, converts them in the pinned Python environment and
+      # fails unless the output is the committed ONNX files byte for byte (ADR 0005).
+      - name: Convert the MediaPipe models again and compare
+        run: cargo xtask models --check
 
   windows:
     name: Build and test (Windows)
