@@ -213,6 +213,8 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
             }
             if ui.window.get_screen() == Screen::Export {
                 handled = crate::export_vm::key(ui, &text);
+            } else if ui.window.get_screen() == Screen::Reframe {
+                handled = crate::reframe::key(ui, &text);
             } else if ui.window.get_screen() == Screen::Editor
                 && let Some(e) = ui.editor.borrow_mut().as_mut()
             {

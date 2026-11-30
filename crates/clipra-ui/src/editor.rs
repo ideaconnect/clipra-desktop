@@ -1357,7 +1357,8 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_undo(|| with_editor(|e, ui| e.undo(ui)));
     state.on_redo(|| with_editor(|e, ui| e.redo(ui)));
     state.on_export(crate::export_vm::open_later);
-    state.on_format_clicked(|| log::info!("project format: not built yet"));
+    // The format pill opens Auto-reframe, a copy of the project in another ratio (#53).
+    state.on_format_clicked(crate::reframe::open_later);
     state.on_tool_changed(|tool| {
         with_ui(|ui| ui.window.global::<EditorState>().set_tool(tool));
         with_editor(|e, ui| e.refresh_library(ui));
@@ -1431,6 +1432,7 @@ pub fn bind(ui: &Rc<Ui>) {
     inspector::bind(ui);
     crate::captions::bind(ui);
     crate::library::bind(ui);
+    crate::reframe::bind(ui);
 }
 
 #[cfg(test)]

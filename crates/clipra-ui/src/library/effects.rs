@@ -220,6 +220,7 @@ impl EditorVm {
         self.library.effects.addable_looks = looks;
         self.library.effects.addable_stylized = stylized;
         state.set_can_paste(COPIED.with(|c| c.borrow().is_some()));
+        self.refresh_mask(ui);
     }
 
     // Edits.
