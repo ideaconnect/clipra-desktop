@@ -176,6 +176,7 @@ pub fn task(mut args: Args) -> Result<()> {
     let base = format!("clipra-{version}-{ARCH}");
 
     let crates = sbom::crates(&root)?;
+    check_metainfo_license(&sbom::appstream_license(&crates))?;
     let clibs = c_libraries(&prefix, &libs)?;
     let licenses = Licenses {
         crates: &crates,
@@ -272,6 +273,19 @@ fn check_metainfo_release(version: &str) -> Result<()> {
     if !xml.contains(&format!("<release version=\"{version}\"")) {
         bail!(
             "{} has no <release version=\"{version}\">: add the release notes first",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The metainfo's `project_license` names every license of what the Flatpak ships.
+fn check_metainfo_license(expected: &str) -> Result<()> {
+    let path = util::root().join(format!("packaging/linux/{APP_ID}.metainfo.xml"));
+    let xml = fs::read_to_string(&path)?;
+    if !xml.contains(&format!("<project_license>{expected}</project_license>")) {
+        bail!(
+            "{}: set <project_license> to {expected} (the licenses of what the Flatpak ships)",
             path.display()
         );
     }

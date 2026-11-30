@@ -331,20 +331,72 @@ fn identifiers(expr: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the `clipra` binary carries besides its crates (docs/third-party.md): the native code
+/// `clipra-ml` builds and links statically (whisper.cpp, Marian with the code it builds in,
+/// RNNoise) and the fonts and models it embeds. Header-only code used at build time is left out.
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("whisper.cpp and ggml", "MIT"),
+    (
+        "Marian NMT, intgemm, cnpy, faiss, mio, phf, spdlog, yaml-cpp and zstr",
+        "MIT",
+    ),
+    ("SentencePiece and ruy (in Marian)", "Apache-2.0"),
+    (
+        "cpuinfo, clog, simd_utils and pathie-cpp (in Marian)",
+        "BSD-2-Clause",
+    ),
+    ("CLI11 and half_float (in Marian)", "BSD-3-Clause"),
+    ("zlib and sse_mathfun (in Marian)", "Zlib"),
+    ("RNNoise", "BSD-3-Clause"),
+    ("Bricolage Grotesque, Geist and Geist Mono", "OFL-1.1"),
+    (
+        "MediaPipe selfie segmenter and BlazeFace models",
+        "Apache-2.0",
+    ),
+];
+
+/// Slint's license, as the crates name it.
+const SLINT_LICENSE: &str = "LicenseRef-Slint-Royalty-free-2.0";
+
+/// Slint's license in AppStream metadata: not an open-source license, so it is named as
+/// proprietary, with where its terms are.
+const SLINT_APPSTREAM: &str =
+    "LicenseRef-proprietary=https://slint.dev/terms-and-conditions#royalty-free";
+
+/// The licenses of the crates and of what the binary carries besides them, sorted.
+fn binary_licenses(crates: &[Crate]) -> BTreeSet<String> {
+    let mut licenses = BTreeSet::new();
+    for l in crates.iter().flat_map(|c| c.concluded.iter()) {
+        licenses.extend(l.split(" AND ").map(|s| s.trim().to_string()));
+    }
+    for (_, l) in BUILT_IN {
+        licenses.extend(l.split(" AND ").map(|s| s.trim().to_string()));
+    }
+    licenses
+}
+
 /// The License field of a package: every license that applies to what it ships.
 pub fn package_license(crates: &[Crate], clibs: &[CLib], with_codecs: bool) -> Result<String> {
     let mut licenses = vec!["Apache-2.0".to_string()];
     for clib in clibs.iter().filter(|c| with_codecs || c.bundled_everywhere) {
         licenses.extend(clib.license.split(" AND ").map(|s| s.trim().to_string()));
     }
-    let mut rest = BTreeSet::new();
-    for c in crates {
-        for l in c.concluded.iter().flat_map(|c| c.split(" AND ")) {
-            rest.insert(l.to_string());
-        }
-    }
-    licenses.extend(rest);
+    licenses.extend(binary_licenses(crates));
     Ok(dedup(licenses).join(" AND "))
+}
+
+/// The metainfo's `project_license`: every license that applies to what the Flatpak ships (the
+/// `clipra` binary and our FFmpeg; the codecs and Mesa come from the runtime). Slint is named
+/// as proprietary, so Flathub shows the app as such: accurate, as the owner decided.
+pub fn appstream_license(crates: &[Crate]) -> String {
+    let mut licenses = vec!["Apache-2.0".to_string(), "LGPL-2.1-or-later".to_string()];
+    let rest = binary_licenses(crates);
+    let slint = rest.contains(SLINT_LICENSE);
+    licenses.extend(rest.into_iter().filter(|l| l != SLINT_LICENSE));
+    if slint {
+        licenses.push(SLINT_APPSTREAM.to_string());
+    }
+    dedup(licenses).join(" AND ")
 }
 
 /// The license files of a crate: its `license-file`, then `LICENSE*`, `COPYING*`, `NOTICE*`
@@ -604,6 +656,32 @@ mod tests {
 
     fn policy() -> Policy {
         Policy::load(&util::root()).unwrap()
+    }
+
+    /// The metainfo says every license of what the Flatpak ships. After a dependency change,
+    /// the failure prints the line to put in the metainfo.
+    #[test]
+    fn the_metainfo_license_is_what_the_flatpak_ships() {
+        let root = util::root();
+        let expected = appstream_license(&crates(&root).unwrap());
+        let metainfo =
+            fs::read_to_string(root.join("packaging/linux/tech.idct.Clipra.metainfo.xml")).unwrap();
+        let line = metainfo
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("<project_license>")?
+                    .strip_suffix("</project_license>")
+            })
+            .unwrap();
+        assert_eq!(
+            line, expected,
+            "set project_license in the metainfo to this"
+        );
+        assert!(
+            line.ends_with(SLINT_APPSTREAM),
+            "Slint is named as proprietary"
+        );
     }
 
     #[test]
