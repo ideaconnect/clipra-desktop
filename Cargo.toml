@@ -29,7 +29,6 @@ pollster = "0.4"
 sha2 = "0.10"
 cpal = "0.18"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
-dirs = "7"
 open = "5"
 clipra-platform = { path = "crates/clipra-platform" }
 rtrb = "0.4"
