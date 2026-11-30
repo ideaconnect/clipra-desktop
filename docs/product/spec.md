@@ -240,7 +240,7 @@ Screen: `Onboarding`.
 - Three on-device highlights: captions and editing by text offline, voice cleanup, face blur and reframing.
 - Choose what to download now (Whisper Base and DeepFilterNet 3 preselected, Whisper Small optional) with the total size; skip is allowed.
 - Desktop: if the GPU or its driver misses something the app needs (Vulkan 1.3, a hardware decoder for H.264 or HEVC), the first run says so once and explains how to fix it.
-- Desktop: when the first run ends (Start editing or Skip downloads for now), "Free software runs on coffee" asks once over Home, after any metered-connection question: why Clipra asks, Buy me a coffee, Sponsor on GitHub and Not now (section 17). A button opens its page and closes it; Not now, Esc or a click outside close it. It is not shown again.
+- Desktop: when the first run ends (Start editing or Skip downloads for now), "Free software runs on coffee" asks once over Home, after any metered-connection question: why Clipra asks, Buy me a coffee, Sponsor on GitHub and Not now (section 17). A button opens its page and closes it; Not now, Esc or a click outside close it. Once answered it is not shown again; until then it asks whenever the app starts on Home, so it also reaches those whose first run came before the question.
 
 ## 20. Desktop layout
 

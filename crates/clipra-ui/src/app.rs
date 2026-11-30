@@ -267,6 +267,8 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
     ui.show_home();
     if !files.is_empty() {
         crate::home::open_files(&ui, files);
+    } else if ui.ctx.settings.borrow().onboarded {
+        crate::support::ask(&ui);
     } else {
         crate::onboarding::show_first_run(&ui);
     }

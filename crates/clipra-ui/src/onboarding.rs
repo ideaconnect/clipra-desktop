@@ -184,8 +184,7 @@ fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
     }
 }
 
-/// The first run is done: it is saved, Home shows, and "Free software runs on coffee" asks
-/// once.
+/// The first run is done: it is saved, Home shows, and "Free software runs on coffee" asks.
 fn finish(ui: &Rc<Ui>) {
     {
         let mut settings = ui.ctx.settings.borrow_mut();

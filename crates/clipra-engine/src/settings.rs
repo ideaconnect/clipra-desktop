@@ -58,6 +58,10 @@ pub struct Settings {
     /// The first-run screen was seen.
     #[serde(rename = "onboarded")]
     pub onboarded: bool,
+    /// Desktop: "Free software runs on coffee" was answered (spec section 19). Settings from
+    /// before the question read as not answered, so it asks on the next start.
+    #[serde(rename = "supportAnswered")]
+    pub support_answered: bool,
     /// The Whisper model Auto captions last used, by catalog id (mobile `captionModel`).
     #[serde(rename = "captionModel", skip_serializing_if = "Option::is_none")]
     pub caption_model: Option<String>,
@@ -79,6 +83,7 @@ impl Default for Settings {
             ask_on_metered: yes(),
             use_gpu: yes(),
             onboarded: false,
+            support_answered: false,
             caption_model: None,
             use_openh264: yes(),
             editor_panes: None,
@@ -187,6 +192,26 @@ mod tests {
                 .contains("\"timelineHeight\": 540.0")
         );
         assert_eq!(Settings::load(&path), dragged);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The support question is kept as answered, and settings from before it read as not
+    /// answered.
+    #[test]
+    fn the_support_answer_round_trips() {
+        let dir =
+            std::env::temp_dir().join(format!("clipra-settings-{}", crate::library::new_id()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, r#"{"onboarded":true}"#).unwrap();
+        let before = Settings::load(&path);
+        assert!(before.onboarded && !before.support_answered);
+        let answered = Settings {
+            support_answered: true,
+            ..before
+        };
+        answered.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), answered);
         std::fs::remove_dir_all(dir).ok();
     }
 }

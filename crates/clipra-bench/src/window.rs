@@ -43,7 +43,8 @@ fn app_command(clipra: &Path, root: &Path) -> Command {
     cmd
 }
 
-/// A fresh app folder: onboarding seen, and a few projects on Home.
+/// A fresh app folder: onboarding seen, the support question answered, and a few projects on
+/// Home.
 fn prepare_app(root: &Path, media_dir: &Path) -> Result<()> {
     if root.exists() {
         std::fs::remove_dir_all(root).with_context(|| format!("clear {}", root.display()))?;
@@ -52,6 +53,7 @@ fn prepare_app(root: &Path, media_dir: &Path) -> Result<()> {
     dirs.create().context("create the app's folders")?;
     let settings = Settings {
         onboarded: true,
+        support_answered: true,
         ..Settings::default()
     };
     settings.save(&dirs.settings_file())?;
