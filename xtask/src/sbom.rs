@@ -86,6 +86,8 @@ pub fn crates(root: &Path) -> Result<Vec<Crate>> {
                 "-p",
                 "clipra",
                 "--locked",
+                "--color",
+                "never",
                 "--no-dedupe",
                 "--prefix",
                 "none",

@@ -172,7 +172,7 @@ fn shipped_crates(root: &Path) -> Vec<(String, String, String)> {
         .current_dir(root)
         .args([
             "tree", "--locked", "-p", "clipra", "-e", "normal", "--target", TARGET, "--prefix",
-            "none", "--format", "{p}|{l}",
+            "none", "--format", "{p}|{l}", "--color", "never",
         ])
         .output()
         .expect("run cargo tree");

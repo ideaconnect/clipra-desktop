@@ -110,6 +110,8 @@ pub fn container_date(text: &str) -> i64 {
 mod tests {
     use super::*;
 
+    /// Unix paths; `clipra_platform` tests the Windows forms on Windows.
+    #[cfg(not(windows))]
     #[test]
     fn uris_round_trip() {
         let p = Path::new("/home/user/Wideo/wakacje 2026/plaża #1.mp4");
