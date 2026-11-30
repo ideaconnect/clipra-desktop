@@ -1,1 +1,23 @@
-//! The Slint UI and view models.
+//! The Slint UI and view models (docs/architecture.md, section 11). Only this crate knows Slint.
+
+use std::sync::Arc;
+
+use clipra_gpu::SharedDevice;
+use slint::wgpu_30::WGPUConfiguration;
+
+slint::include_modules!();
+
+pub mod spike;
+
+/// Makes Slint render with the app's shared device (ADR 0001), so frames from the engine are
+/// shown without a copy. Call before creating any window.
+pub fn use_shared_device(gpu: &Arc<SharedDevice>) -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new()
+        .require_wgpu_30(WGPUConfiguration::Manual {
+            instance: gpu.instance.clone(),
+            adapter: gpu.adapter.clone(),
+            device: gpu.device.clone(),
+            queue: gpu.queue.clone(),
+        })
+        .select()
+}

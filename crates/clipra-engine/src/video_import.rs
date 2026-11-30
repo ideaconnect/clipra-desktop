@@ -250,6 +250,142 @@ fn import_frame(
     })
 }
 
+/// Uploads a frame decoded in software (the fallback path, and CI without video queues) as the
+/// same two planes a GPU frame has: 8-bit pictures as `R8`/`Rg8`, 10-bit ones as `R16`/`Rg16`.
+pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, ImportError> {
+    use sys::AVPixelFormat as F;
+    let format = frame.picture_format();
+    let ten_bit = match format {
+        F::AV_PIX_FMT_YUV420P | F::AV_PIX_FMT_YUVJ420P | F::AV_PIX_FMT_NV12 => false,
+        F::AV_PIX_FMT_YUV420P10LE | F::AV_PIX_FMT_P010LE => true,
+        other => return Err(ImportError::Format(other.0)),
+    };
+    let (width, height) = (frame.width() as u32, frame.height() as u32);
+    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+    let bpc = if ten_bit { 2usize } else { 1 };
+
+    // Luma rows, without padding, and interleaved chroma (as NV12 / P010 hold it).
+    let (y_data, y_stride) = frame.plane(0).ok_or(ImportError::Format(format.0))?;
+    let mut luma = Vec::with_capacity(width as usize * height as usize * bpc);
+    for row in 0..height as usize {
+        let line = &y_data[row * y_stride..row * y_stride + width as usize * bpc];
+        if format == F::AV_PIX_FMT_YUV420P10LE {
+            // 10 bits in the low bits: move them up as P010 has them.
+            for px in line.chunks_exact(2) {
+                luma.extend_from_slice(&(u16::from_le_bytes([px[0], px[1]]) << 6).to_le_bytes());
+            }
+        } else {
+            luma.extend_from_slice(line);
+        }
+    }
+    let mut chroma = Vec::with_capacity(cw as usize * ch as usize * 2 * bpc);
+    match format {
+        F::AV_PIX_FMT_NV12 | F::AV_PIX_FMT_P010LE => {
+            let (uv, stride) = frame.plane(1).ok_or(ImportError::Format(format.0))?;
+            for row in 0..ch as usize {
+                chroma.extend_from_slice(&uv[row * stride..row * stride + cw as usize * 2 * bpc]);
+            }
+        }
+        _ => {
+            let (u, us) = frame.plane(1).ok_or(ImportError::Format(format.0))?;
+            let (v, vs) = frame.plane(2).ok_or(ImportError::Format(format.0))?;
+            for row in 0..ch as usize {
+                for col in 0..cw as usize {
+                    if ten_bit {
+                        let at = |p: &[u8], s: usize| {
+                            (u16::from_le_bytes([p[row * s + col * 2], p[row * s + col * 2 + 1]]) << 6)
+                                .to_le_bytes()
+                        };
+                        chroma.extend_from_slice(&at(u, us));
+                        chroma.extend_from_slice(&at(v, vs));
+                    } else {
+                        chroma.push(u[row * us + col]);
+                        chroma.push(v[row * vs + col]);
+                    }
+                }
+            }
+        }
+    }
+
+    let plane = |label, w: u32, h: u32, format, data: &[u8], bytes_per_texel: u32| {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * bytes_per_texel),
+                rows_per_image: Some(h),
+            },
+            texture.size(),
+        );
+        texture
+    };
+    let (yf, uvf) = if ten_bit {
+        (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
+    } else {
+        (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+    };
+    let y_tex = plane("luma", width, height, yf, &luma, bpc as u32);
+    let uv_tex = plane("chroma", cw, ch, uvf, &chroma, 2 * bpc as u32);
+    Ok(GpuFrame {
+        y: y_tex.create_view(&Default::default()),
+        uv: uv_tex.create_view(&Default::default()),
+        texture: y_tex,
+        ten_bit,
+        color: frame.color(),
+        width,
+        height,
+        pts_us: frame.pts_us(),
+        image: vk::Image::null(),
+        old_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        frame: None,
+    })
+}
+
+/// Reads an `Rgba8Unorm` texture back to memory (tests and the M1 spike's checks).
+pub fn read_rgba(gpu: &SharedDevice, texture: &wgpu::Texture) -> Vec<u8> {
+    let (w, h) = (texture.width(), texture.height());
+    let padded = (w * 4).div_ceil(256) * 256;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: padded as u64 * h as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(h),
+            },
+        },
+        texture.size(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map the readback buffer"));
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("wait for the GPU");
+    let data = buffer.slice(..).get_mapped_range();
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for row in 0..h as usize {
+        out.extend_from_slice(&data[row * padded as usize..row * padded as usize + w as usize * 4]);
+    }
+    out
+}
+
 impl Drop for GpuFrame {
     fn drop(&mut self) {
         // The texture view and texture go first (fields), then the frame returns to FFmpeg.

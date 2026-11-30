@@ -15,3 +15,9 @@ workspace = true
 [dependencies]
 slint.workspace = true
 
+clipra-gpu.workspace = true
+clipra-engine.workspace = true
+log.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

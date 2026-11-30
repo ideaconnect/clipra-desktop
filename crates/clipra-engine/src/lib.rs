@@ -3,4 +3,4 @@
 
 pub mod video_import;
 
-pub use video_import::{FrameImporter, GpuFrame, ImportError};
+pub use video_import::{FrameImporter, GpuFrame, ImportError, read_rgba, upload_frame};

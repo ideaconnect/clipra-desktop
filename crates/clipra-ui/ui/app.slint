@@ -1,0 +1,35 @@
+// The M1 spike window: a decoded video shown from the shared GPU device.
+
+export component SpikeWindow inherits Window {
+    title: "Clipra";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 640px;
+    min-height: 360px;
+    background: #0D0D0F;
+
+    in property <image> frame;
+    in property <string> info;
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.frame;
+        image-fit: contain;
+    }
+
+    Rectangle {
+        x: 16px;
+        y: 16px;
+        width: label.preferred-width + 24px;
+        height: 32px;
+        border-radius: 10px;
+        background: #131316E0;
+        label := Text {
+            text: root.info;
+            color: #F4F3EF;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+}
