@@ -8,7 +8,7 @@ Screens referenced below live in `design/screens/` (see `design/README.md`). The
 
 ## 1. Principles
 
-1. **On-device only.** Media, transcripts and edits never leave the machine. There is no telemetry and no crash upload. The network is used for two things only: downloading models from their official sources (the app asks first on a metered connection), and the "Check for updates" button, which runs only when clicked (section 22).
+1. **On-device only.** Media, transcripts and edits never leave the machine. There is no telemetry and no crash upload. The network is used for three things only: downloading models from their official sources (the app asks first on a metered connection), downloading Cisco's OpenH264 codec from Cisco when the user asks (section 16), and the "Check for updates" button, which runs only when clicked (section 22).
 2. **Generic layers.** A project is a stack of layers L1 (bottom) to Ln (top). Any content (video, photo, text, caption, audio, adjustment) can go on any layer. A higher layer covers lower ones; every layer contributes sound. Layers only have hide, mute and lock; all other settings belong to clips.
 3. **Edit fast, export from originals.** Desktop: preview decodes originals on the GPU and uses proxies only where needed (Proxies: Auto, Always, Off; section 3). Export always renders the original media.
 4. **Everything is free.** There are no ads, no Clipra Pro and no purchase. (Mobile's Pro only removes ads, so there is nothing to sell on an ad-free desktop.)
@@ -204,6 +204,7 @@ Screens: `Reframe`, `Reframe--square-face`.
 Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, `ExportProgress--paused`, `ExportProgress--finished`, `ExportDone`.
 
 - Resolution 720p, 1080p, 2K, 4K. Frame rate 24 to 60. Codec H.264 (plays everywhere), HEVC (smaller), AV1 (smallest). A codec the machine cannot encode is shown disabled with the reason (desktop: "Not on this GPU"); HEVC needs a hardware encoder, H.264 and AV1 fall back to slower software encoders with a notice.
+- Desktop: H.264 is encoded on the GPU first. Its software encoder is Cisco's OpenH264 binary, which Clipra never ships (ADR 0002): when the GPU cannot encode H.264 and no OpenH264 that the user allows works, the H.264 option says "Needs OpenH264" and offers to download it from Cisco, with its size ("Download · 629 kB"), the metered-connection prompt (section 18), progress and Cancel; once it is installed, H.264 encodes in software with the notice. When OpenH264 is downloaded but turned off, the offer turns it back on. The offer is never shown when the GPU encodes H.264. The download comes from Cisco's server, pinned to OpenH264 2.7.0 and checked (the archive and the unpacked library, SHA-256), into the data folder's `codecs`. Without a download, a system OpenH264 (Fedora's Cisco-built `openh264`) is used when the user allows it. Wherever the user controls it, the app shows "OpenH264 Video Codec provided by Cisco Systems, Inc."
 - Quality: Smaller, Recommended, High. Captions: Burn in, Separate `.srt`, Off.
 - Also save: captions `.srt`, audio-only `.m4a`, thumbnail `.jpg`, project `.otio`.
 - Estimated size. Base H.264 bitrates at 30 fps: 720p 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps. Multipliers: frame rate above 30 ×1.5; quality ×0.6 / ×1 / ×1.6; HEVC ×0.6; AV1 ×0.5. Size = bitrate × duration / 8 + about 1.3 MB of audio.
@@ -249,7 +250,8 @@ Screens: all `Tablet*` boards.
 - Language: System (default), English, Polski.
 - Proxies: Auto, Always, Off. Storage: cache size with "Clear cache"; models (section 18).
 - AI models: metered-connection prompt, Use the GPU.
-- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, and Slint's attribution), privacy notes.
+- Desktop: H.264 encoding: the switch "OpenH264 Video Codec provided by Cisco Systems, Inc." (default on; downloading turns it on; off, Clipra never loads OpenH264, downloaded or not), Download with its size or Remove, and what Clipra uses (section 16). Turning it off keeps the file; Remove deletes it.
+- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, Slint's attribution, and Cisco's OpenH264 binary license in full, always shown), privacy notes.
 
 ## 22. Check for updates
 
