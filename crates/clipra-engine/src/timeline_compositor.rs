@@ -27,6 +27,7 @@
 //! - HDR (HLG, PQ) frames are drawn as they are: the tone mapping (ADR 0004, point 7) comes with
 //!   its pass.
 
+use clipra_text::TextRenderer;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -309,6 +310,8 @@ struct GpuState {
     pending: Vec<wgpu::CommandBuffer>,
     /// Frames drawn, for the caches' ages.
     frame: u64,
+    /// Text and captions, made the first time one shows (`Err`: the renderer can't start).
+    text: Option<Result<TextRenderer, ()>>,
 }
 
 impl GpuState {
@@ -328,6 +331,7 @@ impl GpuState {
             blank: blank.create_view(&Default::default()),
             pending: Vec::new(),
             frame: 0,
+            text: None,
         }
     }
 
@@ -443,11 +447,46 @@ impl GpuState {
         }
     }
 
-    /// Text (#31) and captions (#45), drawn when they first show. They are laid out with parley
-    /// and drawn with vello in M5 (ADR 0004, point 11), into a texture kept per picture like a
-    /// photo; until then they draw nothing.
-    fn drawn_picture(&mut self, _gpu: &SharedDevice, _picture: &Picture) -> Option<Shown> {
-        None
+    /// Text (#31) and captions (#45), laid out with parley and drawn with vello (ADR 0004, point
+    /// 11) into a frame-sized texture; the renderer keeps the recent ones.
+    fn drawn_picture(&mut self, gpu: &SharedDevice, picture: &Picture) -> Option<Shown> {
+        if self.text.is_none() {
+            match TextRenderer::with_device(&gpu.device, &gpu.queue) {
+                Ok(renderer) => self.text = Some(Ok(renderer)),
+                Err(e) => {
+                    log::error!("text can't be drawn: {e}");
+                    self.text = Some(Err(()));
+                }
+            }
+        }
+        let renderer = self.text.as_mut()?.as_mut().ok()?;
+        let drawn = match picture {
+            Picture::Text {
+                spec,
+                card,
+                width,
+                height,
+                motion,
+            } => renderer.render_text(spec, *card, *width as u32, *height as u32, motion.as_ref()),
+            Picture::Caption {
+                caption,
+                current,
+                width,
+                height,
+            } => renderer.render_caption(caption, *current, *width as u32, *height as u32),
+            _ => return None,
+        };
+        match drawn {
+            Ok(texture) => Some(Shown {
+                size: [texture.width(), texture.height()],
+                view: texture.create_view(&Default::default()),
+                media_us: None,
+            }),
+            Err(e) => {
+                log::warn!("text not drawn: {e}");
+                None
+            }
+        }
     }
 
     fn photo(&mut self, gpu: &SharedDevice, media_id: &str, path: &Path) -> Option<Shown> {

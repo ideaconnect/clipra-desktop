@@ -852,6 +852,7 @@ dependencies = [
  "clipra-media",
  "clipra-model",
  "clipra-platform",
+ "clipra-text",
  "env_logger",
  "flate2",
  "image",

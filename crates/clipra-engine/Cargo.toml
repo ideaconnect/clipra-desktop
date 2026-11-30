@@ -18,6 +18,7 @@ clipra-model.workspace = true
 clipra-media.workspace = true
 clipra-audio.workspace = true
 clipra-platform.workspace = true
+clipra-text.workspace = true
 wgpu.workspace = true
 wgpu-hal.workspace = true
 ash.workspace = true
