@@ -1,0 +1,971 @@
+//! Clip commands (#15). New clips, layers and link groups get ids from [`NewId`], so tests can
+//! predict them; the editor uses random ids.
+//!
+//! Ported from the mobile `edit/ClipCommands.kt`.
+
+use std::collections::HashSet;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::clip::{
+    Animation, AudioSettings, BlendMode, Clip, ClipType, Keyframed, MediaRef, Speed, Transform,
+    VoiceCleanup,
+};
+use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
+use crate::edit::layer_commands::AddClip;
+use crate::edit::links::id_set;
+use crate::kotlin::coerce_in;
+use crate::project::{CaptionOptions, MediaKind, Project, Transcript};
+use crate::speed_curve::SpeedCurve;
+
+/// The shortest a clip can get by trimming or splitting: about one frame at 30 fps.
+pub const MIN_CLIP_US: i64 = 33_334;
+
+/// A random id for clips, layers and link groups: a version 4 UUID, as the mobile app makes
+/// them. The randomness is the standard library's (the keys of its hash maps), so the model
+/// needs no dependency for it.
+pub fn random_id() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let half = |salt: u64| {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(count);
+        hasher.write_u64(salt);
+        hasher.finish()
+    };
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&half(0).to_be_bytes());
+    bytes[8..].copy_from_slice(&half(1).to_be_bytes());
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Which edge a trim moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+impl Clip {
+    /// The clip cut down to what plays from `from_us` to `to_us` of it (offsets from its start):
+    /// its media and its window of a speed ramp (#22), forwards or reversed. Stills have no media
+    /// to cut.
+    pub(crate) fn played(&self, from_us: i64, to_us: i64) -> Clip {
+        let mut clip = self.clone();
+        clip.duration_us = to_us - from_us;
+        let Some(media) = &self.source else {
+            return clip;
+        };
+        if self.speed.rate <= 0.0 && self.speed.ramp.is_none() {
+            return clip;
+        }
+        let span = media.out_point_us - media.in_point_us;
+        let from = SpeedCurve::forward_offset(&self.speed, span, from_us);
+        let to = SpeedCurve::forward_offset(&self.speed, span, to_us);
+        let cut = if self.speed.reverse {
+            MediaRef {
+                in_point_us: media.out_point_us - to,
+                out_point_us: media.out_point_us - from,
+                ..media.clone()
+            }
+        } else {
+            MediaRef {
+                in_point_us: media.in_point_us + from,
+                out_point_us: media.in_point_us + to,
+                ..media.clone()
+            }
+        };
+        clip.source = Some(cut);
+        clip.speed = SpeedCurve::window(&self.speed, span, from, to);
+        clip
+    }
+}
+
+/// Splits a clip at `at_us` into two, and its linked partners with it. The right parts get new
+/// ids and a new link group of their own.
+#[derive(Clone, Debug)]
+pub struct SplitClip {
+    pub clip_id: String,
+    pub at_us: i64,
+    pub new_id: NewId,
+}
+
+impl SplitClip {
+    pub fn new(clip_id: impl Into<String>, at_us: i64) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            at_us,
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The command with its new ids from `new_id`.
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+
+    fn split_at(clip: &Clip, at_us: i64, right_id: String) -> (Clip, Clip) {
+        // A caption's words are timed from its start: each part keeps its own (#45).
+        let cut = at_us - clip.start_us;
+        // The animation in stays at the start, and the one out at the end (#33).
+        let mut left = clip.played(0, cut);
+        if let Some(c) = &mut left.caption {
+            c.words.retain(|w| w.start_us < cut);
+        }
+        left.animation = clip
+            .animation
+            .as_ref()
+            .map(|a| Animation {
+                exit: None,
+                ..a.clone()
+            })
+            .filter(|a| !a.is_empty());
+        // Both parts keep every keyframe (#21), so the animation goes on where it was.
+        let mut right = clip
+            .played(cut, clip.duration_us)
+            .with_keyframes_shifted(-cut);
+        right.id = right_id;
+        right.start_us = at_us;
+        right.animation = clip
+            .animation
+            .as_ref()
+            .map(|a| Animation {
+                enter: None,
+                ..a.clone()
+            })
+            .filter(|a| !a.is_empty());
+        if let Some(c) = &mut right.caption {
+            c.words.retain(|w| w.start_us >= cut);
+            for w in &mut c.words {
+                w.start_us -= cut;
+                w.end_us -= cut;
+            }
+        }
+        (left, right)
+    }
+}
+
+impl EditCommand for SplitClip {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let at_us = self.at_us;
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        if at_us - clip.start_us < MIN_CLIP_US || clip.end_us() - at_us < MIN_CLIP_US {
+            return rejected(Reason::OutOfRange);
+        }
+        let partners: Vec<&Clip> = project
+            .linked_partners(&self.clip_id)
+            .iter()
+            .filter_map(|id| project.find_clip(id).map(|(_, c)| c))
+            .filter(|c| at_us - c.start_us >= MIN_CLIP_US && c.end_us() - at_us >= MIN_CLIP_US)
+            .collect();
+        let mut edited = project.clone();
+        let mut right_ids = Vec::new();
+        for piece in std::iter::once(clip).chain(partners) {
+            let piece_layer = project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
+            let (left, right) = Self::split_at(piece, at_us, self.new_id.next());
+            edited = edited
+                .replace_clip(&left)
+                .with_clip_on(&piece_layer.id, &right)?;
+            // The transcript is in media time, so the right part keeps the same one (#44).
+            if let Some(transcript) = project.transcripts.iter().find(|t| t.clip_id == piece.id) {
+                edited.transcripts.push(Transcript {
+                    clip_id: right.id.clone(),
+                    ..transcript.clone()
+                });
+            }
+            right_ids.push(right.id);
+        }
+        Ok(if right_ids.len() > 1 {
+            edited.add_link(self.new_id.next(), right_ids)
+        } else {
+            edited
+        })
+    }
+}
+
+/// Deletes a clip and its linked partners. With `ripple` (on by default in the editor), the
+/// clips after it on its layer close the gap, and their linked partners move with them. A caption
+/// goes alone and never ripples: its source and the other captions stay on their words (#179).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteClip {
+    pub clip_id: String,
+    pub ripple: bool,
+}
+
+impl DeleteClip {
+    pub fn new(clip_id: impl Into<String>) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            ripple: true,
+        }
+    }
+}
+
+impl EditCommand for DeleteClip {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        if clip.r#type == ClipType::Caption {
+            return project
+                .clone()
+                .remove_clips(&HashSet::from([self.clip_id.clone()]));
+        }
+        let mut gone = id_set(&project.linked_partners(&self.clip_id));
+        gone.insert(self.clip_id.clone());
+        let removed = project.clone().remove_clips(&gone)?;
+        if !self.ripple {
+            return Ok(removed);
+        }
+        let later: Vec<String> = removed
+            .layer(&layer.id)?
+            .clips
+            .iter()
+            .filter(|c| c.start_us >= clip.end_us())
+            .map(|c| c.id.clone())
+            .collect();
+        let mut with_partners = id_set(&later);
+        for id in &later {
+            with_partners.extend(removed.linked_partners(id));
+        }
+        removed.shift_clips(&with_partners, -clip.duration_us)
+    }
+}
+
+/// Duplicates a clip right after itself on its layer, or, when that space is taken, at the same
+/// time on a new layer above the top one.
+#[derive(Clone, Debug)]
+pub struct DuplicateClip {
+    pub clip_id: String,
+    pub new_id: NewId,
+}
+
+impl DuplicateClip {
+    pub fn new(clip_id: impl Into<String>) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The command with its new ids from `new_id`.
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for DuplicateClip {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        let after = Clip {
+            id: self.new_id.next(),
+            start_us: clip.end_us(),
+            ..clip.clone()
+        };
+        match project.clone().with_clip_on(&layer.id, &after) {
+            Ok(edited) => Ok(edited),
+            Err(_) => AddClip::new(
+                Clip {
+                    start_us: clip.start_us,
+                    ..after
+                },
+                LayerTarget::NewOnTop(self.new_id.next()),
+            )
+            .apply(project),
+        }
+    }
+}
+
+/// Moves a clip's start or end edge to `to_us` on the timeline, taking or giving back source
+/// media. A video or sound clip can't reach past its media; no clip gets shorter than
+/// [`MIN_CLIP_US`] or overlaps its neighbours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrimClip {
+    pub clip_id: String,
+    pub edge: Edge,
+    pub to_us: i64,
+}
+
+impl TrimClip {
+    pub fn new(clip_id: impl Into<String>, edge: Edge, to_us: i64) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            edge,
+            to_us,
+        }
+    }
+}
+
+impl EditCommand for TrimClip {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        let start = if self.edge == Edge::Start {
+            self.to_us
+        } else {
+            clip.start_us
+        };
+        let end = if self.edge == Edge::End {
+            self.to_us
+        } else {
+            clip.end_us()
+        };
+        if start < 0 || end - start < MIN_CLIP_US {
+            return rejected(Reason::OutOfRange);
+        }
+        let asset = clip
+            .source
+            .as_ref()
+            .and_then(|s| project.asset(&s.media_id));
+        // Keyframes stay where they are on the timeline (#21); the media and any ramp follow the
+        // edge (#22).
+        let keyed = clip.clone().with_keyframes_shifted(clip.start_us - start);
+        let trimmed = match asset {
+            // A still has no source length to respect.
+            Some(asset) if asset.kind != MediaKind::Photo => {
+                let mut played = keyed.played(start - clip.start_us, end - clip.start_us);
+                let media = played.source.as_ref().expect("a clip with media");
+                if media.in_point_us < 0 || media.out_point_us > asset.duration_us {
+                    return rejected(Reason::OutOfRange);
+                }
+                played.start_us = start;
+                played
+            }
+            _ => Clip {
+                start_us: start,
+                duration_us: end - start,
+                ..keyed
+            },
+        };
+        project.clone().with_clip_on(&layer.id, &trimmed)
+    }
+}
+
+/// Holds the frame at `at_us` for `duration_us`: splits the clip there and inserts a still of
+/// that frame (speed 0), pushing the rest of the layer later.
+#[derive(Clone, Debug)]
+pub struct FreezeFrame {
+    pub clip_id: String,
+    pub at_us: i64,
+    pub duration_us: i64,
+    pub new_id: NewId,
+}
+
+impl FreezeFrame {
+    /// A freeze of the frame at `at_us` for 2 s.
+    pub fn new(clip_id: impl Into<String>, at_us: i64) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            at_us,
+            duration_us: 2_000_000,
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The command with its new ids from `new_id`.
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for FreezeFrame {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (at_us, duration_us) = (self.at_us, self.duration_us);
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        if clip.r#type != ClipType::Video || !clip.contains(at_us) {
+            return rejected(Reason::OutOfRange);
+        }
+        let cut = at_us - clip.start_us;
+        // The frame on screen at the cut, at any speed, forwards or reversed (#22).
+        let before = clip.played(0, cut).source;
+        let frame = before
+            .map(|b| {
+                if clip.speed.reverse {
+                    b.in_point_us
+                } else {
+                    b.out_point_us
+                }
+            })
+            .unwrap_or(0);
+        let later: Vec<String> = layer
+            .clips
+            .iter()
+            .filter(|c| c.start_us > at_us)
+            .map(|c| c.id.clone())
+            .collect();
+        // The detached sound (#41) holds still too: it is cut there and the rest waits.
+        let sounds: Vec<Clip> = project
+            .in_step(clip)
+            .into_iter()
+            .filter(|c| c.r#type == ClipType::Audio)
+            .collect();
+        let mut moving = id_set(&later);
+        for sound in &sounds {
+            let (sound_layer, _) = project.clip_with_layer(&sound.id)?;
+            moving.extend(
+                sound_layer
+                    .clips
+                    .iter()
+                    .filter(|c| c.start_us > at_us)
+                    .map(|c| c.id.clone()),
+            );
+        }
+        let mut shifted = moving.clone();
+        for id in &moving {
+            shifted.extend(project.linked_partners(id));
+        }
+        let mut edited = project.clone().shift_clips(&shifted, duration_us)?;
+        let right_id = self.new_id.next();
+        let splits_here = cut >= MIN_CLIP_US && clip.end_us() - at_us >= MIN_CLIP_US;
+        if splits_here {
+            let left = clip.played(0, cut);
+            let mut right = clip
+                .played(cut, clip.duration_us)
+                .with_keyframes_shifted(-cut);
+            right.id = right_id.clone();
+            right.start_us = at_us + duration_us;
+            edited = edited.replace_clip(&left).with_clip_on(&layer.id, &right)?;
+            let mut sound_rights = Vec::new();
+            for sound in &sounds {
+                let sound_layer = project.clip_with_layer(&sound.id)?.0.require_unlocked()?;
+                let mut sound_right = sound.played(cut, sound.duration_us);
+                sound_right.id = self.new_id.next();
+                sound_right.start_us = at_us + duration_us;
+                edited = edited
+                    .replace_clip(&sound.played(0, cut))
+                    .with_clip_on(&sound_layer.id, &sound_right)?;
+                sound_rights.push(sound_right.id);
+            }
+            if !sound_rights.is_empty() {
+                let mut ids = vec![right_id];
+                ids.extend(sound_rights);
+                edited = edited.add_link(self.new_id.next(), ids);
+            }
+        }
+        // The still holds the clip as it looks at the cut.
+        let still = Clip {
+            id: self.new_id.next(),
+            start_us: at_us,
+            duration_us,
+            source: clip.source.as_ref().map(|s| MediaRef {
+                in_point_us: frame,
+                out_point_us: frame,
+                ..s.clone()
+            }),
+            speed: Speed {
+                rate: 0.0,
+                ..Speed::default()
+            },
+            transform: Keyframed::new(clip.transform_at(cut)),
+            opacity: Keyframed::new(clip.opacity_at(cut)),
+            mask: clip.mask_at(cut),
+            mask_keyframes: Vec::new(),
+            ..clip.clone()
+        };
+        edited.with_clip_on(&layer.id, &still)
+    }
+}
+
+/// Detaches a video clip's sound onto its own audio clip, linked to the video, on the first free
+/// layer above it (or a new layer on top). The video clip goes silent.
+#[derive(Clone, Debug)]
+pub struct ExtractAudio {
+    pub clip_id: String,
+    pub new_id: NewId,
+}
+
+impl ExtractAudio {
+    pub fn new(clip_id: impl Into<String>) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The command with its new ids from `new_id`.
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for ExtractAudio {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        if clip.r#type != ClipType::Video || clip.source.is_none() {
+            return rejected(Reason::OutOfRange);
+        }
+        let audio = Clip {
+            id: self.new_id.next(),
+            r#type: ClipType::Audio,
+            effects: Vec::new(),
+            mask: None,
+            color: None,
+            stabilize: None,
+            cutout: None,
+            ..clip.clone()
+        };
+        let above = (project.layer_index_of(&layer.id) + 1) as usize;
+        let free = project.layers.iter().skip(above).find(|candidate| {
+            !candidate.locked && !candidate.clips.iter().any(|c| c.overlaps(&audio))
+        });
+        let target = match free {
+            Some(l) => LayerTarget::Existing(l.id.clone()),
+            None => LayerTarget::NewOnTop(self.new_id.next()),
+        };
+        let silent = Clip {
+            audio: AudioSettings {
+                volume: 0.0,
+                ..clip.audio.clone()
+            },
+            ..clip.clone()
+        };
+        let ids = vec![clip.id.clone(), audio.id.clone()];
+        Ok(AddClip::new(audio, target)
+            .apply(&project.clone().replace_clip(&silent))?
+            .add_link(self.new_id.next(), ids))
+    }
+}
+
+/// Swaps a clip's media for `media_id`, keeping its place and length; a shorter video or sound
+/// shortens the clip to fit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceMedia {
+    pub clip_id: String,
+    pub media_id: String,
+}
+
+impl ReplaceMedia {
+    pub fn new(clip_id: impl Into<String>, media_id: impl Into<String>) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            media_id: media_id.into(),
+        }
+    }
+}
+
+impl EditCommand for ReplaceMedia {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        let Some(asset) = project.asset(&self.media_id) else {
+            return rejected(Reason::ClipNotFound);
+        };
+        let r#type = match asset.kind {
+            MediaKind::Video => ClipType::Video,
+            MediaKind::Photo => ClipType::Photo,
+            MediaKind::Audio => ClipType::Audio,
+        };
+        let length = if asset.kind == MediaKind::Photo {
+            clip.duration_us
+        } else {
+            clip.duration_us.min(asset.duration_us)
+        };
+        let replaced = Clip {
+            r#type,
+            duration_us: length,
+            source: Some(MediaRef::new(
+                self.media_id.clone(),
+                0,
+                if asset.kind == MediaKind::Photo {
+                    0
+                } else {
+                    length
+                },
+            )),
+            speed: Speed::default(),
+            // Stabilization (#54) is for video only.
+            stabilize: clip.stabilize.filter(|_| r#type == ClipType::Video),
+            ..clip.clone()
+        };
+        Ok(project.clone().replace_clip(&replaced))
+    }
+}
+
+/// Sets where a clip sits in the frame (#19). At `at_us` (timeline time) on an animated clip, it
+/// sets the keyframe there, adding one if needed (#21).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetTransform {
+    pub clip_id: String,
+    pub transform: Transform,
+    pub at_us: Option<i64>,
+}
+
+impl SetTransform {
+    pub fn new(clip_id: impl Into<String>, transform: Transform) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            transform,
+            at_us: None,
+        }
+    }
+
+    /// The command setting the keyframe at `at_us` (timeline time) of an animated clip.
+    pub fn at(self, at_us: i64) -> Self {
+        Self {
+            at_us: Some(at_us),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for SetTransform {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        let keyed = match self.at_us {
+            None => Keyframed {
+                value: self.transform,
+                ..clip.transform.clone()
+            },
+            Some(at_us) => clip.transform.set(at_us - clip.start_us, self.transform),
+        };
+        Ok(project.clone().replace_clip(&Clip {
+            transform: keyed,
+            ..clip.clone()
+        }))
+    }
+}
+
+/// Sets how a clip blends with the layers below it and its opacity, 0 to 1 (#20). At `at_us`
+/// (timeline time) on an animated clip, the opacity goes into the keyframe there (#21).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetBlend {
+    pub clip_id: String,
+    pub blend: BlendMode,
+    pub opacity: f32,
+    pub at_us: Option<i64>,
+}
+
+impl SetBlend {
+    pub fn new(clip_id: impl Into<String>, blend: BlendMode, opacity: f32) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            blend,
+            opacity,
+            at_us: None,
+        }
+    }
+
+    /// The command setting the keyframe at `at_us` (timeline time) of an animated clip.
+    pub fn at(self, at_us: i64) -> Self {
+        Self {
+            at_us: Some(at_us),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for SetBlend {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        let value = coerce_in(self.opacity, 0.0, 1.0);
+        let keyed = match self.at_us {
+            None => Keyframed {
+                value,
+                ..clip.opacity.clone()
+            },
+            Some(at_us) => clip.opacity.set(at_us - clip.start_us, value),
+        };
+        Ok(project.clone().replace_clip(&Clip {
+            blend: self.blend,
+            opacity: keyed,
+            ..clip.clone()
+        }))
+    }
+}
+
+/// "Apply to all clips with speech" (#39): gives every video clip with sound on an unlocked layer
+/// `cleanup`, or turns it off with `None`; one undo step. Sounds from the music picker are left
+/// alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApplyVoiceCleanupToAll {
+    pub cleanup: Option<VoiceCleanup>,
+}
+
+impl ApplyVoiceCleanupToAll {
+    pub fn new(cleanup: Option<VoiceCleanup>) -> Self {
+        Self { cleanup }
+    }
+}
+
+impl EditCommand for ApplyVoiceCleanupToAll {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let fitted = self.cleanup.map(|c| VoiceCleanup {
+            strength: coerce_in(c.strength, 0.0, 1.0),
+            ..c
+        });
+        let mut edited = project.clone();
+        for layer in &mut edited.layers {
+            if layer.locked {
+                continue;
+            }
+            for clip in &mut layer.clips {
+                let has_audio = clip
+                    .source
+                    .as_ref()
+                    .and_then(|s| project.asset(&s.media_id))
+                    .is_some_and(|a| a.has_audio);
+                if clip.r#type == ClipType::Video && has_audio {
+                    clip.audio.voice_cleanup = fitted;
+                }
+            }
+        }
+        Ok(edited)
+    }
+}
+
+/// Sets a clip's volume (0 to 2), fades and other sound settings (#36).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetAudio {
+    pub clip_id: String,
+    pub audio: AudioSettings,
+}
+
+impl SetAudio {
+    pub fn new(clip_id: impl Into<String>, audio: AudioSettings) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            audio,
+        }
+    }
+}
+
+impl EditCommand for SetAudio {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        let fitted = AudioSettings {
+            volume: coerce_in(self.audio.volume, 0.0, 2.0),
+            fade_in_us: self.audio.fade_in_us.clamp(0, clip.duration_us),
+            fade_out_us: self.audio.fade_out_us.clamp(0, clip.duration_us),
+            voice_cleanup: self.audio.voice_cleanup.map(|c| VoiceCleanup {
+                strength: coerce_in(c.strength, 0.0, 1.0),
+                ..c
+            }),
+            ..self.audio.clone()
+        };
+        Ok(project.clone().replace_clip(&Clip {
+            audio: fitted,
+            ..clip.clone()
+        }))
+    }
+}
+
+/// Stores Auto captions' result (#44): `transcripts` replace the ones of the same clips, and
+/// `options` become the project's caption options. One undo step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetTranscripts {
+    pub transcripts: Vec<Transcript>,
+    pub options: CaptionOptions,
+}
+
+impl SetTranscripts {
+    pub fn new(transcripts: Vec<Transcript>, options: CaptionOptions) -> Self {
+        Self {
+            transcripts,
+            options,
+        }
+    }
+}
+
+impl EditCommand for SetTranscripts {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let clips: HashSet<&str> = self
+            .transcripts
+            .iter()
+            .map(|t| t.clip_id.as_str())
+            .collect();
+        let mut edited = project.clone();
+        edited
+            .transcripts
+            .retain(|t| !clips.contains(t.clip_id.as_str()));
+        edited.transcripts.extend(self.transcripts.iter().cloned());
+        edited.caption_options = self.options;
+        Ok(edited)
+    }
+}
+
+/// Plays a clip at `speed` (#22): a constant speed or a ramp, forwards or reversed, with its
+/// pitch kept. The clip's length follows from its media, and the clips after it on its layer
+/// (with their linked partners) move to keep their places after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetSpeed {
+    pub clip_id: String,
+    pub speed: Speed,
+}
+
+impl SetSpeed {
+    pub fn new(clip_id: impl Into<String>, speed: Speed) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            speed,
+        }
+    }
+}
+
+impl EditCommand for SetSpeed {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let speed = &self.speed;
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        // Only moving pictures and sound have a speed.
+        let Some(media) = clip
+            .source
+            .as_ref()
+            .filter(|_| clip.r#type == ClipType::Video || clip.r#type == ClipType::Audio)
+        else {
+            return rejected(Reason::OutOfRange);
+        };
+        let span = media.out_point_us - media.in_point_us;
+        if span <= 0 {
+            return rejected(Reason::OutOfRange);
+        }
+        // A new ramp runs over the whole clip, in steps for its length.
+        let fresh = if speed.ramp.is_none() {
+            speed.clone()
+        } else if speed.ramp != clip.speed.ramp {
+            Speed {
+                ramp_from: 0.0,
+                ramp_to: 1.0,
+                ramp_steps: SpeedCurve::steps_for(span),
+                ..speed.clone()
+            }
+        } else if speed.ramp_from == 0.0 && speed.ramp_to == 1.0 {
+            Speed {
+                ramp_steps: SpeedCurve::steps_for(span),
+                ..speed.clone()
+            }
+        } else {
+            speed.clone()
+        };
+        let duration = SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US);
+        let delta = duration - clip.duration_us;
+        // A detached sound (#41), or the video it came from, keeps in step at the same speed.
+        let mut together = vec![clip.clone()];
+        together.extend(project.in_step(clip));
+        let ids: HashSet<&str> = together.iter().map(|c| c.id.as_str()).collect();
+        let mut later: Vec<String> = Vec::new();
+        for piece in &together {
+            let piece_layer = project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
+            later.extend(
+                piece_layer
+                    .clips
+                    .iter()
+                    .filter(|c| c.start_us >= piece.end_us())
+                    .map(|c| c.id.clone()),
+            );
+        }
+        let mut with_partners = id_set(&later);
+        for id in &later {
+            with_partners.extend(project.linked_partners(id));
+        }
+        with_partners.retain(|id| !ids.contains(id.as_str()));
+        let changed: Vec<Clip> = together
+            .iter()
+            .map(|c| Clip {
+                speed: fresh.clone(),
+                duration_us: duration,
+                ..c.clone()
+            })
+            .collect();
+        // Make room first when the clip gets longer; close up after when it gets shorter.
+        if delta > 0 {
+            let mut edited = project.clone().shift_clips(&with_partners, delta)?;
+            for c in &changed {
+                edited = edited.replace_clip(c);
+            }
+            Ok(edited)
+        } else {
+            let mut edited = project.clone();
+            for c in &changed {
+                edited = edited.replace_clip(c);
+            }
+            edited.shift_clips(&with_partners, delta)
+        }
+    }
+}
+
+/// Animates a clip (#33): in, out and loop for pictures, in and out for text. `None`, or an
+/// empty animation, takes it away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAnimation {
+    pub clip_id: String,
+    pub animation: Option<Animation>,
+}
+
+impl SetAnimation {
+    pub fn new(clip_id: impl Into<String>, animation: Option<Animation>) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            animation,
+        }
+    }
+}
+
+impl EditCommand for SetAnimation {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        if clip.r#type == ClipType::Audio || clip.r#type == ClipType::Caption {
+            return rejected(Reason::OutOfRange);
+        }
+        Ok(project.clone().replace_clip(&Clip {
+            animation: self.animation.clone().filter(|a| !a.is_empty()),
+            ..clip.clone()
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_ids_are_version_4_uuids_and_differ() {
+        let ids: Vec<String> = (0..100).map(|_| random_id()).collect();
+        for id in &ids {
+            let parts: Vec<&str> = id.split('-').collect();
+            assert_eq!(
+                vec![8, 4, 4, 4, 12],
+                parts.iter().map(|p| p.len()).collect::<Vec<_>>()
+            );
+            assert!(id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+            assert!(parts[2].starts_with('4'));
+            assert!(matches!(
+                parts[3].chars().next(),
+                Some('8' | '9' | 'a' | 'b')
+            ));
+        }
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(ids.len(), unique.len());
+    }
+}

@@ -1,0 +1,130 @@
+//! Linked clips (a caption and its source, detached audio and its video) move and get cut
+//! together. These helpers find a clip's partners and move clips together.
+//!
+//! Ported from the mobile `edit/Links.kt`.
+
+use std::collections::HashSet;
+
+use crate::clip::{Clip, ClipType};
+use crate::edit::edit_command::{EditRejected, Reason, rejected};
+use crate::project::{LinkGroup, Project};
+
+impl Project {
+    /// The other clips in `clip_id`'s link groups: a set, in the order the groups list them.
+    pub fn linked_partners(&self, clip_id: &str) -> Vec<String> {
+        let mut partners: Vec<String> = Vec::new();
+        for group in self
+            .links
+            .iter()
+            .filter(|g| g.clip_ids.iter().any(|id| id == clip_id))
+        {
+            for id in &group.clip_ids {
+                if id != clip_id && !partners.contains(id) {
+                    partners.push(id.clone());
+                }
+            }
+        }
+        partners
+    }
+
+    /// `clip`'s detached sound, or the video a detached sound came from (#41): linked partners
+    /// of the same media that play in step with it (same start, length, media span and speed). A
+    /// speed change keeps them in step. Trims don't change what plays when, so a partner trimmed
+    /// apart (a J or L cut) stays in sync but no longer counts as in step.
+    pub(crate) fn in_step(&self, clip: &Clip) -> Vec<Clip> {
+        self.linked_partners(&clip.id)
+            .iter()
+            .filter_map(|id| self.find_clip(id).map(|(_, c)| c))
+            .filter(|it| {
+                (it.r#type == ClipType::Audio || it.r#type == ClipType::Video)
+                    && it.source.is_some()
+                    && it.source == clip.source
+                    && it.start_us == clip.start_us
+                    && it.duration_us == clip.duration_us
+                    && it.speed == clip.speed
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Shifts `clip_ids` by `delta_us` on their own layers, refusing overlaps and locked layers.
+    pub(crate) fn shift_clips(
+        mut self,
+        clip_ids: &HashSet<String>,
+        delta_us: i64,
+    ) -> Result<Project, EditRejected> {
+        if clip_ids.is_empty() || delta_us == 0 {
+            return Ok(self);
+        }
+        for layer in &mut self.layers {
+            if !layer.clips.iter().any(|c| clip_ids.contains(&c.id)) {
+                continue;
+            }
+            layer.require_unlocked()?;
+            for clip in &mut layer.clips {
+                if !clip_ids.contains(&clip.id) {
+                    continue;
+                }
+                let start = clip.start_us + delta_us;
+                if start < 0 {
+                    return rejected(Reason::OutOfRange);
+                }
+                clip.start_us = start;
+            }
+            layer.clips.sort_by_key(|c| c.start_us);
+            if layer.clips.windows(2).any(|w| w[0].overlaps(&w[1])) {
+                return rejected(Reason::Overlap);
+            }
+        }
+        Ok(self)
+    }
+
+    /// Removes clips everywhere, and from link groups; groups left with one clip are dropped.
+    pub(crate) fn remove_clips(
+        mut self,
+        clip_ids: &HashSet<String>,
+    ) -> Result<Project, EditRejected> {
+        for layer in &mut self.layers {
+            if layer.clips.iter().any(|c| clip_ids.contains(&c.id)) {
+                layer.require_unlocked()?;
+            }
+            layer.clips.retain(|c| !clip_ids.contains(&c.id));
+        }
+        for group in &mut self.links {
+            group.clip_ids.retain(|id| !clip_ids.contains(id));
+        }
+        self.links.retain(|g| g.clip_ids.len() > 1);
+        self.transcripts.retain(|t| !clip_ids.contains(&t.clip_id));
+        Ok(self)
+    }
+
+    /// The project with `updated` in place of the clip with its id, wherever it is.
+    pub fn replace_clip(mut self, updated: &Clip) -> Project {
+        for layer in &mut self.layers {
+            for clip in &mut layer.clips {
+                if clip.id == updated.id {
+                    *clip = updated.clone();
+                }
+            }
+        }
+        self
+    }
+
+    pub(crate) fn add_link(mut self, group_id: String, clip_ids: Vec<String>) -> Project {
+        self.links.push(LinkGroup {
+            id: group_id,
+            clip_ids,
+        });
+        self
+    }
+
+    /// `clip` put on the layer `layer_id` ([`crate::project::Layer::with_clip`]).
+    pub(crate) fn with_clip_on(self, layer_id: &str, clip: &Clip) -> Result<Project, EditRejected> {
+        self.try_update_layer(layer_id, |layer| layer.with_clip(clip.clone()))
+    }
+}
+
+/// A set of ids, as the Kotlin `Set<String>` the link helpers take.
+pub(crate) fn id_set<'a>(ids: impl IntoIterator<Item = &'a String>) -> HashSet<String> {
+    ids.into_iter().cloned().collect()
+}

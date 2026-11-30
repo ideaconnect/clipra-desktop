@@ -5,7 +5,7 @@
 //! - [`FaceTracking::keyframes`] turns the path into mask keyframes, which stay editable.
 
 use crate::clip::{Keyframe, Mask, MaskShape};
-use crate::kotlin::{coerce_in, round_to_int_f32};
+use crate::kotlin::{coerce_in, exp, hypot, round_to_int_f32};
 use crate::project::Easing;
 
 /// A face's box in a clip's picture: its centre and size, in fractions of the picture.
@@ -306,14 +306,4 @@ fn lerp(a: &FaceBox, b: &FaceBox, t: f32) -> FaceBox {
         a.width + (b.width - a.width) * t,
         a.height + (b.height - a.height) * t,
     )
-}
-
-/// Kotlin's `hypot(Float, Float)`, worked out in doubles.
-fn hypot(x: f32, y: f32) -> f32 {
-    (x as f64).hypot(y as f64) as f32
-}
-
-/// Kotlin's `exp(Float)`, worked out in doubles.
-fn exp(x: f32) -> f32 {
-    (x as f64).exp() as f32
 }

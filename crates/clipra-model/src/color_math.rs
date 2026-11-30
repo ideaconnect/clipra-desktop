@@ -8,7 +8,7 @@
 
 use crate::clip::{ColorGrade, HueRange};
 use crate::cube_lut::CubeLut;
-use crate::kotlin::coerce_in;
+use crate::kotlin::{coerce_in, log2, pow};
 
 pub struct ColorMath;
 
@@ -95,11 +95,6 @@ impl ColorMath {
     pub fn luma(c: [f32; 3]) -> f32 {
         0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
     }
-
-    /// log2, for Auto.
-    pub(crate) fn log2(x: f32) -> f32 {
-        ((x as f64).ln() / 2f64.ln()) as f32
-    }
 }
 
 /// The HSL ranges: a colour's hue falls between two range centres and takes their shifts in
@@ -150,11 +145,6 @@ fn modulo(x: f32, y: f32) -> f32 {
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = coerce_in((x - edge0) / (edge1 - edge0), 0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// Kotlin's `Float.pow`, which works in `Double`.
-fn pow(x: f32, y: f32) -> f32 {
-    (x as f64).powf(y as f64) as f32
 }
 
 /// What Auto looks at in a frame (#28): the average of each channel, the average lightness, the
@@ -230,7 +220,7 @@ impl AutoColor {
         let luma = stats.luma.max(0.02);
         // Stops that bring the average to mid-grey, as the exposure slider counts them.
         let exposure = coerce_in(
-            100.0 * ColorMath::GAMMA * ColorMath::log2(Self::TARGET_LUMA / luma),
+            100.0 * ColorMath::GAMMA * log2(Self::TARGET_LUMA / luma),
             -Self::MAX_EXPOSURE,
             Self::MAX_EXPOSURE,
         );

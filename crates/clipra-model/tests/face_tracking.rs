@@ -1,6 +1,5 @@
 //! The mobile `FaceTrackingTest`: Follow face (#52), the face's path, the mask over the head,
-//! and the keyframes it writes. `followFaceWritesEditableKeyframesInOneStep` tests the
-//! `FollowFace` edit command and is ported with the edit commands.
+//! the keyframes it writes, and `FollowFace`.
 
 use clipra_model::face_tracking::{FaceBox, FaceSample, FaceTracking, Tile};
 use clipra_model::*;
@@ -195,5 +194,56 @@ fn small_faces_are_looked_for_in_tiles_of_the_picture() {
         portrait
             .iter()
             .all(|t| t.x + t.side <= 720 && t.y + t.side <= 1280)
+    );
+}
+
+fn follow_project() -> Project {
+    Project {
+        layers: vec![Layer {
+            clips: vec![Clip {
+                source: Some(MediaRef::new("m", 0, 3_000_000)),
+                ..Clip::new("v", ClipType::Video, 1_000_000, 3_000_000)
+            }],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "p")
+    }
+}
+
+fn follow_path() -> Vec<(i64, FaceBox)> {
+    let samples: Vec<FaceSample> = (0..30)
+        .map(|i| sample(i, Some(0.3 + i as f32 * 0.01)))
+        .collect();
+    FaceTracking::track(&samples).unwrap()
+}
+
+#[test]
+fn follow_face_writes_editable_keyframes_in_one_step() {
+    let project = follow_project();
+    let mut history = EditHistory::new(project.clone());
+    let following = history
+        .apply(FollowFace::new("v", Some(follow_path()), 1_000_000).adding("mosaic"))
+        .unwrap();
+    let followed = following.find_clip("v").unwrap().1;
+    assert_eq!(15, followed.mask_keyframes.len());
+    assert!(followed.mask.as_ref().unwrap().follow_face);
+    // The Mosaic it adds hides the face completely (#239).
+    assert_eq!(vec![Effect::new("mosaic", 1.0)], followed.effects);
+    // Halfway through, the mask is where the face was then.
+    assert!(near(0.45, followed.mask_at(1_500_000).unwrap().x, 0.01));
+    assert_eq!(project, *history.undo());
+
+    // Stopping leaves the mask where it is, without keyframes.
+    let stopped = FollowFace::new("v", None, 2_500_000)
+        .apply(&following)
+        .unwrap();
+    let stopped = stopped.find_clip("v").unwrap().1;
+    assert!(stopped.mask_keyframes.is_empty());
+    assert!(near(0.45, stopped.mask.as_ref().unwrap().x, 0.01));
+    assert!(!stopped.mask.as_ref().unwrap().follow_face);
+    assert!(
+        FollowFace::new("v", Some(Vec::new()), 0)
+            .apply(&project)
+            .is_err()
     );
 }

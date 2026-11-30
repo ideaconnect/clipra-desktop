@@ -1,12 +1,10 @@
 //! Editing a caption's words (#46) with their timing kept: retyping a word, and finding and
 //! replacing text across words. A change spans whole words; its new words share their time by
 //! length, and count as checked (confidence 1).
-//!
-//! Also the Kotlin string behaviour the caption maths relies on (`length` in UTF-16 units,
-//! `trim`, Java's `\s`), shared with `captions` and `srt`.
 
 use std::ops::RangeInclusive;
 
+use crate::kotlin::{kotlin_trim, split_java_whitespace, utf16_len};
 use crate::project::Word;
 
 pub struct CaptionText;
@@ -187,35 +185,4 @@ fn simple_lower(c: char) -> char {
         (Some(l), None) => l,
         _ => c,
     }
-}
-
-/// Kotlin's `String.length`: UTF-16 code units.
-pub(crate) fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
-/// Kotlin's `Char.isWhitespace()` on the JVM: Unicode space, line and paragraph separators, and
-/// the ASCII controls `\t` to `\r` and `\x1C` to `\x1F`.
-pub(crate) fn is_kotlin_whitespace(c: char) -> bool {
-    matches!(c, '\t'..='\r' | '\x1C'..='\x1F') || (c.is_whitespace() && c != '\u{85}')
-}
-
-/// Kotlin's `trim()`.
-pub(crate) fn kotlin_trim(text: &str) -> &str {
-    text.trim_matches(is_kotlin_whitespace)
-}
-
-/// Kotlin's `trimEnd()`.
-pub(crate) fn kotlin_trim_end(text: &str) -> &str {
-    text.trim_end_matches(is_kotlin_whitespace)
-}
-
-/// Java's regex `\s`: ASCII whitespace only, vertical tab included.
-pub(crate) fn is_java_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
-}
-
-/// `text.split(Regex("\\s+")).filter { it.isNotEmpty() }`.
-pub(crate) fn split_java_whitespace(text: &str) -> impl Iterator<Item = &str> {
-    text.split(is_java_space).filter(|t| !t.is_empty())
 }

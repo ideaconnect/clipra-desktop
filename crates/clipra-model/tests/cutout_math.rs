@@ -1,9 +1,11 @@
-//! Person cutout (#50) and chroma key (#51): how much of a pixel stays, how masks are steadied,
-//! and the key's guess. Ported from the mobile `CutoutMathTest`; its command tests
-//! (`setCutoutOnPictureClipsOnly`, `setCutoutKeepsTheKeyInRange`) come with the edit commands.
+//! The mobile `CutoutMathTest`: person cutout (#50) and chroma key (#51), how much of a pixel
+//! stays, how masks are steadied, the key's guess, and `SetCutout`.
 
 use clipra_model::cutout_math::CutoutMath;
-use clipra_model::{ChromaKey, Cutout};
+use clipra_model::{
+    Behind, ChromaKey, Clip, ClipType, Cutout, EditCommand, EditHistory, Layer, MediaRef, Project,
+    SetCutout, TextSpec,
+};
 
 fn assert_close(expected: f32, actual: f32, delta: f32) {
     assert!(
@@ -186,4 +188,94 @@ fn the_key_is_guessed_from_the_edges() {
     // No strong colour at the edges: no guess.
     let grey = vec![0xFF808080u32 as i32; (w * h) as usize];
     assert_eq!(None, CutoutMath::guess_key(&grey, w, h));
+}
+
+fn video() -> Clip {
+    Clip {
+        source: Some(MediaRef::new("m", 0, 1_000_000)),
+        ..Clip::new("v", ClipType::Video, 0, 1_000_000)
+    }
+}
+
+#[test]
+fn set_cutout_on_picture_clips_only() {
+    let text = Clip {
+        text: Some(TextSpec::new("Hi")),
+        ..Clip::new("t", ClipType::Text, 0, 1_000_000)
+    };
+    let project = Project {
+        layers: vec![
+            Layer {
+                clips: vec![video()],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![text],
+                ..Layer::new("L2")
+            },
+        ],
+        ..Project::new("p", "p")
+    };
+    let mut history = EditHistory::new(project.clone());
+    let cut = history
+        .apply(SetCutout::new(
+            "v",
+            Some(Cutout {
+                behind: Behind::Blur,
+                edge_refine: 3.0,
+                ..Cutout::default()
+            }),
+        ))
+        .unwrap();
+    assert_eq!(
+        Some(Cutout {
+            behind: Behind::Blur,
+            edge_refine: 1.0,
+            ..Cutout::default()
+        }),
+        cut.find_clip("v").unwrap().1.cutout
+    );
+    assert_eq!(project, *history.undo());
+    let off = SetCutout::new("v", None).apply(&cut).unwrap();
+    assert_eq!(None, off.find_clip("v").unwrap().1.cutout);
+    assert!(
+        SetCutout::new("t", Some(Cutout::default()))
+            .apply(&project)
+            .is_err()
+    );
+}
+
+#[test]
+fn set_cutout_keeps_the_key_in_range() {
+    let project = Project {
+        layers: vec![Layer {
+            clips: vec![video()],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "p")
+    };
+    let key = ChromaKey {
+        similarity: 2.0,
+        smoothness: -1.0,
+        spill: 0.5,
+        ..ChromaKey::default()
+    };
+    let keyed = SetCutout::new(
+        "v",
+        Some(Cutout {
+            key: Some(key),
+            ..Cutout::default()
+        }),
+    )
+    .apply(&project)
+    .unwrap();
+    assert_eq!(
+        Some(ChromaKey {
+            similarity: 1.0,
+            smoothness: 0.0,
+            spill: 0.5,
+            ..ChromaKey::default()
+        }),
+        keyed.find_clip("v").unwrap().1.cutout.as_ref().unwrap().key
+    );
 }
