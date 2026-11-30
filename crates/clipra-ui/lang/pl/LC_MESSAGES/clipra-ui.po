@@ -386,3 +386,208 @@ msgstr "{} kl./s"
 
 msgid "Create project"
 msgstr "Utwórz projekt"
+
+# View models (crates/clipra-ui/src): Home
+msgid "Untitled project"
+msgstr "Projekt bez nazwy"
+
+msgid "Day one"
+msgstr "Dzień pierwszy"
+
+msgid "Last edited"
+msgstr "Ostatnio edytowane"
+
+msgid "Name"
+msgstr "Nazwa"
+
+msgid "Mosaic {} · {}"
+msgstr "Mozaika {} · {}"
+
+msgid "Edited just now"
+msgstr "Edytowano przed chwilą"
+
+msgid "Edited {} min ago"
+msgstr "Edytowano {} min temu"
+
+msgid "Edited {} h ago"
+msgstr "Edytowano {} godz. temu"
+
+msgid "Edited yesterday"
+msgstr "Edytowano wczoraj"
+
+msgid "Edited {n} day ago"
+msgid_plural "Edited {n} days ago"
+msgstr[0] "Edytowano {n} dzień temu"
+msgstr[1] "Edytowano {n} dni temu"
+msgstr[2] "Edytowano {n} dni temu"
+
+msgid "Edited last week"
+msgstr "Edytowano w zeszłym tygodniu"
+
+msgid "Edited {}"
+msgstr "Edytowano {}"
+
+# A medium date: "Nov 30, 2026"; Polish "30 lis 2026".
+msgid "{month} {day}, {year}"
+msgstr "{day} {month} {year}"
+
+msgid "Jan"
+msgstr "sty"
+
+msgid "Feb"
+msgstr "lut"
+
+msgid "Mar"
+msgstr "mar"
+
+msgid "Apr"
+msgstr "kwi"
+
+msgid "May"
+msgstr "maj"
+
+msgid "Jun"
+msgstr "cze"
+
+msgid "Jul"
+msgstr "lip"
+
+msgid "Aug"
+msgstr "sie"
+
+msgid "Sep"
+msgstr "wrz"
+
+msgid "Oct"
+msgstr "paź"
+
+msgid "Nov"
+msgstr "lis"
+
+msgid "Dec"
+msgstr "gru"
+
+# View models: the editor
+msgid "{} · {}×{} · {} fps · {} · auto-saved"
+msgstr "{} · {}×{} · {} kl./s · {} · zapis automatyczny"
+
+msgid "{} · {}×{} · {} fps · auto-saved"
+msgstr "{} · {}×{} · {} kl./s · zapis automatyczny"
+
+msgid "proxies"
+msgstr "proxy"
+
+msgid "Exporting · {}%"
+msgstr "Eksport · {}%"
+
+msgid "Fit · {}%"
+msgstr "Dopasuj · {}%"
+
+msgid "{} s"
+msgstr "{} s"
+
+msgid "{n} second"
+msgid_plural "{n} seconds"
+msgstr[0] "{n} sekunda"
+msgstr[1] "{n} sekundy"
+msgstr[2] "{n} sekund"
+
+msgid "{} seconds"
+msgstr "{} sekundy"
+
+msgid "Adjustment"
+msgstr "Klip korekcji"
+
+msgid "Normal"
+msgstr "Normalny"
+
+msgid "Multiply"
+msgstr "Mnożenie"
+
+msgid "Screen"
+msgstr "Ekran"
+
+msgid "Overlay"
+msgstr "Nakładka"
+
+msgid "Soft light"
+msgstr "Łagodne światło"
+
+msgid "Hard light"
+msgstr "Ostre światło"
+
+msgid "Darken"
+msgstr "Ciemniej"
+
+msgid "Lighten"
+msgstr "Jaśniej"
+
+msgid "Dodge"
+msgstr "Rozjaśnianie"
+
+msgid "Burn"
+msgstr "Ściemnianie"
+
+msgid "Add"
+msgstr "Dodawanie"
+
+msgid "Difference"
+msgstr "Różnica"
+
+msgid "Exclusion"
+msgstr "Wykluczenie"
+
+msgid "Hue"
+msgstr "Barwa"
+
+msgid "Luminosity"
+msgstr "Jasność"
+
+# Editor messages (editor.slint, Toast)
+msgid "That layer is locked"
+msgstr "Ta warstwa jest zablokowana"
+
+msgid "There's another clip in the way"
+msgstr "Na drodze jest inny klip"
+
+msgid "Can't do that here"
+msgstr "Nie można tego zrobić w tym miejscu"
+
+msgid "That didn't work"
+msgstr "To się nie udało"
+
+msgid "Couldn't read that file"
+msgstr "Nie udało się odczytać pliku"
+
+msgid "Add a video or photo first"
+msgstr "Najpierw dodaj wideo lub zdjęcie"
+
+msgid "Put two clips side by side to add a transition"
+msgstr "Ustaw dwa klipy obok siebie, aby dodać przejście"
+
+msgid "Add a clip with sound first"
+msgstr "Najpierw dodaj klip z dźwiękiem"
+
+msgid "Allow the microphone to record a voiceover"
+msgstr "Zezwól na dostęp do mikrofonu, aby nagrać lektora"
+
+msgid "Couldn't open the microphone"
+msgstr "Nie udało się włączyć mikrofonu"
+
+msgid "Click the clip to link it with"
+msgstr "Kliknij klip, z którym go połączyć"
+
+msgid "Unlinked: the clip moves on its own now"
+msgstr "Rozłączono: klip przesuwa się teraz osobno"
+
+msgid "Couldn't save your edits. Free up disk space and they'll be saved."
+msgstr "Nie udało się zapisać zmian. Zwolnij miejsce na dysku, a zostaną zapisane."
+
+msgid "Original missing: the export leaves this clip out. Click its label to find the file."
+msgstr "Brak oryginału: eksport pominie ten klip. Kliknij jego etykietę, aby wskazać plik."
+
+msgid "Found: its clips play again"
+msgstr "Znaleziono: jego klipy znów grają"
+
+msgid "That's another kind of file. Pick one like the missing one."
+msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."

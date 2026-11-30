@@ -1,10 +1,10 @@
 import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
-import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView } from "editor.slint";
+import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
 
 export { TimelineClipView, ClipKind, LayerView, TransitionView }
-export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView }
+export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
 
 export enum Screen { home, editor }
@@ -23,13 +23,35 @@ export component AppWindow inherits Window {
     default-font-family: Theme.body-family;
     default-font-size: Theme.body-size;
 
-    if root.screen == Screen.home: HomeScreen {
+    // Keyboard shortcuts (spec 3.1): keys no focused control takes come here.
+    callback key-pressed(text: string, control: bool, shift: bool, alt: bool) -> bool;
+
+    keys := FocusScope {
         width: parent.width;
         height: parent.height;
+        key-pressed(event) => {
+            if root.key-pressed(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
+                return accept;
+            }
+            reject
+        }
+        init => {
+            self.focus();
+        }
+
+        if root.screen == Screen.home: HomeScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.editor: EditorScreen {
+            width: parent.width;
+            height: parent.height;
+        }
     }
-    if root.screen == Screen.editor: EditorScreen {
-        width: parent.width;
-        height: parent.height;
+
+    // Gives the keyboard back to the shortcuts (after a dialog, or a click on the preview).
+    public function focus-shortcuts() {
+        keys.focus();
     }
 }
 

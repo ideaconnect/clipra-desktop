@@ -11,7 +11,12 @@ mod generated {
 }
 pub use generated::*;
 
+pub mod app;
+pub mod editor;
+pub mod home;
+pub mod labels;
 pub mod spike;
+pub mod tr;
 
 #[cfg(test)]
 mod theme_gen;

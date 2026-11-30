@@ -28,6 +28,8 @@ pkg-config = "0.3"
 pollster = "0.4"
 sha2 = "0.10"
 flate2 = "1"
+jiff = "1"
+sys-locale = "0.3"
 # Model downloads: rustls with ring and the webpki roots, no gzip (the files are fetched as
 # they are, so sizes, ranges and SHA-256 match the catalog).
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }

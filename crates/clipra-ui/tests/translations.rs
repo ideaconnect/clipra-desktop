@@ -1,6 +1,7 @@
 //! Every user-visible string goes through `@tr()` with English and Polish (CLAUDE.md): each
-//! `@tr` string in `ui/` has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and
-//! the file has no stale entries.
+//! `@tr` string in `ui/`, and each `tr`, `trf` and `tr_n` string of the view models in `src/`,
+//! has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file has no stale
+//! entries.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,31 @@ fn tr_strings(source: &str, out: &mut BTreeSet<String>) {
             out.insert(msgid_plural);
         }
         rest = after;
+    }
+}
+
+/// The msgids of the view models' `tr("…")`, `trf("…", …)` and `tr_n("…", "…", n)` calls.
+fn rust_tr_strings(source: &str, out: &mut BTreeSet<String>) {
+    for call in ["tr(", "trf(", "tr_n("] {
+        let mut rest = source;
+        while let Some(at) = rest.find(call) {
+            // A call of ours, not one ending the same way (`push_str(`).
+            let ours = !rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            rest = &rest[at + call.len()..];
+            if !ours {
+                continue;
+            }
+            let Some((msgid, after)) = string_literal(rest.trim_start()) else {
+                continue;
+            };
+            out.insert(msgid);
+            if call == "tr_n("
+                && let Some(plural) = after.trim_start().strip_prefix(',')
+                && let Some((msgid_plural, _)) = string_literal(plural.trim_start())
+            {
+                out.insert(msgid_plural);
+            }
+        }
     }
 }
 
@@ -97,6 +123,12 @@ fn every_string_has_a_polish_translation() {
         tr_strings(&std::fs::read_to_string(file).unwrap(), &mut used);
     }
     assert!(used.len() > 50, "found only {} @tr strings", used.len());
+    for entry in std::fs::read_dir(root.join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tr.rs") {
+            rust_tr_strings(&std::fs::read_to_string(&path).unwrap(), &mut used);
+        }
+    }
 
     let po = std::fs::read_to_string(root.join("lang/pl/LC_MESSAGES/clipra-ui.po")).unwrap();
     let entries = po_entries(&po);

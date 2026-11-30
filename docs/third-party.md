@@ -29,6 +29,8 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | image (PNG and JPEG only) | Thumbnails, filmstrips, photos (`clipra-engine`) | MIT or Apache-2.0 |
 | rfd (XDG portal backend) | Native file dialogs (`clipra-platform`) | MIT |
 | open | Opening files and folders with the system's apps (`clipra-platform`) | MIT |
+| jiff | Local calendar days and dates for "Edited yesterday" on Home (`clipra-ui`) | MIT or Unlicense |
+| sys-locale | The system language, so the view models' words follow it as Slint's do (`clipra-ui`) | MIT or Apache-2.0 |
 | sha2 | Media fingerprints and model checksums (`clipra-media`) | MIT or Apache-2.0 |
 | bindgen (build time) | Generates the FFmpeg bindings (`clipra-media-sys`) | BSD-3-Clause |
 | tiny-skia, png (tests only) | Rebuild the mobile golden scenes, read and write golden images | BSD-3-Clause; MIT or Apache-2.0 |

@@ -1,7 +1,9 @@
 //! Clipra Desktop.
 //!
-//! For now this is the M1 spike: `clipra <video>` plays a video decoded with Vulkan Video on
-//! the shared device, in a Slint window rendered with the same device.
+//! `clipra` opens the app; `clipra <files>` opens a new project with those files in it.
+//! Developer spikes stay behind flags: `clipra --spike <video>` plays a
+//! video decoded with Vulkan Video on the shared device (M1), `clipra --timeline-spike` scrolls
+//! a 500-clip timeline and logs its frame rate.
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -10,26 +12,56 @@ use anyhow::Context;
 use clipra_engine::FrameImporter;
 use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, HwDevice, MediaError, StreamKind, VideoDecoder};
+use clipra_platform::AppDirs;
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     clipra_media::init_logging(false);
-    let Some(path) = std::env::args().nth(1) else {
-        println!(
-            "Clipra {} - usage: clipra <video>",
-            env!("CARGO_PKG_VERSION")
-        );
-        return Ok(());
-    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            println!("Clipra {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help") => {
+            println!(
+                "Clipra {}\n\nUsage: clipra [files] | --version | --spike <video> | --timeline-spike",
+                env!("CARGO_PKG_VERSION")
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
 
     let gpu = Arc::new(SharedDevice::create(
         SharedDevice::software_allowed_by_env(),
     )?);
     clipra_ui::use_shared_device(&gpu)?;
-    if path == "--timeline-spike" {
-        clipra_ui::spike::timeline(8)?;
-        return Ok(());
+    match args.first().map(String::as_str) {
+        Some("--timeline-spike") => {
+            clipra_ui::spike::timeline(8)?;
+            Ok(())
+        }
+        Some("--spike") => {
+            let path = args.get(1).context("usage: clipra --spike <video>")?;
+            play_spike(gpu, path.clone())
+        }
+        _ => {
+            let dirs = AppDirs::system();
+            dirs.create().context("create the app's folders")?;
+            let ctx = clipra_ui::app::AppContext::new(gpu, dirs)?;
+            let files = args
+                .iter()
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_file());
+            clipra_ui::app::run(ctx, files.collect())?;
+            Ok(())
+        }
     }
+}
+
+/// The M1 spike: decodes `path` on the GPU and shows it, looping.
+fn play_spike(gpu: Arc<SharedDevice>, path: String) -> anyhow::Result<()> {
     let hw = Arc::new(HwDevice::vulkan(gpu.clone())?);
     let importer = Arc::new(FrameImporter::new(gpu.clone())?);
 

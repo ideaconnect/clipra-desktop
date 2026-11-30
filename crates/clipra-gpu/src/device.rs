@@ -224,6 +224,8 @@ impl SharedDevice {
         let mut query_reset = vk::PhysicalDeviceHostQueryResetFeatures::default();
         let mut video_m1 = vk::PhysicalDeviceVideoMaintenance1FeaturesKHR::default();
         let has_video_m1 = has_ext(c"VK_KHR_video_maintenance1");
+        let mut video_m2 = VideoMaintenance2Features::default();
+        let has_video_m2 = has_ext(c"VK_KHR_video_maintenance2");
         {
             let mut f2 = vk::PhysicalDeviceFeatures2::default()
                 .push_next(&mut sync2)
@@ -232,12 +234,16 @@ impl SharedDevice {
             if has_video_m1 {
                 f2 = f2.push_next(&mut video_m1);
             }
+            if has_video_m2 {
+                f2 = f2.push_next(&mut video_m2);
+            }
             unsafe { raw_instance.get_physical_device_features2(pdev, &mut f2) };
         }
         let want_sync2 = sync2.synchronization2 == vk::TRUE;
         let want_ycbcr = ycbcr.sampler_ycbcr_conversion == vk::TRUE;
         let want_query_reset = query_reset.host_query_reset == vk::TRUE;
         let want_video_m1 = has_video_m1 && video_m1.video_maintenance1 == vk::TRUE;
+        let want_video_m2 = has_video_m2 && video_m2.video_maintenance2 == vk::TRUE;
 
         let mut features = wgpu::Features::empty();
         let adapter_features = adapter.features();
@@ -284,6 +290,10 @@ impl SharedDevice {
         let video_m1_add: &'static mut _ = Box::leak(Box::new(
             vk::PhysicalDeviceVideoMaintenance1FeaturesKHR::default().video_maintenance1(true),
         ));
+        let video_m2_add: &'static mut _ = Box::leak(Box::new(VideoMaintenance2Features {
+            video_maintenance2: vk::TRUE,
+            ..Default::default()
+        }));
 
         let callback: Box<hal_vk::CreateDeviceCallback<'static>> = Box::new(move |args| {
             for ext in &ext_wanted {
@@ -310,6 +320,11 @@ impl SharedDevice {
             }
             if want_video_m1 && args.extensions.contains(&c"VK_KHR_video_maintenance1") {
                 info = info.push_next(&mut *video_m1_add);
+            }
+            // FFmpeg resets a decode session without session parameters, which is only valid
+            // with this feature on.
+            if want_video_m2 && args.extensions.contains(&c"VK_KHR_video_maintenance2") {
+                info = info.push_next(&mut *video_m2_add);
             }
             *args.create_info = info;
             *enabled_for_callback.lock().unwrap() =
@@ -507,3 +522,28 @@ mod tests {
         }
     }
 }
+
+/// `VkPhysicalDeviceVideoMaintenance2FeaturesKHR`, which ash 0.38 predates.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct VideoMaintenance2Features {
+    s_type: vk::StructureType,
+    p_next: *mut std::ffi::c_void,
+    video_maintenance2: vk::Bool32,
+}
+
+impl Default for VideoMaintenance2Features {
+    fn default() -> Self {
+        Self {
+            // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_2_FEATURES_KHR
+            s_type: vk::StructureType::from_raw(1_000_586_000),
+            p_next: std::ptr::null_mut(),
+            video_maintenance2: vk::FALSE,
+        }
+    }
+}
+
+// SAFETY: the struct starts with `sType` and `pNext` like every Vulkan input structure, and the
+// specification allows it in both chains.
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for VideoMaintenance2Features {}
+unsafe impl vk::ExtendsDeviceCreateInfo for VideoMaintenance2Features {}

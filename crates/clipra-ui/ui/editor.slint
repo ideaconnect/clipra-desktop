@@ -25,6 +25,27 @@ export enum TimelineTool { split, delete, duplicate, speed, freeze, stabilize, d
 
 export enum TransformField { x, y, scale, rotation }
 
+// What the editor tells the user in a toast (mobile `EditorMessage`).
+export enum EditorMessage {
+    none,
+    layer-locked,
+    no-room,
+    cant-split-here,
+    not-available,
+    import-failed,
+    needs-picture,
+    needs-cut,
+    needs-sound,
+    needs-microphone,
+    microphone-unavailable,
+    pick-clip-to-link,
+    unlinked,
+    not-saved,
+    original-missing,
+    relinked,
+    relink-wrong-kind,
+}
+
 // A media asset in the library panel.
 export struct MediaItemView {
     name: string,
@@ -157,6 +178,9 @@ export global EditorState {
     callback layer-visibility-toggled(layer: int);
     callback layer-mute-toggled(layer: int);
     callback layer-lock-toggled(layer: int);
+
+    // The toast; `none` hides it.
+    in property <EditorMessage> message: EditorMessage.none;
 }
 
 component EditorHeader inherits Rectangle {
@@ -971,6 +995,51 @@ component TimelineToolbar inherits Rectangle {
     }
 }
 
+// A short message over the bottom of the preview.
+component Toast inherits Rectangle {
+    in property <EditorMessage> message;
+
+    width: min(label.preferred-width + 2 * Theme.space-5, 560px);
+    height: label.preferred-height + 2 * Theme.space-3;
+    background: Theme.surface-raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-card;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000080;
+    accessible-role: AccessibleRole.text;
+    accessible-label: label.text;
+
+    label := Text {
+        x: Theme.space-5;
+        width: parent.width - 2 * Theme.space-5;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        color: Theme.text-primary;
+        text: root.text-of(root.message);
+    }
+
+    pure function text-of(m: EditorMessage) -> string {
+        if m == EditorMessage.layer-locked { return @tr("That layer is locked"); }
+        if m == EditorMessage.no-room { return @tr("There's another clip in the way"); }
+        if m == EditorMessage.cant-split-here { return @tr("Can't do that here"); }
+        if m == EditorMessage.not-available { return @tr("That didn't work"); }
+        if m == EditorMessage.import-failed { return @tr("Couldn't read that file"); }
+        if m == EditorMessage.needs-picture { return @tr("Add a video or photo first"); }
+        if m == EditorMessage.needs-cut { return @tr("Put two clips side by side to add a transition"); }
+        if m == EditorMessage.needs-sound { return @tr("Add a clip with sound first"); }
+        if m == EditorMessage.needs-microphone { return @tr("Allow the microphone to record a voiceover"); }
+        if m == EditorMessage.microphone-unavailable { return @tr("Couldn't open the microphone"); }
+        if m == EditorMessage.pick-clip-to-link { return @tr("Click the clip to link it with"); }
+        if m == EditorMessage.unlinked { return @tr("Unlinked: the clip moves on its own now"); }
+        if m == EditorMessage.not-saved { return @tr("Couldn't save your edits. Free up disk space and they'll be saved."); }
+        if m == EditorMessage.original-missing { return @tr("Original missing: the export leaves this clip out. Click its label to find the file."); }
+        if m == EditorMessage.relinked { return @tr("Found: its clips play again"); }
+        if m == EditorMessage.relink-wrong-kind { return @tr("That's another kind of file. Pick one like the missing one."); }
+        ""
+    }
+}
+
 export component EditorScreen inherits Rectangle {
     // The timeline keeps the board's 320 px from the minimum window height to the reference
     // size and takes the extra height beyond; the preview takes the extra width.
@@ -1029,5 +1098,11 @@ export component EditorScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    if EditorState.message != EditorMessage.none: Toast {
+        x: (root.width - self.width) / 2;
+        y: Metrics.editor-header-height + root.main-height - self.height - Theme.space-4;
+        message: EditorState.message;
     }
 }
