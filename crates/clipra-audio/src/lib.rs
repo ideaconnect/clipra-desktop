@@ -4,9 +4,11 @@
 //! the system's default device, and its [`AudioClock`] is the master clock of the preview: the
 //! picture follows the sound, never the other way round (ADR 0004).
 
+mod input;
 mod output;
 pub mod sonic;
 
+pub use input::AudioInput;
 pub use output::{AudioClock, AudioOutput, AudioOutputError};
 pub use sonic::Sonic;
 
