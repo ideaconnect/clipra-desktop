@@ -48,8 +48,9 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 ## Build
 
 - Rust stable from `rust-toolchain.toml` (rustup).
-- System packages for development on Fedora: `ffmpeg-devel` (RPM Fusion), `clang-devel`, `cmake`, `gcc-c++`, `vulkan-headers`, `vulkan-loader-devel`, `libva-devel`, `wayland-devel`, `libxkbcommon-devel`, `fontconfig-devel`, `alsa-lib-devel`. On Ubuntu the matching `-dev` packages.
+- System packages for development on Fedora: `ffmpeg-devel` (RPM Fusion), `clang-devel`, `cmake`, `gcc-c++`, `vulkan-headers`, `vulkan-loader-devel`, `libva-devel`, `wayland-devel`, `libxkbcommon-devel`, `fontconfig-devel`, `alsa-lib-devel`, `glslc`. On Ubuntu the matching `-dev` packages.
 - `cargo build` builds the app against the system FFmpeg; `cargo run -p clipra` starts it.
+- `clipra-ml` builds whisper.cpp with CMake from pinned tarballs, downloaded once into `~/.cache/clipra-dev` (see `crates/clipra-ml/build.rs`); `CLIPRA_NO_WHISPER=1` builds without it. The transcription test uses the Whisper models in `~/.cache/clipra-dev/models` and skips without them (`CLIPRA_FETCH_MODELS=1` downloads Tiny).
 - `cargo test --workspace` runs the unit and golden tests (set `WGPU_ADAPTER_NAME=llvmpipe` or use `VK_DRIVER_FILES` with lavapipe to test without a GPU).
 - `cargo xtask` lists the developer tasks (FFmpeg build, model conversion, goldens, hardware tests, budgets, packaging).
 

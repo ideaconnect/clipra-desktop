@@ -27,6 +27,10 @@ bindgen = "0.72"
 pkg-config = "0.3"
 pollster = "0.4"
 sha2 = "0.10"
+flate2 = "1"
+# Model downloads: rustls with ring and the webpki roots, no gzip (the files are fetched as
+# they are, so sizes, ranges and SHA-256 match the catalog).
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 cpal = "0.18"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 open = "5"
