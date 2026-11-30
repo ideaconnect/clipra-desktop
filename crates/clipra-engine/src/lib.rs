@@ -3,6 +3,7 @@
 
 pub mod audio_mix;
 pub mod cache;
+pub mod cutout_file;
 pub mod encode_frame;
 pub mod export;
 pub mod import;

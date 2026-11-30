@@ -852,6 +852,7 @@ dependencies = [
  "clipra-model",
  "clipra-platform",
  "env_logger",
+ "flate2",
  "image",
  "log",
  "pollster 0.4.0",

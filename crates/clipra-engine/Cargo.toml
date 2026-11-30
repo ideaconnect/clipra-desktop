@@ -26,8 +26,10 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+flate2.workspace = true
 env_logger.workspace = true
 pollster.workspace = true
