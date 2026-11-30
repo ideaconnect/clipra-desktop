@@ -1,4 +1,5 @@
 [package]
+links = "avcodec"
 name = "clipra-media-sys"
 description = "Raw FFmpeg bindings for Clipra"
 version.workspace = true
@@ -13,3 +14,7 @@ publish = false
 workspace = true
 
 [dependencies]
+
+[build-dependencies]
+bindgen.workspace = true
+pkg-config.workspace = true

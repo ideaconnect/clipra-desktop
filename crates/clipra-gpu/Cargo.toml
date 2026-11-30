@@ -13,3 +13,9 @@ publish = false
 workspace = true
 
 [dependencies]
+wgpu.workspace = true
+wgpu-hal.workspace = true
+ash.workspace = true
+log.workspace = true
+thiserror.workspace = true
+pollster.workspace = true

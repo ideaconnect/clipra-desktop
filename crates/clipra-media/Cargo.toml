@@ -13,3 +13,9 @@ publish = false
 workspace = true
 
 [dependencies]
+clipra-media-sys.workspace = true
+clipra-gpu.workspace = true
+ash.workspace = true
+log.workspace = true
+thiserror.workspace = true
+sha2.workspace = true

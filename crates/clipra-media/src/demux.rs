@@ -1,0 +1,240 @@
+//! Opening media files and reading their packets.
+
+use std::ffi::CString;
+use std::path::Path;
+use std::ptr;
+
+use crate::error::{MediaError, check};
+use crate::frame::ColorInfo;
+use crate::sys;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKind {
+    Video,
+    Audio,
+    Subtitle,
+    Other,
+}
+
+/// What a stream holds, as probed.
+#[derive(Clone, Debug)]
+pub struct StreamInfo {
+    pub index: usize,
+    pub kind: StreamKind,
+    pub codec: String,
+    pub profile: i32,
+    pub width: i32,
+    pub height: i32,
+    /// Clockwise rotation to show the picture upright (0, 90, 180, 270).
+    pub rotation: i32,
+    pub duration_us: i64,
+    pub time_base: (i32, i32),
+    /// Average frame rate as a fraction; (0, 1) when unknown.
+    pub frame_rate: (i32, i32),
+    pub pixel_format: String,
+    pub bit_depth: i32,
+    pub color: ColorInfo,
+    pub sample_rate: i32,
+    pub channels: i32,
+    /// An attached picture (cover art), not a video.
+    pub attached_picture: bool,
+}
+
+/// A packet read from a file.
+pub struct Packet {
+    pub(crate) ptr: *mut sys::AVPacket,
+}
+
+unsafe impl Send for Packet {}
+
+impl Packet {
+    pub fn stream_index(&self) -> usize {
+        // SAFETY: ptr is a valid packet for the packet's life.
+        unsafe { (*self.ptr).stream_index as usize }
+    }
+
+    pub fn is_key(&self) -> bool {
+        unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_KEY as i32 != 0 }
+    }
+}
+
+impl Drop for Packet {
+    fn drop(&mut self) {
+        unsafe { sys::av_packet_free(&mut self.ptr) };
+    }
+}
+
+/// An open media file.
+pub struct Demuxer {
+    pub(crate) ctx: *mut sys::AVFormatContext,
+}
+
+unsafe impl Send for Demuxer {}
+
+impl Demuxer {
+    pub fn open(path: &Path) -> Result<Self, MediaError> {
+        let c_path = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|_| MediaError::Unsupported("a path with a NUL byte".into()))?;
+        let mut ctx = ptr::null_mut();
+        // SAFETY: FFmpeg allocates the context; on failure it frees it and leaves it null.
+        check("open", unsafe {
+            sys::avformat_open_input(&mut ctx, c_path.as_ptr(), ptr::null(), ptr::null_mut())
+        })?;
+        let demuxer = Self { ctx };
+        check("find stream info", unsafe {
+            sys::avformat_find_stream_info(ctx, ptr::null_mut())
+        })?;
+        Ok(demuxer)
+    }
+
+    /// The container's duration, or the longest stream's.
+    pub fn duration_us(&self) -> i64 {
+        let d = unsafe { (*self.ctx).duration };
+        if d > 0 && d != sys::AV_NOPTS_VALUE {
+            return d;
+        }
+        self.streams()
+            .iter()
+            .map(|s| s.duration_us)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn stream_count(&self) -> usize {
+        unsafe { (*self.ctx).nb_streams as usize }
+    }
+
+    pub(crate) fn stream(&self, index: usize) -> *mut sys::AVStream {
+        assert!(index < self.stream_count());
+        unsafe { *(*self.ctx).streams.add(index) }
+    }
+
+    pub fn streams(&self) -> Vec<StreamInfo> {
+        (0..self.stream_count())
+            .map(|i| self.stream_info(i))
+            .collect()
+    }
+
+    pub fn stream_info(&self, index: usize) -> StreamInfo {
+        // SAFETY: the stream and its parameters live as long as the demuxer.
+        unsafe {
+            let stream = self.stream(index);
+            let par = (*stream).codecpar;
+            let kind = match (*par).codec_type {
+                sys::AVMediaType::AVMEDIA_TYPE_VIDEO => StreamKind::Video,
+                sys::AVMediaType::AVMEDIA_TYPE_AUDIO => StreamKind::Audio,
+                sys::AVMediaType::AVMEDIA_TYPE_SUBTITLE => StreamKind::Subtitle,
+                _ => StreamKind::Other,
+            };
+            let codec = cstr(sys::avcodec_get_name((*par).codec_id));
+            let tb = (*stream).time_base;
+            let duration_us = if (*stream).duration > 0 && (*stream).duration != sys::AV_NOPTS_VALUE
+            {
+                sys::av_rescale_q((*stream).duration, tb, sys::AV_TIME_BASE_Q)
+            } else {
+                0
+            };
+            let fr = (*stream).avg_frame_rate;
+            let format = sys::AVPixelFormat((*par).format);
+            let (pixel_format, bit_depth) = if kind == StreamKind::Video {
+                let desc = sys::av_pix_fmt_desc_get(format);
+                if desc.is_null() {
+                    (String::new(), 8)
+                } else {
+                    (cstr((*desc).name), (*desc).comp[0].depth)
+                }
+            } else {
+                (String::new(), 0)
+            };
+            let side = sys::av_packet_side_data_get(
+                (*par).coded_side_data,
+                (*par).nb_coded_side_data,
+                sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
+            );
+            let rotation = if side.is_null() || (*side).size < 36 {
+                0
+            } else {
+                let angle = sys::av_display_rotation_get((*side).data as *const i32);
+                if angle.is_nan() {
+                    0
+                } else {
+                    ((-angle).round() as i32).rem_euclid(360)
+                }
+            };
+            StreamInfo {
+                index,
+                kind,
+                codec,
+                profile: (*par).profile,
+                width: (*par).width,
+                height: (*par).height,
+                rotation,
+                duration_us,
+                time_base: (tb.num, tb.den),
+                frame_rate: (fr.num, fr.den.max(1)),
+                pixel_format,
+                bit_depth,
+                color: ColorInfo {
+                    matrix: (*par).color_space.0,
+                    range: (*par).color_range.0,
+                    transfer: (*par).color_trc.0,
+                    primaries: (*par).color_primaries.0,
+                },
+                sample_rate: (*par).sample_rate,
+                channels: (*par).ch_layout.nb_channels,
+                attached_picture: (*stream).disposition & sys::AV_DISPOSITION_ATTACHED_PIC as i32
+                    != 0,
+            }
+        }
+    }
+
+    /// The main stream of `kind`.
+    pub fn best_stream(&self, kind: StreamKind) -> Option<usize> {
+        let media = match kind {
+            StreamKind::Video => sys::AVMediaType::AVMEDIA_TYPE_VIDEO,
+            StreamKind::Audio => sys::AVMediaType::AVMEDIA_TYPE_AUDIO,
+            StreamKind::Subtitle => sys::AVMediaType::AVMEDIA_TYPE_SUBTITLE,
+            StreamKind::Other => return None,
+        };
+        let i = unsafe { sys::av_find_best_stream(self.ctx, media, -1, -1, ptr::null_mut(), 0) };
+        (i >= 0).then_some(i as usize)
+    }
+
+    /// The next packet, or `None` at the end of the file.
+    pub fn read(&mut self) -> Result<Option<Packet>, MediaError> {
+        let pkt = unsafe { sys::av_packet_alloc() };
+        let packet = Packet { ptr: pkt };
+        let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
+        if r == sys::AVERROR_EOF {
+            return Ok(None);
+        }
+        check("read", r)?;
+        Ok(Some(packet))
+    }
+
+    /// Seeks to the key frame at or before `time_us` in `stream`.
+    pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
+        let tb = unsafe { (*self.stream(stream)).time_base };
+        let ts = unsafe { sys::av_rescale_q(time_us, sys::AV_TIME_BASE_Q, tb) };
+        check("seek", unsafe {
+            sys::av_seek_frame(self.ctx, stream as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
+        })?;
+        Ok(())
+    }
+}
+
+impl Drop for Demuxer {
+    fn drop(&mut self) {
+        unsafe { sys::avformat_close_input(&mut self.ctx) };
+    }
+}
+
+pub(crate) fn cstr(p: *const std::ffi::c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(p) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}

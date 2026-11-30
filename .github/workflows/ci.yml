@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: Build and test (Linux)
+    runs-on: ubuntu-24.04
+    container: fedora:45
+    steps:
+      - name: Install system packages
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm
+          dnf install -y --setopt=install_weak_deps=False \
+            git gcc gcc-c++ clang-devel cmake make pkgconf-pkg-config \
+            ffmpeg-devel vulkan-headers vulkan-loader-devel mesa-vulkan-drivers \
+            libva-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
+            fontconfig-devel freetype-devel libX11-devel libXcursor-devel libXrandr-devel \
+            libXi-devel alsa-lib-devel dbus-devel rustup
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup-init -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test (software Vulkan through lavapipe)
+        env:
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          CLIPRA_ALLOW_SOFTWARE_GPU: "1"
+        run: cargo test --workspace
+      - name: Licenses, bans and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+
+  windows:
+    name: Build and test (Windows)
+    runs-on: windows-2025
+    env:
+      FFMPEG_DIR: ${{ github.workspace }}\ffmpeg
+      VULKAN_HEADERS_DIR: ${{ github.workspace }}\vulkan-headers
+    steps:
+      - uses: actions/checkout@v4
+      - name: FFmpeg 9 (LGPL, shared) and Vulkan headers
+        shell: pwsh
+        run: |
+          $ff = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip"
+          Invoke-WebRequest $ff -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
+          Move-Item (Get-ChildItem ffmpeg-unpacked | Select-Object -First 1).FullName ffmpeg
+          git clone --depth 1 --branch v1.4.350 https://github.com/KhronosGroup/Vulkan-Headers.git vulkan-headers
+          Add-Content $env:GITHUB_PATH "${{ github.workspace }}\ffmpeg\bin"
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --workspace --all-targets
+      - name: Test (no GPU)
+        run: cargo test --workspace --exclude clipra-gpu --exclude clipra-ui --exclude clipra

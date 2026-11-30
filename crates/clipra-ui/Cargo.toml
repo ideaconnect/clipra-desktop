@@ -13,3 +13,5 @@ publish = false
 workspace = true
 
 [dependencies]
+slint.workspace = true
+

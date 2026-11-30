@@ -1,1 +1,33 @@
-//! FFmpeg wrapper: demux, decode, encode, mux, probing and fingerprints.
+//! FFmpeg wrapper: demux, decode, encode, mux, probing and fingerprints
+//! (docs/architecture.md, section 4).
+//!
+//! Video is decoded on the app's shared Vulkan device ([`HwDevice::vulkan`]) when the device
+//! has a hardware decoder for the stream, and in software otherwise (ADR 0004).
+
+mod decode;
+mod demux;
+mod error;
+mod fingerprint;
+mod frame;
+mod hw;
+
+pub use decode::{DecodePath, VideoDecoder};
+pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
+pub use error::MediaError;
+pub use fingerprint::{fingerprint, fingerprint_reader};
+pub use frame::{ColorInfo, Frame, VkFrameRef};
+pub use hw::HwDevice;
+
+/// Raw bindings, for the few places (GPU import) that need FFmpeg's structs directly.
+pub use clipra_media_sys as sys;
+
+/// Quiets FFmpeg's own logging down to errors (call once at start).
+pub fn init_logging(verbose: bool) {
+    let level = if verbose {
+        sys::AV_LOG_VERBOSE
+    } else {
+        sys::AV_LOG_ERROR
+    };
+    // SAFETY: plain setter of a global level.
+    unsafe { sys::av_log_set_level(level as i32) };
+}
