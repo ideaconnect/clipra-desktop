@@ -198,6 +198,17 @@ impl EditorVm {
         }
     }
 
+    /// Settings asks: an export reads the cache, so the cache is not cleared during one.
+    pub fn is_exporting(&self) -> bool {
+        self.exporting.is_some()
+    }
+
+    /// Another screen (Settings) opens over the editor: the preview stops.
+    pub fn pause(&mut self) {
+        self.reverse = None;
+        self.player.pause();
+    }
+
     /// Saves what is pending; the editor is closing.
     pub fn close(self) {
         if let Some(e) = &self.exporting {

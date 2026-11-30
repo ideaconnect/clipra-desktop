@@ -1,0 +1,461 @@
+//! Settings' view model (spec sections 21 and 22; mobile `SettingsViewModel`): the settings save
+//! at once and apply live, the cache is measured and cleared on a job, the folders open in the
+//! file manager, and "Check for updates" asks GitHub only when clicked. Settings opens over Home
+//! or the editor (Ctrl+, or Home's settings button) and goes back to it.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use clipra_engine::jobs::Priority;
+use clipra_engine::proxy::ProxyMode;
+use clipra_engine::settings::{Language, Settings};
+use clipra_engine::updates::{self, CheckError, RELEASES_URL, Release, Status};
+use clipra_ml::{ModelCatalog, ModelStore, decimal_size};
+use slint::platform::Key;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::app::{Ui, post, with_ui};
+use crate::tr::{tr, trf};
+use crate::{FolderView, HomeState, Screen, SettingsState, UpdateCheck};
+
+/// What a click on Check for updates found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Checking,
+    Found(Status, Release),
+    /// GitHub has no published release yet.
+    NoRelease,
+    Failed,
+}
+
+impl From<Result<(Status, Release), CheckError>> for UpdateOutcome {
+    fn from(result: Result<(Status, Release), CheckError>) -> Self {
+        match result {
+            Ok((status, latest)) => Self::Found(status, latest),
+            Err(CheckError::NoRelease) => Self::NoRelease,
+            Err(e) => {
+                log::warn!("check for updates: {e}");
+                Self::Failed
+            }
+        }
+    }
+}
+
+/// What Settings shows for `outcome`: the state, the message and the release page to open.
+pub fn update_view(outcome: &UpdateOutcome, version: &str) -> (UpdateCheck, String, String) {
+    match outcome {
+        UpdateOutcome::Checking => (UpdateCheck::Checking, String::new(), String::new()),
+        UpdateOutcome::Found(Status::UpToDate, _) => (
+            UpdateCheck::UpToDate,
+            tr("Clipra is up to date"),
+            String::new(),
+        ),
+        UpdateOutcome::Found(Status::UpdateAvailable(release), _) => (
+            UpdateCheck::Available,
+            trf("Clipra {} is available", &[&tag_version(&release.tag)]),
+            release_page(release),
+        ),
+        // Development builds show their build instead of comparing (spec section 22).
+        UpdateOutcome::Found(Status::Ahead | Status::Unknown, latest) => (
+            UpdateCheck::Development,
+            trf(
+                "This is a development build ({}). The latest release is {}.",
+                &[&version, &tag_version(&latest.tag)],
+            ),
+            release_page(latest),
+        ),
+        UpdateOutcome::NoRelease => (
+            UpdateCheck::NoRelease,
+            tr("No release has been published yet."),
+            String::new(),
+        ),
+        UpdateOutcome::Failed => (
+            UpdateCheck::Failed,
+            tr("Couldn't check for updates. Check your connection and try again."),
+            String::new(),
+        ),
+    }
+}
+
+/// "1.2.3" of the tag "v1.2.3".
+fn tag_version(tag: &str) -> &str {
+    tag.strip_prefix('v').unwrap_or(tag)
+}
+
+/// The release's page, when it is one of Clipra's; the releases page otherwise.
+fn release_page(release: &Release) -> String {
+    if release.url.starts_with(RELEASES_URL) {
+        release.url.clone()
+    } else {
+        RELEASES_URL.to_string()
+    }
+}
+
+/// The running version. Release builds may set `CLIPRA_VERSION` (the tag, or "dev" for a
+/// development build); otherwise it is the workspace version.
+pub fn version() -> &'static str {
+    option_env!("CLIPRA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+/// The segments of the language and proxies controls.
+fn language_index(language: Language) -> i32 {
+    match language {
+        Language::System => 0,
+        Language::English => 1,
+        Language::Polish => 2,
+    }
+}
+
+fn language_at(index: i32) -> Language {
+    match index {
+        1 => Language::English,
+        2 => Language::Polish,
+        _ => Language::System,
+    }
+}
+
+fn proxies_index(mode: ProxyMode) -> i32 {
+    match mode {
+        ProxyMode::Auto => 0,
+        ProxyMode::Always => 1,
+        ProxyMode::Off => 2,
+    }
+}
+
+fn proxies_at(index: i32) -> ProxyMode {
+    match index {
+        1 => ProxyMode::Always,
+        2 => ProxyMode::Off,
+        _ => ProxyMode::Auto,
+    }
+}
+
+thread_local! {
+    /// The screen Settings goes back to.
+    static BACK_TO: Cell<Screen> = const { Cell::new(Screen::Home) };
+    /// The last check for updates, kept so a language change words it again.
+    static UPDATE: RefCell<Option<UpdateOutcome>> = const { RefCell::new(None) };
+}
+
+/// The folders Settings shows: name and path.
+fn folders(ui: &Rc<Ui>) -> Vec<(String, PathBuf)> {
+    let dirs = &ui.ctx.dirs;
+    vec![
+        (tr("Projects"), dirs.projects()),
+        (tr("Exports"), dirs.exports()),
+        (tr("AI models"), dirs.models()),
+        (tr("Proxies and caches"), dirs.cache.clone()),
+    ]
+}
+
+/// An export or an open project reads the cache, so it is not cleared then.
+fn cache_in_use(ui: &Rc<Ui>) -> (bool, bool) {
+    let editor = ui.editor.borrow();
+    let exporting = editor.as_ref().is_some_and(|e| e.is_exporting());
+    (exporting, editor.is_some())
+}
+
+/// Opens Settings over the screen on show.
+pub fn open(ui: &Rc<Ui>) {
+    let current = ui.window.get_screen();
+    if matches!(current, Screen::Home | Screen::Editor) {
+        BACK_TO.set(current);
+    }
+    if let Some(editor) = ui.editor.borrow_mut().as_mut() {
+        editor.pause();
+    }
+    refresh(ui);
+    measure(ui);
+    ui.window.set_screen(Screen::Settings);
+}
+
+/// Goes back to Home or the editor.
+fn back(ui: &Rc<Ui>) {
+    if BACK_TO.get() == Screen::Editor && ui.editor.borrow().is_some() {
+        ui.window.set_screen(Screen::Editor);
+        ui.refresh();
+    } else {
+        ui.show_home();
+    }
+    ui.window.invoke_focus_shortcuts();
+}
+
+/// Shows the settings as they are.
+pub fn refresh(ui: &Rc<Ui>) {
+    let state = ui.window.global::<SettingsState>();
+    {
+        let settings = ui.ctx.settings.borrow();
+        state.set_language(language_index(settings.language));
+        state.set_proxies(proxies_index(settings.proxies));
+        state.set_ask_on_metered(settings.ask_on_metered);
+        state.set_use_gpu(settings.use_gpu);
+    }
+    let (exporting, project_open) = cache_in_use(ui);
+    state.set_exporting(exporting);
+    state.set_project_open(project_open);
+    let folders: Vec<FolderView> = folders(ui)
+        .into_iter()
+        .map(|(name, path)| FolderView {
+            name: name.into(),
+            path: path.display().to_string().into(),
+        })
+        .collect();
+    state.set_folders(ModelRc::new(VecModel::from(folders)));
+    state.set_version(version().into());
+    state.set_flatpak(clipra_platform::is_flatpak());
+    show_update(ui);
+}
+
+fn show_update(ui: &Rc<Ui>) {
+    let state = ui.window.global::<SettingsState>();
+    let (check, message, url) = UPDATE.with_borrow(|u| match u {
+        Some(outcome) => update_view(outcome, version()),
+        None => (UpdateCheck::Idle, String::new(), String::new()),
+    });
+    state.set_update(check);
+    state.set_update_message(message.into());
+    state.set_update_url(url.into());
+}
+
+/// Measures the cache and the installed models on a job.
+fn measure(ui: &Rc<Ui>) {
+    let state = ui.window.global::<SettingsState>();
+    state.set_cache_size(SharedString::default());
+    let cache = ui.ctx.cache.clone();
+    let models = ui.ctx.dirs.models();
+    ui.ctx
+        .jobs
+        .add("measure the cache", Priority::Now, move || {
+            let cache_bytes = cache.size_bytes();
+            let store = ModelStore::new(models);
+            let model_bytes: u64 = ModelCatalog::get()
+                .all()
+                .into_iter()
+                .filter(|m| store.is_installed(m))
+                .map(|m| store.bytes_on_disk(m))
+                .sum();
+            post(move |ui| {
+                let state = ui.window.global::<SettingsState>();
+                state.set_cache_size(decimal_size(cache_bytes).into());
+                state.set_cache_empty(cache_bytes == 0);
+                state.set_models_size(decimal_size(model_bytes).into());
+            });
+        });
+}
+
+/// Changes the settings, saves them and applies them.
+fn change(ui: &Rc<Ui>, edit: impl FnOnce(&mut Settings)) {
+    let mut settings = ui.ctx.settings.borrow_mut();
+    edit(&mut settings);
+    if let Err(e) = settings.save(&ui.ctx.dirs.settings_file()) {
+        log::warn!("can't save the settings: {e}");
+    }
+}
+
+fn set_language(ui: &Rc<Ui>, language: Language) {
+    change(ui, |s| s.language = language);
+    // The Slint strings follow at once; the view models' words are written again.
+    crate::tr::select(language);
+    refresh(ui);
+    ui.refresh();
+}
+
+fn clear_cache(ui: &Rc<Ui>) {
+    let (exporting, project_open) = cache_in_use(ui);
+    if exporting || project_open {
+        return;
+    }
+    let cache = ui.ctx.cache.clone();
+    ui.ctx.jobs.add("clear the cache", Priority::Now, move || {
+        if let Err(e) = cache.clear() {
+            log::warn!("can't clear the cache: {e}");
+        }
+        post(measure);
+    });
+}
+
+fn show_folder(ui: &Rc<Ui>, index: i32) {
+    let Some((_, path)) = usize::try_from(index)
+        .ok()
+        .and_then(|i| folders(ui).into_iter().nth(i))
+    else {
+        return;
+    };
+    if let Err(e) =
+        std::fs::create_dir_all(&path).and_then(|()| clipra_platform::show_in_folder(&path))
+    {
+        log::warn!("can't show {}: {e}", path.display());
+    }
+}
+
+/// Asks GitHub for the latest release, off the UI thread. Only a click gets here.
+fn check_for_updates(ui: &Rc<Ui>) {
+    if UPDATE.with_borrow(|u| *u == Some(UpdateOutcome::Checking)) {
+        return;
+    }
+    UPDATE.set(Some(UpdateOutcome::Checking));
+    show_update(ui);
+    let spawned = std::thread::Builder::new()
+        .name("update check".into())
+        .spawn(|| {
+            let outcome = UpdateOutcome::from(updates::check(version()));
+            post(move |ui| {
+                UPDATE.set(Some(outcome));
+                show_update(ui);
+            });
+        });
+    if let Err(e) = spawned {
+        log::warn!("can't check for updates: {e}");
+        UPDATE.set(Some(UpdateOutcome::Failed));
+        show_update(ui);
+    }
+}
+
+fn open_url(url: &str) {
+    if let Err(e) = clipra_platform::open_url(url) {
+        log::warn!("can't open {url}: {e}");
+    }
+}
+
+/// Keys of Settings and the screens over it: Ctrl+, opens Settings (spec 3.1), Esc goes back.
+/// Returns whether the key was taken.
+pub fn key(ui: &Rc<Ui>, text: &str, control: bool, alt: bool) -> bool {
+    let screen = ui.window.get_screen();
+    if control && !alt && text == "," {
+        if matches!(screen, Screen::Home | Screen::Editor) {
+            open(ui);
+        }
+        return true;
+    }
+    if text == SharedString::from(Key::Escape).as_str() {
+        match screen {
+            Screen::Settings => back(ui),
+            Screen::Licenses => ui.window.set_screen(Screen::Settings),
+            _ => return false,
+        }
+        return true;
+    }
+    false
+}
+
+/// Connects Settings' callbacks.
+pub fn bind(ui: &Rc<Ui>) {
+    let state = ui.window.global::<SettingsState>();
+    state.on_language_changed(|i| with_ui(|ui| set_language(ui, language_at(i))));
+    state.on_proxies_changed(|i| with_ui(|ui| change(ui, |s| s.proxies = proxies_at(i))));
+    state.on_ask_on_metered_changed(|on| with_ui(|ui| change(ui, |s| s.ask_on_metered = on)));
+    state.on_use_gpu_changed(|on| with_ui(|ui| change(ui, |s| s.use_gpu = on)));
+    state.on_clear_cache(|| with_ui(clear_cache));
+    // The AI models screen opens as from Home.
+    state.on_ai_models(|| with_ui(|ui| ui.window.global::<HomeState>().invoke_ai_models()));
+    state.on_show_folder(|i| with_ui(|ui| show_folder(ui, i)));
+    state.on_check_for_updates(|| with_ui(check_for_updates));
+    state.on_open_release(|| {
+        with_ui(|ui| open_url(&ui.window.global::<SettingsState>().get_update_url()))
+    });
+    state.on_open_releases(|| open_url(RELEASES_URL));
+    state.on_licenses(|| {
+        with_ui(|ui| {
+            crate::licenses::refresh(ui);
+            ui.window.set_screen(Screen::Licenses);
+        })
+    });
+    state.on_back(|| with_ui(back));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str) -> Release {
+        Release {
+            tag: tag.into(),
+            url: format!("{RELEASES_URL}/tag/{tag}"),
+        }
+    }
+
+    #[test]
+    fn says_what_the_check_found() {
+        let latest = release("v1.2.0");
+        let (check, message, url) = update_view(
+            &UpdateOutcome::Found(Status::UpdateAvailable(latest.clone()), latest.clone()),
+            "1.1.0",
+        );
+        assert_eq!(check, UpdateCheck::Available);
+        assert_eq!(message, "Clipra 1.2.0 is available");
+        assert_eq!(url, latest.url);
+
+        let (check, message, url) = update_view(
+            &UpdateOutcome::Found(Status::UpToDate, latest.clone()),
+            "1.2.0",
+        );
+        assert_eq!(check, UpdateCheck::UpToDate);
+        assert_eq!(message, "Clipra is up to date");
+        assert!(url.is_empty());
+
+        let (check, message, _) = update_view(
+            &UpdateOutcome::Found(Status::Unknown, latest.clone()),
+            "dev",
+        );
+        assert_eq!(check, UpdateCheck::Development);
+        assert_eq!(
+            message,
+            "This is a development build (dev). The latest release is 1.2.0."
+        );
+
+        assert_eq!(
+            update_view(&UpdateOutcome::Failed, "1.0.0").0,
+            UpdateCheck::Failed
+        );
+        assert_eq!(
+            update_view(&UpdateOutcome::NoRelease, "1.0.0").1,
+            "No release has been published yet."
+        );
+        assert_eq!(
+            update_view(&UpdateOutcome::Checking, "1.0.0").0,
+            UpdateCheck::Checking
+        );
+    }
+
+    #[test]
+    fn only_clipras_release_pages_open() {
+        let elsewhere = Release {
+            tag: "v9.0.0".into(),
+            url: "https://example.com/v9".into(),
+        };
+        let (_, _, url) = update_view(
+            &UpdateOutcome::Found(Status::UpdateAvailable(elsewhere.clone()), elsewhere),
+            "1.0.0",
+        );
+        assert_eq!(url, RELEASES_URL);
+    }
+
+    #[test]
+    fn a_failed_check_is_a_failure_and_a_missing_release_is_not() {
+        assert_eq!(
+            UpdateOutcome::from(Err(CheckError::NoRelease)),
+            UpdateOutcome::NoRelease
+        );
+        assert_eq!(
+            UpdateOutcome::from(Err(CheckError::Network("timeout".into()))),
+            UpdateOutcome::Failed
+        );
+        let latest = release("v0.1.0");
+        assert_eq!(
+            UpdateOutcome::from(Ok((Status::UpToDate, latest.clone()))),
+            UpdateOutcome::Found(Status::UpToDate, latest)
+        );
+    }
+
+    #[test]
+    fn the_segments_round_trip() {
+        for language in [Language::System, Language::English, Language::Polish] {
+            assert_eq!(language_at(language_index(language)), language);
+        }
+        for mode in [ProxyMode::Auto, ProxyMode::Always, ProxyMode::Off] {
+            assert_eq!(proxies_at(proxies_index(mode)), mode);
+        }
+        assert_eq!(language_at(7), Language::System);
+    }
+}

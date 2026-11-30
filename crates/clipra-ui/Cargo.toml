@@ -20,6 +20,7 @@ clipra-engine.workspace = true
 clipra-model.workspace = true
 clipra-media.workspace = true
 clipra-platform.workspace = true
+clipra-ml.workspace = true
 image.workspace = true
 log.workspace = true
 jiff.workspace = true

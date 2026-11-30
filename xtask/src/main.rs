@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+mod licenses;
+
 #[path = "../../crates/clipra-ui/src/theme_gen.rs"]
 #[allow(dead_code)]
 mod theme_gen;
@@ -20,8 +22,12 @@ fn main() {
             std::fs::write(&out, theme_gen::generate(&tokens)).expect("write theme.slint");
             println!("wrote {}", out.display());
         }
+        Some("licenses") => {
+            let check = std::env::args().any(|a| a == "--check");
+            licenses::run(&root(), check);
+        }
         None | Some("help") => println!(
-            "cargo xtask <task>\n\n  theme    generate crates/clipra-ui/ui/theme.slint from design/tokens.json"
+            "cargo xtask <task>\n\n  theme       generate crates/clipra-ui/ui/theme.slint from design/tokens.json\n  licenses    generate the crate list of the Open source licenses screen\n              (crates/clipra-ui/src/licenses/crates.rs); --check fails when it is stale"
         ),
         Some(other) => {
             eprintln!("unknown task: {other}");

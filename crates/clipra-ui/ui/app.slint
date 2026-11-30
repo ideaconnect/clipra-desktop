@@ -2,12 +2,18 @@ import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
+import { SettingsScreen, SettingsState, UpdateCheck, FolderView } from "settings.slint";
+import { LicensesScreen, LicensesState, LicenseRow } from "licenses.slint";
+import { OnboardingScreen, OnboardingState, ModelChoice, FirstRunNotice } from "onboarding.slint";
 
 export { TimelineClipView, ClipKind, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
+export { SettingsState, UpdateCheck, FolderView, LicensesState, LicenseRow, OnboardingState, ModelChoice, FirstRunNotice }
 
-export enum Screen { home, editor }
+// Settings and its open-source licenses open over Home or the editor, which stays open behind
+// them; onboarding is the first run.
+export enum Screen { home, editor, settings, licenses, onboarding }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
@@ -44,6 +50,18 @@ export component AppWindow inherits Window {
             height: parent.height;
         }
         if root.screen == Screen.editor: EditorScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.settings: SettingsScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.licenses: LicensesScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.onboarding: OnboardingScreen {
             width: parent.width;
             height: parent.height;
         }

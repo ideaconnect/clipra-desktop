@@ -2,9 +2,11 @@
 //! section 10). Everything OS-specific lives here, behind portable functions, so the rest of
 //! the app builds and runs unchanged on Windows later (CLAUDE.md, coding rules).
 
+mod about;
 mod dialogs;
 mod dirs_;
 
+pub use about::{is_flatpak, open_url};
 pub use dialogs::{FileKind, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
 

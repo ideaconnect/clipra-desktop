@@ -1,0 +1,353 @@
+// Settings (spec section 21; mobile `SettingsScreen`, built from the design system as there is
+// no board): language, proxies, storage and folders, the AI model options, privacy and About
+// with Check for updates (spec section 22), the open-source licenses and Slint's attribution
+// (ADR 0002). Desktop: no Clipra Pro, no ads; changes save at once and apply live.
+//
+// The Rust view model (src/settings_vm.rs) fills `SettingsState` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { Icons } from "components/base.slint";
+import { SegmentedControl } from "components/segmented.slint";
+import { SectionLabel } from "components/controls.slint";
+import { ConfirmDialog, InfoRow, NavRow, Note, ScreenHeader, SwitchRow, TextAction } from "components/rows.slint";
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+
+// Where a click on Check for updates got to.
+export enum UpdateCheck { idle, checking, up-to-date, available, development, no-release, failed }
+
+// A folder Clipra keeps things in.
+export struct FolderView {
+    name: string,
+    path: string,
+}
+
+export global SettingsState {
+    // 0 System, 1 English, 2 Polish.
+    in-out property <int> language;
+    callback language-changed(index: int);
+    // 0 Auto, 1 Always, 2 Off.
+    in-out property <int> proxies;
+    callback proxies-changed(index: int);
+    in-out property <bool> ask-on-metered: true;
+    callback ask-on-metered-changed(on: bool);
+    in-out property <bool> use-gpu: true;
+    callback use-gpu-changed(on: bool);
+
+    // Storage. The cache size is empty while it is measured.
+    in property <string> cache-size;
+    in property <bool> cache-empty;
+    // An export or the project open in the editor reads the cache, so it is not cleared then.
+    in property <bool> exporting;
+    in property <bool> project-open;
+    callback clear-cache();
+    in property <string> models-size;
+    callback ai-models();
+    in property <[FolderView]> folders;
+    callback show-folder(index: int);
+
+    // About.
+    in property <string> version;
+    in property <UpdateCheck> update: UpdateCheck.idle;
+    // What the check found ("Clipra 1.2.0 is available").
+    in property <string> update-message;
+    // The release page the check found.
+    in property <string> update-url;
+    // The Flatpak build updates from the software centre.
+    in property <bool> flatpak;
+    callback check-for-updates();
+    // Opens the release the check found.
+    callback open-release();
+    // Opens the releases page on GitHub.
+    callback open-releases();
+    callback licenses();
+    callback back();
+}
+
+// The section labels' spacing: more space above a section than inside it.
+component Section inherits VerticalLayout {
+    in property <string> title;
+    padding-top: Theme.space-8;
+    spacing: Theme.space-3;
+    SectionLabel {
+        text: root.title;
+    }
+    @children
+}
+
+export component SettingsScreen inherits Rectangle {
+    private property <bool> confirm-clear;
+
+    background: Theme.background;
+    accessible-role: groupbox;
+    accessible-label: @tr("Settings");
+
+    VerticalLayout {
+        ScreenHeader {
+            title: @tr("Settings");
+            back => {
+                SettingsState.back();
+            }
+        }
+
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                width: scroll.visible-width;
+                // A centred column, as wide as a comfortable line of text.
+                padding-left: max(Theme.space-9, (scroll.visible-width - 720px) / 2);
+                padding-right: max(Theme.space-9, (scroll.visible-width - 720px) / 2);
+                padding-top: Theme.space-3;
+                padding-bottom: Theme.space-10;
+
+                Section {
+                    title: @tr("Language");
+                    SegmentedControl {
+                        label: @tr("Language");
+                        items: [{ label: @tr("System") }, { label: "English" }, { label: "Polski" }];
+                        current: SettingsState.language;
+                        changed(index) => {
+                            SettingsState.language-changed(index);
+                        }
+                    }
+                }
+
+                Section {
+                    title: @tr("Proxies");
+                    SegmentedControl {
+                        label: @tr("Proxies");
+                        items: [{ label: @tr("Auto") }, { label: @tr("Always") }, { label: @tr("Off") }];
+                        current: SettingsState.proxies;
+                        changed(index) => {
+                            SettingsState.proxies-changed(index);
+                        }
+                    }
+                    Note {
+                        text: SettingsState.proxies == 0 ? @tr("Clipra makes proxies only for videos this computer can't play smoothly. Export always uses the originals.") : SettingsState.proxies == 1 ? @tr("Clipra makes a proxy of every video. Export always uses the originals.") : @tr("Clipra plays the originals, even where that is slow.");
+                    }
+                }
+
+                Section {
+                    title: @tr("Storage");
+                    InfoRow {
+                        title: @tr("Proxies and caches");
+                        value: SettingsState.cache-size;
+                        TextAction {
+                            text: @tr("Clear");
+                            enabled: SettingsState.cache-size != "" && !SettingsState.cache-empty && !SettingsState.exporting && !SettingsState.project-open;
+                            clicked => {
+                                root.confirm-clear = true;
+                            }
+                        }
+                    }
+                    Note {
+                        text: SettingsState.exporting ? @tr("An export is running and reads these files. Clear them when it has finished.") : SettingsState.project-open ? @tr("The open project reads these files. Close it to clear them.") : @tr("Clearing never touches your projects or exported videos. Clipra makes previews again when it needs them.");
+                    }
+                    NavRow {
+                        title: @tr("AI models");
+                        value: SettingsState.models-size;
+                        clicked => {
+                            SettingsState.ai-models();
+                        }
+                    }
+                }
+
+                Section {
+                    title: @tr("Folders");
+                    for folder[i] in SettingsState.folders: InfoRow {
+                        title: folder.name;
+                        detail: folder.path;
+                        mono-detail: true;
+                        TextAction {
+                            text: @tr("Show in file manager");
+                            text-color: Theme.text-primary;
+                            accessible-label: @tr("Show {} in the file manager", folder.name);
+                            clicked => {
+                                SettingsState.show-folder(i);
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    title: @tr("AI models");
+                    SwitchRow {
+                        title: @tr("Ask before downloading on a metered connection");
+                        detail: @tr("Models are large. Clipra asks first on a mobile hotspot or a capped plan.");
+                        checked: SettingsState.ask-on-metered;
+                        toggled(on) => {
+                            SettingsState.ask-on-metered-changed(on);
+                        }
+                    }
+                    SwitchRow {
+                        title: @tr("Use the GPU");
+                        detail: @tr("Runs AI models on the graphics card where that is faster.");
+                        checked: SettingsState.use-gpu;
+                        toggled(on) => {
+                            SettingsState.use-gpu-changed(on);
+                        }
+                    }
+                }
+
+                Section {
+                    title: @tr("Privacy");
+                    // The on-device card (mobile `OnDeviceCard`).
+                    Rectangle {
+                        min-height: 72px;
+                        border-radius: Theme.radius-card;
+                        background: Theme.on-device-card-background;
+                        border-width: 1px;
+                        border-color: Theme.on-device-card-border;
+                        accessible-role: groupbox;
+                        accessible-label: @tr("On this computer");
+                        accessible-description: @tr("Your media, transcripts and edits never leave this computer.");
+                        HorizontalLayout {
+                            padding: Theme.space-6;
+                            spacing: Theme.space-6;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 40px;
+                                    height: 40px;
+                                    border-radius: Theme.radius-segment;
+                                    background: Theme.on-device-background;
+                                    Image {
+                                        width: 22px;
+                                        height: 22px;
+                                        source: Icons.on-device;
+                                        colorize: Theme.on-device-text;
+                                        accessible-role: none;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: Theme.space-0;
+                                Text {
+                                    text: @tr("On this computer");
+                                    color: Theme.text-primary;
+                                    font-size: Theme.header-title-size;
+                                    font-weight: Theme.header-title-weight;
+                                    accessible-role: none;
+                                }
+                                Text {
+                                    text: @tr("Your media, transcripts and edits never leave this computer.");
+                                    color: Theme.on-device-card-text;
+                                    font-size: Theme.section-label-size;
+                                    wrap: word-wrap;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                    }
+                    Note {
+                        text: @tr("No account and no telemetry. Clipra goes online only to download AI models and when you click Check for updates.");
+                    }
+                }
+
+                Section {
+                    title: @tr("About");
+                    InfoRow {
+                        title: @tr("Version");
+                        value: SettingsState.version;
+                        TextAction {
+                            text: SettingsState.update == UpdateCheck.checking ? @tr("Checking…") : @tr("Check for updates");
+                            enabled: SettingsState.update != UpdateCheck.checking;
+                            clicked => {
+                                SettingsState.check-for-updates();
+                            }
+                        }
+                    }
+                    if SettingsState.update != UpdateCheck.idle && SettingsState.update != UpdateCheck.checking: Rectangle {
+                        border-radius: Theme.radius-card;
+                        background: SettingsState.update == UpdateCheck.available ? Theme.accent-selected-background : Theme.surface-sunken;
+                        border-width: 1px;
+                        border-color: SettingsState.update == UpdateCheck.available ? Theme.accent-selected-border : Theme.border-subtle;
+                        accessible-role: text;
+                        accessible-label: SettingsState.update-message;
+                        HorizontalLayout {
+                            padding-left: Theme.space-7;
+                            padding-right: Theme.space-3;
+                            padding-top: Theme.space-4;
+                            padding-bottom: Theme.space-4;
+                            spacing: Theme.space-5;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: Theme.space-0;
+                                Text {
+                                    text: SettingsState.update-message;
+                                    color: SettingsState.update == UpdateCheck.failed ? Theme.danger : Theme.text-primary;
+                                    font-size: Theme.body-size;
+                                    font-weight: Theme.chip-weight;
+                                    wrap: word-wrap;
+                                    accessible-role: none;
+                                }
+                                if SettingsState.update == UpdateCheck.available && SettingsState.flatpak: Text {
+                                    text: @tr("Update from your software centre.");
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.caption-size;
+                                    wrap: word-wrap;
+                                    accessible-role: none;
+                                }
+                            }
+                            if SettingsState.update == UpdateCheck.available || SettingsState.update == UpdateCheck.development: TextAction {
+                                text: @tr("Open the release page");
+                                clicked => {
+                                    SettingsState.open-release();
+                                }
+                            }
+                        }
+                    }
+                    NavRow {
+                        title: @tr("Open-source licenses");
+                        detail: @tr("FFmpeg, Slint, fonts, models and every Rust crate, with the FFmpeg source offer");
+                        clicked => {
+                            SettingsState.licenses();
+                        }
+                    }
+                    NavRow {
+                        title: @tr("Releases on GitHub");
+                        detail: "github.com/ideaconnect/clipra-desktop/releases";
+                        icon: @image-url("icons/globe.svg");
+                        clicked => {
+                            SettingsState.open-releases();
+                        }
+                    }
+                    // Slint's attribution (its royalty-free license, ADR 0002).
+                    Rectangle {
+                        border-radius: Theme.radius-card;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding: Theme.space-7;
+                            alignment: center;
+                            AboutSlint {
+                                max-width: 320px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.confirm-clear: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: @tr("Clear proxies and caches?");
+        body: SettingsState.exporting ? @tr("An export is running and reads these files. Clear them when it has finished.") : @tr("Your projects and exported videos stay. Previews, waveforms and cleaned voices are made again when a project needs them.");
+        confirm-text: SettingsState.exporting ? "" : @tr("Clear");
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.confirm-clear = false;
+            SettingsState.clear-cache();
+        }
+        cancelled => {
+            root.confirm-clear = false;
+        }
+    }
+}

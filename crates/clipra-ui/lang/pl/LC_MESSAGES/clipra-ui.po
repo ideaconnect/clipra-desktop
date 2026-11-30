@@ -591,3 +591,226 @@ msgstr "Znaleziono: jego klipy znów grają"
 
 msgid "That's another kind of file. Pick one like the missing one."
 msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."
+
+# Settings, the open-source licenses and onboarding (settings.slint, licenses.slint,
+# onboarding.slint, components/rows.slint; src/settings_vm.rs, src/licenses.rs,
+# src/onboarding.rs). From the mobile feature/settings and feature/models strings.
+msgid "Back"
+msgstr "Wstecz"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "Language"
+msgstr "Język"
+
+msgid "System"
+msgstr "Systemowy"
+
+msgid "Proxies"
+msgstr "Proxy"
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "Always"
+msgstr "Zawsze"
+
+msgid "Off"
+msgstr "Wyłączone"
+
+msgid "Clipra makes proxies only for videos this computer can't play smoothly. Export always uses the originals."
+msgstr "Clipra tworzy proxy tylko dla filmów, których ten komputer nie odtworzy płynnie. Eksport zawsze korzysta z oryginałów."
+
+msgid "Clipra makes a proxy of every video. Export always uses the originals."
+msgstr "Clipra tworzy proxy każdego filmu. Eksport zawsze korzysta z oryginałów."
+
+msgid "Clipra plays the originals, even where that is slow."
+msgstr "Clipra odtwarza oryginały, nawet jeśli działa to wolno."
+
+msgid "Storage"
+msgstr "Pamięć"
+
+msgid "Proxies and caches"
+msgstr "Proxy i pamięć podręczna"
+
+msgid "Clear"
+msgstr "Wyczyść"
+
+msgid "An export is running and reads these files. Clear them when it has finished."
+msgstr "Trwa eksport, który korzysta z tych plików. Wyczyść je po jego zakończeniu."
+
+msgid "The open project reads these files. Close it to clear them."
+msgstr "Otwarty projekt korzysta z tych plików. Zamknij go, aby je wyczyścić."
+
+msgid "Clearing never touches your projects or exported videos. Clipra makes previews again when it needs them."
+msgstr "Czyszczenie nigdy nie usuwa projektów ani wyeksportowanych filmów. Clipra odtworzy podglądy, gdy będą potrzebne."
+
+msgid "Clear proxies and caches?"
+msgstr "Wyczyścić proxy i pamięć podręczną?"
+
+msgid "Your projects and exported videos stay. Previews, waveforms and cleaned voices are made again when a project needs them."
+msgstr "Projekty i wyeksportowane filmy zostają. Podglądy, przebiegi dźwięku i oczyszczone głosy powstaną ponownie, gdy projekt będzie ich potrzebował."
+
+msgid "Folders"
+msgstr "Foldery"
+
+msgid "Exports"
+msgstr "Eksporty"
+
+msgid "Show {} in the file manager"
+msgstr "Pokaż folder „{}” w menedżerze plików"
+
+msgid "Ask before downloading on a metered connection"
+msgstr "Pytaj przed pobieraniem przy połączeniu taryfowym"
+
+msgid "Models are large. Clipra asks first on a mobile hotspot or a capped plan."
+msgstr "Modele są duże. Przy hotspocie w telefonie lub pakiecie z limitem Clipra najpierw zapyta."
+
+msgid "Use the GPU"
+msgstr "Używaj GPU"
+
+msgid "Runs AI models on the graphics card where that is faster."
+msgstr "Uruchamia modele AI na karcie graficznej, gdy tak jest szybciej."
+
+msgid "Privacy"
+msgstr "Prywatność"
+
+msgid "On this computer"
+msgstr "Na tym komputerze"
+
+msgid "Your media, transcripts and edits never leave this computer."
+msgstr "Twoje nagrania, transkrypcje i zmiany nigdy nie opuszczają tego komputera."
+
+msgid "No account and no telemetry. Clipra goes online only to download AI models and when you click Check for updates."
+msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by pobrać modele AI, i gdy klikniesz Sprawdź aktualizacje."
+
+msgid "About"
+msgstr "O aplikacji"
+
+msgid "Version"
+msgstr "Wersja"
+
+msgid "Check for updates"
+msgstr "Sprawdź aktualizacje"
+
+msgid "Checking…"
+msgstr "Sprawdzanie…"
+
+msgid "Update from your software centre."
+msgstr "Zaktualizuj w centrum oprogramowania."
+
+msgid "Open the release page"
+msgstr "Otwórz stronę wydania"
+
+msgid "Open-source licenses"
+msgstr "Licencje open source"
+
+msgid "FFmpeg, Slint, fonts, models and every Rust crate, with the FFmpeg source offer"
+msgstr "FFmpeg, Slint, czcionki, modele i wszystkie biblioteki Rust, z ofertą kodu źródłowego FFmpeg"
+
+msgid "Releases on GitHub"
+msgstr "Wydania na GitHubie"
+
+msgid "Get the source"
+msgstr "Pobierz kod źródłowy"
+
+msgid "Welcome to Clipra"
+msgstr "Witaj w Clipra"
+
+msgid "No account.\nNo upload."
+msgstr "Bez konta.\nBez wysyłania."
+
+msgid "No watermark."
+msgstr "Bez znaku wodnego."
+
+msgid "Clipra edits and runs its AI right on this computer. Your footage stays with you."
+msgstr "Clipra edytuje i uruchamia AI na tym komputerze. Twoje nagrania zostają u Ciebie."
+
+msgid "Captions and editing by text, even offline"
+msgstr "Napisy i edycja tekstem, nawet offline"
+
+msgid "Voice cleanup that removes wind and traffic"
+msgstr "Czyszczenie głosu, które usuwa wiatr i hałas ulicy"
+
+msgid "Face blur and reframing that follow people"
+msgstr "Rozmycie twarzy i kadrowanie, które podążają za ludźmi"
+
+msgid "Download now"
+msgstr "Pobierz teraz"
+
+msgid "Start editing"
+msgstr "Zacznij edytować"
+
+msgid "Skip downloads for now"
+msgstr "Pomiń pobieranie"
+
+# View models: Settings, Check for updates, the licenses and onboarding
+msgid "Clipra is up to date"
+msgstr "Clipra jest aktualna"
+
+msgid "Clipra {} is available"
+msgstr "Dostępna jest Clipra {}"
+
+msgid "This is a development build ({}). The latest release is {}."
+msgstr "To wersja deweloperska ({}). Najnowsze wydanie to {}."
+
+msgid "No release has been published yet."
+msgstr "Nie opublikowano jeszcze żadnego wydania."
+
+msgid "Couldn't check for updates. Check your connection and try again."
+msgstr "Nie udało się sprawdzić aktualizacji. Sprawdź połączenie i spróbuj ponownie."
+
+msgid "Libraries, models and fonts"
+msgstr "Biblioteki, modele i czcionki"
+
+msgid "Rust crates ({})"
+msgstr "Biblioteki Rust ({})"
+
+msgid "Clipra uses FFmpeg under the LGPL, built without its GPL parts and linked dynamically. The FFmpeg source code and the configure line of this build are published with each release."
+msgstr "Clipra używa FFmpeg na licencji LGPL, w wersji zbudowanej bez części GPL i dołączanej dynamicznie. Kod źródłowy FFmpeg i opcje konfiguracji tej wersji są publikowane z każdym wydaniem."
+
+msgid "Their license texts come with the FFmpeg source of each release."
+msgstr "Ich teksty licencji są dołączone do kodu źródłowego FFmpeg każdego wydania."
+
+msgid "Used under {}"
+msgstr "Używana na licencji {}"
+
+msgid "Nothing to download now. Get models any time in AI models."
+msgstr "Nic do pobrania teraz. Modele pobierzesz w każdej chwili w Modelach AI."
+
+msgid "Downloads {}, asking first on a metered connection. Change this any time in AI models."
+msgstr "Pobierze {}, a przy połączeniu taryfowym najpierw zapyta. Zmienisz to w każdej chwili w Modelach AI."
+
+msgid "Downloads {}. Change this any time in AI models."
+msgstr "Pobierze {}. Zmienisz to w każdej chwili w Modelach AI."
+
+msgid "Whisper Base · good on most computers"
+msgstr "Whisper Base · dobry na większości komputerów"
+
+msgid "Voice cleanup"
+msgstr "Czyszczenie głosu"
+
+msgid "More accurate captions"
+msgstr "Dokładniejsze napisy"
+
+msgid "Whisper Small · slower"
+msgstr "Whisper Small · wolniejszy"
+
+msgid "Installed"
+msgstr "Zainstalowany"
+
+msgid "Update your graphics driver"
+msgstr "Zaktualizuj sterownik grafiki"
+
+msgid "Clipra needs Vulkan 1.3, and this driver offers Vulkan {}.{}. Install the latest driver for your GPU."
+msgstr "Clipra potrzebuje Vulkana 1.3, a ten sterownik obsługuje Vulkana {}.{}. Zainstaluj najnowszy sterownik swojej karty graficznej."
+
+msgid "{} and {}"
+msgstr "{} i {}"
+
+msgid "No hardware decoding for {}"
+msgstr "Brak sprzętowego dekodowania {}"
+
+msgid "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or use the Flathub build, which includes them."
+msgstr "Takie filmy dekoduje procesor, co jest wolniejsze, a Clipra tworzy dla nich proxy. Aby to naprawić, zainstaluj kodeki wideo sterownika grafiki (w Fedorze sterowniki Mesa freeworld z RPM Fusion) albo użyj wersji z Flathuba, która je zawiera."
