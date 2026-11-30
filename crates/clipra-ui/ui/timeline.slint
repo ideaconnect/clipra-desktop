@@ -118,6 +118,15 @@ export component Timeline inherits Rectangle {
     callback missing-clicked(index: int);
     // The width of the lanes on screen, for the view model to keep the playhead in view.
     out property <length> view-width: root.lanes-width;
+    // Something dragged from the library (`probe`) at a window position: the lane and the
+    // time (timeline pixels) it would land on, with a marker there; -1 off the lanes.
+    in property <bool> probe;
+    in property <length> probe-x;
+    in property <length> probe-y;
+    private property <length> probe-lanes-x: root.probe-x - root.absolute-position.x - Theme.timeline-header-width - 1px;
+    private property <length> probe-local-y: root.probe-y - root.absolute-position.y;
+    out property <int> drop-lane: root.probe && root.probe-lanes-x >= 0 && root.probe-lanes-x <= root.lanes-width && root.probe-local-y >= Theme.lane-l6-top - Theme.space-1 && root.probe-local-y <= root.height ? root.lane-at(root.probe-local-y) : -1;
+    out property <length> drop-x: max(0px, root.probe-lanes-x + root.scroll);
 
     // The board's body height: lanes keep their token positions at this height.
     private property <length> reference-height: Theme.lane-l1-top + Theme.lane-l1-height + 9px;
@@ -651,6 +660,16 @@ export component Timeline inherits Rectangle {
                 colorize: Theme.on-accent;
                 accessible-role: none;
             }
+        }
+
+        // Where a dragged item would land.
+        if root.drop-lane >= 0: Rectangle {
+            x: root.drop-x - root.scroll - 1px;
+            y: root.lane-top(root.drop-lane) - 2px;
+            width: 3px;
+            height: root.lane-height(min(root.drop-lane, 5)) + 4px;
+            border-radius: 1px;
+            background: Theme.accent;
         }
 
         // The playhead: a 2 px accent line with a knob in the ruler.

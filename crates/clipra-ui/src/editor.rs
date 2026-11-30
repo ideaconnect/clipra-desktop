@@ -420,6 +420,45 @@ impl EditorVm {
         }
     }
 
+    /// Library item `index` dropped on the timeline (mobile tablet media bin, #69): at the
+    /// snapped time under the pointer, on that lane, or past the top layer on a new one.
+    fn media_dropped(&mut self, ui: &Rc<Ui>, index: i32) {
+        let state = ui.window.global::<EditorState>();
+        let lane = state.get_drop_lane();
+        let Ok(lane) = usize::try_from(lane) else {
+            return;
+        };
+        let Some(id) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.media_ids.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        let project = self.project();
+        let Some(asset) = project.asset(&id) else {
+            return;
+        };
+        let wanted = (state.get_drop_x() / pixels_per_second(self.zoom) * 1e6) as i64;
+        let mut clip = clip_of(asset, wanted.max(0));
+        let targets = Snapping::targets(&project, self.playhead(), None, &[]);
+        clip.start_us = Snapping::snap_move(
+            clip.start_us,
+            clip.duration_us,
+            &targets,
+            self.snap_threshold(ui),
+        )
+        .max(0);
+        let target = match project.layers.get(lane) {
+            Some(layer) => LayerTarget::existing(layer.id.clone()),
+            None => LayerTarget::new_on_top(random_id()),
+        };
+        let clip_id = clip.id.clone();
+        if self.edit(ui, AddClip::new(clip, target)) {
+            self.select(ui, clip_id);
+        }
+    }
+
     /// Opens the file dialog and imports what is picked (spec section 3.2).
     pub fn import_media(&mut self, _ui: &Rc<Ui>) {
         let title = tr("Import media");
@@ -1315,6 +1354,7 @@ pub fn bind(ui: &Rc<Ui>) {
         })
     });
     state.on_import_media(|| with_editor(|e, ui| e.import_media(ui)));
+    state.on_media_dropped(|index| with_editor(|e, ui| e.media_dropped(ui, index)));
     state.on_media_activated(|index| {
         with_editor(|e, ui| {
             if let Some(id) = usize::try_from(index)

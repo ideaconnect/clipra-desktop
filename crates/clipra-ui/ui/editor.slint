@@ -101,6 +101,14 @@ export global EditorState {
     callback import-media();
     // A click adds the item at the playhead.
     callback media-activated(index: int);
+    // A library item being dragged (-1: none) at a window position, the lane and time
+    // (timeline pixels) under it, and the drop.
+    in-out property <int> drag-media: -1;
+    in-out property <length> drag-x;
+    in-out property <length> drag-y;
+    in-out property <int> drop-lane: -1;
+    in-out property <length> drop-x;
+    callback media-dropped(index: int);
 
     // Preview.
     in property <image> frame;
@@ -437,8 +445,18 @@ component LibraryPanel inherits Rectangle {
                 width: parent.tile-width;
                 height: parent.tile-height;
                 item: item;
+                draggable: true;
                 clicked => {
                     EditorState.media-activated(i);
+                }
+                drag-moved(x, y) => {
+                    EditorState.drag-media = i;
+                    EditorState.drag-x = x;
+                    EditorState.drag-y = y;
+                }
+                drag-ended => {
+                    EditorState.media-dropped(i);
+                    EditorState.drag-media = -1;
                 }
             }
         }
@@ -1066,6 +1084,15 @@ export component EditorScreen inherits Rectangle {
                     changed view-width => {
                         EditorState.timeline-view-width = self.view-width;
                     }
+                    probe: EditorState.drag-media >= 0;
+                    probe-x: EditorState.drag-x;
+                    probe-y: EditorState.drag-y;
+                    changed drop-lane => {
+                        EditorState.drop-lane = self.drop-lane;
+                    }
+                    changed drop-x => {
+                        EditorState.drop-x = self.drop-x;
+                    }
                     init => {
                         EditorState.timeline-view-width = self.view-width;
                     }
@@ -1077,6 +1104,27 @@ export component EditorScreen inherits Rectangle {
                 height: parent.height - self.y;
                 scroll: EditorState.timeline-scroll;
             }
+        }
+    }
+
+    // The dragged library item under the pointer.
+    if EditorState.drag-media >= 0 && EditorState.drag-media < EditorState.media.length: Rectangle {
+        x: EditorState.drag-x - root.absolute-position.x - self.width / 2;
+        y: EditorState.drag-y - root.absolute-position.y - self.height / 2;
+        width: 72px;
+        height: 44px;
+        border-radius: Theme.radius-thumb;
+        background: Theme.surface-raised;
+        border-color: Theme.accent;
+        border-width: 1px;
+        opacity: 0.9;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: EditorState.media[EditorState.drag-media].thumbnail;
+            image-fit: cover;
+            accessible-role: none;
         }
     }
 

@@ -193,5 +193,28 @@ fn timeline_gestures() {
         text: slint::platform::Key::Control.into(),
     });
     assert_eq!(h.events(), [Event::Zoomed(1.0, 500.0)]);
+
+    // A library item dragged over the lanes: the lane and the time (timeline pixels, scroll
+    // included) under the pointer; off the lanes, none.
+    h.ui.set_scroll(40.0);
+    h.ui.set_probe(true);
+    h.ui.set_probe_x(LANES_X + 200.0);
+    h.ui.set_probe_y(L2_MIDDLE);
+    h.settle();
+    assert_eq!(h.ui.get_drop_lane(), 1);
+    assert!(
+        (h.ui.get_drop_x() - 240.0).abs() < 0.5,
+        "{}",
+        h.ui.get_drop_x()
+    );
+    h.ui.set_probe_y(L1_MIDDLE);
+    h.settle();
+    assert_eq!(h.ui.get_drop_lane(), 0);
+    h.ui.set_probe_x(50.0);
+    h.settle();
+    assert_eq!(h.ui.get_drop_lane(), -1, "over the layer headers");
+    h.ui.set_probe(false);
+    h.settle();
+    assert_eq!(h.ui.get_drop_lane(), -1);
     drop(h.ui);
 }

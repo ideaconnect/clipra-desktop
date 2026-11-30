@@ -181,13 +181,21 @@ export component TimelineTestWindow inherits Window {
     callback clip-trimmed(index: int, start: bool, dx: length);
     callback scrolled(dx: length);
     callback zoomed(steps: float, at: length);
+    in property <bool> probe;
+    in property <length> probe-x;
+    in property <length> probe-y;
+    out property <int> drop-lane: timeline.drop-lane;
+    out property <length> drop-x: timeline.drop-x;
 
-    Timeline {
+    timeline := Timeline {
         width: parent.width;
         height: parent.height;
         clips: root.clips;
         layers: root.layers;
         scroll: root.scroll;
+        probe: root.probe;
+        probe-x: root.probe-x;
+        probe-y: root.probe-y;
         clicked(i) => { root.clicked(i); }
         clip-moved(i, dx, lane) => { root.clip-moved(i, dx, lane); }
         clip-trimmed(i, start, dx) => { root.clip-trimmed(i, start, dx); }

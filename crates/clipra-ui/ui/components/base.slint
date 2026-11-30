@@ -101,6 +101,13 @@ export component Pressable inherits Rectangle {
     out property <bool> pressed: touch.pressed;
     out property <bool> has-focus: focus.has-focus;
     callback clicked();
+    // Dragging (off unless `draggable`): past a few pixels a press becomes a drag, which reports
+    // the pointer in window coordinates and ends with `drag-ended`; it is not a click.
+    in property <bool> draggable;
+    out property <bool> dragging;
+    callback drag-moved(x: length, y: length);
+    callback drag-ended();
+    private property <bool> dropped;
 
     forward-focus: focus;
     accessible-role: button;
@@ -113,9 +120,34 @@ export component Pressable inherits Rectangle {
 
     touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
+            if root.dropped {
+                root.dropped = false;
+                return;
+            }
             root.clicked();
+        }
+        moved => {
+            if !root.draggable || !self.pressed {
+                return;
+            }
+            if !root.dragging && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 6px {
+                root.dragging = true;
+            }
+            if root.dragging {
+                root.drag-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.dropped = false;
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) && root.dragging {
+                root.dragging = false;
+                root.dropped = true;
+                root.drag-ended();
+            }
         }
     }
 
