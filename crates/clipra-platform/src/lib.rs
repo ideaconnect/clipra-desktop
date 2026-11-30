@@ -1,16 +1,19 @@
-//! OS integration: directories, file dialogs, opening files and folders (docs/architecture.md,
-//! section 10). Everything OS-specific lives here, behind portable functions, so the rest of
-//! the app builds and runs unchanged on Windows later (CLAUDE.md, coding rules).
+//! OS integration: directories, file dialogs, opening files and folders, notifications
+//! (docs/architecture.md, section 10). Everything OS-specific lives here, behind portable
+//! functions, so the rest of the app builds and runs unchanged on Windows later (CLAUDE.md,
+//! coding rules).
 
 mod about;
 mod dialogs;
 mod dirs_;
 mod network;
+mod notify;
 
 pub use about::{is_flatpak, open_url};
 pub use dialogs::{FileKind, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
 pub use network::network_is_metered;
+pub use notify::notify;
 
 /// Opens a file with the system's default app (Saved screen: "Open").
 pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {

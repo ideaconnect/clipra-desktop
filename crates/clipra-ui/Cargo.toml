@@ -13,7 +13,9 @@ publish = false
 workspace = true
 
 [dependencies]
-slint.workspace = true
+# The winit window, to know whether it has the focus (a finished export notifies only when it
+# has not). The feature only exposes the backend Slint already runs on.
+slint = { workspace = true, features = ["unstable-winit-030"] }
 
 clipra-gpu.workspace = true
 clipra-engine.workspace = true
@@ -25,6 +27,8 @@ image.workspace = true
 log.workspace = true
 jiff.workspace = true
 sys-locale.workspace = true
+# Export file names: "Żółta łódź" becomes "zolta-lodz.mp4" (the build has it through parley).
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [build-dependencies]
 slint-build.workspace = true

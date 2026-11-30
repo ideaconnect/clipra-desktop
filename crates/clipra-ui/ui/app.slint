@@ -8,6 +8,7 @@ import { ModelsScreen, ModelsState, MeteredPrompt, ModelAction, ModelColor, Mode
 import { SettingsScreen, SettingsState, UpdateCheck, FolderView } from "settings.slint";
 import { LicensesScreen, LicensesState, LicenseRow } from "licenses.slint";
 import { OnboardingScreen, OnboardingState, ModelChoice, FirstRunNotice } from "onboarding.slint";
+import { ExportScreen, ExportQuestionDialog, ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView } from "export.slint";
 
 export { TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView }
@@ -15,17 +16,19 @@ export { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInsp
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
 export { ModelsState, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice }
 export { SettingsState, UpdateCheck, FolderView, LicensesState, LicenseRow, OnboardingState, ModelChoice, FirstRunNotice }
+export { ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView }
 
 // Settings and its open-source licenses open over Home or the editor, which stays open behind
-// them; onboarding is the first run; AI models opens from Home and Settings.
-export enum Screen { home, editor, models, settings, licenses, onboarding }
+// them; onboarding is the first run; AI models opens from Home and Settings; Export from the
+// editor.
+export enum Screen { home, editor, models, settings, licenses, onboarding, export }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
 export component AppWindow inherits Window {
     in-out property <Screen> screen: Screen.home;
 
-    title: EditorState.project-name != "" && root.screen == Screen.editor ? EditorState.project-name + " - Clipra" : "Clipra";
+    title: EditorState.project-name != "" && root.screen != Screen.home ? EditorState.project-name + " - Clipra" : "Clipra";
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 1280px;
@@ -71,6 +74,15 @@ export component AppWindow inherits Window {
             height: parent.height;
         }
         if root.screen == Screen.models: ModelsScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.export: ExportScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        // Asked before the window or the project closes during an export.
+        if ExportState.question != ExportQuestion.none: ExportQuestionDialog {
             width: parent.width;
             height: parent.height;
         }

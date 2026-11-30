@@ -152,7 +152,7 @@ fn folders(ui: &Rc<Ui>) -> Vec<(String, PathBuf)> {
 /// An export or an open project reads the cache, so it is not cleared then.
 fn cache_in_use(ui: &Rc<Ui>) -> (bool, bool) {
     let editor = ui.editor.borrow();
-    let exporting = editor.as_ref().is_some_and(|e| e.is_exporting());
+    let exporting = crate::export_vm::is_exporting();
     (exporting, editor.is_some())
 }
 

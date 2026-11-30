@@ -191,12 +191,17 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
     crate::settings_vm::bind(&ui);
     crate::licenses::bind(&ui);
     crate::onboarding::bind(&ui);
+    crate::export_vm::bind(&ui);
     window.on_key_pressed(|text, control, shift, alt| {
         let mut handled = false;
         with_ui(|ui| {
             handled = crate::settings_vm::key(ui, &text, control, alt);
-            if !handled
-                && ui.window.get_screen() == Screen::Editor
+            if handled {
+                return;
+            }
+            if ui.window.get_screen() == Screen::Export {
+                handled = crate::export_vm::key(ui, &text);
+            } else if ui.window.get_screen() == Screen::Editor
                 && let Some(e) = ui.editor.borrow_mut().as_mut()
             {
                 handled = e.key(ui, &text, control, shift, alt);
@@ -224,6 +229,7 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
         crate::onboarding::show_first_run(&ui);
     }
     window.run()?;
+    crate::export_vm::shutdown();
     with_ui(|ui| {
         if let Some(editor) = ui.editor.borrow_mut().take() {
             editor.close();
