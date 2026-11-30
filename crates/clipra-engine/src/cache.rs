@@ -101,7 +101,7 @@ impl MediaCache {
 }
 
 /// Writes `pixels` as a JPEG at `path`, through a temporary file.
-fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaError> {
+pub(crate) fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaError> {
     std::fs::create_dir_all(path.parent().expect("a cache folder"))?;
     let rgb: Vec<u8> = image
         .pixels
@@ -128,7 +128,7 @@ fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaE
 }
 
 /// The frame of `path` at `time_us` (or the first after it), decoded in software.
-fn frame_at(path: &Path, time_us: i64) -> Result<clipra_media::Frame, MediaError> {
+pub(crate) fn frame_at(path: &Path, time_us: i64) -> Result<clipra_media::Frame, MediaError> {
     let mut demuxer = Demuxer::open(path)?;
     let stream = demuxer
         .best_stream(StreamKind::Video)

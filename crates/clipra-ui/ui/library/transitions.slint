@@ -1,0 +1,185 @@
+// The Transitions library and the transition of a cut (TabletEffects--transitions board; spec
+// section 7; mobile `TransitionsScreen`): the 24 transitions by category, as the two clips
+// halfway through each, on the left; the cut's transition, its duration and easing, Apply to all
+// and Remove on the right.
+
+import { Theme } from "../theme.slint";
+import { PrimaryButton, SecondaryButton } from "../components/buttons.slint";
+import { LibraryState } from "state.slint";
+import { CategoryPill, ChoiceRow, LabelledSlider, PanelTitle, PickerTile } from "parts.slint";
+
+export component TransitionsLibrary inherits Rectangle {
+    private property <length> gap: Theme.space-3;
+
+    Flickable {
+        mouse-drag-pan-enabled: false;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Theme.space-5;
+            padding-bottom: Theme.space-5;
+            padding-left: Theme.space-6;
+            padding-right: Theme.space-6;
+            spacing: Theme.space-5;
+
+            PanelTitle {
+                title: @tr("Transitions");
+                count: 24;
+                note: @tr("Click to apply");
+            }
+
+            // The categories scroll sideways when they don't fit (mobile `horizontalScroll`).
+            Flickable {
+                height: Theme.size-chip-height;
+                min-width: 0;
+                content-width: pills.preferred-width;
+                mouse-drag-pan-enabled: true;
+                pills := HorizontalLayout {
+                    width: self.preferred-width;
+                    height: Theme.size-chip-height;
+                    spacing: Theme.space-1;
+                    alignment: start;
+                    for category[i] in [
+                        { text: @tr("All"), count: 24 },
+                        { text: @tr("Basic"), count: 8 },
+                        { text: @tr("Motion"), count: 9 },
+                        { text: @tr("Stylized"), count: 7 },
+                    ]: CategoryPill {
+                        text: category.text;
+                        count: category.count;
+                        selected: LibraryState.transition-category == i;
+                        clicked => {
+                            LibraryState.transition-category = i;
+                            LibraryState.transition-category-changed(i);
+                        }
+                    }
+                }
+            }
+
+            if LibraryState.has-cut: grid := Rectangle {
+                private property <length> tile-width: (self.width - 2 * root.gap) / 3;
+                private property <length> tile-height: 50px + 22px;
+                height: ceil(LibraryState.transitions.length / 3) * (self.tile-height + root.gap) - root.gap;
+                for transition[i] in LibraryState.transitions: PickerTile {
+                    x: mod(i, 3) * (grid.tile-width + root.gap);
+                    y: floor(i / 3) * (grid.tile-height + root.gap);
+                    width: grid.tile-width;
+                    height: grid.tile-height;
+                    name: transition.name;
+                    tile: transition.tile;
+                    selected: transition.selected;
+                    clicked => {
+                        LibraryState.transition-picked(i);
+                    }
+                }
+            }
+            if !LibraryState.has-cut: Text {
+                text: @tr("Put two clips side by side to add a transition");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component TransitionInspector inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: @tr("Transition");
+
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-7;
+        spacing: Theme.space-5;
+
+        VerticalLayout {
+            spacing: Theme.space-1;
+            Text {
+                text: @tr("Transition");
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.button-weight;
+            }
+            Text {
+                text: LibraryState.cut.route;
+                color: Theme.text-secondary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            border-radius: Theme.radius-card;
+            background: Theme.surface;
+            height: card.preferred-height;
+            card := VerticalLayout {
+                padding: Theme.space-6;
+                spacing: Theme.space-4;
+                Text {
+                    text: LibraryState.cut.name;
+                    color: Theme.text-primary;
+                    font-family: Theme.screen-title-family;
+                    font-size: Theme.screen-title-size;
+                    font-weight: Theme.screen-title-weight;
+                    overflow: elide;
+                }
+                LabelledSlider {
+                    label: @tr("Duration");
+                    minimum: 0.1;
+                    maximum: 2;
+                    step: 0.1;
+                    value: LibraryState.cut.duration;
+                    enabled: LibraryState.cut.has-transition;
+                    // The view model's label ("0.6 s", "0,6 s") unless a drag is going on.
+                    value-text: self.shown == LibraryState.cut.duration ? LibraryState.cut.duration-label : @tr("{} s", round(min(self.shown, LibraryState.cut.longest) * 10) / 10);
+                    label-width: 64px;
+                    released(v) => {
+                        LibraryState.transition-duration(v);
+                    }
+                }
+                Text {
+                    text: @tr("Easing");
+                    color: LibraryState.cut.has-transition ? Theme.text-secondary : Theme.text-disabled;
+                    font-size: Theme.caption-size;
+                }
+                ChoiceRow {
+                    items: [@tr("Linear"), @tr("Ease in-out"), @tr("Ease out")];
+                    selected: LibraryState.cut.easing;
+                    enabled: LibraryState.cut.has-transition;
+                    label: @tr("Easing");
+                    picked(i) => {
+                        LibraryState.transition-easing(i);
+                    }
+                }
+            }
+        }
+
+        PrimaryButton {
+            text: @tr("Apply to all {n} cut" | "Apply to all {n} cuts" % LibraryState.cut.cuts);
+            enabled: LibraryState.cut.cuts > 0;
+            clicked => {
+                LibraryState.apply-transition-to-all();
+            }
+        }
+        SecondaryButton {
+            text: @tr("Remove transition");
+            enabled: LibraryState.cut.has-transition;
+            clicked => {
+                LibraryState.remove-transition();
+            }
+        }
+        Text {
+            text: @tr("Tip: click a transition on the timeline to change that cut.");
+            color: Theme.text-tertiary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+    }
+}

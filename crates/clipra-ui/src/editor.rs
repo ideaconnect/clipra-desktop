@@ -153,6 +153,8 @@ pub struct EditorVm {
     /// Media whose camera motion is being analysed, and when that was last checked.
     stabilizing: HashSet<String>,
     stabilize_checked: Instant,
+    /// The Audio, Text, Effects and Transitions panels (src/library).
+    pub(crate) library: crate::library::Library,
 }
 
 impl EditorVm {
@@ -209,11 +211,13 @@ impl EditorVm {
             exporting: None,
             stabilizing: HashSet::new(),
             stabilize_checked: Instant::now(),
+            library: crate::library::Library::new(ui),
         }
     }
 
     /// Saves what is pending; the editor is closing.
-    pub fn close(self) {
+    pub fn close(mut self) {
+        crate::library::closing(&mut self);
         if let Some(e) = &self.exporting {
             e.control.cancel();
         }
@@ -268,6 +272,30 @@ impl EditorVm {
 
     pub(crate) fn settle(&mut self) {
         self.settle_until = Instant::now() + SETTLE;
+    }
+
+    /// Plays the project without sound from the playhead, or pauses it with its sound back
+    /// (mobile: a voiceover records while the project plays along, muted).
+    pub(crate) fn play_silently(&mut self, on: bool) {
+        let project = self.project();
+        let mut timeline = ProjectRender::timeline_with(
+            &project,
+            &self.resolver,
+            self.preview.size.0 as i32,
+            self.preview.size.1 as i32,
+            project.format.frame_rate.fps(),
+        );
+        for layer in &mut timeline.layers {
+            layer.muted |= on;
+        }
+        self.player.set_timeline(Arc::new(timeline));
+        self.reverse = None;
+        if on {
+            self.player.play();
+        } else {
+            self.player.pause();
+        }
+        self.settle();
     }
 
     pub(crate) fn say(&mut self, ui: &Rc<Ui>, message: EditorMessage) {
@@ -1189,6 +1217,7 @@ impl EditorVm {
                 )),
             });
         }
+        self.refresh_library(ui);
     }
 
     /// The filmstrip frame of a video clip (its first frame), or a photo's thumbnail.
@@ -1304,7 +1333,7 @@ impl Models {
 
 /// Puts `rows` in `model`: changed rows in place when the count is the same (their elements
 /// stay, so a gesture on one goes on), all of them otherwise.
-fn update_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+pub(crate) fn update_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     use slint::Model;
     if model.row_count() != rows.len() {
         model.set_vec(rows);
@@ -1485,6 +1514,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_format_clicked(|| log::info!("project format: not built yet"));
     state.on_tool_changed(|tool| {
         with_ui(|ui| ui.window.global::<EditorState>().set_tool(tool));
+        with_editor(|e, ui| e.refresh_library(ui));
     });
     state.on_media_source_changed(|source| {
         with_editor(|e, ui| {
@@ -1531,13 +1561,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_seek(|x| {
         with_editor(|e, _| e.seek((x / pixels_per_second(e.zoom) * 1e6) as i64));
     });
-    state.on_transition_clicked(|_| {
-        with_ui(|ui| {
-            ui.window
-                .global::<EditorState>()
-                .set_tool(crate::EditorTool::Transitions)
-        });
-    });
+    state.on_transition_clicked(|index| with_editor(|e, ui| e.transition_clicked(ui, index)));
     state.on_layer_visibility_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Hidden));
     });
@@ -1558,6 +1582,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
     });
+    crate::library::bind(ui);
 }
 
 #[cfg(test)]

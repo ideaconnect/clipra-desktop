@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub enum FileKind {
     /// Videos, photos and sounds.
     Media,
+    /// Sounds (music for the Audio library).
+    Sound,
     /// A project file (`project.json`).
     Project,
     /// A `.cube` LUT.
@@ -34,6 +36,7 @@ fn dialog(kind: FileKind, title: &str) -> rfd::AsyncFileDialog {
                 .add_filter("Photos", PHOTO)
                 .add_filter("Sounds", SOUND)
         }
+        FileKind::Sound => d.add_filter("Sounds", SOUND),
         FileKind::Project => d.add_filter("Clipra project", &["json"]),
         FileKind::Lut => d.add_filter("LUT", &["cube"]),
         FileKind::Subtitles => d.add_filter("Subtitles", &["srt"]),

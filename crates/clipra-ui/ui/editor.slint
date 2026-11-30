@@ -12,6 +12,11 @@ import { TabStrip } from "components/segmented.slint";
 import { DropdownField, NumericField, SectionLabel, Slider } from "components/controls.slint";
 import { ToolRailItem } from "components/cards.slint";
 import { ClipKind, ClipMenu, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
+import { LibraryInspector, LibraryState, VoiceoverStage } from "library/state.slint";
+import { SafeAreaGuide, TextInspector, TextLibrary } from "library/text.slint";
+import { EffectStack, FiltersLibrary } from "library/effects.slint";
+import { TransitionInspector, TransitionsLibrary } from "library/transitions.slint";
+import { AudioLibrary, VoiceoverPanel } from "library/audio.slint";
 
 // The tool rail: which panel the library column shows.
 export enum EditorTool { media, audio, text, effects, transitions, captions }
@@ -389,10 +394,12 @@ component MediaTile inherits Pressable {
 component LibraryPanel inherits Rectangle {
     width: Metrics.library-width;
     private property <string> title: EditorState.tool == EditorTool.media ? @tr("Media") : EditorState.tool == EditorTool.audio ? @tr("Audio") : EditorState.tool == EditorTool.text ? @tr("Text") : EditorState.tool == EditorTool.effects ? @tr("Effects") : EditorState.tool == EditorTool.transitions ? @tr("Transitions") : @tr("Captions");
+    // The panels of Audio, Text, Effects and Transitions, and the voiceover, are in library/.
+    private property <bool> own: LibraryState.voiceover == VoiceoverStage.closed && (EditorState.tool == EditorTool.media || EditorState.tool == EditorTool.captions);
     accessible-role: groupbox;
     accessible-label: EditorState.tool == EditorTool.media ? @tr("Media library") : root.title;
 
-    VerticalLayout {
+    if root.own: VerticalLayout {
         padding-top: Theme.space-5;
         padding-bottom: Theme.space-5;
         padding-left: Theme.space-6;
@@ -467,6 +474,22 @@ component LibraryPanel inherits Rectangle {
         }
     }
 
+    if LibraryState.voiceover != VoiceoverStage.closed: VoiceoverPanel {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && LibraryState.voiceover == VoiceoverStage.closed && EditorState.tool == EditorTool.audio: AudioLibrary {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && EditorState.tool == EditorTool.text: TextLibrary {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && EditorState.tool == EditorTool.effects: FiltersLibrary {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && EditorState.tool == EditorTool.transitions: TransitionsLibrary {
+        width: parent.width - Metrics.divider;
+    }
+
     Divider {
         x: parent.width - self.width;
         width: Metrics.divider;
@@ -498,6 +521,7 @@ component PreviewPane inherits Rectangle {
             accessible-role: image;
             accessible-label: @tr("Preview at {}", EditorState.timecode);
         }
+        if EditorState.tool == EditorTool.text: SafeAreaGuide { }
 
         // The selected clip's frame with corner handles.
         if EditorState.selection.visible: Rectangle {
@@ -1064,7 +1088,26 @@ export component EditorScreen inherits Rectangle {
             PreviewPane {
                 horizontal-stretch: 1;
             }
-            Inspector { }
+            if LibraryState.inspector == LibraryInspector.none: Inspector { }
+            if LibraryState.inspector != LibraryInspector.none: Rectangle {
+                width: Metrics.inspector-width;
+                Divider {
+                    x: 0;
+                    width: Metrics.divider;
+                }
+                if LibraryState.inspector == LibraryInspector.text: TextInspector {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+                if LibraryState.inspector == LibraryInspector.effect-stack: EffectStack {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+                if LibraryState.inspector == LibraryInspector.transition: TransitionInspector {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+            }
         }
         Rectangle {
             vertical-stretch: 1;
