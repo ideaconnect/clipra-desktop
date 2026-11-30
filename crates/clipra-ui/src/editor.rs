@@ -206,18 +206,18 @@ impl EditorVm {
         self.session.flush();
     }
 
-    fn project(&self) -> Arc<Project> {
+    pub(crate) fn project(&self) -> Arc<Project> {
         self.session.project().clone()
     }
 
-    fn playhead(&self) -> i64 {
+    pub(crate) fn playhead(&self) -> i64 {
         self.player.position_us()
     }
 
     // Edits.
 
     /// Applies an edit; a refused one says why in a toast.
-    fn edit(&mut self, ui: &Rc<Ui>, command: impl EditCommand) -> bool {
+    pub(crate) fn edit(&mut self, ui: &Rc<Ui>, command: impl EditCommand) -> bool {
         match self.session.apply(command) {
             Ok(_) => {
                 self.changed(ui);
@@ -231,7 +231,7 @@ impl EditorVm {
     }
 
     /// The project changed: draws it again and refreshes the panels.
-    fn changed(&mut self, ui: &Rc<Ui>) {
+    pub(crate) fn changed(&mut self, ui: &Rc<Ui>) {
         let project = self.project();
         let live: HashSet<&str> = project
             .layers
@@ -252,21 +252,25 @@ impl EditorVm {
         self.refresh(ui);
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         self.settle_until = Instant::now() + SETTLE;
     }
 
-    fn say(&mut self, ui: &Rc<Ui>, message: EditorMessage) {
+    pub(crate) fn say(&mut self, ui: &Rc<Ui>, message: EditorMessage) {
         ui.window.global::<EditorState>().set_message(message);
         self.message = Some(Instant::now());
     }
 
-    fn selected(&self) -> Option<String> {
+    pub(crate) fn selected(&self) -> Option<String> {
         self.selection.first().cloned()
     }
 
     /// Runs `make` on the selected clip; without one, nothing happens.
-    fn on_selected<C: EditCommand>(&mut self, ui: &Rc<Ui>, make: impl FnOnce(String) -> C) {
+    pub(crate) fn on_selected<C: EditCommand>(
+        &mut self,
+        ui: &Rc<Ui>,
+        make: impl FnOnce(String) -> C,
+    ) {
         if let Some(id) = self.selected() {
             self.edit(ui, make(id));
         }
@@ -284,18 +288,18 @@ impl EditorVm {
         self.refresh(ui);
     }
 
-    fn select(&mut self, ui: &Rc<Ui>, id: String) {
+    pub(crate) fn select(&mut self, ui: &Rc<Ui>, id: String) {
         self.selection = vec![id];
         self.refresh(ui);
     }
 
-    fn seek(&mut self, t: i64) {
+    pub(crate) fn seek(&mut self, t: i64) {
         let end = self.project().duration_us();
         self.player.seek(t.clamp(0, end.max(0)));
         self.settle();
     }
 
-    fn frame_us(&self) -> i64 {
+    pub(crate) fn frame_us(&self) -> i64 {
         1_000_000 / self.project().format.frame_rate.fps().max(1) as i64
     }
 
@@ -815,7 +819,7 @@ impl EditorVm {
     }
 
     /// The header: name, format line (or the export's progress), undo and redo.
-    fn refresh_header(&mut self, ui: &Rc<Ui>) {
+    pub(crate) fn refresh_header(&mut self, ui: &Rc<Ui>) {
         let project = self.project();
         let state = ui.window.global::<EditorState>();
         state.set_project_name(project.name.clone().into());
