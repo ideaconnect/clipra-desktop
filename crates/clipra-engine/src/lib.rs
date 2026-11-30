@@ -7,6 +7,7 @@ pub mod encode_frame;
 pub mod import;
 pub mod jobs;
 pub mod library;
+pub mod player;
 pub mod render;
 pub mod resolver;
 pub mod session;
