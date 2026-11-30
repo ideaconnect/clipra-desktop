@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use clipra_engine::cutouts::Cutouts;
 use clipra_engine::face_tracks::FaceTracks;
 use clipra_engine::reframer::Reframer;
 use clipra_ml::onnx::ModelOptions;
@@ -35,7 +34,8 @@ fn services<T>(ui: &Rc<Ui>, f: impl FnOnce(&Services) -> T) -> T {
             let options = ModelOptions::new(DEFAULT_DEVICE);
             let cache = ui.ctx.cache.clone();
             let faces = Arc::new(FaceTracks::new(cache.clone(), options));
-            let cutouts = Arc::new(Cutouts::new(cache.clone(), options));
+            // The same person masks as the Cutout panel, so one media is never segmented twice.
+            let cutouts = crate::cutout::cutouts(ui);
             let reframer = Arc::new(Reframer::new(cache, faces.clone(), cutouts, options));
             Services { faces, reframer }
         });
