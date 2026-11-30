@@ -168,6 +168,10 @@ mod tests {
 
     #[test]
     fn the_clock_follows_playback() {
+        // CI machines have no sound card, and opening ALSA's default device there can block.
+        if std::env::var_os("CI").is_some() {
+            return eprintln!("no audio output on CI");
+        }
         let mut output = match AudioOutput::open(500) {
             Ok(o) => o,
             Err(e) => {
