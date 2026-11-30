@@ -17,6 +17,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | RNNoise v0.2 | Lite voice cleanup (`clipra-audio`) | BSD-3-Clause |
 | dav1d, SVT-AV1, openh264, libopus (inside our FFmpeg build) | Software AV1 decode, AV1 and H.264 software encode, Opus | BSD-2-Clause; BSD-3-Clause with the AOM patent license; BSD-2-Clause; BSD-3-Clause |
 | cpal | Audio output and input (`clipra-audio`) | Apache-2.0 |
+| libDF (DeepFilterNet's signal processing), ported to Rust in `crates/clipra-audio/src/deep_filter.rs` from the mobile app's Kotlin port | AI voice cleanup around the DeepFilterNet 3 model (`clipra-audio`) | MIT or Apache-2.0 |
 | Sonic, as in AndroidX Media3 1.11.0 (`Sonic.java`, based on Bill Cox's Sonic library), ported to Rust in `crates/clipra-audio/src/sonic.rs` with its license header | Speed changes with pitch kept, pitch and rate changes (`clipra-audio`) | Apache-2.0 |
 | parley, vello, skrifa | Text layout and GPU rendering (`clipra-text`) | MIT or Apache-2.0 |
 | serde, serde_json | Project files (`clipra-model`) | MIT or Apache-2.0 |
