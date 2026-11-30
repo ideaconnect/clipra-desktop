@@ -49,7 +49,7 @@ fn main() {
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .allowlist_function("(av|avformat|avcodec|avio|swr|sws)_.*")
         .allowlist_type("(AV|Swr|Sws|Vk|PFN_vk).*")
-        .allowlist_var("(AV|FF|LIBAV|SWS|SWR|VK)_.*")
+        .allowlist_var("(AV|AVIO|FF|LIBAV|SWS|SWR|VK)_.*")
         // Newtypes, never Rust enums: FFmpeg and Vulkan hand out values (flag combinations,
         // values from newer versions) that a Rust enum could not hold without undefined behaviour.
         .default_enum_style(bindgen::EnumVariation::NewType {

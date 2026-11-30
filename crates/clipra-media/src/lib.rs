@@ -7,6 +7,7 @@
 mod audio;
 mod decode;
 mod demux;
+mod encode;
 mod error;
 mod fingerprint;
 mod frame;
@@ -15,6 +16,9 @@ mod hw;
 pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
 pub use decode::{DecodePath, VideoDecoder};
 pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
+pub use encode::{
+    AudioEncoder, EncoderBackend, Muxer, VideoCodecKind, VideoEncoder, VideoEncoderConfig,
+};
 pub use error::MediaError;
 pub use fingerprint::{fingerprint, fingerprint_reader};
 pub use frame::{ColorInfo, Frame, VkFrameRef};

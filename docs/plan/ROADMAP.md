@@ -306,6 +306,7 @@ Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen a
   - xtask ffmpeg builds FFmpeg 9.x as shared libraries without GPL parts, with Vulkan, VA-API, dav1d, SVT-AV1, openh264 and libopus.
   - Done when: configure shows no gpl, version3 or nonfree
   - Done when: The app runs against it
+  - Done when: It carries a patch (sent upstream) so av1_vulkan writes the real render size: FFmpeg 9.0.2 writes the 16-aligned surface size, so a 1080p AV1 export decodes as 1088 lines
 - [ ] `M11-flatpak` Flatpak for Flathub - depends on M11-ffmpeg-build
   - tech.idct.Clipra manifest on the freedesktop runtime with vendored crates and our FFmpeg module.
   - Done when: The Flatpak decodes and encodes H.264 in hardware on stock Fedora Mesa through Mesa Extra

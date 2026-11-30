@@ -1,6 +1,7 @@
 //! Render graph, preview player, export, proxies, caches and jobs
 //! (docs/architecture.md, section 6).
 
+pub mod encode_frame;
 pub mod import;
 pub mod source;
 pub mod video_import;

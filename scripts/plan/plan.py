@@ -220,7 +220,8 @@ TASKS = [
     # M11
     ("M11-ffmpeg-build", "M11", "LGPL FFmpeg build",
      "xtask ffmpeg builds FFmpeg 9.x as shared libraries without GPL parts, with Vulkan, VA-API, dav1d, SVT-AV1, openh264 and libopus.",
-     ["configure shows no gpl, version3 or nonfree", "The app runs against it"], ["M6-export"]),
+     ["configure shows no gpl, version3 or nonfree", "The app runs against it",
+      "It carries a patch (sent upstream) so av1_vulkan writes the real render size: FFmpeg 9.0.2 writes the 16-aligned surface size, so a 1080p AV1 export decodes as 1088 lines"], ["M6-export"]),
     ("M11-flatpak", "M11", "Flatpak for Flathub",
      "tech.idct.Clipra manifest on the freedesktop runtime with vendored crates and our FFmpeg module.",
      ["The Flatpak decodes and encodes H.264 in hardware on stock Fedora Mesa through Mesa Extra"], ["M11-ffmpeg-build"]),
