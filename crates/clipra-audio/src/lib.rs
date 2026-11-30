@@ -5,8 +5,10 @@
 //! picture follows the sound, never the other way round (ADR 0004).
 
 mod output;
+pub mod sonic;
 
 pub use output::{AudioClock, AudioOutput, AudioOutputError};
+pub use sonic::Sonic;
 
 /// The engine's sample rate.
 pub const SAMPLE_RATE: u32 = 48_000;
