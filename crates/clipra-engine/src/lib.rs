@@ -3,6 +3,7 @@
 
 pub mod encode_frame;
 pub mod import;
+pub mod render;
 pub mod source;
 pub mod video_import;
 
