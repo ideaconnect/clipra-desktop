@@ -1,0 +1,828 @@
+// Home (TabletHome board, design/canvas/TabletHome.dc.html; spec section 2): the project
+// library, quick actions, the on-device AI status and the inline New project panel.
+// Desktop: no "Go Pro" entry.
+//
+// The Rust view model fills `HomeState` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { Divider, Icons, Metrics, Pressable } from "components/base.slint";
+import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
+import { MonoBadge } from "components/chips.slint";
+import { SegmentedControl } from "components/segmented.slint";
+import { SearchField, SectionLabel } from "components/controls.slint";
+import { ChoiceCard } from "components/cards.slint";
+
+// The project formats (spec section 2), named by their use.
+export enum ProjectRatio { reels, youtube, square, feed, classic, cinema }
+export enum MosaicLayout { single, split2, split3, grid2x2, grid3x3 }
+export enum ProjectResolution { hd, fhd, qhd, uhd }
+export enum ProjectBackground { black, white, yellow, blur }
+
+// A project in the library grid.
+export struct ProjectCardView {
+    name: string,
+    // The format badge: "16:9 · 4K", "Mosaic 2×2 · 2K".
+    format: string,
+    // "0:42"
+    duration: string,
+    // "Edited 2 h ago"
+    edited: string,
+    thumbnail: image,
+    // Width / height of the project frame, for the thumbnail's shape.
+    aspect: float,
+}
+
+export global HomeState {
+    // Header.
+    in-out property <string> search-text;
+    callback search-changed(text: string);
+    callback ai-models();
+    callback settings();
+
+    // Quick actions.
+    callback auto-captions();
+    callback text-card();
+    callback mosaic-layout();
+    callback import-media();
+
+    // On-device AI status: ready, and the installed models
+    // ("Whisper Small, DeepFilterNet 3, RNNoise").
+    in property <bool> ai-ready;
+    in property <string> ai-models-summary;
+    callback manage-models();
+
+    // The project library.
+    in property <[ProjectCardView]> projects;
+    // The sort order's name ("Last edited").
+    in property <string> sort-label;
+    callback sort-clicked();
+    callback open-project(index: int);
+    callback show-in-file-manager(index: int);
+    callback import-project();
+
+    // New project.
+    in-out property <ProjectRatio> ratio: ProjectRatio.youtube;
+    in-out property <MosaicLayout> layout: MosaicLayout.single;
+    in-out property <ProjectResolution> resolution: ProjectResolution.uhd;
+    // 24, 25, 30, 50 or 60.
+    in-out property <int> frame-rate: 30;
+    in-out property <ProjectBackground> background: ProjectBackground.black;
+    // Any of the above changed: the view model updates `output-size`.
+    callback new-project-changed();
+    // "3840 × 2160"
+    in property <string> output-size;
+    callback create-project();
+}
+
+// The ratio's width and height (9:16 is 9 and 16).
+global Formats {
+    out property <[{ ratio: ProjectRatio, w: int, h: int, name: string, use: string }]> ratios: [
+        { ratio: ProjectRatio.reels, w: 9, h: 16, name: "9:16", use: @tr("Reels") },
+        { ratio: ProjectRatio.youtube, w: 16, h: 9, name: "16:9", use: @tr("YouTube") },
+        { ratio: ProjectRatio.square, w: 1, h: 1, name: "1:1", use: @tr("Square") },
+        { ratio: ProjectRatio.feed, w: 4, h: 5, name: "4:5", use: @tr("Feed") },
+        { ratio: ProjectRatio.classic, w: 4, h: 3, name: "4:3", use: @tr("Classic") },
+        { ratio: ProjectRatio.cinema, w: 21, h: 9, name: "21:9", use: @tr("Cinema") },
+    ];
+    out property <[{ layout: MosaicLayout, name: string }]> layouts: [
+        { layout: MosaicLayout.single, name: @tr("Single") },
+        { layout: MosaicLayout.split2, name: @tr("Split 2") },
+        { layout: MosaicLayout.split3, name: @tr("Split 3") },
+        { layout: MosaicLayout.grid2x2, name: "2×2" },
+        { layout: MosaicLayout.grid3x3, name: "3×3" },
+    ];
+    out property <[{ resolution: ProjectResolution, name: string, lines: string }]> resolutions: [
+        { resolution: ProjectResolution.hd, name: "HD", lines: "720p" },
+        { resolution: ProjectResolution.fhd, name: "FHD", lines: "1080p" },
+        { resolution: ProjectResolution.qhd, name: "2K", lines: "1440p" },
+        { resolution: ProjectResolution.uhd, name: "4K", lines: "2160p" },
+    ];
+    out property <[int]> frame-rates: [24, 25, 30, 50, 60];
+
+    public pure function ratio-index(r: ProjectRatio) -> int {
+        r == ProjectRatio.reels ? 0 : r == ProjectRatio.youtube ? 1 : r == ProjectRatio.square ? 2 : r == ProjectRatio.feed ? 3 : r == ProjectRatio.classic ? 4 : 5
+    }
+    public pure function layout-index(l: MosaicLayout) -> int {
+        l == MosaicLayout.single ? 0 : l == MosaicLayout.split2 ? 1 : l == MosaicLayout.split3 ? 2 : l == MosaicLayout.grid2x2 ? 3 : 4
+    }
+    public pure function resolution-index(r: ProjectResolution) -> int {
+        r == ProjectResolution.hd ? 0 : r == ProjectResolution.fhd ? 1 : r == ProjectResolution.qhd ? 2 : 3
+    }
+    // The swatch of a project background. Black, white and yellow are the backgrounds the
+    // project renders with (content, not UI colours); Blur shows a stand-in gradient.
+    public pure function background-fill(b: ProjectBackground) -> brush {
+        b == ProjectBackground.black ? Colors.black : b == ProjectBackground.white ? Colors.white : b == ProjectBackground.yellow ? Theme.accent : @linear-gradient(135deg, Theme.clip-adjustment-border 0%, Theme.danger 100%)
+    }
+    // Columns and rows of a mosaic layout; splits run along the long side.
+    public pure function columns(l: MosaicLayout, portrait: bool) -> int {
+        l == MosaicLayout.single ? 1 : l == MosaicLayout.split2 ? (portrait ? 1 : 2) : l == MosaicLayout.split3 ? (portrait ? 1 : 3) : l == MosaicLayout.grid2x2 ? 2 : 3
+    }
+    public pure function rows(l: MosaicLayout, portrait: bool) -> int {
+        l == MosaicLayout.single ? 1 : l == MosaicLayout.split2 ? (portrait ? 2 : 1) : l == MosaicLayout.split3 ? (portrait ? 3 : 1) : l == MosaicLayout.grid2x2 ? 2 : 3
+    }
+}
+
+component HomeHeader inherits Rectangle {
+    height: Metrics.home-header-height;
+
+    HorizontalLayout {
+        padding-left: Theme.space-9;
+        padding-right: Theme.space-8;
+        spacing: Theme.space-5;
+        cross-axis-alignment: center;
+        Image {
+            source: Icons.logo;
+            width: 32px;
+            height: 32px;
+            accessible-role: none;
+        }
+        Text {
+            text: "Clipra";
+            color: Theme.text-primary;
+            font-family: Theme.brand-family;
+            font-size: Theme.brand-size;
+            font-weight: Theme.brand-weight;
+            letter-spacing: -0.5px;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        SearchField {
+            width: 320px;
+            placeholder: @tr("Search projects");
+            text <=> HomeState.search-text;
+            edited(t) => {
+                HomeState.search-changed(t);
+            }
+        }
+        SecondaryButton {
+            height: Theme.size-touch-target - 4px;
+            border-radius: Theme.radius-button;
+            fill: Theme.surface;
+            padding-x: Theme.space-6;
+            text: @tr("AI models");
+            icon: Icons.on-device;
+            icon-color: Theme.on-device-text;
+            clicked => {
+                HomeState.ai-models();
+            }
+        }
+        IconButton {
+            icon: Icons.settings;
+            icon-size: 22px;
+            icon-color: Theme.text-secondary-alt;
+            label: @tr("Settings");
+            clicked => {
+                HomeState.settings();
+            }
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}
+
+// A quick action card: a tinted icon over a label.
+component QuickAction inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <brush> icon-color;
+
+    height: 84px;
+    border-radius: Theme.radius-card;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    accessible-label: root.text;
+
+    VerticalLayout {
+        padding: Theme.space-6;
+        alignment: space-between;
+        HorizontalLayout {
+            alignment: start;
+            Image {
+                source: root.icon;
+                width: 22px;
+                height: 22px;
+                colorize: root.icon-color;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.chip-weight;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+// A project in the grid: the framed thumbnail with format and duration badges, name, when.
+component ProjectCard inherits Pressable {
+    in property <ProjectCardView> project;
+    // The thumbnail fits 160 wide for landscape and 106 tall for portrait, as on the board.
+    private property <length> thumb-width: root.project.aspect >= 1 ? 160px : 106px * root.project.aspect;
+    private property <length> thumb-height: root.project.aspect >= 1 ? min(106px, 160px / max(0.01, root.project.aspect)) : 106px;
+
+    border-radius: Theme.radius-button;
+    accessible-label: root.project.name + ", " + root.project.format + ", " + root.project.duration + ", " + root.project.edited;
+
+    box := Rectangle {
+        y: 0;
+        height: 126px;
+        border-radius: Theme.radius-button;
+        background: root.hovered ? Theme.surface-raised : Theme.surface;
+        clip: true;
+        Rectangle {
+            width: root.thumb-width;
+            height: root.thumb-height;
+            border-radius: Theme.radius-thumb - 2px;
+            clip: true;
+            background: Theme.surface-sunken;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.project.thumbnail;
+                image-fit: cover;
+                accessible-role: none;
+            }
+        }
+        MonoBadge {
+            x: Theme.space-3;
+            y: Theme.space-3;
+            text: root.project.format;
+        }
+        MonoBadge {
+            x: parent.width - self.width - Theme.space-3;
+            y: parent.height - self.height - Theme.space-3;
+            text: root.project.duration;
+        }
+    }
+    VerticalLayout {
+        y: box.height + Theme.space-3;
+        height: self.preferred-height;
+        spacing: Theme.space-0;
+        Text {
+            text: root.project.name;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.chip-weight;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.project.edited;
+            color: Theme.text-tertiary;
+            font-size: Theme.caption-size;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+component ProjectsPane inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: @tr("Projects");
+
+    VerticalLayout {
+        padding-top: Theme.space-8;
+        padding-bottom: Theme.space-8;
+        padding-left: Theme.space-9;
+        padding-right: Theme.space-9;
+        spacing: Theme.space-7;
+
+        HorizontalLayout {
+            spacing: Theme.space-5;
+            QuickAction {
+                // Four equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                text: @tr("Auto captions");
+                icon: Icons.captions;
+                icon-color: Theme.clip-caption-text;
+                clicked => {
+                    HomeState.auto-captions();
+                }
+            }
+            QuickAction {
+                // Four equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                text: @tr("Text card");
+                icon: Icons.text;
+                icon-color: Theme.low-confidence-underline;
+                clicked => {
+                    HomeState.text-card();
+                }
+            }
+            QuickAction {
+                // Four equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                text: @tr("Mosaic layout");
+                icon: Icons.mosaic;
+                icon-color: Theme.clip-photo.mix(Theme.text-primary, 0.4);
+                clicked => {
+                    HomeState.mosaic-layout();
+                }
+            }
+            QuickAction {
+                // Four equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                text: @tr("Import media");
+                icon: Icons.image;
+                icon-color: Theme.clip-music-wave;
+                clicked => {
+                    HomeState.import-media();
+                }
+            }
+        }
+
+        // On-device AI status.
+        Rectangle {
+            height: 56px;
+            border-radius: Theme.radius-card;
+            background: Theme.surface-sunken;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            accessible-role: groupbox;
+            accessible-label: HomeState.ai-ready ? @tr("On-device AI ready") : @tr("On-device AI");
+            HorizontalLayout {
+                padding-left: Theme.space-6;
+                padding-right: Theme.space-3;
+                spacing: Theme.space-5;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 9px;
+                    background: Theme.on-device-background;
+                    Image {
+                        width: 18px;
+                        height: 18px;
+                        source: Icons.on-device;
+                        colorize: Theme.on-device-text;
+                        accessible-role: none;
+                    }
+                }
+                Text {
+                    text: HomeState.ai-ready ? @tr("On-device AI ready") : @tr("On-device AI");
+                    color: Theme.text-primary;
+                    font-size: Theme.body-size;
+                    font-weight: Theme.chip-weight;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: HomeState.ai-ready ? @tr("{} · works offline", HomeState.ai-models-summary) : @tr("Download a model to use Auto captions and AI voice cleanup");
+                    color: Theme.text-secondary;
+                    font-size: Theme.section-label-size;
+                    overflow: elide;
+                }
+                SecondaryButton {
+                    height: Theme.size-touch-target - 4px;
+                    fill: transparent;
+                    text: @tr("Manage models");
+                    padding-x: Theme.space-5;
+                    accessible-label: @tr("Manage AI models");
+                    text-color: Theme.accent;
+                    clicked => {
+                        HomeState.manage-models();
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            cross-axis-alignment: center;
+            Text {
+                text: @tr("Recent");
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.button-weight;
+            }
+            Text {
+                text: @tr("{n} project" | "{n} projects" % HomeState.projects.length);
+                color: Theme.text-tertiary;
+                font-size: Theme.section-label-size;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            SecondaryButton {
+                height: 32px;
+                border-radius: Theme.radius-segment;
+                fill: transparent;
+                padding-x: Theme.space-3;
+                text: @tr("Import project");
+                icon: Icons.add;
+                icon-size: 14px;
+                icon-color: Theme.text-secondary-alt;
+                font-weight: Theme.caption-weight;
+                clicked => {
+                    HomeState.import-project();
+                }
+            }
+            SecondaryButton {
+                height: 32px;
+                border-radius: Theme.radius-segment;
+                fill: transparent;
+                padding-x: Theme.space-1;
+                text: HomeState.sort-label;
+                text-color: Theme.text-secondary-alt;
+                trailing-icon: Icons.chevron-down;
+                font-weight: Theme.caption-weight;
+                accessible-label: @tr("Sort by {}", HomeState.sort-label);
+                clicked => {
+                    HomeState.sort-clicked();
+                }
+            }
+        }
+
+        if HomeState.projects.length == 0: Text {
+            vertical-stretch: 1;
+            text: @tr("No projects yet. Start one on the right, or import a project.");
+            color: Theme.text-tertiary;
+            font-size: Theme.body-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if HomeState.projects.length > 0: grid := Flickable {
+            mouse-drag-pan-enabled: false;
+            private property <length> gap-x: Theme.space-6;
+            private property <length> gap-y: Theme.space-7;
+            private property <int> columns: max(2, floor((self.width + self.gap-x) / (180px + self.gap-x)));
+            private property <length> card-width: (self.width - (self.columns - 1) * self.gap-x) / self.columns;
+            private property <length> card-height: 126px + Theme.space-3 + 38px;
+            vertical-stretch: 1;
+            content-height: ceil(HomeState.projects.length / self.columns) * (self.card-height + self.gap-y);
+            for project[i] in HomeState.projects: ProjectCard {
+                x: mod(i, grid.columns) * (grid.card-width + grid.gap-x);
+                y: floor(i / grid.columns) * (grid.card-height + grid.gap-y);
+                width: grid.card-width;
+                height: grid.card-height;
+                project: project;
+                clicked => {
+                    HomeState.open-project(i);
+                }
+                ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: @tr("Open");
+                            activated => {
+                                HomeState.open-project(i);
+                            }
+                        }
+                        MenuItem {
+                            title: @tr("Show in file manager");
+                            activated => {
+                                HomeState.show-in-file-manager(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The small ratio outline on an aspect ratio card.
+component RatioIcon inherits Rectangle {
+    in property <int> w;
+    in property <int> h;
+    in property <color> stroke;
+    width: 30px;
+    height: 30px;
+    Rectangle {
+        width: root.w >= root.h ? 28px : 28px * root.w / root.h;
+        height: root.w >= root.h ? 28px * root.h / root.w : 28px;
+        border-width: 2px;
+        border-color: root.stroke;
+        border-radius: 4px;
+    }
+}
+
+// A mosaic layout preview: cells in the project's shape.
+component MosaicIcon inherits Rectangle {
+    in property <int> columns;
+    in property <int> rows;
+    in property <brush> fill;
+    in property <length> gap: Theme.space-0;
+    in property <length> cell-radius: 2px;
+    for i in root.columns * root.rows: Rectangle {
+        x: mod(i, root.columns) * (root.width + root.gap) / root.columns;
+        y: floor(i / root.columns) * (root.height + root.gap) / root.rows;
+        width: (root.width + root.gap) / root.columns - root.gap;
+        height: (root.height + root.gap) / root.rows - root.gap;
+        border-radius: root.cell-radius;
+        background: root.fill;
+    }
+}
+
+component NewProjectPanel inherits Rectangle {
+    private property <int> ratio-index: Formats.ratio-index(HomeState.ratio);
+    private property <int> rw: Formats.ratios[self.ratio-index].w;
+    private property <int> rh: Formats.ratios[self.ratio-index].h;
+    private property <bool> portrait: self.rh > self.rw;
+    private property <brush> background-swatch: Formats.background-fill(HomeState.background);
+
+    width: Metrics.new-project-width;
+    background: Theme.timeline-background;
+    accessible-role: groupbox;
+    accessible-label: @tr("New project");
+
+    function changed() {
+        HomeState.new-project-changed();
+    }
+
+    Divider {
+        x: 0;
+        width: Metrics.divider;
+    }
+
+    VerticalLayout {
+        padding-top: Theme.space-8;
+        padding-bottom: Theme.space-9;
+        padding-left: Theme.space-9 + Metrics.divider;
+        padding-right: Theme.space-9;
+        spacing: Theme.space-6;
+
+        Text {
+            text: @tr("New project");
+            color: Theme.text-primary;
+            font-family: Theme.screen-title-family;
+            font-size: Theme.screen-title-size;
+            font-weight: Theme.hero-title-weight;
+        }
+
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.space-2;
+            SectionLabel {
+                text: @tr("Aspect ratio");
+            }
+            GridLayout {
+                spacing: Theme.space-3;
+                for r[i] in Formats.ratios: ChoiceCard {
+                    row: floor(i / 3);
+                    col: mod(i, 3);
+                    // Three equal columns.
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    preferred-width: 0;
+                    selected: HomeState.ratio == r.ratio;
+                    label: r.name + " " + r.use;
+                    clicked => {
+                        HomeState.ratio = r.ratio;
+                        root.changed();
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.space-4;
+                        padding-right: Theme.space-4;
+                        spacing: Theme.space-4;
+                        cross-axis-alignment: center;
+                        RatioIcon {
+                            w: r.w;
+                            h: r.h;
+                            stroke: HomeState.ratio == r.ratio ? Theme.accent : Theme.text-secondary-alt;
+                        }
+                        VerticalLayout {
+                            spacing: 1px;
+                            alignment: center;
+                            Text {
+                                text: r.name;
+                                color: Theme.text-primary;
+                                font-family: Theme.meta-family;
+                                font-size: Theme.header-title-size;
+                                font-weight: Theme.chip-weight;
+                            }
+                            Text {
+                                text: r.use;
+                                color: Theme.text-secondary;
+                                font-size: Theme.meta-size;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.space-2;
+            SectionLabel {
+                text: @tr("Layout");
+                detail: @tr("mosaic splits the frame into cells");
+            }
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                for l[i] in Formats.layouts: ChoiceCard {
+                    // Five equal columns.
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    preferred-width: 0;
+                    selected: HomeState.layout == l.layout;
+                    label: l.name;
+                    clicked => {
+                        HomeState.layout = l.layout;
+                        root.changed();
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: Theme.space-2;
+                        HorizontalLayout {
+                            alignment: center;
+                            MosaicIcon {
+                                width: root.rw >= root.rh ? 28px : 28px * root.rw / root.rh;
+                                height: root.rw >= root.rh ? 28px * root.rh / root.rw : 28px;
+                                columns: Formats.columns(l.layout, root.portrait);
+                                rows: Formats.rows(l.layout, root.portrait);
+                                fill: HomeState.layout == l.layout ? Theme.accent : Theme.text-secondary-alt;
+                            }
+                        }
+                        Text {
+                            text: l.name;
+                            color: Theme.text-primary;
+                            font-size: Theme.meta-size;
+                            font-weight: Theme.body-weight;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.space-2;
+            SectionLabel {
+                text: @tr("Resolution");
+            }
+            SegmentedControl {
+                items: [
+                    { label: Formats.resolutions[0].name, detail: Formats.resolutions[0].lines },
+                    { label: Formats.resolutions[1].name, detail: Formats.resolutions[1].lines },
+                    { label: Formats.resolutions[2].name, detail: Formats.resolutions[2].lines },
+                    { label: Formats.resolutions[3].name, detail: Formats.resolutions[3].lines },
+                ];
+                current: Formats.resolution-index(HomeState.resolution);
+                segment-height: 50px;
+                inset: Theme.space-1;
+                gap: Theme.space-1;
+                container-radius: Theme.radius-card;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.button-weight;
+                label: @tr("Resolution");
+                changed(i) => {
+                    HomeState.resolution = Formats.resolutions[i].resolution;
+                    root.changed();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.space-6;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Theme.space-2;
+                SectionLabel {
+                    text: @tr("Frame rate");
+                }
+                SegmentedControl {
+                    items: [{ label: "24" }, { label: "25" }, { label: "30" }, { label: "50" }, { label: "60" }];
+                    current: HomeState.frame-rate == 24 ? 0 : HomeState.frame-rate == 25 ? 1 : HomeState.frame-rate == 30 ? 2 : HomeState.frame-rate == 50 ? 3 : 4;
+                    mono: true;
+                    segment-height: 40px;
+                    inset: 3px;
+                    gap: Theme.space-0;
+                    container-radius: Theme.radius-button - 2px;
+                    font-size: Theme.section-label-size;
+                    font-weight: Theme.chip-weight;
+                    label: @tr("Frame rate");
+                    changed(i) => {
+                        HomeState.frame-rate = Formats.frame-rates[i];
+                        root.changed();
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: Theme.space-2;
+                SectionLabel {
+                    text: @tr("Background");
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-0;
+                    for b in [
+                        { background: ProjectBackground.black, label: @tr("Black background") },
+                        { background: ProjectBackground.white, label: @tr("White background") },
+                        { background: ProjectBackground.yellow, label: @tr("Yellow background") },
+                        { background: ProjectBackground.blur, label: @tr("Blurred fill") },
+                    ]: Pressable {
+                        width: 44px;
+                        height: 46px;
+                        border-radius: self.height / 2;
+                        border-width: 2px;
+                        border-color: HomeState.background == b.background ? Theme.accent : transparent;
+                        accessible-role: radio-button;
+                        accessible-label: b.label;
+                        accessible-checkable: true;
+                        accessible-checked: HomeState.background == b.background;
+                        clicked => {
+                            HomeState.background = b.background;
+                            root.changed();
+                        }
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 15px;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            background: Formats.background-fill(b.background);
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        // The output: a preview of the frame with its cells, the size and a summary.
+        HorizontalLayout {
+            spacing: Theme.space-6;
+            cross-axis-alignment: center;
+            Rectangle {
+                width: 56px;
+                height: 56px;
+                Rectangle {
+                    width: root.rw >= root.rh ? 52px : 52px * root.rw / root.rh;
+                    height: root.rw >= root.rh ? 52px * root.rh / root.rw : 52px;
+                    border-radius: 4px;
+                    background: Theme.text-disabled;
+                    MosaicIcon {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        columns: Formats.columns(HomeState.layout, root.portrait);
+                        rows: Formats.rows(HomeState.layout, root.portrait);
+                        fill: root.background-swatch;
+                        cell-radius: 1px;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: Theme.space-0;
+                alignment: center;
+                Text {
+                    text: HomeState.output-size;
+                    color: Theme.text-primary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.screen-title-size;
+                    font-weight: Theme.chip-weight;
+                }
+                Text {
+                    text: Formats.ratios[root.ratio-index].name + " · " + Formats.resolutions[Formats.resolution-index(HomeState.resolution)].name + " · " + @tr("{} fps", HomeState.frame-rate) + " · " + Formats.layouts[Formats.layout-index(HomeState.layout)].name;
+                    color: Theme.text-secondary;
+                    font-size: Theme.section-label-size;
+                }
+            }
+        }
+
+        PrimaryButton {
+            text: @tr("Create project");
+            icon: Icons.forward;
+            icon-after: true;
+            clicked => {
+                HomeState.create-project();
+            }
+        }
+    }
+}
+
+export component HomeScreen inherits Rectangle {
+    background: Theme.background;
+
+    VerticalLayout {
+        HomeHeader { }
+        HorizontalLayout {
+            ProjectsPane {
+                horizontal-stretch: 1;
+            }
+            NewProjectPanel { }
+        }
+    }
+}

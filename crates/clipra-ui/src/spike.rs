@@ -174,6 +174,7 @@ pub fn timeline(seconds: u64) -> Result<(), slint::PlatformError> {
                 kind: kinds[lane],
                 label: format!("clip_{i:03}.mp4").into(),
                 selected: i == 42,
+                ..Default::default()
             })
             .collect::<Vec<_>>(),
     ));

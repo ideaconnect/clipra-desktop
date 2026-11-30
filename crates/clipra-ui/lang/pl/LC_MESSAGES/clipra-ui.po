@@ -1,0 +1,388 @@
+# Polish strings of the Clipra Desktop UI (crates/clipra-ui/ui). Bundled at build time
+# (build.rs); the language follows the system, English is the source.
+# The strings have no context: one English string has one Polish translation everywhere.
+msgid ""
+msgstr ""
+"Project-Id-Version: clipra-ui\n"
+"Language: pl\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+# Editor header
+msgid "Close project"
+msgstr "Zamknij projekt"
+
+msgid "Undo"
+msgstr "Cofnij"
+
+msgid "Redo"
+msgstr "Ponów"
+
+msgid "Format {}"
+msgstr "Format {}"
+
+msgid "Export"
+msgstr "Eksportuj"
+
+# Tool rail and library
+msgid "Tools"
+msgstr "Narzędzia"
+
+msgid "Media"
+msgstr "Multimedia"
+
+msgid "Audio"
+msgstr "Dźwięk"
+
+msgid "Text"
+msgstr "Tekst"
+
+msgid "Effects"
+msgstr "Efekty"
+
+msgid "Transitions"
+msgstr "Przejścia"
+
+msgid "Captions"
+msgstr "Napisy"
+
+msgid "Media library"
+msgstr "Biblioteka multimediów"
+
+msgid "Import"
+msgstr "Importuj"
+
+msgid "Import media"
+msgstr "Importuj multimedia"
+
+msgid "Media source"
+msgstr "Źródło multimediów"
+
+msgid "This project"
+msgstr "Ten projekt"
+
+msgid "Files"
+msgstr "Pliki"
+
+msgid "IMG"
+msgstr "IMG"
+
+msgid "photo"
+msgstr "zdjęcie"
+
+msgid "used in project"
+msgstr "użyte w projekcie"
+
+msgid "Drag onto any layer, or click to add at the playhead. Drop above L{} to start a new layer."
+msgstr "Przeciągnij na dowolną warstwę albo kliknij, aby dodać w miejscu głowicy. Upuść nad L{}, aby utworzyć nową warstwę."
+
+# Preview
+msgid "Preview"
+msgstr "Podgląd"
+
+msgid "Preview at {}"
+msgstr "Podgląd w {}"
+
+msgid "of {}"
+msgstr "z {}"
+
+msgid "Previous frame"
+msgstr "Poprzednia klatka"
+
+msgid "Next frame"
+msgstr "Następna klatka"
+
+msgid "Play"
+msgstr "Odtwórz"
+
+msgid "Pause"
+msgstr "Wstrzymaj"
+
+msgid "Preview zoom {}"
+msgstr "Powiększenie podglądu {}"
+
+msgid "Full screen preview"
+msgstr "Podgląd na pełnym ekranie"
+
+# Inspector
+msgid "Inspector"
+msgstr "Inspektor"
+
+msgid "Select a clip on the timeline to change it here."
+msgstr "Zaznacz klip na osi czasu, aby go tu zmienić."
+
+msgid "Layer L{}, {}"
+msgstr "Warstwa L{}, {}"
+
+msgid "Clip settings"
+msgstr "Ustawienia klipu"
+
+msgid "Clip"
+msgstr "Klip"
+
+msgid "Color"
+msgstr "Kolor"
+
+msgid "Speed"
+msgstr "Tempo"
+
+msgid "Animate"
+msgstr "Animacja"
+
+msgid "Transform"
+msgstr "Przekształcenie"
+
+msgid "Add keyframe"
+msgstr "Dodaj klatkę kluczową"
+
+msgid "Scale"
+msgstr "Skala"
+
+msgid "Rotate"
+msgstr "Obrót"
+
+msgid "Opacity"
+msgstr "Krycie"
+
+msgid "Blend"
+msgstr "Tryb"
+
+msgid "Crop"
+msgstr "Kadruj"
+
+msgid "Flip horizontally"
+msgstr "Odbij w poziomie"
+
+msgid "Fit to frame"
+msgstr "Dopasuj do kadru"
+
+msgid "Effects on this clip"
+msgstr "Efekty tego klipu"
+
+msgid "Effect {}"
+msgstr "Efekt {}"
+
+msgid "Add effect"
+msgstr "Dodaj efekt"
+
+# Timeline toolbar
+msgid "Split"
+msgstr "Podziel"
+
+msgid "Delete"
+msgstr "Usuń"
+
+msgid "Duplicate"
+msgstr "Duplikuj"
+
+msgid "Freeze"
+msgstr "Stopklatka"
+
+msgid "Stabilize"
+msgstr "Stabilizuj"
+
+msgid "Detach audio"
+msgstr "Odłącz dźwięk"
+
+msgid "Linked"
+msgstr "Połączone"
+
+msgid "Add layer"
+msgstr "Dodaj warstwę"
+
+msgid "Snap"
+msgstr "Przyciąganie"
+
+msgid "Ripple"
+msgstr "Zamykanie luk"
+
+msgid "Zoom out timeline"
+msgstr "Pomniejsz oś czasu"
+
+msgid "Zoom in timeline"
+msgstr "Powiększ oś czasu"
+
+msgid "Timeline zoom"
+msgstr "Powiększenie osi czasu"
+
+# Timeline
+msgid "Timeline"
+msgstr "Oś czasu"
+
+msgid "Layers"
+msgstr "Warstwy"
+
+msgid "Video"
+msgstr "Wideo"
+
+msgid "Photo"
+msgstr "Zdjęcie"
+
+msgid "Text card"
+msgstr "Plansza tekstowa"
+
+msgid "Caption"
+msgstr "Napis"
+
+msgid "Adjustment clip"
+msgstr "Klip korekcyjny"
+
+msgid "layer L{}"
+msgstr "warstwa L{}"
+
+msgid "linked"
+msgstr "połączony"
+
+msgid "selected"
+msgstr "zaznaczony"
+
+msgid "Transition {}"
+msgstr "Przejście {}"
+
+msgid "Hide layer {}"
+msgstr "Ukryj warstwę {}"
+
+msgid "Show layer {}"
+msgstr "Pokaż warstwę {}"
+
+msgid "Mute layer {}"
+msgstr "Wycisz warstwę {}"
+
+msgid "Unmute layer {}"
+msgstr "Włącz dźwięk warstwy {}"
+
+msgid "Lock layer {}"
+msgstr "Zablokuj warstwę {}"
+
+msgid "Unlock layer {}"
+msgstr "Odblokuj warstwę {}"
+
+# Home
+msgid "Search projects"
+msgstr "Szukaj projektów"
+
+msgid "AI models"
+msgstr "Modele AI"
+
+msgid "Settings"
+msgstr "Ustawienia"
+
+msgid "Projects"
+msgstr "Projekty"
+
+msgid "Auto captions"
+msgstr "Automatyczne napisy"
+
+msgid "Mosaic layout"
+msgstr "Układ mozaiki"
+
+msgid "On-device AI ready"
+msgstr "AI na urządzeniu gotowe"
+
+msgid "On-device AI"
+msgstr "AI na urządzeniu"
+
+msgid "{} · works offline"
+msgstr "{} · działa offline"
+
+msgid "Download a model to use Auto captions and AI voice cleanup"
+msgstr "Pobierz model, aby używać automatycznych napisów i oczyszczania głosu AI"
+
+msgid "Manage models"
+msgstr "Zarządzaj modelami"
+
+msgid "Manage AI models"
+msgstr "Zarządzaj modelami AI"
+
+msgid "Recent"
+msgstr "Ostatnie"
+
+msgid "{n} project"
+msgid_plural "{n} projects"
+msgstr[0] "{n} projekt"
+msgstr[1] "{n} projekty"
+msgstr[2] "{n} projektów"
+
+msgid "Import project"
+msgstr "Importuj projekt"
+
+msgid "Sort by {}"
+msgstr "Sortuj: {}"
+
+msgid "No projects yet. Start one on the right, or import a project."
+msgstr "Nie ma jeszcze projektów. Utwórz nowy po prawej albo zaimportuj projekt."
+
+msgid "Open"
+msgstr "Otwórz"
+
+msgid "Show in file manager"
+msgstr "Pokaż w menedżerze plików"
+
+# New project
+msgid "New project"
+msgstr "Nowy projekt"
+
+msgid "Aspect ratio"
+msgstr "Proporcje"
+
+msgid "Reels"
+msgstr "Rolki"
+
+msgid "YouTube"
+msgstr "YouTube"
+
+msgid "Square"
+msgstr "Kwadrat"
+
+msgid "Feed"
+msgstr "Kanał"
+
+msgid "Classic"
+msgstr "Klasyczne"
+
+msgid "Cinema"
+msgstr "Kinowe"
+
+msgid "Layout"
+msgstr "Układ"
+
+msgid "mosaic splits the frame into cells"
+msgstr "mozaika dzieli kadr na komórki"
+
+msgid "Single"
+msgstr "Pojedynczy"
+
+msgid "Split 2"
+msgstr "Podział 2"
+
+msgid "Split 3"
+msgstr "Podział 3"
+
+msgid "Resolution"
+msgstr "Rozdzielczość"
+
+msgid "Frame rate"
+msgstr "Liczba klatek"
+
+msgid "Background"
+msgstr "Tło"
+
+msgid "Black background"
+msgstr "Czarne tło"
+
+msgid "White background"
+msgstr "Białe tło"
+
+msgid "Yellow background"
+msgstr "Żółte tło"
+
+msgid "Blurred fill"
+msgstr "Rozmyte wypełnienie"
+
+msgid "{} fps"
+msgstr "{} kl./s"
+
+msgid "Create project"
+msgstr "Utwórz projekt"

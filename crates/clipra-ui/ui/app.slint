@@ -1,9 +1,39 @@
 import { Theme } from "theme.slint";
-import { Timeline, TimelineClipView, ClipKind } from "timeline.slint";
-export { TimelineClipView, ClipKind }
+import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
+import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView } from "editor.slint";
+import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
+
+export { TimelineClipView, ClipKind, LayerView, TransitionView }
+export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView }
+export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
+
+export enum Screen { home, editor }
+
+// The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
+// boards' 1280 × 800 is the reference size.
+export component AppWindow inherits Window {
+    in-out property <Screen> screen: Screen.home;
+
+    title: EditorState.project-name != "" && root.screen == Screen.editor ? EditorState.project-name + " - Clipra" : "Clipra";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 1280px;
+    min-height: 720px;
+    background: Theme.background;
+    default-font-family: Theme.body-family;
+    default-font-size: Theme.body-size;
+
+    if root.screen == Screen.home: HomeScreen {
+        width: parent.width;
+        height: parent.height;
+    }
+    if root.screen == Screen.editor: EditorScreen {
+        width: parent.width;
+        height: parent.height;
+    }
+}
 
 // The M1 spike window: a decoded video shown from the shared GPU device.
-
 export component SpikeWindow inherits Window {
     title: "Clipra";
     preferred-width: 1280px;
@@ -11,6 +41,7 @@ export component SpikeWindow inherits Window {
     min-width: 640px;
     min-height: 360px;
     background: Theme.background;
+    default-font-family: Theme.body-family;
 
     in property <image> frame;
     in property <string> info;
@@ -27,12 +58,12 @@ export component SpikeWindow inherits Window {
         y: 16px;
         width: label.preferred-width + 24px;
         height: 32px;
-        border-radius: 10px;
+        border-radius: Theme.radius-segment;
         background: Theme.surface-sunken.with-alpha(0.88);
         label := Text {
             text: root.info;
             color: Theme.text-primary;
-            font-size: 13px;
+            font-size: Theme.section-label-size;
             vertical-alignment: center;
         }
     }
@@ -44,6 +75,7 @@ export component TimelineSpikeWindow inherits Window {
     preferred-width: 1280px;
     preferred-height: 320px;
     background: Theme.background;
+    default-font-family: Theme.body-family;
     in property <[TimelineClipView]> clips;
     in property <length> scroll;
     in property <length> playhead;

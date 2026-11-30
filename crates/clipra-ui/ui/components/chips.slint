@@ -1,0 +1,125 @@
+// Chips (design/design-system.md, Components) and the small mono badges laid over thumbnails.
+
+import { Theme } from "../theme.slint";
+import { Pressable } from "base.slint";
+
+export enum ChipLook {
+    // Selected: accent fill with dark text.
+    filled,
+    // Selected: dark accent fill with an accent border and accent text (effects, LUTs).
+    tinted,
+    // Selected: light fill with dark text (animation presets).
+    light,
+}
+
+// A choice chip, 36 high (visible chips may be 32 to 36 high, the touch area stays larger).
+export component Chip inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <ChipLook> look: ChipLook.filled;
+    private property <color> foreground: !root.enabled ? Theme.text-disabled : !root.selected ? Theme.text-primary : root.look == ChipLook.tinted ? Theme.accent : Theme.on-accent;
+
+    height: Theme.size-chip-height;
+    border-radius: self.height / 2;
+    background: !root.selected ? (root.hovered ? Theme.surface-raised : Theme.surface) : root.look == ChipLook.filled ? Theme.accent : root.look == ChipLook.tinted ? Theme.accent-selected-background : Theme.text-primary;
+    border-width: root.selected && root.look == ChipLook.tinted ? 1px : 0;
+    border-color: Theme.accent-selected-border;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-2;
+        alignment: center;
+        if root.icon.width > 0: Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            colorize: root.foreground;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// An effect in a clip's effect stack ("Cinematic", "Mosaic + mask"): opens it in Effects.
+export component EffectChip inherits Pressable {
+    in property <string> text;
+
+    height: 32px;
+    border-radius: self.height / 2;
+    background: root.hovered ? Theme.accent-chip-background : Theme.accent-selected-background;
+    border-width: 1px;
+    border-color: Theme.accent-selected-border;
+    accessible-label: @tr("Effect {}", root.text);
+
+    HorizontalLayout {
+
+        cross-axis-alignment: center;
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: Theme.accent;
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// The "+" chip after a list of chips (Add effect, Import a LUT). `label` is the accessible name.
+export component AddChip inherits Pressable {
+    in property <string> label;
+
+    width: 40px;
+    height: 32px;
+    border-radius: self.height / 2;
+    background: root.hovered ? Theme.surface-raised : transparent;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    accessible-label: root.label;
+
+    Text {
+        text: "+";
+        color: Theme.text-secondary-alt;
+        font-size: Theme.body-size;
+        font-weight: Theme.chip-weight;
+        accessible-role: none;
+    }
+}
+
+// A small Geist Mono badge over a thumbnail: a duration, a format ("16:9 · 4K").
+export component MonoBadge inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: Theme.meta-size;
+    in property <length> padding-x: Theme.space-2;
+    in property <length> padding-y: 3px;
+
+    border-radius: Theme.radius-thumb;
+    background: Theme.background.with-alpha(0.82);
+    width: label.preferred-width + 2 * root.padding-x;
+    height: label.preferred-height + 2 * root.padding-y;
+
+    label := Text {
+        text: root.text;
+        color: Theme.text-primary;
+        font-family: Theme.meta-family;
+        font-size: root.font-size;
+    }
+}
