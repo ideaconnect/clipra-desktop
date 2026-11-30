@@ -10,13 +10,13 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 |---|---|---|---|
 | M0 · Foundations | A Cargo workspace with CI, the license policy enforced, and the mobile project model ported with its tests. | 7 | 7 |
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
-| M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 4 |
-| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 1 |
-| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 0 |
-| M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 0 |
-| M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 1 |
+| M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
+| M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 3 |
+| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 3 |
+| M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 2 |
+| M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 3 |
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 0 |
-| M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 0 |
+| M8 · Captions and Edit by text | AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text. | 5 | 1 |
 | M9 · Vision tools | Cutout, chroma key, face-following masks, auto-reframe and stabilization, on the GPU. | 4 | 0 |
 | M10 · Performance and polish | Budgets met on the reference and minimum machines, accessibility, onboarding, first-run checks and Check for updates. | 4 | 0 |
 | M11 · Linux release | Flathub and GitHub Releases packages with our LGPL FFmpeg, the licenses screen and a release workflow. | 4 | 0 |
@@ -101,7 +101,7 @@ Play a layered project in real time: render timeline, compositor base, decoder p
 - [x] `M2-render-timeline` Build the render timeline from a project - depends on M0-model-maths
   - Port ProjectRender and RenderTimeline: active clips per layer at a time, source times through speed and reverse, transforms, effects and transitions.
   - Done when: The render timeline tests pass for the fixtures
-- [~] `M2-compositor` Build the compositor base on wgpu - depends on M1-vulkan-decode, M2-render-timeline
+- [x] `M2-compositor` Build the compositor base on wgpu - depends on M1-vulkan-decode, M2-render-timeline
   - Clear, draw layers L1 up with the clip pass and Normal blending into Rgba16Float targets; photos as textures; background modes.
   - Done when: Golden tests of layered frames pass on lavapipe and on the GPU
 - [x] `M2-decoders` Decoder pool, frame cache and seeking - depends on M1-vulkan-decode
@@ -111,14 +111,14 @@ Play a layered project in real time: render timeline, compositor base, decoder p
 - [x] `M2-audio-playback` Audio mixing and playback on the audio clock - depends on M1-ffmpeg-sys
   - Audio decode to 48 kHz f32, per layer mixing with mute, cpal output, the audio clock driving video presentation.
   - Done when: A 3-layer project plays in sync (A/V offset under 20 ms)
-- [~] `M2-player` Preview player - depends on M2-compositor, M2-decoders, M2-audio-playback
+- [x] `M2-player` Preview player - depends on M2-compositor, M2-decoders, M2-audio-playback
   - Play, pause, seek, frame step, loop over a project snapshot; renders at the preview size; drops video frames, never audio.
   - Done when: A 4K30 project with 3 video layers plays at 29 fps or more on the reference machine
 - [x] `M2-import` Import, probing, fingerprints and relink - depends on M1-ffmpeg-sys, M0-model-commands
   - Add media from paths; probe; fingerprint; missing media detection and relink by fingerprint.
   - Done when: Imported clips get the mobile media id
   - Done when: A mobile project opens with missing media and relinks from a folder
-- [~] `M2-jobs-cache` Job queue, caches and proxies - depends on M2-import
+- [x] `M2-jobs-cache` Job queue, caches and proxies - depends on M2-import
   - Background jobs with priorities; thumbnails, filmstrips, waveforms; Proxies Auto, Always, Off at 1080p.
   - Done when: Proxies are made only for sources the GPU cannot decode in real time in Auto
   - Done when: Caches rebuild after Clear cache
@@ -127,30 +127,30 @@ Play a layered project in real time: render timeline, compositor base, decoder p
 
 The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish.
 
-- [ ] `M3-theme` Slint theme and shared components - depends on M1-slint-shell
+- [x] `M3-theme` Slint theme and shared components - depends on M1-slint-shell
   - Tokens from design/tokens.json; fonts; icons; buttons, chips, segmented controls, sliders, switches, cards, tool rail, inspector scaffolding.
   - Done when: Screenshot tests of the components match the design within tolerance
   - Done when: No hardcoded colour, size or radius in screens
-- [ ] `M3-home` Home and New project - depends on M3-theme, M0-model-schema
+- [~] `M3-home` Home and New project - depends on M3-theme, M0-model-schema
   - Project library grid with inline New project panel, quick actions, import project, show in file manager.
   - Done when: Matches TabletHome
   - Done when: Creating a project opens the editor
-- [ ] `M3-editor-layout` Editor layout: header, tool rail, library, preview, inspector, timeline - depends on M3-theme, M2-player
+- [x] `M3-editor-layout` Editor layout: header, tool rail, library, preview, inspector, timeline - depends on M3-theme, M2-player
   - The TabletEditor layout in a resizable window with remembered splitters; preview handles.
   - Done when: Matches TabletEditor at 1280x800
   - Done when: Resizes down to 1280x720 without overlap
-- [ ] `M3-timeline` Timeline editing - depends on M3-editor-layout, M1-timeline-proto, M0-model-commands
+- [~] `M3-timeline` Timeline editing - depends on M3-editor-layout, M1-timeline-proto, M0-model-commands
   - Select, move, trim, split, ripple, snap, layers with hide, mute and lock, drag between layers, new layer above, linked clips, zoom.
   - Done when: Every edit is one undoable command
   - Done when: Matches the timeline geometry of TabletEditor
-- [ ] `M3-input` Keyboard shortcuts, menus and drag and drop - depends on M3-timeline
+- [~] `M3-input` Keyboard shortcuts, menus and drag and drop - depends on M3-timeline
   - The shortcut table of the spec, right-click menus, focus rings, drag and drop from the file manager.
   - Done when: Every shortcut in spec section 3.1 works
   - Done when: Every control is reachable with Tab
 - [x] `M3-session` Session: undo, redo and autosave - depends on M0-model-commands
   - Session owning project and history; debounced autosave to the library.
   - Done when: Killing the app loses at most the last edit
-- [ ] `M3-settings-i18n` Settings, English and Polish - depends on M3-theme
+- [~] `M3-settings-i18n` Settings, English and Polish - depends on M3-theme
   - Settings screen; @tr() strings with en and pl .po files from the mobile strings.
   - Done when: Every screen renders in Polish without clipping
 
@@ -158,20 +158,20 @@ The desktop editor from the tablet boards: Home, New project, the editor panes, 
 
 Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens.
 
-- [ ] `M4-transform` Transform, handles and keyframes - depends on M2-compositor, M3-editor-layout
+- [~] `M4-transform` Transform, handles and keyframes - depends on M2-compositor, M3-editor-layout
   - Position, scale, rotation, crop, flip, fit/fill; preview handles; keyframes for transform, opacity and masks.
   - Done when: Golden tests match mobile ClipGeometry and keyframe goldens
-- [~] `M4-blend` 16 blend modes - depends on M2-compositor
+- [x] `M4-blend` 16 blend modes - depends on M2-compositor
   - Port the BLEND shader to WGSL.
   - Done when: Blend goldens match the CPU reference within tolerance
 - [~] `M4-speed` Speed, ramps, reverse and freeze - depends on M2-player
   - Constant speed with pitch kept (Sonic port), ramps, reversed clips, freeze frames.
   - Done when: Speed tests match mobile SpeedCurve
   - Done when: Reversed clips play in real time with proxies
-- [~] `M4-filters` 24 filters - depends on M2-compositor
+- [x] `M4-filters` 24 filters - depends on M2-compositor
   - Port FILTER and BLUR shaders and filter recipes; effect stack; apply to all.
   - Done when: All 24 filter goldens match
-- [~] `M4-transitions` 24 transitions - depends on M2-compositor
+- [x] `M4-transitions` 24 transitions - depends on M2-compositor
   - Port the TRANSITION shader; durations, easing, apply to all.
   - Done when: All 72 transition goldens match
 - [~] `M4-masks-color` Masks, colour grading, LUTs and adjustment clips - depends on M2-compositor
@@ -186,13 +186,13 @@ Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filter
 
 Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens.
 
-- [ ] `M5-text-render` Text layout and GPU rendering - depends on M2-compositor
+- [x] `M5-text-render` Text layout and GPU rendering - depends on M2-compositor
   - parley layout and vello drawing on the shared device; the 12 text effects; text cards.
   - Done when: All 12 text effect goldens match within tolerance
 - [ ] `M5-text-anim` Text animations and templates - depends on M5-text-render
   - Animations in and out, templates, save as template, safe area guides.
   - Done when: Animation phases match mobile TextMotion
-- [ ] `M5-caption-render` Caption styles - depends on M5-text-render
+- [x] `M5-caption-render` Caption styles - depends on M5-text-render
   - Clean, Bold pop, Boxed, Karaoke, Minimal; position, size, max 2 lines, word highlight.
   - Done when: All caption goldens match
 - [ ] `M5-text-panel` Text panel - depends on M5-text-anim, M3-editor-layout
@@ -206,11 +206,11 @@ Export H.264, HEVC or AV1 from originals with hardware encoders, in the backgrou
 - [x] `M6-encoders` Encoder selection and capabilities - depends on M1-gpu-device, M1-ffmpeg-sys
   - Vulkan Video, VA-API and software encoders; capability checks for codec, resolution and 10-bit; reasons for disabled codecs.
   - Done when: The export screen disables what the machine cannot encode and says why
-- [~] `M6-export` Export pipeline - depends on M6-encoders, M2-player
+- [x] `M6-export` Export pipeline - depends on M6-encoders, M2-player
   - Snapshot, own decoders, render at output size, NV12 on the GPU, encode, AAC audio, MP4; pause, resume, cancel; progress.
   - Done when: A 42 s 3-layer 4K30 export to HEVC takes under 42 s on the reference machine
   - Done when: Output plays in common players and has the expected bitrate
-- [ ] `M6-extras` Export extras - depends on M6-export, M0-model-text-export
+- [x] `M6-extras` Export extras - depends on M6-export, M0-model-text-export
   - .srt, .m4a, .jpg and .otio saved after the video; metadata replaced with the export time.
   - Done when: Extras match the mobile outputs for the fixtures
 - [ ] `M6-screens` Export screens and notification - depends on M6-export, M3-editor-layout
@@ -222,17 +222,17 @@ Export H.264, HEVC or AV1 from originals with hardware encoders, in the backgrou
 
 Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording.
 
-- [ ] `M7-loudness` Loudness normalization and gain - depends on M2-audio-playback
+- [~] `M7-loudness` Loudness normalization and gain - depends on M2-audio-playback
   - Port ClipGain and the loudness meter; volume, fades, normalization, limiter.
   - Done when: Loudness tests match the mobile LoudnessMeter numbers
-- [ ] `M7-noise` Noise reduction and AI voice cleanup - depends on M7-loudness
+- [~] `M7-noise` Noise reduction and AI voice cleanup - depends on M7-loudness
   - Spectral gate; DeepFilterNet 3 on ONNX Runtime (WebGPU, CPU fallback); RNNoise.
   - Done when: DeepFilterNet output matches the mobile golden within tolerance
   - Done when: 10 s of audio cleans in under 1 s on the reference machine
-- [ ] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
+- [~] `M7-ducking-beats` Ducking, speech and beat detection - depends on M7-loudness
   - Port speech and beat detectors; ducking envelopes; beat markers with snapping.
   - Done when: Detector tests match the mobile numbers
-- [ ] `M7-voiceover` Voiceover recording and waveforms - depends on M2-audio-playback
+- [~] `M7-voiceover` Voiceover recording and waveforms - depends on M2-audio-playback
   - cpal input to AAC .m4a on the first free layer; waveform peaks every 20 ms.
   - Done when: A recording lands on the first free layer at the playhead
 - [ ] `M7-panel` Audio panel - depends on M7-noise, M7-ducking-beats, M3-editor-layout
@@ -243,11 +243,11 @@ Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers
 
 AI models catalog and downloads, Whisper on the GPU, Auto captions with styles and editing, .srt, offline translation, and Edit by text.
 
-- [ ] `M8-models` Model catalog, downloads and the AI models screen - depends on M3-settings-i18n
+- [~] `M8-models` Model catalog, downloads and the AI models screen - depends on M3-settings-i18n
   - Port ModelCatalog, ModelDownloader, ModelStore and TarReader; metered prompt; Models screen.
   - Done when: Downloads resume and fail on a wrong SHA-256
   - Done when: Sizes show in decimal units
-- [ ] `M8-whisper` whisper.cpp on Vulkan - depends on M8-models
+- [x] `M8-whisper` whisper.cpp on Vulkan - depends on M8-models
   - Build whisper.cpp with the Vulkan backend; FFI; word timing; language choice.
   - Done when: Whisper base transcribes 42 s in under 3 s on the reference machine
   - Done when: Word times match the mobile golden within 0.1 s
