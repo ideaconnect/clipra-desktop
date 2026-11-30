@@ -166,6 +166,18 @@ fn frame_at(path: &Path, time_us: i64) -> Result<clipra_media::Frame, MediaError
     }
 }
 
+/// The picture of `path` at `time_us` (a photo's only one), fitting a `max_side` box: what
+/// Color's Auto looks at (#28; mobile `Thumbnails.still`). Not cached.
+pub fn still(
+    path: &Path,
+    time_us: i64,
+    max_side: u32,
+) -> Result<clipra_media::RgbaImage, MediaError> {
+    let frame = frame_at(path, time_us.max(0))?;
+    let (w, h) = fit(frame.width() as u32, frame.height() as u32, max_side);
+    to_rgba(&frame, w, h)
+}
+
 /// The thumbnail of a video or photo (a frame near the start), made once.
 pub fn thumbnail(cache: &MediaCache, media_id: &str, path: &Path) -> Result<PathBuf, MediaError> {
     let out = cache.thumbnail(media_id);

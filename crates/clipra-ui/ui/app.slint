@@ -1,10 +1,13 @@
 import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, LayerView, TransitionView } from "timeline.slint";
-import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
+import { EditorScreen, EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage } from "editor.slint";
+import { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor } from "inspector/state.slint";
+import { SegmentItem } from "components/segmented.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
 
 export { TimelineClipView, ClipKind, LayerView, TransitionView }
-export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
+export { EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage }
+export { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor, SegmentItem }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
 
 export enum Screen { home, editor }

@@ -1,0 +1,97 @@
+// The inspector (TabletEditor board and its tab states; mobile tablet `Inspector`): the selected
+// clip's name, layer and length, then the tabs it has. Tabs the clip has nothing for (Color on
+// a sound, Speed on a still) are left out.
+
+import { Theme } from "../theme.slint";
+import { Divider, Metrics } from "../components/base.slint";
+import { TabStrip } from "../components/segmented.slint";
+import { ClipKind } from "../timeline.slint";
+import { InspectorState, InspectorTab } from "state.slint";
+import { ClipTab } from "clip-tab.slint";
+import { ColorTab } from "color-tab.slint";
+import { AudioTab } from "audio-tab.slint";
+import { SpeedTab } from "speed-tab.slint";
+import { AnimateTab } from "animate-tab.slint";
+
+export component Inspector inherits Rectangle {
+    width: Metrics.inspector-width;
+    private property <color> swatch: InspectorState.clip.kind == ClipKind.voice ? Theme.clip-voice-wave : InspectorState.clip.kind == ClipKind.audio ? Theme.clip-music-wave : InspectorState.clip.kind == ClipKind.caption ? Theme.clip-caption-text : Theme.text-primary;
+    accessible-role: groupbox;
+    accessible-label: @tr("Inspector");
+
+    Divider {
+        x: 0;
+        width: Metrics.divider;
+    }
+
+    if !InspectorState.has-selection: Text {
+        x: Theme.space-7;
+        width: parent.width - 2 * Theme.space-7;
+        text: @tr("Select a clip on the timeline to change it here.");
+        color: Theme.text-tertiary;
+        font-size: Theme.caption-size;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+    // The panel scrolls when the window is too short for its content.
+    if InspectorState.has-selection: Flickable {
+        x: Metrics.divider;
+        width: parent.width - Metrics.divider;
+        content-height: body.preferred-height;
+        mouse-drag-pan-enabled: false;
+        body := VerticalLayout {
+            width: root.width - Metrics.divider;
+            height: self.preferred-height;
+            padding-top: Theme.space-4;
+            padding-left: Theme.space-7;
+            padding-right: Theme.space-7;
+            spacing: Theme.space-4;
+            padding-bottom: Theme.space-4;
+
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 3px;
+                    background: root.swatch;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: InspectorState.clip.name;
+                    color: Theme.text-primary;
+                    font-size: Theme.header-title-size;
+                    font-weight: Theme.button-weight;
+                    overflow: elide;
+                }
+                Text {
+                    text: "L" + (InspectorState.clip.layer + 1) + " · " + InspectorState.clip.length;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.meta-size;
+                    accessible-label: @tr("Layer L{}, {}", InspectorState.clip.layer + 1, InspectorState.clip.length);
+                }
+            }
+
+            TabStrip {
+                items: InspectorState.tabs;
+                current <=> InspectorState.tab-index;
+                segment-height: 34px;
+                inset: 3px;
+                container-radius: Theme.radius-segment;
+                label: @tr("Clip settings");
+                changed(i) => {
+                    InspectorState.tab-picked(i);
+                }
+            }
+
+            if InspectorState.tab == InspectorTab.clip: ClipTab { }
+            if InspectorState.tab == InspectorTab.color: ColorTab { }
+            if InspectorState.tab == InspectorTab.audio: AudioTab { }
+            if InspectorState.tab == InspectorTab.speed: SpeedTab { }
+            if InspectorState.tab == InspectorTab.animate: AnimateTab { }
+        }
+    }
+}

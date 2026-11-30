@@ -1,6 +1,8 @@
 //! The editor's view model (spec section 3): the session, the preview player, the timeline,
 //! the inspector and the shortcuts (mobile `EditorViewModel` and the tablet editor screens).
 
+mod inspector;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,10 +22,10 @@ use clipra_engine::session::Session;
 use clipra_gpu::wgpu;
 use clipra_model::export::ExportSettings;
 use clipra_model::{
-    AddClip, AddLayer, AddSound, AddToMosaic, BlendMode, Clip, ClipType, DeleteClip, DuplicateClip,
-    Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
-    MediaKind, MediaRef, Project, Reason, SetBlend, SetLayerHidden, SetLayerLocked, SetLayerMuted,
-    SetTransform, SplitClip, TrimClip, UnlinkClip, random_id,
+    AddClip, AddLayer, AddSound, AddToMosaic, Clip, ClipType, DeleteClip, DuplicateClip, Edge,
+    EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
+    MediaKind, MediaRef, Project, Reason, SetLayerHidden, SetLayerLocked, SetLayerMuted, SplitClip,
+    TrimClip, UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files, pick_save_path};
 use slint::platform::Key;
@@ -33,8 +35,8 @@ use crate::app::{Ui, post, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
-    ClipInspectorView, ClipKind, EditorMessage, EditorState, InspectorTab, LayerView,
-    MediaItemView, MediaSource, TimelineClipView, TimelineTool, TransformField, TransitionView,
+    ClipKind, EditorMessage, EditorState, InspectorTab, LayerView, MediaItemView, MediaSource,
+    TimelineClipView, TimelineTool, TransitionView,
 };
 
 /// A photo lasts 3 s on the timeline (mobile `PHOTO_DURATION_US`).
@@ -53,18 +55,6 @@ const BASE_PPS: f32 = 48.0;
 /// The pixels per second at `zoom` (0: the whole project, 1: single frames).
 fn pixels_per_second(zoom: f32) -> f32 {
     BASE_PPS * 2f32.powf((zoom.clamp(0.0, 1.0) - 0.45) * 12.0)
-}
-
-/// Mobile `normalizeDegrees`: -180 (excluded) to 180.
-fn normalize_degrees(degrees: f32) -> f32 {
-    let mut value = degrees % 360.0;
-    if value > 180.0 {
-        value -= 360.0;
-    }
-    if value <= -180.0 {
-        value += 360.0;
-    }
-    value
 }
 
 /// The size `w` × `h` fits in `max`, even, at least 2 × 2.
@@ -144,6 +134,8 @@ pub struct EditorVm {
     /// Waveforms by media id (`None`: no sound).
     waves: HashMap<String, Option<Arc<Waveform>>>,
     exporting: Option<Exporting>,
+    /// The inspector's tabs and the preview's handles (`inspector`).
+    inspector: inspector::InspectorVm,
 }
 
 impl EditorVm {
@@ -174,7 +166,6 @@ impl EditorVm {
         let state = ui.window.global::<EditorState>();
         state.set_tool(crate::EditorTool::Media);
         state.set_media_source(MediaSource::Project);
-        state.set_inspector_tab(InspectorTab::Clip);
         state.set_timeline_zoom(0.45);
         state.set_message(EditorMessage::None);
         Self {
@@ -195,6 +186,7 @@ impl EditorVm {
             message: None,
             waves: HashMap::new(),
             exporting: None,
+            inspector: inspector::InspectorVm::new(ui),
         }
     }
 
@@ -404,11 +396,7 @@ impl EditorVm {
                 }
             }
             TimelineTool::Duplicate => self.on_selected(ui, DuplicateClip::new),
-            TimelineTool::Speed => {
-                ui.window
-                    .global::<EditorState>()
-                    .set_inspector_tab(InspectorTab::Speed);
-            }
+            TimelineTool::Speed => self.show_tab(ui, InspectorTab::Speed),
             TimelineTool::Freeze => self.on_selected(ui, |id| FreezeFrame::new(id, playhead)),
             TimelineTool::Stabilize => self.say(ui, EditorMessage::NotAvailable),
             TimelineTool::DetachAudio => self.on_selected(ui, ExtractAudio::new),
@@ -460,45 +448,6 @@ impl EditorVm {
             LayerToggle::Muted => self.edit(ui, SetLayerMuted::new(id, !layer.muted)),
             LayerToggle::Locked => self.edit(ui, SetLayerLocked::new(id, !layer.locked)),
         };
-    }
-
-    // The inspector.
-
-    fn transform_edited(&mut self, ui: &Rc<Ui>, field: TransformField, text: &str) {
-        let Some(id) = self.selected() else { return };
-        let Ok(value) = text.trim().replace(',', ".").parse::<f32>() else {
-            self.refresh(ui);
-            return;
-        };
-        let project = self.project();
-        let Some((_, clip)) = project.find_clip(&id) else {
-            return;
-        };
-        let frame = project.format.output_size();
-        let at = self.playhead();
-        let mut t = clip.transform_at(at - clip.start_us);
-        match field {
-            TransformField::X => t.x = value / frame.width as f32,
-            TransformField::Y => t.y = value / frame.height as f32,
-            TransformField::Scale => t.scale = (value / 100.0).clamp(0.01, 20.0),
-            TransformField::Rotation => t.rotation = normalize_degrees(value),
-        }
-        let command = SetTransform::new(id, t);
-        if clip.transform.keyframes.is_empty() {
-            self.edit(ui, command);
-        } else {
-            self.edit(ui, command.at(at));
-        }
-    }
-
-    fn opacity_changed(&mut self, ui: &Rc<Ui>, opacity: f32) {
-        let Some(id) = self.selected() else { return };
-        let project = self.project();
-        let Some((_, clip)) = project.find_clip(&id) else {
-            return;
-        };
-        let blend = clip.blend;
-        self.edit(ui, SetBlend::new(id, blend, opacity.clamp(0.0, 1.0)));
     }
 
     // Copy and paste.
@@ -800,6 +749,7 @@ impl EditorVm {
                 state.set_frame(image);
             }
         }
+        self.inspector_tick(ui);
         if let Some(since) = self.message
             && since.elapsed() > MESSAGE_TIME
         {
@@ -962,40 +912,10 @@ impl EditorVm {
                 .enumerate()
                 .find_map(|(i, l)| l.clips.iter().find(|c| c.id == id).map(|c| (i, c)))
         });
-        state.set_has_selection(current.is_some());
         state.set_clip_tools_enabled(current.is_some());
         state.set_current_layer(current.map_or(-1, |(i, _)| i as i32));
         state.set_linked(current.is_some_and(|(_, c)| linked.contains(c.id.as_str())));
-        if let Some((lane, clip)) = current {
-            let asset = clip
-                .source
-                .as_ref()
-                .and_then(|s| project.asset(&s.media_id));
-            let t = clip.transform_at(self.playhead() - clip.start_us);
-            let opacity = clip.opacity_at(self.playhead() - clip.start_us);
-            state.set_clip(ClipInspectorView {
-                name: label_of(clip, asset).into(),
-                kind: kind_of(clip, asset),
-                layer: lane as i32,
-                length: labels::seconds(clip.duration_us).into(),
-                x: ((t.x * size.width as f32).round() as i32)
-                    .to_string()
-                    .into(),
-                y: ((t.y * size.height as f32).round() as i32)
-                    .to_string()
-                    .into(),
-                scale: ((t.scale * 100.0).round() as i32).to_string().into(),
-                rotation: (t.rotation.round() as i32).to_string().into(),
-                opacity,
-                blend: blend_name(clip.blend).into(),
-                effects: ModelRc::new(VecModel::from(
-                    clip.effects
-                        .iter()
-                        .map(|e| SharedString::from(effect_name(&e.r#type)))
-                        .collect::<Vec<_>>(),
-                )),
-            });
-        }
+        self.refresh_inspector(ui);
     }
 
     /// The filmstrip frame of a video clip (its first frame), or a photo's thumbnail.
@@ -1156,40 +1076,6 @@ fn label_of(clip: &Clip, asset: Option<&MediaAsset>) -> String {
     }
 }
 
-fn blend_name(blend: BlendMode) -> String {
-    match blend {
-        BlendMode::Normal => tr("Normal"),
-        BlendMode::Multiply => tr("Multiply"),
-        BlendMode::Screen => tr("Screen"),
-        BlendMode::Overlay => tr("Overlay"),
-        BlendMode::SoftLight => tr("Soft light"),
-        BlendMode::HardLight => tr("Hard light"),
-        BlendMode::Darken => tr("Darken"),
-        BlendMode::Lighten => tr("Lighten"),
-        BlendMode::Dodge => tr("Dodge"),
-        BlendMode::Burn => tr("Burn"),
-        BlendMode::Add => tr("Add"),
-        BlendMode::Difference => tr("Difference"),
-        BlendMode::Exclusion => tr("Exclusion"),
-        BlendMode::Hue => tr("Hue"),
-        BlendMode::Color => tr("Color"),
-        BlendMode::Luminosity => tr("Luminosity"),
-    }
-}
-
-/// An effect's name from its id ("vivid" is "Vivid").
-fn effect_name(id: &str) -> String {
-    let mut chars = id.chars();
-    match chars.next() {
-        Some(first) => first
-            .to_uppercase()
-            .chain(chars)
-            .collect::<String>()
-            .replace(['-', '_'], " "),
-        None => String::new(),
-    }
-}
-
 /// A file name from a project name.
 fn sanitize(name: &str) -> String {
     let clean: String = name
@@ -1282,13 +1168,6 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_next_frame(|| with_editor(|e, _| e.seek(e.playhead() + e.frame_us())));
     state.on_preview_zoom_clicked(|| {});
     state.on_full_screen(|| log::info!("full-screen preview: not built yet"));
-    state.on_inspector_tab_changed(|tab| {
-        with_ui(|ui| ui.window.global::<EditorState>().set_inspector_tab(tab));
-    });
-    state.on_transform_edited(|field, text| {
-        with_editor(|e, ui| e.transform_edited(ui, field, &text));
-    });
-    state.on_opacity_changed(|opacity| with_editor(|e, ui| e.opacity_changed(ui, opacity)));
     state.on_timeline_tool(|tool| with_editor(|e, ui| e.tool(ui, tool)));
     state.on_snap_changed(|on| with_ui(|ui| ui.window.global::<EditorState>().set_snap(on)));
     state.on_ripple_changed(|on| with_ui(|ui| ui.window.global::<EditorState>().set_ripple(on)));
@@ -1315,6 +1194,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
     });
+    inspector::bind(ui);
 }
 
 #[cfg(test)]
@@ -1322,10 +1202,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn degrees_and_sizes() {
-        assert_eq!(normalize_degrees(190.0), -170.0);
-        assert_eq!(normalize_degrees(-180.0), 180.0);
-        assert_eq!(normalize_degrees(45.0), 45.0);
+    fn sizes() {
         assert_eq!(fit_within((3840, 2160), PREVIEW_MAX), (1280, 720));
         assert_eq!(fit_within((1080, 1920), PREVIEW_MAX), (404, 720));
         assert_eq!(fit_within((640, 360), PREVIEW_MAX), (640, 360));
@@ -1334,7 +1211,6 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(effect_name("vivid"), "Vivid");
         assert_eq!(sanitize("Lisbon: day/one"), "Lisbon_ day_one");
         assert_eq!(sanitize("..."), "Untitled project");
     }

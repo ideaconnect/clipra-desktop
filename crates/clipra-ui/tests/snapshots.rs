@@ -12,8 +12,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use clipra_ui::{
-    AppWindow, ClipInspectorView, ClipKind, EditorState, HomeState, LayerView, MediaItemView,
-    PreviewSelection, ProjectCardView, Screen, TimelineClipView, TransitionView,
+    AnimateTabView, AppWindow, AudioTabView, ChoiceView, ClipInspectorView, ClipKind, ColorTabView,
+    EditorState, HomeState, InspectorState, InspectorTab, LayerView, MediaItemView, OverlayBox,
+    OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView, TimelineClipView,
+    TransformOverlayView, TransitionView,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -374,32 +376,12 @@ fn editor_sample(app: &AppWindow) {
 
     e.set_frame(preview_frame());
     e.set_frame_aspect(16.0 / 9.0);
-    e.set_selection(PreviewSelection {
-        visible: true,
-        x: 0.0,
-        y: 0.0,
-        width: 1.0,
-        height: 1.0,
-    });
     e.set_timecode("00:07.12".into());
     e.set_duration("00:42.00".into());
     e.set_playing(false);
     e.set_zoom_label("Fit · 14%".into());
 
-    e.set_has_selection(true);
-    e.set_clip(ClipInspectorView {
-        name: "sunset.mp4".into(),
-        kind: ClipKind::Video,
-        layer: 2,
-        length: "9.2 s".into(),
-        x: "0".into(),
-        y: "0".into(),
-        scale: "100".into(),
-        rotation: "0".into(),
-        opacity: 1.0,
-        blend: "Normal".into(),
-        effects: strings(&["Cinematic", "Mosaic + mask"]),
-    });
+    inspector_sample(app);
 
     e.set_clip_tools_enabled(true);
     e.set_linked(true);
@@ -522,6 +504,143 @@ fn editor_sample(app: &AppWindow) {
     e.set_current_layer(2);
     e.set_timeline_scroll(0.0);
     e.set_playhead(7.4 * pps);
+}
+
+/// The inspector on sunset.mp4 (TabletEditor board and its tab states), and its handles on the
+/// preview: the whole frame, which is 540 × 303.75 at (24, 12) of the preview at 1280 × 800.
+fn inspector_sample(app: &AppWindow) {
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_clip(ClipInspectorView {
+        name: "sunset.mp4".into(),
+        kind: ClipKind::Video,
+        layer: 2,
+        length: "9.2 s".into(),
+        x: "0".into(),
+        y: "0".into(),
+        scale: "100".into(),
+        rotation: "0".into(),
+        opacity: 1.0,
+        opacity_text: "100%".into(),
+        blend: "Normal".into(),
+        effects: strings(&["Cinematic", "Mosaic + mask"]),
+        takes_effects: true,
+        can_key: true,
+        playhead: 7.12 / 9.2,
+        ..Default::default()
+    });
+    i.set_blends(strings(&["Normal", "Multiply"]));
+    let point = |x, y| OverlayPoint { x, y };
+    i.set_overlay(TransformOverlayView {
+        visible: true,
+        cropping: false,
+        rotation: 0.0,
+        outline: OverlayBox {
+            x: 294.0,
+            y: 163.875,
+            width: 548.0,
+            height: 311.75,
+        },
+        whole: OverlayBox::default(),
+        corners: ModelRc::new(VecModel::from(vec![
+            point(20.0, 8.0),
+            point(568.0, 8.0),
+            point(20.0, 319.75),
+            point(568.0, 319.75),
+        ])),
+        show_knob: true,
+        knob: point(294.0, 41.0),
+        stem: OverlayBox {
+            x: 294.0,
+            y: 27.0,
+            width: 1.5,
+            height: 18.0,
+        },
+    });
+    i.set_color(ColorTabView {
+        exposure: 10.0,
+        exposure_text: "+10".into(),
+        contrast: 18.0,
+        contrast_text: "+18".into(),
+        saturation: 12.0,
+        saturation_text: "+12".into(),
+        temperature: 30.0,
+        temperature_text: "+30".into(),
+        luts: choices(
+            &[
+                "None",
+                "Teal and orange",
+                "Warm film",
+                "Cool night",
+                "Silver mono",
+                "Faded",
+            ],
+            0,
+        ),
+        lut_strength: 1.0,
+        lut_strength_text: "100%".into(),
+        paste: "Paste grade to 4 clips".into(),
+        ..Default::default()
+    });
+    i.set_audio(AudioTabView {
+        volume: 1.0,
+        volume_text: "0.0 dB".into(),
+        fade_in: "0.5".into(),
+        fade_out: "1.0".into(),
+        normalize: true,
+        target: "-14 LUFS".into(),
+        cleanup_strength: 0.7,
+        cleanup_strength_text: "70".into(),
+        can_detach: true,
+        ..Default::default()
+    });
+    i.set_speed(SpeedTabView {
+        constants: ModelRc::new(VecModel::from(
+            ["0.25×", "0.5×", "1×", "1.5×", "2×", "4×"]
+                .map(|label| SegmentItem {
+                    label: label.into(),
+                    detail: SharedString::new(),
+                })
+                .to_vec(),
+        )),
+        constant: 2,
+        ramps: choices(
+            &[
+                "Montage",
+                "Hero",
+                "Bullet",
+                "Flash in",
+                "Flash out",
+                "Custom",
+            ],
+            -1,
+        ),
+        ramp_start: 1.0,
+        ramp_middle: 0.5,
+        ramp_end: 1.0,
+        ..Default::default()
+    });
+    i.set_animate(AnimateTabView {
+        enter: choices(&["None", "Fade", "Zoom in", "Slide up", "Spin"], 1),
+        exit: choices(&["None", "Fade", "Zoom out", "Slide down"], 1),
+        r#loop: choices(&["None", "Ken Burns", "Shake", "Pulse"], 0),
+        text: false,
+        length: "0.6 s".into(),
+    });
+}
+
+/// Chips or options, `selected` picked (-1: none).
+fn choices(labels: &[&str], selected: i32) -> ModelRc<ChoiceView> {
+    ModelRc::new(VecModel::from(
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| ChoiceView {
+                label: (*label).into(),
+                selected: i as i32 == selected,
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn home_sample(app: &AppWindow) {
@@ -695,6 +814,40 @@ fn editor_matches_the_board() {
     app.set_screen(Screen::Editor);
     app.show().unwrap();
     check_snapshot("editor", &render(&window));
+}
+
+/// The inspector's other tabs, as the TabletEditor tab states show them.
+fn inspector_tab_matches_the_board(tab: InspectorTab, index: i32, name: &str) {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_tab(tab);
+    i.set_tab_index(index);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot(name, &render(&window));
+}
+
+#[test]
+fn color_tab_matches_the_board() {
+    inspector_tab_matches_the_board(InspectorTab::Color, 1, "editor-color");
+}
+
+#[test]
+fn audio_tab_matches_the_board() {
+    inspector_tab_matches_the_board(InspectorTab::Audio, 2, "editor-audio");
+}
+
+#[test]
+fn speed_tab_matches_the_board() {
+    inspector_tab_matches_the_board(InspectorTab::Speed, 3, "editor-speed");
+}
+
+#[test]
+fn animate_tab_matches_the_board() {
+    inspector_tab_matches_the_board(InspectorTab::Animate, 4, "editor-animate");
 }
 
 #[test]

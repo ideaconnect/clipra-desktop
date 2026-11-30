@@ -1,0 +1,124 @@
+// The Speed tab (TabletEditor--speed-tab; mobile `SpeedControls`; spec section 5): a constant
+// speed, a speed ramp (Custom with its own three speeds) and reverse. Pitch is kept.
+
+import { Theme } from "../theme.slint";
+import { SectionLabel } from "../components/controls.slint";
+import { SegmentedControl } from "../components/segmented.slint";
+import { InspectorSlider, InspectorState } from "state.slint";
+import { OptionButton, SliderRow, SwitchRow } from "parts.slint";
+
+// One of a Custom ramp's speeds, 0.1× to 4×.
+component RampRow inherits SliderRow {
+    in property <InspectorSlider> slider;
+
+    height: 36px;
+    minimum: 0.1;
+    maximum: 4;
+    step: 0.05;
+    revision: InspectorState.revision;
+    label-width: 64px;
+    value-width: 52px;
+    moved(v) => {
+        InspectorState.slider-moved(root.slider, v);
+    }
+    released(v) => {
+        InspectorState.slider-released(root.slider, v);
+    }
+    typed(t) => {
+        InspectorState.slider-typed(root.slider, t);
+    }
+}
+
+export component SpeedTab inherits VerticalLayout {
+    spacing: Theme.space-4;
+
+    SectionLabel {
+        text: @tr("Constant");
+        small: true;
+    }
+    SegmentedControl {
+        // The model's choice; a click asks for another.
+        property <int> chosen: InspectorState.speed.constant;
+        property <int> revision: InspectorState.revision;
+        items: InspectorState.speed.constants;
+        current: self.chosen;
+        mono: true;
+        segment-height: 38px;
+        inset: 3px;
+        gap: 4px;
+        container-radius: Theme.radius-segment;
+        label: @tr("Constant");
+        changed chosen => {
+            self.current = self.chosen;
+        }
+        changed revision => {
+            self.current = self.chosen;
+        }
+        changed(i) => {
+            InspectorState.constant-picked(i);
+            self.current = self.chosen;
+        }
+    }
+
+    SectionLabel {
+        text: @tr("Speed ramp");
+        small: true;
+    }
+    // Three to a row.
+    Rectangle {
+        private property <length> gap: Theme.space-2;
+        private property <length> cell-width: (self.width - 2 * self.gap) / 3;
+        private property <length> cell-height: Theme.size-segment-height;
+        height: ceil(InspectorState.speed.ramps.length / 3) * (self.cell-height + self.gap) - self.gap;
+        accessible-role: radio-group;
+        accessible-label: @tr("Speed ramp");
+        for ramp[i] in InspectorState.speed.ramps: OptionButton {
+            x: mod(i, 3) * (parent.cell-width + parent.gap);
+            y: floor(i / 3) * (parent.cell-height + parent.gap);
+            width: parent.cell-width;
+            height: parent.cell-height;
+            text: ramp.label;
+            selected: ramp.selected;
+            clicked => {
+                InspectorState.ramp-picked(i);
+            }
+        }
+    }
+
+    if InspectorState.speed.custom: VerticalLayout {
+        RampRow {
+            slider: InspectorSlider.ramp-start;
+            label: @tr("Start");
+            value: InspectorState.speed.ramp-start;
+            text: InspectorState.speed.ramp-start-text;
+        }
+        RampRow {
+            slider: InspectorSlider.ramp-middle;
+            label: @tr("Middle");
+            value: InspectorState.speed.ramp-middle;
+            text: InspectorState.speed.ramp-middle-text;
+        }
+        RampRow {
+            slider: InspectorSlider.ramp-end;
+            label: @tr("End");
+            value: InspectorState.speed.ramp-end;
+            text: InspectorState.speed.ramp-end-text;
+        }
+    }
+
+    SwitchRow {
+        title: @tr("Reverse");
+        subtitle: @tr("Plays the clip backwards, its sound too.");
+        checked: InspectorState.speed.reverse;
+        toggled(on) => {
+            InspectorState.reverse-toggled(on);
+        }
+    }
+
+    Text {
+        text: @tr("Pitch is kept when speed changes.");
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+    }
+}
