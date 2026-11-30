@@ -531,3 +531,59 @@ impl Drop for Muxer {
         let _ = self.started;
     }
 }
+
+/// Copies the first sound track of `input` into an `.m4a` at `output` without re-encoding it
+/// (the export's "audio only" extra). `Ok(false)` when there is no sound.
+pub fn copy_sound(input: &Path, output: &Path) -> Result<bool, MediaError> {
+    let mut demuxer = crate::demux::Demuxer::open(input)?;
+    let Some(stream) = demuxer.best_stream(crate::demux::StreamKind::Audio) else {
+        return Ok(false);
+    };
+    let c_path = CString::new(output.to_string_lossy().as_bytes())
+        .map_err(|_| MediaError::Unsupported("a path with a NUL byte".into()))?;
+    unsafe {
+        let mut ctx = ptr::null_mut();
+        check(
+            "create the file",
+            sys::avformat_alloc_output_context2(
+                &mut ctx,
+                ptr::null(),
+                c"ipod".as_ptr(),
+                c_path.as_ptr(),
+            ),
+        )?;
+        let mut muxer = Muxer {
+            ctx,
+            streams: Vec::new(),
+            started: false,
+        };
+        let in_stream = demuxer.stream(stream);
+        let out_stream = sys::avformat_new_stream(ctx, ptr::null());
+        check(
+            "stream parameters",
+            sys::avcodec_parameters_copy((*out_stream).codecpar, (*in_stream).codecpar),
+        )?;
+        (*(*out_stream).codecpar).codec_tag = 0;
+        (*out_stream).time_base = (*in_stream).time_base;
+        muxer
+            .streams
+            .push(((*out_stream).index, (*in_stream).time_base, 0));
+        check(
+            "open the file",
+            sys::avio_open(&mut (*ctx).pb, c_path.as_ptr(), sys::AVIO_FLAG_WRITE as i32),
+        )?;
+        check(
+            "write the header",
+            sys::avformat_write_header(ctx, ptr::null_mut()),
+        )?;
+        muxer.started = true;
+        while let Some(packet) = demuxer.read()? {
+            if packet.stream_index() == stream {
+                (*packet.ptr).pos = -1;
+                muxer.write(0, packet)?;
+            }
+        }
+        muxer.finish()?;
+    }
+    Ok(true)
+}

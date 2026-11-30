@@ -15,7 +15,11 @@ use clipra_media::{
     AudioEncoder, HwDevice, MediaError, Muxer, SAMPLE_RATE, VideoCodecKind, VideoEncoder,
     VideoEncoderConfig,
 };
-use clipra_model::export::VideoCodec;
+use std::collections::BTreeSet;
+
+use clipra_model::export::otio::Otio;
+use clipra_model::export::{ExportExtra, VideoCodec};
+use clipra_model::{Project, Srt};
 
 use crate::audio_mix::PreviewMixer;
 use crate::encode_frame::EncodeBridge;
@@ -94,6 +98,12 @@ pub struct ExportRequest {
     pub bitrate: i64,
     pub fps: i32,
     pub out: PathBuf,
+    /// The files to save next to the video (`ExportSettings::saved_extras`), named like it.
+    pub extras: BTreeSet<ExportExtra>,
+    /// The project, for the `.srt` and `.otio` extras.
+    pub project: Option<Arc<Project>>,
+    /// Where the cover frame is taken (`ExportSettings::cover_us`).
+    pub cover_us: i64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +137,9 @@ pub struct ExportResult {
     pub frames: u64,
     pub encoder: &'static str,
     pub elapsed: Duration,
+    /// The extras saved next to the video; one that could not be made is left out (as on
+    /// mobile, it does not fail the export).
+    pub extras: Vec<(ExportExtra, PathBuf)>,
 }
 
 fn codec_kind(codec: VideoCodec) -> VideoCodecKind {
@@ -194,6 +207,8 @@ pub fn export(
     let mut mixer = PreviewMixer::for_export(timeline.clone(), 0);
     let mut sources: HashMap<String, VideoSource> = HashMap::new();
     let mut samples_done = 0i64;
+    let mut cover: Option<clipra_media::RgbaImage> = None;
+    let wants_cover = request.extras.contains(&ExportExtra::Cover);
 
     let result = (|| -> Result<(), ExportError> {
         for i in 0..total {
@@ -233,6 +248,24 @@ pub fn export(
                 size: (w, h),
             };
             compositor.draw(&frame_request, &mut frames);
+            if wants_cover
+                && cover.is_none()
+                && t + (1_000_000 / fps as i64) > request.cover_us.min(timeline.duration_us - 1)
+            {
+                // The cover: this frame again, in 8 bits for the JPEG.
+                let still = still_target(gpu, w, h);
+                let still_view = still.create_view(&Default::default());
+                let still_request = FrameRequest {
+                    target: &still_view,
+                    ..frame_request
+                };
+                compositor.draw(&still_request, &mut frames);
+                cover = Some(clipra_media::RgbaImage {
+                    width: w,
+                    height: h,
+                    pixels: crate::video_import::read_rgba(gpu, &still),
+                });
+            }
             drop(frames);
 
             let input = video.input_frame()?;
@@ -285,11 +318,13 @@ pub fn export(
         Ok(()) => {
             muxer.finish()?;
             std::fs::rename(&tmp, &request.out).map_err(MediaError::from)?;
+            let extras = save_extras(request, cover.as_ref());
             Ok(ExportResult {
                 path: request.out.clone(),
                 frames: total,
                 encoder: video.name,
                 elapsed: started.elapsed(),
+                extras,
             })
         }
         Err(e) => {
@@ -319,4 +354,81 @@ fn visible_video(timeline: &RenderTimeline, t: i64) -> Vec<&RenderClip> {
         .flat_map(|l| l.clips.iter())
         .filter(|c| c.is_active_at(t) && matches!(c.source, RenderSource::Video { .. }))
         .collect()
+}
+
+fn still_target(gpu: &SharedDevice, w: u32, h: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cover"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+/// Saves the extras next to the video, each on its own: one that cannot be made leaves the
+/// video and the others as they are (mobile `ExportExtras`).
+fn save_extras(
+    request: &ExportRequest,
+    cover: Option<&clipra_media::RgbaImage>,
+) -> Vec<(ExportExtra, PathBuf)> {
+    let mut saved = Vec::new();
+    for extra in &request.extras {
+        let path = request.out.with_extension(extra.extension());
+        let result: Result<bool, String> = match extra {
+            ExportExtra::Captions => match &request.project {
+                Some(p) => std::fs::write(&path, Srt::write(&Srt::cues(p)))
+                    .map(|_| true)
+                    .map_err(|e| e.to_string()),
+                None => Ok(false),
+            },
+            ExportExtra::Project => match &request.project {
+                Some(p) => std::fs::write(&path, Otio::write(p))
+                    .map(|_| true)
+                    .map_err(|e| e.to_string()),
+                None => Ok(false),
+            },
+            ExportExtra::Audio => {
+                clipra_media::copy_sound(&request.out, &path).map_err(|e| e.to_string())
+            }
+            ExportExtra::Cover => match cover {
+                Some(image) => write_cover(&path, image).map(|_| true),
+                None => Ok(false),
+            },
+        };
+        match result {
+            Ok(true) => saved.push((*extra, path)),
+            Ok(false) => {}
+            Err(e) => log::warn!("export extra {extra:?}: {e}"),
+        }
+    }
+    saved
+}
+
+fn write_cover(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), String> {
+    let rgb: Vec<u8> = image
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 92);
+    encoder
+        .encode(
+            &rgb,
+            image.width,
+            image.height,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())
 }
