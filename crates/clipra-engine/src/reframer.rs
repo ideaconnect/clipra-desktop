@@ -30,6 +30,10 @@ const MASKS_SHARE: f32 = 0.9;
 const PERSON: u8 = 128;
 /// Less of the picture than this (5 %) is nobody to follow, such as a hand in a corner.
 const FEWEST_SHARE: f32 = 0.05;
+/// A clip that plays less than this share of a video without masks follows the people on its
+/// own frames: masks of the whole video (which Cutout shares) would take many times longer, as
+/// for a minute cut from a ten-minute film.
+const MASK_WHOLE_FROM: f64 = 1.0 / 3.0;
 
 /// Where the subject is along a clip: clip time, and fractions of its picture, or `None` where
 /// none was seen.
@@ -160,6 +164,9 @@ impl Reframer {
             // A missing original: its masks may still be there from before.
             return Ok(self.cached_people_of(asset, clip));
         };
+        if plays_little_of(clip, asset) && self.cutouts.masks(&asset.id).is_none() {
+            return self.people_along(asset, clip, &path, on_progress, stopped);
+        }
         // Making the masks is most of the work; their progress shows meanwhile.
         let done = AtomicBool::new(false);
         let made = std::thread::scope(|scope| {
@@ -179,6 +186,35 @@ impl Reframer {
             return Ok(None);
         }
         Ok(self.cached_people_of(asset, clip))
+    }
+
+    /// Where the people are along `clip`, by the middle of masks made of the frames it shows at
+    /// the sample times only (see [`Cutouts::masks_at`]); `None` when stopped.
+    fn people_along(
+        &self,
+        asset: &MediaAsset,
+        clip: &Clip,
+        path: &std::path::Path,
+        on_progress: &(dyn Fn(f32) + Sync),
+        stopped: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<SubjectPath>, ReframeError> {
+        let times: Vec<i64> = (0..clip.duration_us.max(0))
+            .step_by(Reframe::SAMPLE_US as usize)
+            .collect();
+        let media: Vec<i64> = times
+            .iter()
+            .map(|&t| clip.media_time_at(t).unwrap_or(0))
+            .collect();
+        let Some(masks) = self.cutouts.masks_at(path, &media, on_progress, stopped)? else {
+            return Ok(None);
+        };
+        let mut mask = vec![0u8; MASK_SIZE * MASK_SIZE];
+        Ok(Some(
+            times
+                .into_iter()
+                .map(|t| (t, self.people_at(asset, clip, &masks, t, &mut mask)))
+                .collect(),
+        ))
     }
 
     /// Where the people are along `clip` of `project`, as [`Reframer::track`] finds them, when
@@ -331,9 +367,39 @@ pub fn middle(mask: &[u8]) -> Option<Point> {
     ))
 }
 
+/// Whether `clip` plays only a small part of its video (less than [`MASK_WHOLE_FROM`]).
+fn plays_little_of(clip: &Clip, asset: &MediaAsset) -> bool {
+    let Some(media) = clip.source.as_ref() else {
+        return false;
+    };
+    let span = (media.out_point_us - media.in_point_us).max(0) as f64;
+    asset.kind == MediaKind::Video && span < asset.duration_us as f64 * MASK_WHOLE_FROM
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_clip_of_a_long_video_follows_its_own_frames() {
+        let mut film = MediaAsset::new("film", "file:///film.mp4", MediaKind::Video);
+        film.duration_us = 634_000_000;
+        let clip = |from_s: i64, to_s: i64| {
+            let mut c = Clip::new("c", ClipType::Video, 0, (to_s - from_s) * 1_000_000);
+            c.source = Some(clipra_model::MediaRef::new(
+                "film",
+                from_s * 1_000_000,
+                to_s * 1_000_000,
+            ));
+            c
+        };
+        // Twelve seconds of a ten-minute film: its own frames.
+        assert!(plays_little_of(&clip(60, 72), &film));
+        // Most of it: masks of the whole film, which Cutout shares.
+        assert!(!plays_little_of(&clip(0, 600), &film));
+        let photo = MediaAsset::new("p", "file:///p.jpg", MediaKind::Photo);
+        assert!(!plays_little_of(&clip(0, 3), &photo));
+    }
 
     #[test]
     fn the_middle_of_the_people_is_where_most_of_them_are() {

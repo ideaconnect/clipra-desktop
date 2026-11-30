@@ -103,6 +103,45 @@ fn a_video_gets_one_mask_per_frame_on_a_job_once() {
     std::fs::remove_dir_all(cache.root()).ok();
 }
 
+/// Auto-reframe on a short clip of a long video: masks of only the frames it looks at, kept in
+/// memory, in time order whatever order they were asked in; past the end, the last frame's.
+#[test]
+fn a_few_frames_get_masks_in_memory_only() {
+    if !available() {
+        return;
+    }
+    let cache = cache("sampled");
+    let video = root().join("tests/media/small-h264.mp4");
+    let cutouts = cutouts(&cache);
+    let progress = std::sync::Mutex::new(Vec::new());
+    let masks = cutouts
+        .masks_at(
+            &video,
+            &[700_000, 100_000, 400_000, 5_000_000, 400_000],
+            &|p| progress.lock().unwrap().push(p),
+            &|| false,
+        )
+        .unwrap()
+        .expect("not stopped");
+    assert_eq!(&[100_000, 400_000, 700_000, 5_000_000], masks.times_us());
+    let (mut last, mut past) = (
+        vec![0u8; MASK_SIZE * MASK_SIZE],
+        vec![1u8; MASK_SIZE * MASK_SIZE],
+    );
+    assert_eq!(2, masks.frame_at(700_000, &mut last));
+    assert_eq!(3, masks.frame_at(9_000_000, &mut past));
+    assert_eq!(last, past);
+    assert_eq!(Some(&1.0), progress.lock().unwrap().last());
+    // Nothing is kept: Cutout still makes the whole video's masks when it is asked.
+    assert!(cutouts.masks("sampled").is_none());
+    // Stopped: none.
+    let stopped = cutouts
+        .masks_at(&video, &[0, 500_000], &|_| {}, &|| true)
+        .unwrap();
+    assert!(stopped.is_none());
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
 #[test]
 fn a_stopped_run_leaves_no_file() {
     if !available() {

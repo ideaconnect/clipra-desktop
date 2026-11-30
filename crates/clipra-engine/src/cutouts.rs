@@ -294,6 +294,129 @@ impl Cutouts {
     }
 }
 
+impl Cutouts {
+    /// The masks of video `path` at `times_us` (media time) only, kept in memory: each frame
+    /// from the first wanted one on is decoded, and the first at or after each wanted time is
+    /// cut out, steadied by the one cut out before. Following the people along a minute of a
+    /// long film takes seconds this way, where masks of the whole film take many minutes (#50).
+    /// `None` when stopped; `on_progress` gets 0 to 1.
+    pub fn masks_at(
+        &self,
+        path: &Path,
+        times_us: &[i64],
+        on_progress: &dyn Fn(f32),
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<SampledMasks>, CutoutError> {
+        let mut wanted = times_us.to_vec();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut found = SampledMasks::default();
+        let Some(&first) = wanted.first() else {
+            return Ok(Some(found));
+        };
+        let mut maker = MaskMaker::new(SelfieSegmenter::new(self.options)?);
+        let mut demuxer = Demuxer::open(path)?;
+        let stream = demuxer
+            .best_stream(StreamKind::Video)
+            .ok_or_else(|| CutoutError::Picture("no picture".into()))?;
+        let rotation = demuxer.stream_info(stream).rotation;
+        if first > 0 {
+            demuxer.seek(stream, first)?;
+        }
+        let mut decoder = VideoDecoder::new(&demuxer, stream, None)?;
+        let side = MASK_SIZE as u32;
+        let mut eof = false;
+        loop {
+            if stopped() {
+                return Ok(None);
+            }
+            if !eof {
+                match demuxer.read()? {
+                    Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
+                    Some(_) => continue,
+                    None => {
+                        decoder.send(None)?;
+                        eof = true;
+                    }
+                }
+            }
+            loop {
+                let frame = match decoder.receive() {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    // Times past the last frame show it.
+                    Err(MediaError::Eof) => {
+                        found.extend_last(&wanted);
+                        on_progress(1.0);
+                        return Ok(Some(found));
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                let time = frame.pts_us().unwrap_or(0);
+                let next = wanted[found.times.len()];
+                if time < next {
+                    continue;
+                }
+                let square = to_rgba(&frame, side, side)?;
+                let upright = turn(&square.pixels, MASK_SIZE, rotation);
+                let mask = maker.next(&upright)?;
+                for &at in wanted[found.times.len()..]
+                    .iter()
+                    .take_while(|&&t| t <= time)
+                {
+                    found.times.push(at);
+                    found.masks.push(mask.to_vec());
+                }
+                on_progress(found.times.len() as f32 / wanted.len() as f32);
+                if found.times.len() == wanted.len() {
+                    return Ok(Some(found));
+                }
+            }
+        }
+    }
+}
+
+/// Masks of a few frames of a media, kept in memory (see [`Cutouts::masks_at`]).
+#[derive(Debug, Default)]
+pub struct SampledMasks {
+    times: Vec<i64>,
+    masks: Vec<Vec<u8>>,
+}
+
+impl SampledMasks {
+    /// The wanted times not reached (past the last frame) show the last mask.
+    fn extend_last(&mut self, wanted: &[i64]) {
+        let Some(last) = self.masks.last().cloned() else {
+            return;
+        };
+        for &at in &wanted[self.times.len()..] {
+            self.times.push(at);
+            self.masks.push(last.clone());
+        }
+    }
+}
+
+impl crate::render::media::CutoutMasks for SampledMasks {
+    fn times_us(&self) -> &[i64] {
+        &self.times
+    }
+
+    /// A person counts from about 2 % of the picture, as in a mask file.
+    fn found(&self) -> bool {
+        self.masks.iter().any(|m| {
+            let person = m.iter().filter(|&&v| v >= 128).count();
+            person * 255 / m.len().max(1) >= 5
+        })
+    }
+
+    fn frame(&self, index: usize, out: &mut [u8]) {
+        match self.masks.get(index) {
+            Some(mask) => out.copy_from_slice(mask),
+            None => out.fill(0),
+        }
+    }
+}
+
 fn photo(path: &Path, maker: &mut MaskMaker, writer: &mut MaskWriter) -> Result<bool, CutoutError> {
     let image = crate::timeline_compositor::decode_photo(path, PHOTO_SIDE, u32::MAX)
         .map_err(|e| CutoutError::Picture(e.to_string()))?;
