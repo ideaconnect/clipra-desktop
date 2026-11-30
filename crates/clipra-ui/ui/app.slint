@@ -3,6 +3,7 @@ import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionVi
 import { EditorScreen, EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView } from "editor.slint";
 import { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor } from "inspector/state.slint";
 import { SegmentItem } from "components/segmented.slint";
+import { StabilizeState, StabilizeAnalysis } from "stabilize.slint";
 import { HomeScreen, HomeState, HomeDialog, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
 import { ModelsScreen, ModelsState, MeteredPrompt, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice } from "models.slint";
 import { SettingsScreen, SettingsState, UpdateCheck, FolderView } from "settings.slint";
@@ -25,6 +26,8 @@ export { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView,
 // Settings and its open-source licenses open over Home or the editor, which stays open behind
 // them; onboarding is the first run; AI models opens from Home and Settings; Export from the
 // editor.
+export { StabilizeState, StabilizeAnalysis }
+
 export enum Screen { home, editor, models, settings, licenses, onboarding, export }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the

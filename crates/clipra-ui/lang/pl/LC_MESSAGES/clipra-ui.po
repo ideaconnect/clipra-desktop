@@ -2243,3 +2243,22 @@ msgstr "{} - kopia"
 # Timeline: keyframe markers (timeline.slint)
 msgid "Keyframe {}"
 msgstr "Klatka kluczowa {}"
+
+# Stabilize (stabilize.slint)
+msgid "Smooths out handheld shake, on this computer."
+msgstr "Wygładza drgania z ręki, na tym komputerze."
+
+msgid "Analysing the camera's motion · {}%"
+msgstr "Analiza ruchu kamery · {}%"
+
+msgid "This clip couldn't be analysed."
+msgstr "Nie udało się przeanalizować tego klipu."
+
+msgid "More strength is smoother and crops more: the clip zooms in just enough that no edge shows. Until the analysis is done, the clip plays as it was shot."
+msgstr "Większa siła to płynniejszy obraz i większe przycięcie: klip jest powiększany tylko tyle, by nie było widać krawędzi. Do końca analizy klip odtwarza się tak, jak został nagrany."
+
+msgid "Try again"
+msgstr "Spróbuj ponownie"
+
+msgid "Done"
+msgstr "Gotowe"

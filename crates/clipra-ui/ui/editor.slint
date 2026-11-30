@@ -24,6 +24,7 @@ import { SafeAreaGuide, TextInspector, TextLibrary } from "library/text.slint";
 import { EffectStack, FiltersLibrary } from "library/effects.slint";
 import { TransitionInspector, TransitionsLibrary } from "library/transitions.slint";
 import { AudioLibrary, VoiceoverPanel } from "library/audio.slint";
+import { StabilizePanel, StabilizeState } from "stabilize.slint";
 
 // The tool rail: which panel the library column shows.
 export enum EditorTool { media, audio, text, effects, transitions, captions }
@@ -1134,6 +1135,12 @@ export component EditorScreen inherits Rectangle {
             image-fit: cover;
             accessible-role: none;
         }
+    }
+
+    if StabilizeState.shown: StabilizePanel {
+        x: root.width - self.width;
+        y: Metrics.editor-header-height;
+        height: root.main-height;
     }
 
     if EditorState.missing-shown: MissingMediaSheet { }
