@@ -13,6 +13,7 @@ pub use generated::*;
 
 pub mod app;
 pub mod captions;
+mod cutout;
 pub mod editor;
 mod export_run;
 pub mod export_vm;
@@ -20,6 +21,7 @@ pub mod home;
 pub mod labels;
 pub mod library;
 pub mod licenses;
+mod masks;
 pub mod models_vm;
 pub mod onboarding;
 pub mod settings_vm;

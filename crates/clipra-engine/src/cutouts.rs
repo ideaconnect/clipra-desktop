@@ -5,7 +5,9 @@
 //! show the cutout once they are there. Nothing leaves the machine.
 //!
 //! The segmenter runs on ONNX Runtime, where ADR 0005 measured it fastest
-//! ([`clipra_ml::vision::DEFAULT_DEVICE`]). Frames are decoded in software and squeezed to
+//! ([`clipra_ml::vision::DEFAULT_DEVICE`]). Without the runtime the job fails at once and says
+//! so ([`CutoutFailure::Unavailable`]), so the Cutout panel can tell the user instead of
+//! searching for ever. Frames are decoded in software and squeezed to
 //! 256 x 256 with swscale, as the thumbnails are; a photo is decoded no larger than 1024 px and
 //! squeezed as mobile's `createScaledBitmap` does.
 
@@ -18,11 +20,12 @@ use clipra_media::{Demuxer, MediaError, StreamKind, VideoDecoder, to_rgba};
 use clipra_ml::onnx::{ModelOptions, OnnxError};
 use clipra_ml::vision::{Picture, SelfieSegmenter, resize};
 use clipra_model::cutout_math::CutoutMath;
-use clipra_model::{MediaAsset, MediaKind};
+use clipra_model::{MediaAsset, MediaKind, Project};
 use thiserror::Error;
 
 use crate::cache::MediaCache;
 use crate::cutout_file::{MaskFile, MaskWriter};
+use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
 use crate::render::media::MASK_SIZE;
 
@@ -43,6 +46,26 @@ pub enum CutoutError {
     Picture(String),
 }
 
+/// Why the last try at the masks of a media came to nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutoutFailure {
+    /// ONNX Runtime is missing or turned off (`CLIPRA_NO_ONNX`): no person can be found on this
+    /// machine until it is there.
+    Unavailable,
+    /// The media could not be read, or the model failed on it.
+    Failed,
+}
+
+impl CutoutError {
+    /// What the failure means for the user.
+    pub fn failure(&self) -> CutoutFailure {
+        match self {
+            CutoutError::Model(OnnxError::Unavailable(_)) => CutoutFailure::Unavailable,
+            _ => CutoutFailure::Failed,
+        }
+    }
+}
+
 /// Makes and finds the person masks of media, once per media id.
 pub struct Cutouts {
     cache: MediaCache,
@@ -50,6 +73,7 @@ pub struct Cutouts {
     working: Mutex<HashMap<String, f32>>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     stops: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    failed: Mutex<HashMap<String, CutoutFailure>>,
 }
 
 impl Cutouts {
@@ -62,7 +86,14 @@ impl Cutouts {
             working: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
             stops: Mutex::new(HashMap::new()),
+            failed: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Why the masks of `media_id` could not be made, since the app started; asking for them
+    /// again forgets it.
+    pub fn failure(&self, media_id: &str) -> Option<CutoutFailure> {
+        self.failed.lock().unwrap().get(media_id).copied()
     }
 
     /// The masks of `media_id`, once they are made.
@@ -81,6 +112,7 @@ impl Cutouts {
         if self.cache.cutout(&asset.id).exists() {
             return false;
         }
+        self.failed.lock().unwrap().remove(&asset.id);
         // One flag per media, shared by its job whether it is new or already queued; asking
         // again takes back a cancel.
         let stop = self
@@ -101,6 +133,30 @@ impl Cutouts {
                 Err(e) => log::warn!("person masks of {}: {e}", asset.id),
             }
         })
+    }
+
+    /// Makes the masks of every clip with a person cutout that has none, such as after the
+    /// cache was cleared (mobile `requestAll`). A chroma key (#51) needs none, and media whose
+    /// masks failed are left until they are asked for again.
+    pub fn request_all(self: &Arc<Self>, jobs: &Jobs, project: &Project) {
+        for clip in project.layers.iter().flat_map(|l| &l.clips) {
+            if clip.cutout.as_ref().is_none_or(|c| c.key.is_some()) {
+                continue;
+            }
+            let Some(asset) = clip
+                .source
+                .as_ref()
+                .and_then(|s| project.asset(&s.media_id))
+            else {
+                continue;
+            };
+            if self.failure(&asset.id).is_some() {
+                continue;
+            }
+            if let Some(path) = uri_path(&asset.uri).filter(|p| p.is_file()) {
+                self.request(jobs, asset, path);
+            }
+        }
     }
 
     /// Stops making the masks of `media_id`, if that is running (#240). A stopped run leaves no
@@ -133,6 +189,18 @@ impl Cutouts {
         }
         self.working.lock().unwrap().insert(asset.id.clone(), 0.0);
         let result = self.make(asset, path, &target, stopped);
+        // Stopped is not a failure; a media without a single frame is.
+        let failure = match &result {
+            Err(e) => Some(e.failure()),
+            Ok(false) if !stopped() => Some(CutoutFailure::Failed),
+            Ok(_) => None,
+        };
+        if let Some(failure) = failure {
+            self.failed
+                .lock()
+                .unwrap()
+                .insert(asset.id.clone(), failure);
+        }
         self.working.lock().unwrap().remove(&asset.id);
         result
     }

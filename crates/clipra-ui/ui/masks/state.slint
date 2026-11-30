@@ -1,0 +1,88 @@
+// What the Mask panel and its outline on the preview show (spec section 8; mobile `MasksScreen`
+// and `MaskOverlay`). The view model is src/masks/.
+
+import { OverlayPoint } from "../inspector/state.slint";
+
+// The sliders of the Mask panel.
+export enum MaskSlider { strength, block-size, feather, radius }
+
+// The pointer over the mask: inside moves it, a side handle stretches it across or down, the
+// knob turns it.
+export enum MaskCursor { none, move, resize-ew, resize-ns, rotate }
+
+// The mask at the playhead and the effect it limits.
+export struct MaskPanelView {
+    // "Mosaic effect · sunset.mp4"
+    subtitle: string,
+    // 0 None, 1 Rectangle, 2 Oval.
+    shape: int,
+    // "Mosaic effect": the effect the mask limits.
+    effect: string,
+    invert: bool,
+    // The clip has the limited effect: its strength shows (#239).
+    has-strength: bool,
+    strength: float,
+    // The limited effect is the clip's Mosaic: its block size shows.
+    has-block-size: bool,
+    block-size: float,
+    feather: float,
+    radius: float,
+    // Pixels of the export per fraction of the picture's shorter side, for "12 px".
+    short-side: float,
+    // Follow face (#52) shows where faces can be tracked, or to stop a mask following one.
+    show-follow: bool,
+    // Follow face: on, how it stands ("Tracked on this computer, frame by frame",
+    // "Tracking face 40%", "No face found in this clip"), the last in the danger colour.
+    following: bool,
+    follow-note: string,
+    no-face: bool,
+    // A mask keyframe at the playhead, whether one can go there, and the button's name.
+    keyed: bool,
+    can-key: bool,
+    keyframe-label: string,
+}
+
+// The mask on the preview, in the overlay's logical pixels: its outline, the dashed line where
+// the feather ends, the side handles, the knob that turns it and the chip under it. The paths
+// are SVG commands.
+export struct MaskOverlayView {
+    visible: bool,
+    outline: string,
+    feather: string,
+    stem: string,
+    handles: [OverlayPoint],
+    knob: OverlayPoint,
+    // "Inside oval · feather 43"
+    chip: string,
+    chip-x: length,
+    chip-y: length,
+}
+
+export global MaskState {
+    // The Mask panel is open, in the inspector's place, with its outline on the preview.
+    in property <bool> open;
+    in property <MaskPanelView> panel;
+    // The effects the mask can limit ("Mosaic effect"), for Applies to.
+    in property <[string]> effects;
+    in property <MaskOverlayView> overlay;
+    in property <MaskCursor> cursor;
+
+    // Opens the panel on the selected clip (Mask in the clip's menu and the Clip tab), or for
+    // effect `effect` of the stack (-1: the clip's filter).
+    callback open-requested(effect: int);
+    callback done();
+    callback shape-picked(shape: int);
+    callback effect-picked(index: int);
+    callback invert-toggled(on: bool);
+    callback slider-moved(slider: MaskSlider, value: float);
+    callback slider-released(slider: MaskSlider, value: float);
+    callback follow-face(on: bool);
+    callback keyframe();
+
+    // The outline on the preview: where the overlay and the frame are, and the pointer.
+    callback overlay-resized(width: length, height: length, frame-x: length, frame-y: length, frame-width: length, frame-height: length);
+    callback overlay-pressed(x: length, y: length);
+    callback overlay-moved(x: length, y: length);
+    callback overlay-released(x: length, y: length);
+    callback overlay-hovered(x: length, y: length);
+}

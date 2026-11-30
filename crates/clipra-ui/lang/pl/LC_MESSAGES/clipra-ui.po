@@ -2239,3 +2239,165 @@ msgstr "Tego nie można cofnąć. Twoje zdjęcia i filmy zostaną na miejscu."
 
 msgid "{} copy"
 msgstr "{} - kopia"
+
+# ---------------------------------------------------------------------------------------------
+# Mask and Cutout panels (src/masks/, src/cutout/, ui/masks/, ui/cutout/). The words follow the
+# mobile feature/effects values-pl; "phone" becomes "computer", "tap" becomes "click". Clear
+# (see-through) behind a cut-out subject is "Transparent" here, as "Clear" is a verb in Settings.
+# ---------------------------------------------------------------------------------------------
+
+msgid "Mask"
+msgstr "Maska"
+
+msgid "Cutout"
+msgstr "Wycinanie tła"
+
+msgid "Done"
+msgstr "Gotowe"
+
+msgid "Mask shape"
+msgstr "Kształt maski"
+
+msgid "Rectangle"
+msgstr "Prostokąt"
+
+msgid "Oval"
+msgstr "Owal"
+
+msgid "Applies to"
+msgstr "Dotyczy"
+
+msgid "{} effect"
+msgstr "Efekt {}"
+
+msgid "{} · {}"
+msgstr "{} · {}"
+
+msgid "Invert"
+msgstr "Odwróć"
+
+msgid "Block size"
+msgstr "Wielkość bloku"
+
+msgid "Feather"
+msgstr "Wtapianie"
+
+msgid "Corner radius"
+msgstr "Zaokrąglenie"
+
+msgid "Inside oval"
+msgstr "Wewnątrz owalu"
+
+msgid "Outside oval"
+msgstr "Poza owalem"
+
+msgid "Inside rectangle"
+msgstr "Wewnątrz prostokąta"
+
+msgid "Outside rectangle"
+msgstr "Poza prostokątem"
+
+msgid "{} · feather {}"
+msgstr "{} · wtapianie {}"
+
+msgid "Add mask keyframe at {}"
+msgstr "Dodaj klatkę kluczową maski w {}"
+
+msgid "Delete mask keyframe at {}"
+msgstr "Usuń klatkę kluczową maski w {}"
+
+msgid "Follow face"
+msgstr "Śledź twarz"
+
+msgid "Tracked on this computer, frame by frame"
+msgstr "Śledzona na tym komputerze, klatka po klatce"
+
+msgid "Tracking face {}%"
+msgstr "Śledzenie twarzy {}%"
+
+msgid "Tracking face"
+msgstr "Śledzi twarz"
+
+msgid "No face found in this clip"
+msgstr "W tym klipie nie znaleziono twarzy"
+
+msgid "Pick a shape to limit the clip's effect to part of the picture, or to everything outside it."
+msgstr "Wybierz kształt, by ograniczyć efekt klipu do części obrazu albo do wszystkiego poza nią."
+
+msgid "{} · L{} · AI person cutout"
+msgstr "{} · L{} · AI wycina osoby"
+
+msgid "{} · L{} · chroma key"
+msgstr "{} · L{} · kluczowanie"
+
+msgid "Finding people {}%"
+msgstr "Szukanie osób {}%"
+
+msgid "Person found"
+msgstr "Znaleziono osobę"
+
+msgid "No person found"
+msgstr "Nie znaleziono osoby"
+
+msgid "AI cutout unavailable"
+msgstr "Wycinanie AI niedostępne"
+
+msgid "Couldn't find people"
+msgstr "Nie udało się znaleźć osób"
+
+msgid "Finds people on this computer, frame by frame. No green screen needed."
+msgstr "Znajduje osoby na tym komputerze, klatka po klatce. Bez zielonego tła."
+
+msgid "Finding people needs ONNX Runtime, which this copy of Clipra doesn't have. Chroma key works without it."
+msgstr "Szukanie osób wymaga ONNX Runtime, którego ta kopia Clipry nie ma. Kluczowanie koloru działa bez niego."
+
+msgid "Couldn't read this clip to find people in it."
+msgstr "Nie udało się odczytać tego klipu, by znaleźć w nim osoby."
+
+msgid "Show behind the subject"
+msgstr "Za postacią pokaż"
+
+msgid "Layer below"
+msgstr "Warstwa"
+
+msgid "Transparent"
+msgstr "Przezroczyste"
+
+msgid "Edge refine"
+msgstr "Krawędź"
+
+msgid "Hair detail"
+msgstr "Detale włosów"
+
+msgid "Remove background (AI)"
+msgstr "Usuń tło (AI)"
+
+msgid "Chroma key"
+msgstr "Kluczowanie koloru"
+
+msgid "Keyed"
+msgstr "Kluczowane"
+
+msgid "Key color"
+msgstr "Kolor klucza"
+
+msgid "Key color {}"
+msgstr "Kolor klucza {}"
+
+msgid "Pick key color from the preview"
+msgstr "Wybierz kolor klucza z podglądu"
+
+msgid "Click the color to key out"
+msgstr "Kliknij kolor do usunięcia"
+
+msgid "Similarity"
+msgstr "Podobieństwo"
+
+msgid "Smoothness"
+msgstr "Miękkość"
+
+msgid "Spill removal"
+msgstr "Odbarwienie"
+
+msgid "Remove cutout"
+msgstr "Usuń wycięcie"

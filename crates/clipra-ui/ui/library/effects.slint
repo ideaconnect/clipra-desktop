@@ -10,6 +10,8 @@ import { SectionLabel } from "../components/controls.slint";
 import { IconButton, SecondaryButton } from "../components/buttons.slint";
 import { LibraryState } from "state.slint";
 import { CategoryPill, LabelledSlider, LibraryIcons, PanelTitle, PickerTile, ProjectSwitch } from "parts.slint";
+import { MaskState } from "../masks/state.slint";
+import { ToolIcons } from "../masks/parts.slint";
 
 export component FiltersLibrary inherits Rectangle {
     private property <length> gap: Theme.space-3;
@@ -213,6 +215,18 @@ component EffectCard inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: Theme.space-1;
+            // Limits this effect to part of the picture (the Mask panel, src/masks/).
+            IconButton {
+                width: 36px;
+                height: 36px;
+                icon: ToolIcons.mask;
+                icon-size: 18px;
+                icon-color: root.masked ? Theme.accent : Theme.text-primary;
+                label: @tr("Mask");
+                clicked => {
+                    MaskState.open-requested(root.index);
+                }
+            }
             MoveButton {
                 up: true;
                 enabled: root.index > 0;

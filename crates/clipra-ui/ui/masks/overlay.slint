@@ -1,0 +1,137 @@
+// The mask on the preview while the Mask panel is open (Masks board; mobile `MaskOverlay`): its
+// outline with a dashed line where the feather ends, a handle on each side that stretches it,
+// and a knob above that turns it; dragging inside moves it. The mask lives in the clip's
+// picture, so it follows the clip's transform. Rust (src/masks/) works out where everything is
+// and what a drag does; this draws it and reports the pointer.
+
+import { Theme } from "../theme.slint";
+import { MaskCursor, MaskState } from "state.slint";
+import { ToolIcons } from "parts.slint";
+
+// A path in the overlay's own pixels.
+component Line inherits Path {
+    fill: transparent;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+    accessible-role: none;
+}
+
+export component MaskOverlay inherits Rectangle {
+    // Where the frame is in the overlay.
+    in property <length> frame-x;
+    in property <length> frame-y;
+    in property <length> frame-width;
+    in property <length> frame-height;
+
+    // Handles past the preview would cover the header and the transport.
+    clip: true;
+    accessible-role: none;
+
+    function report() {
+        MaskState.overlay-resized(root.width, root.height, root.frame-x, root.frame-y, root.frame-width, root.frame-height);
+    }
+
+    init => {
+        root.report();
+    }
+    changed width => {
+        root.report();
+    }
+    changed height => {
+        root.report();
+    }
+    changed frame-width => {
+        root.report();
+    }
+    changed frame-height => {
+        root.report();
+    }
+
+    if MaskState.overlay.visible && MaskState.overlay.feather != "": Line {
+        width: root.width;
+        height: root.height;
+        commands: MaskState.overlay.feather;
+        stroke: Theme.accent.with-alpha(0.7);
+        stroke-width: 1px;
+    }
+
+    if MaskState.overlay.visible: Line {
+        width: root.width;
+        height: root.height;
+        commands: MaskState.overlay.outline;
+        stroke: Theme.accent;
+        stroke-width: 1.5px;
+    }
+
+    if MaskState.overlay.visible: Line {
+        width: root.width;
+        height: root.height;
+        commands: MaskState.overlay.stem;
+        stroke: Theme.accent;
+        stroke-width: 1.5px;
+    }
+
+    if MaskState.overlay.visible: Rectangle {
+        for handle in MaskState.overlay.handles: Rectangle {
+            x: handle.x - self.width / 2;
+            y: handle.y - self.height / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: Theme.text-primary;
+            border-width: 1.5px;
+            border-color: Theme.accent;
+        }
+    }
+
+    if MaskState.overlay.visible: Rectangle {
+        x: MaskState.overlay.knob.x - self.width / 2;
+        y: MaskState.overlay.knob.y - self.height / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.accent;
+        Image {
+            width: 10px;
+            height: 10px;
+            source: ToolIcons.reset;
+            colorize: Theme.on-accent;
+        }
+    }
+
+    // "Inside oval · feather 43", under the mask's lowest point and kept on the preview.
+    if MaskState.overlay.visible: Rectangle {
+        x: max(0, min(root.width - self.width, MaskState.overlay.chip-x - self.width / 2));
+        y: max(0, min(root.height - self.height, MaskState.overlay.chip-y));
+        width: chip.preferred-width + 2 * Theme.space-2;
+        height: chip.preferred-height + 4px;
+        border-radius: 5px;
+        background: Theme.background.with-alpha(0.85);
+        chip := Text {
+            text: MaskState.overlay.chip;
+            color: Theme.accent;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: MaskState.cursor == MaskCursor.move ? MouseCursor.move : MaskState.cursor == MaskCursor.resize-ew ? MouseCursor.ew-resize : MaskState.cursor == MaskCursor.resize-ns ? MouseCursor.ns-resize : MaskState.cursor == MaskCursor.rotate ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                MaskState.overlay-pressed(self.mouse-x, self.mouse-y);
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                MaskState.overlay-released(self.mouse-x, self.mouse-y);
+            } else if event.kind == PointerEventKind.move && !self.pressed {
+                MaskState.overlay-hovered(self.mouse-x, self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                MaskState.overlay-moved(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+}
