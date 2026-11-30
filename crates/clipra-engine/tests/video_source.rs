@@ -47,3 +47,66 @@ fn seeks_and_steps_through_frames() {
     assert!(source.wait_ready(Duration::from_secs(5)));
     assert_eq!(at(0), Some(0));
 }
+
+/// One frame at 30 fps.
+const FRAME_US: i64 = 33_334;
+
+/// Whether `pts` is the frame showing at `t`: the last one that started at or before it.
+fn due(pts: i64, t: i64) -> bool {
+    pts <= t && t - pts < FRAME_US
+}
+
+#[test]
+fn every_seek_lands_on_the_frame_due() {
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => return eprintln!("no GPU to test on: {e}"),
+    };
+    let hw = gpu
+        .caps
+        .has_video_decode()
+        .then(|| Arc::new(HwDevice::vulkan(gpu.clone()).unwrap()));
+    let importer = Arc::new(FrameImporter::new(gpu.clone()).unwrap());
+    // One second at 30 fps with B-frames, key frames at 0 and 0.5 s: the frames before a seek's
+    // that nothing refers to are skipped, steps and short jumps forward decode on.
+    for name in ["small-h264.mp4", "small-hevc.mp4"] {
+        // Opened deep into a GOP.
+        let source = VideoSource::open(
+            media(name),
+            433_400,
+            gpu.clone(),
+            hw.clone(),
+            importer.clone(),
+        )
+        .unwrap();
+        let shown = |t: i64| {
+            assert!(source.wait_for(t, Duration::from_secs(5)), "{name} at {t}");
+            source.frame_at(t).and_then(|f| f.pts_us)
+        };
+        assert!(due(shown(433_400).unwrap(), 433_400), "{name}: open");
+        // Frame steps, a jump just past the queue, back, far forward, and back to the start.
+        let mut t = 433_400;
+        for step in [1, 1, 1, 1, 1, 3, 6, -10, 8, -20, 2, 1] {
+            t += step * FRAME_US;
+            source.seek(t);
+            let pts = shown(t).unwrap();
+            assert!(
+                due(pts, t),
+                "{name}: after a step of {step} to {t}, {pts} shows"
+            );
+        }
+        source.seek(0);
+        assert_eq!(shown(0), Some(0), "{name}: back to the start");
+        // After a seek, every frame comes: none of the later ones is skipped.
+        let from = 266_700;
+        source.seek(from);
+        for k in 0..20 {
+            let at = from + k * FRAME_US;
+            let pts = shown(at).unwrap();
+            assert!(
+                due(pts, at),
+                "{name}: frame {k} after the seek: {pts} at {at}"
+            );
+        }
+    }
+}

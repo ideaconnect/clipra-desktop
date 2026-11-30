@@ -368,6 +368,17 @@ struct Libraries {
     system: BTreeSet<String>,
 }
 
+/// The libraries a package ships in `lib/` for `binary` (soname and file): for the bundle of
+/// `cargo xtask budgets`, which carries them as the .tar.gz does.
+pub fn shipped_libraries(binary: &Path, prefix: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let libs = resolve_libraries(binary, prefix, &util::root())?;
+    Ok(libs
+        .shipped
+        .into_iter()
+        .map(|l| (l.soname, l.path))
+        .collect())
+}
+
 /// Walks the NEEDED entries from the binary: FFmpeg's and the extra private libraries are
 /// shipped (and walked), the bundled system libraries too, the system libraries are recorded.
 fn resolve_libraries(binary: &Path, prefix: &Path, root: &Path) -> Result<Libraries> {

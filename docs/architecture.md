@@ -22,6 +22,7 @@ crates/
   clipra-platform  directories, portals, notifications, network state
   clipra-ui        Slint UI and view models
   clipra           the binary
+  clipra-bench     the performance budgets' runs (cargo xtask budgets), not shipped
 xtask/             developer tasks
 ```
 
@@ -83,7 +84,7 @@ Audio mixer thread --ring buffer--> cpal callback (audio clock = master clock)
 ```
 
 - The audio clock decides which video frame is due; video frames are dropped, never audio.
-- Seeks cancel pending decodes and decode from the previous key frame; a frame cache keeps recently shown frames per clip for scrubbing.
+- Seeks cancel pending decodes and decode from the previous key frame, leaving undecoded the frames before the target that no other frame refers to; a seek just ahead of the frames decoded (a frame step, a short scrub forward) decodes on from them instead. A frame cache keeps recently shown frames per clip for scrubbing.
 - The preview renders at the preview panel's size (device pixels), never above the project resolution.
 
 ### Jobs
@@ -143,7 +144,7 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 
 ## 13. Performance budgets
 
-See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł, Radeon 760M). `cargo xtask budgets` measures them.
+See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł, Radeon 760M). `cargo xtask budgets` measures them with `clipra-bench`, here or on another machine over ssh (`--remote HOST`); the method and the results are in `docs/benchmarks.md`.
 
 ## 14. Licensing
 

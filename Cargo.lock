@@ -843,6 +843,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipra-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clipra-audio",
+ "clipra-engine",
+ "clipra-gpu",
+ "clipra-media",
+ "clipra-ml",
+ "clipra-model",
+ "clipra-platform",
+ "env_logger",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clipra-engine"
 version = "0.1.0"
 dependencies = [

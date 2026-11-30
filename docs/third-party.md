@@ -59,6 +59,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | `tests/media/speech-english-16k.wav` | 42 s of LibriVox "Grim: The Story of a Pike", chapter 1 (archive.org `storyofapike_1304_librivox`): the mobile golden clip `golden/speech/english.flac`, decoded to 16 kHz mono 16-bit PCM | Public domain (CC0) |
 | `tests/golden/voice/speech.flac`, `wind.flac`, `traffic.flac` | The mobile voice cleanup test set (`core/engine/src/androidTest/assets/golden/voice/`): 10 s of the same reading at 48 kHz mono, alone and with synthetic wind and traffic noise at 0 dB SNR | Public domain (CC0); the noise is synthetic |
 | MediaPipe's test portrait (`storage.googleapis.com/mediapipe-assets/portrait.jpg`, SHA-256 `a6f11efaa834706db23f275b6115058fa87fc7f14362681e6abe14e82749de3e`) | The vision and cutout tests and the model conversion check; downloaded into the dev cache, not committed (as mobile does) | Public domain |
+| The bench media (`bench-media` in the dev cache): FFmpeg's `testsrc2` pattern with noise and a sine tone, encoded by `clipra-bench media` with the system's `ffmpeg` program (libx264, libx265: GPL tools on the developer's machine, never part of Clipra) | The performance budgets (`cargo xtask budgets`, `docs/benchmarks.md`); made on the developer's machine, copied to the minimum machine, not committed | Generated, no rights held |
 
 ## Fonts
 
@@ -97,4 +98,4 @@ What each package carries besides Clipra itself (`cargo xtask package`, `packagi
 
 OpenH264 is never shipped: Cisco's patent license covers only the binaries Cisco distributes. Every package carries the license texts (`THIRD-PARTY-LICENSES.txt`, generated from the dependency tree), the FFmpeg configure line and patches, and the FFmpeg source offer; the release page carries the FFmpeg source (`clipra-<version>-ffmpeg-source.tar`) and the SPDX SBOM.
 
-Build tools whose output is redistributed: rpmbuild and dpkg-deb (GPL tools; they only archive our files), flatpak-builder (LGPL-2.1-or-later). The developer tasks in `xtask` use `anyhow`, `serde_json` and `sha2` (MIT or Apache-2.0) and are not shipped. `cargo xtask flatpak-sources` writes the format of flatpak-cargo-generator (`flatpak/flatpak-builder-tools`, MIT) without using it.
+Build tools whose output is redistributed: rpmbuild and dpkg-deb (GPL tools; they only archive our files), flatpak-builder (LGPL-2.1-or-later). The developer tasks in `xtask` use `anyhow`, `serde_json` and `sha2` (MIT or Apache-2.0) and are not shipped; neither is `clipra-bench` (the budgets' runs), which uses only crates listed above. `cargo xtask flatpak-sources` writes the format of flatpak-cargo-generator (`flatpak/flatpak-builder-tools`, MIT) without using it.
