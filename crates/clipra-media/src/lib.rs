@@ -4,6 +4,7 @@
 //! Video is decoded on the app's shared Vulkan device ([`HwDevice::vulkan`]) when the device
 //! has a hardware decoder for the stream, and in software otherwise (ADR 0004).
 
+mod audio;
 mod decode;
 mod demux;
 mod error;
@@ -11,6 +12,7 @@ mod fingerprint;
 mod frame;
 mod hw;
 
+pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
 pub use decode::{DecodePath, VideoDecoder};
 pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
 pub use error::MediaError;

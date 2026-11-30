@@ -1,0 +1,178 @@
+//! Audio decoding to the engine's format: 32-bit float, interleaved stereo, 48 kHz
+//! (docs/architecture.md, section 7).
+
+use std::ptr;
+
+use crate::demux::{Demuxer, Packet};
+use crate::error::{MediaError, check};
+use crate::sys;
+
+/// The engine's sample rate.
+pub const SAMPLE_RATE: u32 = 48_000;
+/// The engine's channel count (stereo, interleaved).
+pub const CHANNELS: usize = 2;
+
+/// Decoded audio: `samples` holds `frames() * CHANNELS` interleaved values starting at
+/// `pts_us` (stream time).
+#[derive(Clone, Debug, Default)]
+pub struct AudioChunk {
+    pub pts_us: i64,
+    pub samples: Vec<f32>,
+}
+
+impl AudioChunk {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / CHANNELS
+    }
+
+    pub fn duration_us(&self) -> i64 {
+        self.frames() as i64 * 1_000_000 / SAMPLE_RATE as i64
+    }
+}
+
+/// Decodes one audio stream and converts it to the engine's format.
+pub struct AudioDecoder {
+    ctx: *mut sys::AVCodecContext,
+    swr: *mut sys::SwrContext,
+    frame: *mut sys::AVFrame,
+    time_base: sys::AVRational,
+    /// Where the next converted sample lands, when the decoder gives no timestamp.
+    next_pts_us: Option<i64>,
+}
+
+unsafe impl Send for AudioDecoder {}
+
+impl AudioDecoder {
+    pub fn new(demuxer: &Demuxer, stream: usize) -> Result<Self, MediaError> {
+        unsafe {
+            let st = demuxer.stream(stream);
+            let par = (*st).codecpar;
+            let codec = sys::avcodec_find_decoder((*par).codec_id);
+            if codec.is_null() {
+                return Err(MediaError::Unsupported(format!(
+                    "no decoder for {}",
+                    crate::demux::cstr(sys::avcodec_get_name((*par).codec_id))
+                )));
+            }
+            let ctx = sys::avcodec_alloc_context3(codec);
+            if ctx.is_null() {
+                return Err(MediaError::Unsupported("out of memory".into()));
+            }
+            let mut decoder = Self {
+                ctx,
+                swr: ptr::null_mut(),
+                frame: sys::av_frame_alloc(),
+                time_base: (*st).time_base,
+                next_pts_us: None,
+            };
+            check(
+                "decoder parameters",
+                sys::avcodec_parameters_to_context(ctx, par),
+            )?;
+            (*ctx).pkt_timebase = (*st).time_base;
+            check(
+                "open the decoder",
+                sys::avcodec_open2(ctx, codec, ptr::null_mut()),
+            )?;
+
+            let mut out_layout = sys::AVChannelLayout::default();
+            sys::av_channel_layout_default(&mut out_layout, CHANNELS as i32);
+            let mut in_layout = sys::AVChannelLayout::default();
+            if (*ctx).ch_layout.nb_channels > 0 {
+                check(
+                    "channel layout",
+                    sys::av_channel_layout_copy(&mut in_layout, &(*ctx).ch_layout),
+                )?;
+            } else {
+                sys::av_channel_layout_default(&mut in_layout, 2);
+            }
+            let r = sys::swr_alloc_set_opts2(
+                &mut decoder.swr,
+                &out_layout,
+                sys::AVSampleFormat::AV_SAMPLE_FMT_FLT,
+                SAMPLE_RATE as i32,
+                &in_layout,
+                (*ctx).sample_fmt,
+                (*ctx).sample_rate,
+                0,
+                ptr::null_mut(),
+            );
+            sys::av_channel_layout_uninit(&mut in_layout);
+            sys::av_channel_layout_uninit(&mut out_layout);
+            check("resampler", r)?;
+            check("resampler", sys::swr_init(decoder.swr))?;
+            Ok(decoder)
+        }
+    }
+
+    /// Sends a packet, or `None` to drain at the end of the stream.
+    pub fn send(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
+        let pkt = packet.map_or(ptr::null(), |p| p.ptr as *const _);
+        let r = unsafe { sys::avcodec_send_packet(self.ctx, pkt) };
+        if r == sys::AVERROR_EAGAIN || r == sys::AVERROR_EOF {
+            return Ok(());
+        }
+        check("decode audio", r).map(|_| ())
+    }
+
+    /// The next converted chunk, `Ok(None)` when more packets are needed, `Err(Eof)` at the end.
+    pub fn receive(&mut self) -> Result<Option<AudioChunk>, MediaError> {
+        unsafe {
+            let r = sys::avcodec_receive_frame(self.ctx, self.frame);
+            if r == sys::AVERROR_EAGAIN {
+                return Ok(None);
+            }
+            if r == sys::AVERROR_EOF {
+                return Err(MediaError::Eof);
+            }
+            check("decode audio", r)?;
+            let in_rate = (*self.frame).sample_rate.max(1) as i64;
+            let in_samples = (*self.frame).nb_samples;
+            let out_capacity = (sys::swr_get_delay(self.swr, in_rate) + in_samples as i64)
+                * SAMPLE_RATE as i64
+                / in_rate
+                + 32;
+            let mut samples = vec![0f32; out_capacity as usize * CHANNELS];
+            let out = samples.as_mut_ptr() as *mut u8;
+            let converted = sys::swr_convert(
+                self.swr,
+                &out,
+                out_capacity as i32,
+                (*self.frame).extended_data as *mut *const u8,
+                in_samples,
+            );
+            let pts = (*self.frame).best_effort_timestamp;
+            sys::av_frame_unref(self.frame);
+            check("resample", converted)?;
+            samples.truncate(converted as usize * CHANNELS);
+            let pts_us = if pts != sys::AV_NOPTS_VALUE {
+                sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q)
+            } else {
+                self.next_pts_us.unwrap_or(0)
+            };
+            let chunk = AudioChunk { pts_us, samples };
+            self.next_pts_us = Some(pts_us + chunk.duration_us());
+            Ok(Some(chunk))
+        }
+    }
+
+    /// Forgets buffered audio, after a seek.
+    pub fn flush(&mut self) {
+        unsafe {
+            sys::avcodec_flush_buffers(self.ctx);
+            sys::swr_close(self.swr);
+            sys::swr_init(self.swr);
+        }
+        self.next_pts_us = None;
+    }
+}
+
+impl Drop for AudioDecoder {
+    fn drop(&mut self) {
+        unsafe {
+            sys::swr_free(&mut self.swr);
+            sys::av_frame_free(&mut self.frame);
+            sys::avcodec_free_context(&mut self.ctx);
+        }
+    }
+}

@@ -13,3 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
+cpal.workspace = true
+rtrb.workspace = true
+log.workspace = true
+thiserror.workspace = true

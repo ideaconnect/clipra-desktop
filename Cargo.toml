@@ -27,6 +27,9 @@ bindgen = "0.72"
 pkg-config = "0.3"
 pollster = "0.4"
 sha2 = "0.10"
+cpal = "0.18"
+rtrb = "0.4"
+clipra-audio = { path = "crates/clipra-audio" }
 clipra-model = { path = "crates/clipra-model" }
 clipra-media-sys = { path = "crates/clipra-media-sys" }
 clipra-media = { path = "crates/clipra-media" }
