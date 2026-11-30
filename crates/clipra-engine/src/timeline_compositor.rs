@@ -668,7 +668,11 @@ fn upright(turn: i32) -> Mat4 {
 
 /// Decodes a photo upright (its EXIF orientation applied), halved while its longest side is
 /// at least twice `max_side` (the mobile `inSampleSize`), and no larger than `limit`.
-fn decode_photo(path: &Path, max_side: u32, limit: u32) -> image::ImageResult<image::RgbaImage> {
+pub(crate) fn decode_photo(
+    path: &Path,
+    max_side: u32,
+    limit: u32,
+) -> image::ImageResult<image::RgbaImage> {
     use image::ImageDecoder;
 
     let mut decoder = image::ImageReader::open(path)?

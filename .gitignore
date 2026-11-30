@@ -4,3 +4,4 @@ scripts/plan/.bodies/
 scripts/plan/.publish-log.json
 /dist
 *.profraw
+__pycache__/

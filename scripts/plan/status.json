@@ -42,5 +42,8 @@
  "M7-voiceover": "in progress",
  "M7-noise": "in progress",
  "M8-models": "in progress",
- "M8-whisper": "done"
+ "M8-whisper": "done",
+ "M9-onnx-models": "done",
+ "M9-cutout": "in progress",
+ "M9-face-reframe": "in progress"
 }

@@ -166,6 +166,13 @@ impl MaskWriter {
         Ok(())
     }
 
+    /// Throws the unfinished file away (a stopped or failed run leaves no file).
+    pub fn discard(self) {
+        let Self { part, out, .. } = self;
+        drop(out);
+        std::fs::remove_file(&part).ok();
+    }
+
     /// Writes the index and puts the file in place.
     pub fn finish(mut self) -> std::io::Result<()> {
         self.out
