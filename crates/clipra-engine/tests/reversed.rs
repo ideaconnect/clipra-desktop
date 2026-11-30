@@ -36,7 +36,7 @@ use clipra_engine::audio_mix::PreviewMixer;
 use clipra_engine::cache::MediaCache;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
 use clipra_engine::frame_builder::clip_read;
-use clipra_engine::import::inspect;
+use clipra_engine::import::{file_uri, inspect};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
 use clipra_engine::render::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
@@ -415,11 +415,7 @@ fn ramp(dir: &Path) -> MediaAsset {
     MediaAsset {
         duration_us: 1_000_000,
         has_audio: true,
-        ..MediaAsset::new(
-            "ramp",
-            format!("file://{}", file.display()),
-            MediaKind::Audio,
-        )
+        ..MediaAsset::new("ramp", file_uri(&file), MediaKind::Audio)
     }
 }
 
@@ -602,11 +598,7 @@ fn swell(dir: &Path) -> MediaAsset {
     MediaAsset {
         duration_us: DURATION_US,
         has_audio: true,
-        ..MediaAsset::new(
-            "swell",
-            format!("file://{}", file.display()),
-            MediaKind::Audio,
-        )
+        ..MediaAsset::new("swell", file_uri(&file), MediaKind::Audio)
     }
 }
 

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use clipra_engine::cache::MediaCache;
 use clipra_engine::cutouts::{CutoutError, CutoutFailure, Cutouts};
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
+use clipra_engine::import::file_uri;
 use clipra_engine::jobs::Jobs;
 use clipra_engine::render::media::{CutoutMasks, MASK_SIZE};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
@@ -56,7 +57,7 @@ fn cache(name: &str) -> MediaCache {
 }
 
 fn asset(id: &str, path: &Path, kind: MediaKind) -> MediaAsset {
-    MediaAsset::new(id, format!("file://{}", path.display()), kind)
+    MediaAsset::new(id, file_uri(path), kind)
 }
 
 fn cutouts(cache: &MediaCache) -> Arc<Cutouts> {

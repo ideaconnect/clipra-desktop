@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use clipra_engine::cache::MediaCache;
+use clipra_engine::import::file_uri;
 use clipra_engine::jobs::Jobs;
 use clipra_engine::render::CameraMotion;
 use clipra_engine::stabilize::{Device, Stabilizer, analyse, read};
@@ -197,11 +198,7 @@ fn the_analysis_is_kept_in_the_cache_and_can_be_stopped() {
         Some(setup.gpu.clone()),
         setup.hw.clone(),
     ));
-    let mut asset = MediaAsset::new(
-        "shaky",
-        format!("file://{}", setup.clip.display()),
-        MediaKind::Video,
-    );
+    let mut asset = MediaAsset::new("shaky", file_uri(&setup.clip), MediaKind::Video);
 
     // Stopped after the first batch: nothing is kept, and it doesn't count as failed.
     let asks = AtomicUsize::new(0);

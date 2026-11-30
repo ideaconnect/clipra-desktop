@@ -104,5 +104,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --workspace --all-targets
+      # Every test binary runs, so one run shows all that fails on Windows.
       - name: Test (no GPU)
-        run: cargo test --workspace --exclude clipra-gpu --exclude clipra-ui --exclude clipra
+        run: cargo test --workspace --exclude clipra-gpu --exclude clipra-ui --exclude clipra --no-fail-fast
