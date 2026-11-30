@@ -34,6 +34,8 @@ export struct TimelineClipView {
     beats: [length],
     // Its media's file is gone (#213): marked, and its label finds the file.
     missing: bool,
+    // Keyframes (#21) of the selected clip, as offsets from its start (timeline pixels).
+    keyframes: [length],
 }
 
 export struct LayerView {
@@ -116,6 +118,9 @@ export component Timeline inherits Rectangle {
     callback clip-menu(index: int, action: ClipMenu);
     // The "Missing media" label of a clip whose file is gone.
     callback missing-clicked(index: int);
+    // A keyframe marker of the selected clip: clicked (go to it), or dragged by `dx`.
+    callback keyframe-clicked(index: int, keyframe: int);
+    callback keyframe-moved(index: int, keyframe: int, dx: length);
     // The width of the lanes on screen, for the view model to keep the playhead in view.
     out property <length> view-width: root.lanes-width;
     // Something dragged from the library (`probe`) at a window position: the lane and the
@@ -540,6 +545,58 @@ export component Timeline inherits Rectangle {
                     accessible-label: @tr("Missing media");
                     clicked => {
                         root.missing-clicked(i);
+                    }
+                }
+            }
+
+            // Keyframes on the selected clip (#21): click one to go to it, drag it to move it.
+            if c.selected: Rectangle {
+                for k[j] in c.keyframes: marker := Rectangle {
+                    property <length> drag-dx;
+                    x: k + self.drag-dx - 5px;
+                    y: 2px;
+                    width: 10px;
+                    height: 10px;
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        commands: "M 5 0 L 10 5 L 5 10 L 0 5 Z";
+                        fill: keyframe-touch.has-hover || keyframe-touch.pressed ? Theme.accent : Theme.text-primary;
+                        stroke: Theme.background;
+                        stroke-width: 1px;
+                    }
+                    keyframe-touch := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        accessible-role: button;
+                        accessible-label: @tr("Keyframe {}", j + 1);
+                        property <bool> moving;
+                        moved => {
+                            if !self.pressed {
+                                return;
+                            }
+                            if !self.moving && abs(self.mouse-x - self.pressed-x) > 3px {
+                                self.moving = true;
+                            }
+                            if self.moving {
+                                marker.drag-dx += self.mouse-x - self.pressed-x;
+                            }
+                        }
+                        pointer-event(event) => {
+                            if event.button != PointerEventButton.left {
+                                return;
+                            }
+                            if event.kind == PointerEventKind.up {
+                                if self.moving {
+                                    root.keyframe-moved(i, j, marker.drag-dx);
+                                } else {
+                                    root.keyframe-clicked(i, j);
+                                }
+                                self.moving = false;
+                                marker.drag-dx = 0;
+                            }
+                        }
                     }
                 }
             }

@@ -485,6 +485,7 @@ fn editor_sample(app: &AppWindow) {
             wave,
             beats,
             missing: false,
+            keyframes: ModelRc::default(),
         }
     })
     .collect::<Vec<_>>();

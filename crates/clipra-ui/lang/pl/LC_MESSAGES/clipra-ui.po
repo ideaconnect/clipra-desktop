@@ -2239,3 +2239,7 @@ msgstr "Tego nie można cofnąć. Twoje zdjęcia i filmy zostaną na miejscu."
 
 msgid "{} copy"
 msgstr "{} - kopia"
+
+# Timeline: keyframe markers (timeline.slint)
+msgid "Keyframe {}"
+msgstr "Klatka kluczowa {}"

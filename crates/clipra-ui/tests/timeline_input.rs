@@ -33,6 +33,8 @@ enum Event {
     Trimmed(i32, bool, f32),
     Scrolled(f32),
     Zoomed(f32, f32),
+    KeyframeClicked(i32, i32),
+    KeyframeMoved(i32, i32, f32),
 }
 
 struct Harness {
@@ -57,6 +59,12 @@ impl Harness {
             kind: ClipKind::Video,
             label: "clip.mp4".into(),
             selected,
+            // The selected clip has a keyframe 100 px in.
+            keyframes: if selected {
+                ModelRc::new(VecModel::from(vec![100.0]))
+            } else {
+                ModelRc::default()
+            },
             ..Default::default()
         };
         ui.set_clips(ModelRc::new(VecModel::from(vec![
@@ -75,6 +83,10 @@ impl Harness {
         ui.on_scrolled(move |dx| e.borrow_mut().push(Event::Scrolled(dx)));
         let e = events.clone();
         ui.on_zoomed(move |steps, at| e.borrow_mut().push(Event::Zoomed(steps, at)));
+        let e = events.clone();
+        ui.on_keyframe_clicked(move |i, k| e.borrow_mut().push(Event::KeyframeClicked(i, k)));
+        let e = events.clone();
+        ui.on_keyframe_moved(move |i, k, dx| e.borrow_mut().push(Event::KeyframeMoved(i, k, dx)));
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(1000, 271));
         let harness = Self { window, ui, events };
@@ -141,6 +153,23 @@ fn timeline_gestures() {
         Event::Moved(1, dx, 1) => assert!((dx - 60.0).abs() < 1.0, "moved {dx} px"),
         ref other => panic!("expected a move onto L2, got {other:?}"),
     }
+
+    // The selected clip's keyframe marker (at 200 px, 7 px from its top): a click goes to it, a
+    // drag moves it.
+    h.drag((200.0, 237.0), &[]);
+    assert!(h.events().contains(&Event::KeyframeClicked(0, 0)));
+    h.drag((200.0, 237.0), &[(205.0, 237.0), (225.0, 237.0)]);
+    let events = h.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::KeyframeMoved(0, 0, dx) if (dx - 25.0).abs() < 1.0)),
+        "a keyframe dragged: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Moved(..))),
+        "{events:?}"
+    );
 
     // The selected first clip's left handle (its first 12 px) dragged 30 px right trims it.
     h.drag(

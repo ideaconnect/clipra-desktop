@@ -23,8 +23,9 @@ use clipra_gpu::wgpu;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, Clip, ClipType, DeleteClip, DuplicateClip, Edge,
     EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
-    MediaKind, MediaRef, MoveClip, Project, Reason, SetLayerHidden, SetLayerLocked, SetLayerMuted,
-    SetStabilize, Snapping, SplitClip, Stabilization, TrimClip, UnlinkClip, random_id,
+    MediaKind, MediaRef, MoveClip, MoveKeyframe, Project, Reason, SetLayerHidden, SetLayerLocked,
+    SetLayerMuted, SetStabilize, Snapping, SplitClip, Stabilization, TrimClip, UnlinkClip,
+    random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -876,6 +877,41 @@ impl EditorVm {
         self.edit(ui, TrimClip::new(id, edge, to));
     }
 
+    /// The keyframe `keyframe` of clip `index`: its time in the clip.
+    fn keyframe_of(&self, index: i32, keyframe: i32) -> Option<(Clip, i64)> {
+        let id = self.clip_at(index)?;
+        let project = self.project();
+        let (_, clip) = project.find_clip(&id)?;
+        let time = *clip_keyframes(clip).get(usize::try_from(keyframe).ok()?)?;
+        Some((clip.clone(), time))
+    }
+
+    /// A keyframe marker clicked: the playhead goes to it (mobile `onSeek`).
+    fn timeline_keyframe_clicked(&mut self, index: i32, keyframe: i32) {
+        if let Some((clip, time)) = self.keyframe_of(index, keyframe) {
+            self.seek(clip.start_us + time);
+        }
+    }
+
+    /// A keyframe marker dragged `dx` pixels: it moves there, snapped (mobile
+    /// `onMoveKeyframe`).
+    fn timeline_keyframe_moved(&mut self, ui: &Rc<Ui>, index: i32, keyframe: i32, dx: f32) {
+        let Some((clip, time)) = self.keyframe_of(index, keyframe) else {
+            return;
+        };
+        let project = self.project();
+        let targets = Snapping::targets(&project, self.playhead(), Some(&clip.id), &[]);
+        let to = Snapping::snap(
+            clip.start_us + time + (dx / pixels_per_second(self.zoom) * 1e6) as i64,
+            &targets,
+            self.snap_threshold(ui),
+        );
+        self.edit(
+            ui,
+            MoveKeyframe::new(clip.id.clone(), time, to - clip.start_us),
+        );
+    }
+
     /// An entry of a clip's menu: on that clip.
     fn clip_menu(&mut self, ui: &Rc<Ui>, index: i32, action: ClipMenu) {
         let Some(id) = self.clip_at(index) else {
@@ -1062,6 +1098,16 @@ impl EditorVm {
                     wave: ModelRc::new(VecModel::from(self.wave(ui, clip, asset, width))),
                     beats: ModelRc::default(),
                     missing: asset.is_some_and(|a| self.missing.contains(&a.id)),
+                    keyframes: if selected.contains(clip.id.as_str()) {
+                        ModelRc::new(VecModel::from(
+                            clip_keyframes(clip)
+                                .into_iter()
+                                .map(&px)
+                                .collect::<Vec<_>>(),
+                        ))
+                    } else {
+                        ModelRc::default()
+                    },
                 });
                 self.clip_ids.push(clip.id.clone());
             }
@@ -1255,6 +1301,14 @@ pub fn import_files(ui: &Rc<Ui>, files: Vec<PathBuf>) {
     });
 }
 
+/// The clip's keyframe times inside it (mobile `keyframeTimes` within the clip's length).
+fn clip_keyframes(clip: &Clip) -> Vec<i64> {
+    clip.keyframe_times()
+        .into_iter()
+        .filter(|t| (0..=clip.duration_us).contains(t))
+        .collect()
+}
+
 /// A new clip of all of `asset` at `start_us` (photos 3 s).
 fn clip_of(asset: &MediaAsset, start_us: i64) -> Clip {
     let duration = if asset.kind == MediaKind::Photo {
@@ -1399,6 +1453,12 @@ pub fn bind(ui: &Rc<Ui>) {
         with_editor(|e, ui| e.zoom_around(ui, e.zoom + steps * 0.05, at));
     });
     state.on_clip_menu(|index, action| with_editor(|e, ui| e.clip_menu(ui, index, action)));
+    state.on_timeline_keyframe_clicked(|index, k| {
+        with_editor(|e, _| e.timeline_keyframe_clicked(index, k));
+    });
+    state.on_timeline_keyframe_moved(|index, k, dx| {
+        with_editor(|e, ui| e.timeline_keyframe_moved(ui, index, k, dx));
+    });
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
     });

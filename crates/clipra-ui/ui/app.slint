@@ -181,6 +181,8 @@ export component TimelineTestWindow inherits Window {
     callback clip-trimmed(index: int, start: bool, dx: length);
     callback scrolled(dx: length);
     callback zoomed(steps: float, at: length);
+    callback keyframe-clicked(index: int, keyframe: int);
+    callback keyframe-moved(index: int, keyframe: int, dx: length);
     in property <bool> probe;
     in property <length> probe-x;
     in property <length> probe-y;
@@ -201,5 +203,7 @@ export component TimelineTestWindow inherits Window {
         clip-trimmed(i, start, dx) => { root.clip-trimmed(i, start, dx); }
         scrolled(dx) => { root.scrolled(dx); }
         zoomed(steps, at) => { root.zoomed(steps, at); }
+        keyframe-clicked(i, k) => { root.keyframe-clicked(i, k); }
+        keyframe-moved(i, k, dx) => { root.keyframe-moved(i, k, dx); }
     }
 }

@@ -164,6 +164,8 @@ export global EditorState {
     callback timeline-scrolled(dx: length);
     callback timeline-zoomed(steps: float, at: length);
     callback clip-menu(index: int, action: ClipMenu);
+    callback timeline-keyframe-clicked(index: int, keyframe: int);
+    callback timeline-keyframe-moved(index: int, keyframe: int, dx: length);
     // The width of the timeline's lanes on screen.
     in-out property <length> timeline-view-width;
 
@@ -1080,6 +1082,12 @@ export component EditorScreen inherits Rectangle {
                     }
                     missing-clicked(i) => {
                         EditorState.missing-clicked(i);
+                    }
+                    keyframe-clicked(i, k) => {
+                        EditorState.timeline-keyframe-clicked(i, k);
+                    }
+                    keyframe-moved(i, k, dx) => {
+                        EditorState.timeline-keyframe-moved(i, k, dx);
                     }
                     changed view-width => {
                         EditorState.timeline-view-width = self.view-width;
