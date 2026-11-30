@@ -1,0 +1,186 @@
+//! Export options (Export board, docs/product/spec.md section 16). The output keeps the
+//! project's ratio; `resolution` is its short side.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::clip::ClipType;
+use crate::format::{Format, FrameRate, Resolution, Size};
+use crate::kotlin::round_to_int;
+use crate::project::Project;
+
+/// Video codecs Clipra exports: `factor` scales the H.264 bitrate for the same quality.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Default, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    #[serde(rename = "HEVC")]
+    Hevc,
+    #[serde(rename = "AV1")]
+    Av1,
+}
+
+impl VideoCodec {
+    pub const ALL: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1];
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "video/avc",
+            VideoCodec::Hevc => "video/hevc",
+            VideoCodec::Av1 => "video/av01",
+        }
+    }
+
+    pub const fn factor(self) -> f64 {
+        match self {
+            VideoCodec::H264 => 1.0,
+            VideoCodec::Hevc => 0.6,
+            VideoCodec::Av1 => 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ExportQuality {
+    Smaller,
+    #[default]
+    Recommended,
+    High,
+}
+
+impl ExportQuality {
+    pub const fn factor(self) -> f64 {
+        match self {
+            ExportQuality::Smaller => 0.6,
+            ExportQuality::Recommended => 1.0,
+            ExportQuality::High => 1.6,
+        }
+    }
+}
+
+/// What happens to caption clips: drawn into the video, saved as a `.srt` file, or left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CaptionMode {
+    #[default]
+    BurnIn,
+    Srt,
+    Off,
+}
+
+/// The files Export can save next to the video (#59, "Also save"), named like it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ExportExtra {
+    /// The captions as SubRip.
+    Captions,
+    /// The sound alone, as it is in the video.
+    Audio,
+    /// The frame at the playhead.
+    Cover,
+    /// The timeline as OpenTimelineIO JSON, for other editors.
+    Project,
+}
+
+impl ExportExtra {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            ExportExtra::Captions => "srt",
+            ExportExtra::Audio => "m4a",
+            ExportExtra::Cover => "jpg",
+            ExportExtra::Project => "otio",
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            ExportExtra::Captions => "application/x-subrip",
+            ExportExtra::Audio => "audio/mp4",
+            ExportExtra::Cover => "image/jpeg",
+            ExportExtra::Project => "application/octet-stream",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    pub resolution: Resolution,
+    #[serde(rename = "frameRate")]
+    pub frame_rate: FrameRate,
+    pub codec: VideoCodec,
+    pub quality: ExportQuality,
+    pub captions: CaptionMode,
+    /// What else to save next to the video (#59).
+    pub extras: BTreeSet<ExportExtra>,
+    /// The cover's moment on the timeline: where the playhead was when Export opened.
+    #[serde(rename = "coverUs")]
+    pub cover_us: i64,
+}
+
+impl ExportSettings {
+    pub const AUDIO_MB: f64 = 1.3;
+
+    /// Starts from the project's own resolution and frame rate.
+    pub fn for_project(format: &Format) -> Self {
+        Self {
+            resolution: format.resolution,
+            frame_rate: format.frame_rate,
+            ..Self::default()
+        }
+    }
+
+    pub fn output_size(&self, project: &Project) -> Size {
+        Format {
+            resolution: self.resolution,
+            ..project.format
+        }
+        .output_size()
+    }
+
+    /// The project as the video shows it: caption clips only when they are burned in.
+    pub fn drawn(&self, project: &Project) -> Project {
+        if self.captions == CaptionMode::BurnIn {
+            return project.clone();
+        }
+        let mut p = project.clone();
+        for layer in &mut p.layers {
+            layer.clips.retain(|c| c.r#type != ClipType::Caption);
+        }
+        p
+    }
+
+    /// The video bitrate: the H.264 base for the resolution at 30 fps (720p 7.5, 1080p 12,
+    /// 1440p 24, 2160p 45 Mbps), ×1.5 above 30 fps, times the quality and codec factors.
+    pub fn video_mbps(&self) -> f64 {
+        let base = match self.resolution {
+            Resolution::Hd => 7.5,
+            Resolution::Fhd => 12.0,
+            Resolution::Qhd => 24.0,
+            Resolution::Uhd => 45.0,
+        };
+        let fps = if self.frame_rate.fps() > 30 { 1.5 } else { 1.0 };
+        base * fps * self.quality.factor() * self.codec.factor()
+    }
+
+    pub fn video_bitrate(&self) -> i32 {
+        round_to_int(self.video_mbps() * 1_000_000.0)
+    }
+
+    /// Bitrate × duration / 8 plus about 1.3 MB of audio, in decimal megabytes.
+    pub fn estimated_megabytes(&self, duration_us: i64) -> f64 {
+        self.video_mbps() * duration_us as f64 / 1_000_000.0 / 8.0 + Self::AUDIO_MB
+    }
+}
+
+/// "~64.3": rounded at 100 MB and above, one decimal below, as the design shows it, with the
+/// decimal separator of the user's language (`decimal` is "." or ",").
+pub fn format_estimate(megabytes: f64, decimal: char) -> String {
+    let value = if megabytes >= 100.0 {
+        round_to_int(megabytes).to_string()
+    } else {
+        format!("{megabytes:.1}").replace('.', &decimal.to_string())
+    };
+    format!("~{value}")
+}

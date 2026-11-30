@@ -1,0 +1,79 @@
+//! Reads and writes project documents. Every document carries a schema `version`; reading an
+//! older document runs the migrations from its version up to [`SCHEMA_VERSION`] on the JSON
+//! tree before decoding it. Unknown keys are ignored and new fields need defaults, so adding a
+//! field doesn't need a migration; renaming, moving or changing the meaning of one does.
+//!
+//! The output matches the mobile `ProjectJson` (kotlinx.serialization with `encodeDefaults` and
+//! `explicitNulls = false`): every field is written, `null`s are left out.
+
+use serde_json::{Map, Value};
+
+use crate::project::Project;
+
+/// The schema version new documents are written with.
+pub const SCHEMA_VERSION: i32 = 1;
+
+/// Moves a document from version n to n + 1.
+pub type Migration = fn(Map<String, Value>) -> Map<String, Value>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectJsonError {
+    /// A document from a newer Clipra than this one.
+    #[error("Project schema {0} is newer than {SCHEMA_VERSION}")]
+    NewerVersion(i64),
+    #[error("not a project document: {0}")]
+    Invalid(#[from] serde_json::Error),
+    #[error("not a project document: the top level is not an object")]
+    NotAnObject,
+}
+
+pub struct ProjectJson {
+    migrations: Vec<Migration>,
+}
+
+impl Default for ProjectJson {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProjectJson {
+    /// `MIGRATIONS[n - 1]` moves a document from version n to n + 1.
+    pub const MIGRATIONS: &'static [Migration] = &[];
+
+    pub fn new() -> Self {
+        debug_assert_eq!(1 + Self::MIGRATIONS.len() as i32, SCHEMA_VERSION);
+        Self {
+            migrations: Self::MIGRATIONS.to_vec(),
+        }
+    }
+
+    pub fn with_migrations(migrations: Vec<Migration>) -> Self {
+        Self { migrations }
+    }
+
+    pub fn encode(&self, project: &Project) -> String {
+        serde_json::to_string(project).expect("a project always serializes")
+    }
+
+    pub fn encode_pretty(&self, project: &Project) -> String {
+        serde_json::to_string_pretty(project).expect("a project always serializes")
+    }
+
+    pub fn decode(&self, text: &str) -> Result<Project, ProjectJsonError> {
+        let Value::Object(mut document) = serde_json::from_str::<Value>(text)? else {
+            return Err(ProjectJsonError::NotAnObject);
+        };
+        let mut version = document.get("version").and_then(Value::as_i64).unwrap_or(1);
+        let current = 1 + self.migrations.len() as i64;
+        if version > current {
+            return Err(ProjectJsonError::NewerVersion(version));
+        }
+        while version < current {
+            document = (self.migrations[(version - 1) as usize])(document);
+            version += 1;
+            document.insert("version".into(), Value::from(version));
+        }
+        Ok(serde_json::from_value(Value::Object(document))?)
+    }
+}

@@ -1,0 +1,412 @@
+//! A Clipra project: a versioned JSON document (ADR 0003). All times are microseconds on the
+//! project timeline. The document never holds paths to app caches: clips refer to `media` by
+//! id, and proxies and thumbnails are looked up by that id.
+//!
+//! `layers` go from the bottom up: `layers[0]` is L1, and higher layers cover lower ones.
+
+use serde::{Deserialize, Serialize};
+
+use crate::clip::{Clip, ClipType};
+use crate::export::ExportSettings;
+use crate::format::{Format, Size};
+use crate::json::SCHEMA_VERSION;
+
+fn default_layers() -> Vec<Layer> {
+    vec![Layer::new("L1")]
+}
+
+fn default_version() -> i32 {
+    SCHEMA_VERSION
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub format: Format,
+    #[serde(default = "default_layers")]
+    pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub media: Vec<MediaAsset>,
+    #[serde(default)]
+    pub transitions: Vec<Transition>,
+    #[serde(default)]
+    pub links: Vec<LinkGroup>,
+    #[serde(default)]
+    pub transcripts: Vec<Transcript>,
+    /// How Auto captions turns transcripts into captions (#44, #45).
+    #[serde(default, rename = "captionOptions")]
+    pub caption_options: CaptionOptions,
+    /// The options of the last export, offered again next time.
+    #[serde(
+        default,
+        rename = "exportSettings",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub export_settings: Option<ExportSettings>,
+    #[serde(default, rename = "createdAtMillis")]
+    pub created_at_millis: i64,
+    #[serde(default = "default_version")]
+    pub version: i32,
+}
+
+impl Project {
+    /// A new, empty project with the defaults of the mobile `Project(id, name)`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            format: Format::default(),
+            layers: default_layers(),
+            media: Vec::new(),
+            transitions: Vec::new(),
+            links: Vec::new(),
+            transcripts: Vec::new(),
+            caption_options: CaptionOptions::default(),
+            export_settings: None,
+            created_at_millis: 0,
+            version: SCHEMA_VERSION,
+        }
+    }
+
+    /// Where the last clip ends.
+    pub fn duration_us(&self) -> i64 {
+        self.layers
+            .iter()
+            .map(|layer| layer.clips.iter().map(Clip::end_us).max().unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether any clip plays sound: an audio clip, or a video with a sound track.
+    pub fn has_sound(&self) -> bool {
+        self.layers.iter().any(|layer| {
+            layer.clips.iter().any(|clip| {
+                let asset = clip.source.as_ref().and_then(|s| self.asset(&s.media_id));
+                (clip.r#type == ClipType::Audio && asset.is_some())
+                    || (clip.r#type == ClipType::Video && asset.is_some_and(|a| a.has_audio))
+            })
+        })
+    }
+
+    /// The index of the layer with `layer_id`, or -1 (as Kotlin's `indexOfFirst`).
+    pub fn layer_index_of(&self, layer_id: &str) -> i32 {
+        self.layers
+            .iter()
+            .position(|l| l.id == layer_id)
+            .map_or(-1, |i| i as i32)
+    }
+
+    pub fn asset(&self, id: &str) -> Option<&MediaAsset> {
+        self.media.iter().find(|m| m.id == id)
+    }
+
+    /// The project with `picked`, just imported, among its media. Media it has already (the
+    /// same content, so the same id) keeps its id and what describes it, and takes the picked
+    /// file's link and name (#214): that file was opened a moment ago, so its link works, while
+    /// the project's own may be gone. Every clip of it then plays again, as it was edited.
+    pub fn with_asset(&self, picked: MediaAsset) -> Project {
+        let Some(known) = self.asset(&picked.id) else {
+            let mut p = self.clone();
+            p.media.push(picked);
+            return p;
+        };
+        let linked = MediaAsset {
+            uri: picked.uri.clone(),
+            display_name: if picked.display_name.is_empty() {
+                known.display_name.clone()
+            } else {
+                picked.display_name.clone()
+            },
+            // The same content has the same size; a project from before #216 learns it now.
+            size_bytes: if known.size_bytes > 0 {
+                known.size_bytes
+            } else {
+                picked.size_bytes
+            },
+            taken_at_millis: if known.taken_at_millis > 0 {
+                known.taken_at_millis
+            } else {
+                picked.taken_at_millis
+            },
+            ..known.clone()
+        };
+        if &linked == known {
+            return self.clone();
+        }
+        let mut p = self.clone();
+        for m in &mut p.media {
+            if m.id == linked.id {
+                *m = linked.clone();
+            }
+        }
+        p
+    }
+
+    /// The layer and clip with `clip_id`.
+    pub fn find_clip(&self, clip_id: &str) -> Option<(&Layer, &Clip)> {
+        self.layers.iter().find_map(|layer| {
+            layer
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .map(|c| (layer, c))
+        })
+    }
+}
+
+/// A generic layer: any content can go on it, and every layer plays sound. Layers only have
+/// hide, mute and lock; everything else belongs to clips.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub id: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+}
+
+impl Layer {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            hidden: false,
+            muted: false,
+            locked: false,
+            clips: Vec::new(),
+        }
+    }
+}
+
+/// An imported photo, video or sound, identified by a hash of its content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaAsset {
+    pub id: String,
+    pub uri: String,
+    pub kind: MediaKind,
+    #[serde(default, rename = "displayName")]
+    pub display_name: String,
+    #[serde(default, rename = "durationUs")]
+    pub duration_us: i64,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+    #[serde(default)]
+    pub rotation: i32,
+    #[serde(default, rename = "hasAudio")]
+    pub has_audio: bool,
+    /// A voiceover recorded in Clipra (#41), kept in the app's own storage.
+    #[serde(default)]
+    pub recorded: bool,
+    /// The file's size in bytes, kept at import so that a missing file can be described
+    /// (#216); 0 when unknown.
+    #[serde(default, rename = "sizeBytes")]
+    pub size_bytes: i64,
+    /// When the photo or video was taken (milliseconds since the epoch); 0 when unknown.
+    #[serde(default, rename = "takenAtMillis")]
+    pub taken_at_millis: i64,
+}
+
+impl MediaAsset {
+    pub fn new(id: impl Into<String>, uri: impl Into<String>, kind: MediaKind) -> Self {
+        Self {
+            id: id.into(),
+            uri: uri.into(),
+            kind,
+            display_name: String::new(),
+            duration_us: 0,
+            width: 0,
+            height: 0,
+            rotation: 0,
+            has_audio: false,
+            recorded: false,
+            size_bytes: 0,
+            taken_at_millis: 0,
+        }
+    }
+
+    /// The picture's size as shown, after the video's rotation; zero when unknown.
+    pub fn display_size(&self) -> Size {
+        if self.rotation % 180 != 0 {
+            Size::new(self.height, self.width)
+        } else {
+            Size::new(self.width, self.height)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MediaKind {
+    Video,
+    Photo,
+    Audio,
+}
+
+/// Clips sharing a link group move and get cut together, such as a caption and its source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkGroup {
+    pub id: String,
+    #[serde(rename = "clipIds")]
+    pub clip_ids: Vec<String>,
+}
+
+fn default_transition_duration() -> i64 {
+    600_000
+}
+
+/// A transition on the cut at `cut_time_us` of a layer, centred on it (see `transitions`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transition {
+    pub id: String,
+    #[serde(rename = "layerId")]
+    pub layer_id: String,
+    #[serde(rename = "cutTimeUs")]
+    pub cut_time_us: i64,
+    pub r#type: String,
+    #[serde(default = "default_transition_duration", rename = "durationUs")]
+    pub duration_us: i64,
+    #[serde(default)]
+    pub easing: Easing,
+}
+
+impl Transition {
+    pub fn new(
+        id: impl Into<String>,
+        layer_id: impl Into<String>,
+        cut_time_us: i64,
+        r#type: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            layer_id: layer_id.into(),
+            cut_time_us,
+            r#type: r#type.into(),
+            duration_us: default_transition_duration(),
+            easing: Easing::EaseInOut,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Easing {
+    Linear,
+    #[default]
+    EaseInOut,
+    EaseOut,
+}
+
+/// The words Whisper heard in a clip, for captions and edit by text (#44). Word times are in the
+/// clip's media time (the time of `MediaRef`), so moving or trimming the clip keeps them right.
+/// `language` is the ISO 639-1 code spoken (or "en" when translated to English).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    #[serde(rename = "clipId")]
+    pub clip_id: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub words: Vec<Word>,
+    /// The Whisper model that heard it, by model id.
+    #[serde(default)]
+    pub model: String,
+    /// Whether Whisper detected `language` rather than being told it.
+    #[serde(default)]
+    pub detected: bool,
+}
+
+impl Transcript {
+    pub fn new(clip_id: impl Into<String>, language: impl Into<String>, words: Vec<Word>) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            language: language.into(),
+            words,
+            model: String::new(),
+            detected: false,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The Auto captions options (#44): highlight each word as it is spoken, leave filler words
+/// out, and put the captions on a new layer at the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptionOptions {
+    #[serde(default = "default_true", rename = "highlightWords")]
+    pub highlight_words: bool,
+    #[serde(default, rename = "removeFillers")]
+    pub remove_fillers: bool,
+    #[serde(default = "default_true", rename = "newLayer")]
+    pub new_layer: bool,
+}
+
+impl Default for CaptionOptions {
+    fn default() -> Self {
+        Self {
+            highlight_words: true,
+            remove_fillers: false,
+            new_layer: true,
+        }
+    }
+}
+
+fn default_confidence() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    pub text: String,
+    #[serde(rename = "startUs")]
+    pub start_us: i64,
+    #[serde(rename = "endUs")]
+    pub end_us: i64,
+    #[serde(default = "default_confidence")]
+    pub confidence: f32,
+    #[serde(default)]
+    pub kind: WordKind,
+}
+
+impl Word {
+    pub fn new(text: impl Into<String>, start_us: i64, end_us: i64) -> Self {
+        Self {
+            text: text.into(),
+            start_us,
+            end_us,
+            confidence: 1.0,
+            kind: WordKind::Word,
+        }
+    }
+
+    pub fn with(
+        text: impl Into<String>,
+        start_us: i64,
+        end_us: i64,
+        confidence: f32,
+        kind: WordKind,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            start_us,
+            end_us,
+            confidence,
+            kind,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum WordKind {
+    #[default]
+    Word,
+    Filler,
+    Pause,
+}

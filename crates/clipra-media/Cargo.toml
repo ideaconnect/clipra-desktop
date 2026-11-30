@@ -1,0 +1,15 @@
+[package]
+name = "clipra-media"
+description = "FFmpeg wrapper: demux, decode, encode, mux, probing and fingerprints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

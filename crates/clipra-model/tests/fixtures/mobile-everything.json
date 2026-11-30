@@ -1,0 +1,47 @@
+{
+ "id": "p2", "name": "Everything", "createdAtMillis": 1764000000000, "version": 1,
+ "format": {"ratio": "Landscape16x9", "layout": "Grid2x2", "resolution": "UHD", "frameRate": "Fps60", "background": "Blur"},
+ "layers": [
+  {"id": "L1", "hidden": false, "muted": false, "locked": true, "clips": [
+   {"id": "v1", "type": "Video", "startUs": 0, "durationUs": 5000000,
+    "source": {"mediaId": "m1", "inPointUs": 0, "outPointUs": 10000000},
+    "speed": {"rate": 2.0, "reverse": true, "ramp": "custom", "custom": [0.5, 1.0, 2.0], "rampFrom": 0.25, "rampTo": 0.75, "rampSteps": 16},
+    "transform": {"value": {"x": 0.1, "y": 0.2, "scale": 1.5, "rotation": 15.0, "cropLeft": 0.05, "cropTop": 0.0, "cropRight": 0.05, "cropBottom": 0.1, "flipHorizontal": true, "flipVertical": false, "fit": "Fit"},
+     "keyframes": [{"timeUs": 1000000, "value": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "cropLeft": 0.0, "cropTop": 0.0, "cropRight": 0.0, "cropBottom": 0.0, "flipHorizontal": false, "flipVertical": false, "fit": "Fill"}, "easing": "EaseOut"}]},
+    "opacity": {"value": 0.5, "keyframes": []},
+    "blend": "SoftLight",
+    "effects": [{"type": "mosaic", "strength": 1.0, "params": {"size": 0.05}, "enabled": false}],
+    "mask": {"shape": "Oval", "invert": true, "feather": 0.1, "cornerRadius": 0.0, "followFace": true, "x": 0.5, "y": 0.4, "width": 0.4, "height": 0.3, "rotation": 10.0, "effect": "mosaic"},
+    "maskKeyframes": [{"timeUs": 500000, "value": {"shape": "Oval", "invert": true, "feather": 0.1, "cornerRadius": 0.0, "followFace": true, "x": 0.6, "y": 0.4, "width": 0.4, "height": 0.3, "rotation": 10.0, "effect": "mosaic"}, "easing": "Linear"}],
+    "color": {"exposure": 10.0, "contrast": -20.0, "saturation": 5.0, "temperature": 0.0, "tint": 0.0, "vignette": 30.0, "hsl": {"Reds": {"hue": 5.0, "saturation": 0.0, "luminance": -10.0}, "Blues": {"hue": 0.0, "saturation": 20.0, "luminance": 0.0}}, "lut": "builtin:teal_orange", "lutStrength": 0.7},
+    "audio": {"volume": 0.8, "fadeInUs": 200000, "fadeOutUs": 300000, "loudnessTarget": -16, "measuredLufs": -20.5, "truePeakDb": -2.0, "noiseReduction": 0.4, "voiceCleanup": {"engine": "RNNoise", "strength": 0.7}, "ducking": 12.0, "duckUnderSpeech": 6.0, "beats": true},
+    "animation": {"enter": "fade", "loop": "kenBurns"},
+    "stabilize": {"strength": 70},
+    "cutout": {"behind": "Color", "edgeRefine": 0.4, "hairDetail": 0.7, "color": 4279728474, "key": {"color": 4282102602, "similarity": 0.42, "smoothness": 0.18, "spill": 0.6}},
+    "cell": 3}
+  ]},
+  {"id": "L2", "hidden": true, "muted": false, "locked": false, "clips": [
+   {"id": "cap1", "type": "Caption", "startUs": 0, "durationUs": 2000000,
+    "speed": {"rate": 1.0, "reverse": false, "rampFrom": 0.0, "rampTo": 1.0, "rampSteps": 32},
+    "transform": {"value": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "cropLeft": 0.0, "cropTop": 0.0, "cropRight": 0.0, "cropBottom": 0.0, "flipHorizontal": false, "flipVertical": false, "fit": "Fill"}, "keyframes": []},
+    "opacity": {"value": 1.0, "keyframes": []}, "blend": "Normal", "effects": [], "maskKeyframes": [],
+    "audio": {"volume": 1.0, "fadeInUs": 0, "fadeOutUs": 0, "beats": false},
+    "caption": {"words": [{"text": "Cześć", "startUs": 0, "endUs": 400000, "confidence": 0.4, "kind": "Word"}], "style": "Karaoke", "position": "Top", "scale": 1.2, "highlight": false, "maxTwoLines": true, "language": "pl"}},
+   {"id": "tc1", "type": "TextCard", "startUs": 2000000, "durationUs": 3000000,
+    "speed": {"rate": 1.0, "reverse": false, "rampFrom": 0.0, "rampTo": 1.0, "rampSteps": 32},
+    "transform": {"value": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "cropLeft": 0.0, "cropTop": 0.0, "cropRight": 0.0, "cropBottom": 0.0, "flipHorizontal": false, "flipVertical": false, "fit": "Fill"}, "keyframes": []},
+    "opacity": {"value": 1.0, "keyframes": []}, "blend": "Normal", "effects": [], "maskKeyframes": [],
+    "audio": {"volume": 1.0, "fadeInUs": 0, "fadeOutUs": 0, "beats": false},
+    "text": {"text": "The end", "font": "Bricolage Grotesque", "weight": 800, "size": 0.1, "color": 4294967295, "background": 4294955583, "align": "Start", "effect": "neon"}}
+  ]}
+ ],
+ "media": [
+  {"id": "m1", "uri": "file:///home/user/Videos/a.mov", "kind": "Video", "displayName": "a.mov", "durationUs": 10000000, "width": 3840, "height": 2160, "rotation": 90, "hasAudio": true, "recorded": false, "sizeBytes": 123456789, "takenAtMillis": 1700000000000},
+  {"id": "m2", "uri": "file:///home/user/rec.m4a", "kind": "Audio", "displayName": "", "durationUs": 3000000, "width": 0, "height": 0, "rotation": 0, "hasAudio": true, "recorded": true, "sizeBytes": 0, "takenAtMillis": 0}
+ ],
+ "transitions": [],
+ "links": [],
+ "transcripts": [{"clipId": "v1", "language": "pl", "words": [], "model": "whisper-base", "detected": true}],
+ "captionOptions": {"highlightWords": false, "removeFillers": true, "newLayer": false},
+ "exportSettings": {"resolution": "QHD", "frameRate": "Fps25", "codec": "AV1", "quality": "High", "captions": "Srt", "extras": ["Audio", "Project"], "coverUs": 1500000}
+}
