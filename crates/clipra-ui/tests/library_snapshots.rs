@@ -239,6 +239,8 @@ fn editor(app: &AppWindow, tool: EditorTool) {
             linked: false,
             partner: false,
             filmstrip: Image::default(),
+            frames: ModelRc::default(),
+            frame_width: 0.0,
             wave: ModelRc::default(),
             beats: ModelRc::default(),
             missing: false,

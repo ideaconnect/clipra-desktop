@@ -124,6 +124,8 @@ pub struct EditorVm {
     zoom: f32,
     /// Timeline pixels scrolled off the left.
     scroll: f32,
+    /// `scroll` when the filmstrips last asked for the frames around the view.
+    strip_scroll: f32,
     /// The models on screen, kept so a refresh updates rows in place (a clip being dragged
     /// keeps its element).
     models: Models,
@@ -214,6 +216,7 @@ impl EditorVm {
             media_ids: Vec::new(),
             zoom: 0.45,
             scroll: 0.0,
+            strip_scroll: 0.0,
             models: Models::bind(&state),
             settle_until: Instant::now() + SETTLE,
             settle_cap: Instant::now() + SETTLE_CAP,
@@ -307,6 +310,12 @@ impl EditorVm {
             project.format.frame_rate.fps(),
         );
         self.player.set_timeline(Arc::new(timeline));
+        // An edit that shortens the project brings the playhead back to its new end.
+        let end = project.duration_us().max(0);
+        if self.playhead() > end {
+            self.player.seek(end);
+            self.follow_playhead(ui);
+        }
         self.settle();
         self.refresh(ui);
     }
@@ -526,7 +535,16 @@ impl EditorVm {
         let playhead = self.playhead();
         let ripple = ui.window.global::<EditorState>().get_ripple();
         match tool {
-            TimelineTool::Split => self.on_selected(ui, |id| SplitClip::new(id, playhead)),
+            TimelineTool::Split => {
+                let Some(id) = self.selected() else { return };
+                if self.edit(ui, SplitClip::new(id.clone(), playhead)) {
+                    // As on the board (Editor--after-split) the right part is selected, so the
+                    // next split further along the playhead cuts it again.
+                    if let Some(right) = right_part(&self.project(), &id, playhead) {
+                        self.select(ui, right);
+                    }
+                }
+            }
             TimelineTool::Delete => {
                 let ids = self.selection.clone();
                 let commands: Vec<Box<dyn EditCommand>> = ids
@@ -538,7 +556,19 @@ impl EditorVm {
                 }
             }
             TimelineTool::Duplicate => self.on_selected(ui, DuplicateClip::new),
-            TimelineTool::Speed => self.show_tab(ui, InspectorTab::Speed),
+            TimelineTool::Speed => {
+                // The Speed tab is in the clip's inspector, which Effects and Transitions cover
+                // with their own: the media library comes back so that it shows.
+                let state = ui.window.global::<EditorState>();
+                if matches!(
+                    state.get_tool(),
+                    crate::EditorTool::Effects | crate::EditorTool::Transitions
+                ) {
+                    state.set_tool(crate::EditorTool::Media);
+                    self.refresh(ui);
+                }
+                self.show_tab(ui, InspectorTab::Speed);
+            }
             TimelineTool::Freeze => self.on_selected(ui, |id| FreezeFrame::new(id, playhead)),
             TimelineTool::Stabilize => self.open_stabilize(ui),
             TimelineTool::DetachAudio => self.on_selected(ui, ExtractAudio::new),
@@ -690,14 +720,20 @@ impl EditorVm {
                 let speed = self.reverse.map_or(1.0, |(s, _)| (s * 2.0).min(8.0));
                 self.reverse = Some((speed, Instant::now()));
             }
-            _ if is(Key::LeftArrow) && shift => self.seek(self.playhead() - 1_000_000),
-            _ if is(Key::RightArrow) && shift => self.seek(self.playhead() + 1_000_000),
-            _ if is(Key::LeftArrow) => self.seek(self.playhead() - self.frame_us()),
-            _ if is(Key::RightArrow) => self.seek(self.playhead() + self.frame_us()),
-            _ if is(Key::Home) => self.seek(0),
-            _ if is(Key::End) => self.seek(self.project().duration_us()),
-            _ if is(Key::UpArrow) => self.jump_to_cut(false),
-            _ if is(Key::DownArrow) => self.jump_to_cut(true),
+            _ if is(Key::LeftArrow) && shift => self.seek_in_view(ui, self.playhead() - 1_000_000),
+            _ if is(Key::RightArrow) && shift => self.seek_in_view(ui, self.playhead() + 1_000_000),
+            _ if is(Key::LeftArrow) => self.seek_in_view(ui, self.playhead() - self.frame_us()),
+            _ if is(Key::RightArrow) => self.seek_in_view(ui, self.playhead() + self.frame_us()),
+            _ if is(Key::Home) => self.seek_in_view(ui, 0),
+            _ if is(Key::End) => self.seek_in_view(ui, self.project().duration_us()),
+            _ if is(Key::UpArrow) => {
+                self.jump_to_cut(false);
+                self.follow_playhead(ui);
+            }
+            _ if is(Key::DownArrow) => {
+                self.jump_to_cut(true);
+                self.follow_playhead(ui);
+            }
             _ if lower == "i" || lower == "o" => {
                 let edge = if lower == "i" { Edge::Start } else { Edge::End };
                 let at = self.playhead();
@@ -783,9 +819,21 @@ impl EditorVm {
         let end = self.project().duration_us() as f32 / 1e6 * pixels_per_second(self.zoom);
         self.scroll = scroll.clamp(0.0, (end - view * 0.5).max(0.0));
         state.set_timeline_scroll(self.scroll);
+        // The filmstrips ask for the frames a view either side of the one shown: past that,
+        // they ask again.
+        if (self.scroll - self.strip_scroll).abs() > view {
+            self.refresh(ui);
+        }
     }
 
-    /// While playing, turns the page when the playhead nears the right edge.
+    /// Seeks from the keys: the timeline scrolls to keep the playhead in view.
+    fn seek_in_view(&mut self, ui: &Rc<Ui>, t: i64) {
+        self.seek(t);
+        self.follow_playhead(ui);
+    }
+
+    /// Turns the page when the playhead nears the right edge or is out of view (while playing,
+    /// and after a jump from the keys or an edit that shortened the project).
     fn follow_playhead(&mut self, ui: &Rc<Ui>) {
         let view = ui.window.global::<EditorState>().get_timeline_view_width();
         if view <= 0.0 {
@@ -1129,6 +1177,15 @@ impl EditorVm {
                     linked: linked.contains(clip.id.as_str()),
                     partner: partners.contains(clip.id.as_str()),
                     filmstrip: self.filmstrip(ui, clip, asset).unwrap_or_default(),
+                    frames: ModelRc::new(VecModel::from(self.filmstrip_frames(
+                        ui,
+                        clip,
+                        asset,
+                        px(clip.start_us),
+                        width,
+                        pps,
+                    ))),
+                    frame_width: FILMSTRIP_TILE_PX,
                     wave: ModelRc::new(VecModel::from(self.wave(ui, clip, asset, width))),
                     beats: ModelRc::new(VecModel::from(self.beats_view(ui, clip, pps))),
                     missing: asset.is_some_and(|a| self.missing.contains(&a.id)),
@@ -1147,6 +1204,7 @@ impl EditorVm {
             }
         }
         update_rows(&self.models.clips, clips);
+        self.strip_scroll = self.scroll;
         let layers: Vec<LayerView> = project
             .layers
             .iter()
@@ -1218,6 +1276,62 @@ impl EditorVm {
             }
             MediaKind::Audio => None,
         }
+    }
+
+    /// The frames along a video clip at `x`, `width` timeline pixels long (mobile: one a second of
+    /// its media), one per `FILMSTRIP_TILE_PX`: the ones made, and the nearest made one in place
+    /// of the others, which are made in the background while they are within a view of the one
+    /// shown. Empty while none is made.
+    fn filmstrip_frames(
+        &self,
+        ui: &Rc<Ui>,
+        clip: &Clip,
+        asset: Option<&MediaAsset>,
+        x: f32,
+        width: f32,
+        pps: f32,
+    ) -> Vec<slint::Image> {
+        let Some(asset) = asset.filter(|a| a.kind == MediaKind::Video) else {
+            return Vec::new();
+        };
+        let Some(path) = uri_path(&asset.uri).filter(|p| p.is_file()) else {
+            return Vec::new();
+        };
+        let view = ui
+            .window
+            .global::<EditorState>()
+            .get_timeline_view_width()
+            .max(1.0);
+        let (near_from, near_to) = (self.scroll - x - view, self.scroll - x + 2.0 * view);
+        let tiles = (width / FILMSTRIP_TILE_PX).ceil().max(1.0) as usize;
+        let mut frames: Vec<Option<slint::Image>> = Vec::with_capacity(tiles);
+        for k in 0..tiles {
+            let left = k as f32 * FILMSTRIP_TILE_PX;
+            let middle_us = ((left + FILMSTRIP_TILE_PX / 2.0) / pps * 1e6) as i64;
+            let media_us = clip
+                .media_time_at(middle_us.clamp(0, (clip.duration_us - 1).max(0)))
+                .unwrap_or(0);
+            let index = (media_us.max(0) / cache::FILMSTRIP_STEP_US) as u32;
+            let file = ui.ctx.cache.filmstrip_frame(&asset.id, index);
+            if file.exists() {
+                frames.push(ui.image(&file));
+                continue;
+            }
+            frames.push(None);
+            if left + FILMSTRIP_TILE_PX < near_from || left > near_to {
+                continue;
+            }
+            let (cache, id, path) = (ui.ctx.cache.clone(), asset.id.clone(), path.clone());
+            ui.ctx.jobs.add(
+                format!("filmstrip {id} {index}"),
+                Priority::Visible,
+                move || match cache::filmstrip_frame(&cache, &id, &path, index) {
+                    Ok(_) => post(|ui| ui.refresh()),
+                    Err(e) => log::warn!("no filmstrip for {}: {e}", path.display()),
+                },
+            );
+        }
+        fill_gaps(frames)
     }
 
     /// The peaks along a clip with sound, one per 4 px (made in the background).
@@ -1510,9 +1624,68 @@ pub fn bind(ui: &Rc<Ui>) {
     crate::cutout::bind(ui);
 }
 
+/// Timeline pixels per filmstrip frame: a 16:9 frame at the height of the main lane.
+const FILMSTRIP_TILE_PX: f32 = 56.0;
+
+/// `frames` with each missing one replaced by the nearest made one before it (or the first made
+/// one, at the start); empty when none is made.
+fn fill_gaps<T: Clone>(frames: Vec<Option<T>>) -> Vec<T> {
+    let Some(first) = frames.iter().flatten().next().cloned() else {
+        return Vec::new();
+    };
+    let mut last = first;
+    frames
+        .into_iter()
+        .map(|f| {
+            if let Some(f) = f {
+                last = f;
+            }
+            last.clone()
+        })
+        .collect()
+}
+
+/// The right part of clip `id` split at `at_us`: the clip on its layer that starts there.
+fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
+    let (layer, _) = project.find_clip(id)?;
+    layer
+        .clips
+        .iter()
+        .find(|c| c.start_us == at_us)
+        .map(|c| c.id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filmstrip_gaps_take_the_nearest_frame() {
+        assert_eq!(
+            vec![2, 2, 2, 5, 5],
+            fill_gaps(vec![None, Some(2), None, Some(5), None])
+        );
+        assert!(fill_gaps::<i32>(vec![None, None]).is_empty());
+    }
+
+    #[test]
+    fn a_split_hands_on_to_its_right_part() {
+        let clip = |id: &str, start_us: i64| Clip::new(id, ClipType::Video, start_us, 10_000_000);
+        let mut layer = clipra_model::Layer::new("l1");
+        layer.clips = vec![clip("a", 0), clip("b", 10_000_000)];
+        let mut project = Project::new("p", "Split");
+        project.layers = vec![layer];
+        let split = SplitClip::new("a", 4_000_000).apply(&project).unwrap();
+        let right = right_part(&split, "a", 4_000_000).expect("a right part");
+        assert_ne!("a", right);
+        assert_eq!(4_000_000, split.find_clip(&right).unwrap().1.start_us);
+        // Splitting that one further along hands on again.
+        let again = SplitClip::new(right.clone(), 7_000_000)
+            .apply(&split)
+            .unwrap();
+        let next = right_part(&again, &right, 7_000_000).unwrap();
+        assert_eq!(7_000_000, again.find_clip(&next).unwrap().1.start_us);
+    }
 
     #[test]
     fn sizes() {

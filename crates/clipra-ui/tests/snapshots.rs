@@ -482,6 +482,8 @@ fn editor_sample(app: &AppWindow) {
                 .frames
                 .map(|f| frame_tile(LANE_HEIGHT[c.lane], f))
                 .unwrap_or_default(),
+            frames: ModelRc::default(),
+            frame_width: 0.0,
             wave,
             beats,
             missing: false,

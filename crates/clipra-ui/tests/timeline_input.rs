@@ -247,3 +247,51 @@ fn timeline_gestures() {
     assert_eq!(h.ui.get_drop_lane(), -1);
     drop(h.ui);
 }
+
+/// A 10-minute clip at the default zoom is 30458 px wide, more than a GPU texture can be (16384
+/// px on most). The clip's rounded clipping renders into a layer of its own size, so it covers
+/// only the part of the clip in view; the clip still takes clicks and drags anywhere in view.
+#[test]
+fn a_long_clip_draws_only_the_part_in_view() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width: 30458.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "bbb.mp4".into(),
+        ..Default::default()
+    }])));
+    let widest = |h: &Harness| {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::view")
+            .map(|v| v.size().width)
+            .fold(0.0, f32::max)
+    };
+    for scroll in [0.0, 12000.0, 30000.0] {
+        h.ui.set_scroll(scroll);
+        h.settle();
+        let width = widest(&h);
+        // The lanes are 879 px wide; 16 px more on each side keeps the cut corners out of view.
+        assert!(
+            width > 0.0 && width <= 879.0 + 32.0,
+            "at {scroll} px the clipped part is {width} px wide"
+        );
+    }
+
+    h.ui.set_scroll(12000.0);
+    h.settle();
+    h.drag((400.0, L1_MIDDLE), &[]);
+    assert_eq!(h.events(), [Event::Clicked(0)]);
+    h.drag(
+        (400.0, L1_MIDDLE),
+        &[(410.0, L1_MIDDLE), (450.0, L1_MIDDLE)],
+    );
+    let events = h.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Moved(0, dx, 0) if (dx - 50.0).abs() < 1.0)),
+        "a drag in the middle of a long clip: {events:?}"
+    );
+    drop(h.ui);
+}

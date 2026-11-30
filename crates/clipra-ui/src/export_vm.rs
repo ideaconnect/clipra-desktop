@@ -530,7 +530,8 @@ impl ExportVm {
             .unwrap_or_else(|| ExportSettings::for_project(&project.format));
         self.settings = fit(
             ExportSettings {
-                cover_us: playhead.clamp(0, project.duration_us().max(0)),
+                // Not the very end, where nothing is on screen any more.
+                cover_us: playhead.clamp(0, (project.duration_us() - 1).max(0)),
                 ..wanted
             },
             &self.encodings,

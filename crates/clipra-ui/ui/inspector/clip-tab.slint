@@ -293,7 +293,8 @@ export component ClipTab inherits VerticalLayout {
             SquareButton {
                 horizontal-stretch: 1;
                 icon: Icons.fit;
-                label: InspectorState.clip.fitted ? @tr("Fill the frame") : @tr("Fit to frame");
+                // A toggle keeps its name; pressed says the clip is fitted.
+                label: @tr("Fit to frame");
                 selected: InspectorState.clip.fitted;
                 clicked => {
                     InspectorState.fit-to-frame();

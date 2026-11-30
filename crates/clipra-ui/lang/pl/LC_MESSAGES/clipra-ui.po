@@ -936,9 +936,6 @@ msgstr "Liniowo"
 msgid "Easing"
 msgstr "Wygładzanie ruchu"
 
-msgid "Fill the frame"
-msgstr "Wypełnij kadr"
-
 msgid "Drag the corners to crop"
 msgstr "Przeciągnij narożniki, aby wykadrować"
 

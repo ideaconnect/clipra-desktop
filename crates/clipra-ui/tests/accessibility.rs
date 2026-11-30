@@ -329,6 +329,8 @@ fn editor_sample(app: &AppWindow) {
         linked: false,
         partner: false,
         filmstrip: picture(),
+        frames: ModelRc::default(),
+        frame_width: 0.0,
         wave: ModelRc::default(),
         beats: ModelRc::default(),
         missing: false,
