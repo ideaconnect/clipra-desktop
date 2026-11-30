@@ -237,17 +237,22 @@ impl Player {
     }
 
     /// Draws the frame at the playhead into `target`.
+    ///
+    /// Returns whether every video clip on screen had its frame; `false` while a decoder is
+    /// still on its way to the time shown (after opening or seeking), so the caller draws again.
     pub fn render(
         &mut self,
         compositor: &mut dyn Compositor,
         target: &wgpu::TextureView,
         size: (u32, u32),
-    ) {
+    ) -> bool {
         let t = self.position_us();
         let timeline = self.timeline.clone();
         self.update_sources(&timeline, t);
         let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = Vec::new();
-        for clip in video_clips_at(&timeline, t) {
+        let on_screen = video_clips_at(&timeline, t);
+        let wanted = on_screen.len();
+        for clip in on_screen {
             if let Some((_, source)) = self.sources.get(&clip.id)
                 && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
                 && let Some(frame) = source.frame_at(time)
@@ -264,7 +269,9 @@ impl Player {
             target,
             size,
         };
+        let complete = frames.len() == wanted;
         compositor.draw(&request, &mut frames);
+        complete
     }
 
     /// Opens decoders for the clips on screen or coming within a second (both clips of a

@@ -48,8 +48,10 @@ const PHOTO_US: i64 = 3_000_000;
 const CUT_SLOP_US: i64 = 10_000;
 /// The preview is drawn at most this size; the export always draws the output size.
 const PREVIEW_MAX: (u32, u32) = (1280, 720);
-/// After a seek or an edit the preview is drawn again for this long, as decoders catch up.
+/// After a seek or an edit the preview is drawn again for this long, as decoders catch up, and
+/// for up to `SETTLE_CAP` while a clip's frame is still on its way.
 const SETTLE: Duration = Duration::from_millis(400);
+const SETTLE_CAP: Duration = Duration::from_secs(5);
 /// How long a toast stays.
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
 /// The timeline's pixels per second at zoom 0.45, the board's 48.
@@ -123,8 +125,10 @@ pub struct EditorVm {
     /// The models on screen, kept so a refresh updates rows in place (a clip being dragged
     /// keeps its element).
     models: Models,
-    /// Drawing again until then (decoders catching up after a seek or an edit).
+    /// Drawing again until then (decoders catching up after a seek or an edit), and how long
+    /// a missing frame may keep it drawing.
     settle_until: Instant,
+    settle_cap: Instant,
     /// The time last drawn.
     shown_us: i64,
     /// J: playing backwards at this many times real time, since the instant.
@@ -202,6 +206,7 @@ impl EditorVm {
             scroll: 0.0,
             models: Models::bind(&state),
             settle_until: Instant::now() + SETTLE,
+            settle_cap: Instant::now() + SETTLE_CAP,
             shown_us: -1,
             reverse: None,
             linking: None,
@@ -287,6 +292,7 @@ impl EditorVm {
 
     pub(crate) fn settle(&mut self) {
         self.settle_until = Instant::now() + SETTLE;
+        self.settle_cap = Instant::now() + SETTLE_CAP;
     }
 
     /// Plays the project without sound from the playhead, or pauses it with its sound back
@@ -929,7 +935,13 @@ impl EditorVm {
         self.preview.next = (self.preview.next + 1) % self.preview.textures.len();
         let view = target.create_view(&Default::default());
         let size = self.preview.size;
-        self.player.render(&mut self.compositor, &view, size);
+        let complete = self.player.render(&mut self.compositor, &view, size);
+        // A decoder still on its way to the frame shown: draw again shortly, for a while (media
+        // that never comes, such as a missing file, doesn't keep the preview busy).
+        let now = Instant::now();
+        if !complete && now < self.settle_cap {
+            self.settle_until = self.settle_until.max(now + Duration::from_millis(50));
+        }
     }
 
     /// The header: name, format line, undo and redo (the export's progress is beside Export).

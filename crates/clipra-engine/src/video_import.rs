@@ -9,7 +9,8 @@
 //! samples it is done ([`GpuFrame::release_after`]), so FFmpeg doesn't decode into it again. It
 //! may still read it as a reference picture meanwhile (when the decoder's output images are its
 //! references), so every submission that samples the frame follows FFmpeg's `AVVkFrame`
-//! contract ([`GpuFrame::transition`]): under the frame's lock it waits for FFmpeg's last use,
+//! contract ([`GpuFrame::transition`]): under the frame's lock it waits for FFmpeg's last use
+//! (on the host, and in the submission, which makes the decoder's writes visible to our queue),
 //! records the layout it moves the image to, and signals the frame's semaphore at the next value
 //! with the submission, which FFmpeg's next use waits for.
 
@@ -87,6 +88,13 @@ impl GpuFrame {
             vkf.access[0] = vk::AccessFlags2::SHADER_SAMPLED_READ.as_raw();
             vkf.sem_value[0] = value + 1;
             if let Some(hal) = unsafe { queue.as_hal::<hal_vk::Api>() } {
+                // The wait makes the decoder's writes visible to this queue (a wait on the host
+                // only orders the work), and the signal tells FFmpeg when we are done with it.
+                hal.add_wait_semaphore(
+                    semaphore,
+                    Some(value),
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                );
                 hal.add_signal_semaphore(semaphore, Some(value + 1));
             }
             current

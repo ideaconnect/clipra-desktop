@@ -276,11 +276,22 @@ impl EncodeBridge {
             vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw(),
             )));
-            // The copy is waited for on the CPU before FFmpeg encodes (its fence makes the
-            // writes available), so nothing is left for FFmpeg's barrier to flush. Saying
-            // TRANSFER_WRITE would make it name a transfer access on the encode queue, which has
-            // no transfer stage.
+            // The copy waits for FFmpeg's last use of the image and signals the frame's
+            // semaphore at the next value, which FFmpeg's encode waits for: that wait makes our
+            // writes visible to the encode queue. So nothing is left for FFmpeg's barrier to
+            // flush; saying TRANSFER_WRITE would make it name a transfer access on the encode
+            // queue, which has no transfer stage.
             vkf.access[0] = vk::AccessFlags2::NONE.as_raw();
+            let (semaphore, value) = (vk::Semaphore::from_raw(vkf.sem[0] as u64), vkf.sem_value[0]);
+            vkf.sem_value[0] = value + 1;
+            if let Some(hal) = unsafe { self.gpu.queue.as_hal::<hal_vk::Api>() } {
+                hal.add_wait_semaphore(
+                    semaphore,
+                    Some(value),
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                );
+                hal.add_signal_semaphore(semaphore, Some(value + 1));
+            }
             state
         });
         let mut encoder = self
