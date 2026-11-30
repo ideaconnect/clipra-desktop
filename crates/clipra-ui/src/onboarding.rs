@@ -1,7 +1,8 @@
 //! The first run (spec section 19; mobile `OnboardingViewModel`): the promise, three
 //! highlights, the models to download with their real sizes and the total, and the desktop's
 //! first-run checks of the GPU. Start editing hands the chosen models to the downloads; Skip
-//! downloads for now chooses none. Either way the first run is done and is not shown again.
+//! downloads for now chooses none. Either way the first run is done and is not shown again, and
+//! "Free software runs on coffee" asks once (`support`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -183,7 +184,8 @@ fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
     }
 }
 
-/// The first run is done: it is saved and Home shows.
+/// The first run is done: it is saved, Home shows, and "Free software runs on coffee" asks
+/// once.
 fn finish(ui: &Rc<Ui>) {
     {
         let mut settings = ui.ctx.settings.borrow_mut();
@@ -194,6 +196,7 @@ fn finish(ui: &Rc<Ui>) {
     }
     ui.show_home();
     ui.window.invoke_focus_shortcuts();
+    crate::support::ask(ui);
 }
 
 /// Connects onboarding's callbacks.

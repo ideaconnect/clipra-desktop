@@ -28,6 +28,7 @@ pub mod openh264_vm;
 pub mod reframe;
 pub mod settings_vm;
 pub mod spike;
+pub mod support;
 pub mod tr;
 
 #[cfg(test)]

@@ -1,0 +1,216 @@
+// Supporting Clipra (spec section 17; the mobile About screen's support buttons, from
+// ReelsMagician): Buy me a coffee in Buy Me a Coffee's yellow, and Sponsor on GitHub on GitHub's
+// dark button with the Sponsors pink heart. Both open the page in the browser. They show on Home
+// (`SupportBar`), in Settings' About and once when the first run ends (`SupportDialog`).
+
+import { Theme } from "../theme.slint";
+import { DialogKeys, FocusRing, Pressable } from "base.slint";
+import { SecondaryButton } from "buttons.slint";
+
+export global SupportState {
+    // The first run's "Free software runs on coffee" is open.
+    in-out property <bool> asking;
+    callback coffee();
+    callback sponsor();
+    // The first run's question was closed without opening a page (opening one closes it too).
+    callback closed();
+}
+
+// A button in another service's own colours, as tall as a secondary button.
+component SupportButton inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <color> fill;
+    in property <color> hover-fill;
+    in property <color> pressed-fill;
+    in property <color> text-color;
+    in property <color> icon-color;
+    in property <color> border;
+    in property <color> hover-border;
+
+    height: Theme.size-secondary-button-height;
+    border-radius: Theme.radius-button;
+    background: root.pressed ? root.pressed-fill : root.hovered ? root.hover-fill : root.fill;
+    border-width: root.border == transparent ? 0 : 1px;
+    border-color: root.hovered || root.pressed ? root.hover-border : root.border;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        alignment: center;
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-6;
+        spacing: Theme.space-3;
+        Image {
+            source: root.icon;
+            width: 20px;
+            height: 20px;
+            colorize: root.icon-color;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: root.text-color;
+            font-size: Theme.chip-size;
+            font-weight: Theme.button-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if root.has-focus: FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius;
+    }
+}
+
+// Buy me a coffee: buymeacoffee.com/idct.
+export component CoffeeButton inherits SupportButton {
+    text: @tr("Buy me a coffee");
+    icon: @image-url("../icons/coffee.svg");
+    fill: Theme.support-coffee;
+    hover-fill: Theme.support-coffee.mix(Colors.white, 0.8);
+    pressed-fill: Theme.support-coffee.darker(0.1);
+    text-color: Theme.support-on-coffee;
+    icon-color: Theme.support-on-coffee;
+    border: transparent;
+    hover-border: transparent;
+    clicked => {
+        SupportState.coffee();
+    }
+}
+
+// Sponsor on GitHub: github.com/sponsors/ideaconnect.
+export component SponsorButton inherits SupportButton {
+    text: @tr("Sponsor on GitHub");
+    icon: @image-url("../icons/heart.svg");
+    fill: Theme.support-sponsor;
+    hover-fill: Theme.support-sponsor.brighter(0.4);
+    pressed-fill: Theme.support-sponsor.brighter(0.2);
+    text-color: Theme.support-on-sponsor;
+    icon-color: Theme.support-sponsor-heart;
+    border: Theme.support-sponsor-border;
+    hover-border: Theme.support-sponsor-heart;
+    clicked => {
+        SupportState.sponsor();
+    }
+}
+
+// Home's support bar, as in ReelsMagician: the two buttons on either side of why.
+export component SupportBar inherits Rectangle {
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    accessible-role: groupbox;
+    accessible-label: @tr("Support Clipra");
+
+    HorizontalLayout {
+        padding: Theme.space-4;
+        spacing: Theme.space-6;
+        CoffeeButton {
+            horizontal-stretch: 0;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development.");
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        SponsorButton {
+            horizontal-stretch: 0;
+        }
+    }
+}
+
+// The end of the first run: "Free software runs on coffee", the two buttons and Not now. A
+// button opens its page and closes the question; Esc, a click outside or Not now close it.
+export component SupportDialog inherits Rectangle {
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            dismissed => {
+                SupportState.closed();
+            }
+
+            Rectangle {
+                background: #000000a0;
+            }
+
+            Rectangle {
+                width: min(480px, root.width - 48px);
+                height: box.preferred-height;
+                border-radius: Theme.radius-card-large;
+                background: Theme.surface-raised;
+                border-width: 1px;
+                border-color: Theme.border;
+                accessible-role: groupbox;
+                accessible-label: @tr("Free software runs on coffee");
+                // Clicks on the card stay on the card.
+                TouchArea { }
+                box := VerticalLayout {
+                    padding: Theme.space-9;
+                    spacing: Theme.space-5;
+                    Image {
+                        source: @image-url("../icons/coffee.svg");
+                        width: 40px;
+                        height: 40px;
+                        colorize: Theme.support-coffee;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: @tr("Free software runs on coffee");
+                        color: Theme.text-primary;
+                        font-family: Theme.screen-title-family;
+                        font-size: Theme.screen-title-size;
+                        font-weight: Theme.screen-title-weight;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: @tr("Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development.");
+                        color: Theme.text-secondary;
+                        font-size: Theme.body-size;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        padding-top: Theme.space-3;
+                        spacing: Theme.space-3;
+                        CoffeeButton {
+                            horizontal-stretch: 1;
+                        }
+                        SponsorButton {
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        SecondaryButton {
+                            text: @tr("Not now");
+                            fill: transparent;
+                            text-color: Theme.text-secondary;
+                            padding-x: Theme.space-8;
+                            clicked => {
+                                SupportState.closed();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -12,6 +12,7 @@ import { SegmentedControl } from "components/segmented.slint";
 import { SearchField, SectionLabel } from "components/controls.slint";
 import { ChoiceCard } from "components/cards.slint";
 import { ConfirmDialog } from "components/rows.slint";
+import { SupportBar } from "components/support.slint";
 
 // The project formats (spec section 2), named by their use.
 export enum ProjectRatio { reels, youtube, square, feed, classic, cinema }
@@ -529,6 +530,8 @@ component ProjectsPane inherits Rectangle {
                 }
             }
         }
+
+        SupportBar { }
     }
 }
 

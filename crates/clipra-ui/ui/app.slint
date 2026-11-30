@@ -38,6 +38,8 @@ export { MaskState, MaskSlider, MaskCursor, MaskPanelView, MaskOverlayView, Cuto
 export enum Screen { home, editor, models, settings, licenses, onboarding, export, reframe }
 
 export { StabilizeState, StabilizeAnalysis }
+import { SupportDialog, SupportState } from "components/support.slint";
+export { SupportState }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
@@ -152,6 +154,13 @@ export component AppWindow inherits Window {
         decline => {
             OpenH264State.metered-decline();
         }
+    }
+
+    // The end of the first run: "Free software runs on coffee", once the downloads' questions
+    // are answered.
+    if SupportState.asking && !ModelsState.metered-prompt && !OpenH264State.metered-prompt: SupportDialog {
+        width: parent.width;
+        height: parent.height;
     }
 
     // Gives the keyboard back to the shortcuts (after a dialog, or a click on the preview).

@@ -13,6 +13,7 @@ import { SectionLabel } from "components/controls.slint";
 import { ConfirmDialog, InfoRow, NavRow, Note, ScreenHeader, SwitchRow, TextAction } from "components/rows.slint";
 import { DownloadBar, OpenH264State, OpenH264Status } from "openh264.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { CoffeeButton, SponsorButton } from "components/support.slint";
 
 // Where a click on Check for updates got to.
 export enum UpdateCheck { idle, checking, up-to-date, available, development, no-release, failed }
@@ -364,6 +365,39 @@ export component SettingsScreen inherits Rectangle {
                         icon: @image-url("icons/globe.svg");
                         clicked => {
                             SettingsState.open-releases();
+                        }
+                    }
+                    // Support Clipra (mobile About): why, and the two buttons.
+                    Rectangle {
+                        border-radius: Theme.radius-card;
+                        background: Theme.surface;
+                        accessible-role: groupbox;
+                        accessible-label: @tr("Support Clipra");
+                        VerticalLayout {
+                            padding: Theme.space-7;
+                            spacing: Theme.space-5;
+                            Text {
+                                text: @tr("Support Clipra");
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.chip-weight;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: @tr("Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development.");
+                                color: Theme.text-secondary;
+                                font-size: Theme.caption-size;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.space-3;
+                                CoffeeButton {
+                                    horizontal-stretch: 1;
+                                }
+                                SponsorButton {
+                                    horizontal-stretch: 1;
+                                }
+                            }
                         }
                     }
                     // Slint's attribution (its royalty-free license, ADR 0002).

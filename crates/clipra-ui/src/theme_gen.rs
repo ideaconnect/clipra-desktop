@@ -55,7 +55,7 @@ pub fn generate(tokens_json: &str) -> String {
         };
     let color_map = tokens["color"].as_object().unwrap();
     colors("", color_map, &mut out);
-    for group in ["clip", "record"] {
+    for group in ["clip", "record", "support"] {
         if let Some(m) = color_map.get(group).and_then(|v| v.as_object()) {
             colors(group, m, &mut out);
         }

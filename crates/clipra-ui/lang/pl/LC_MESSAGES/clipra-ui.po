@@ -1174,6 +1174,22 @@ msgstr "FFmpeg, Slint, czcionki, modele i wszystkie biblioteki Rust, z ofertą k
 msgid "Releases on GitHub"
 msgstr "Wydania na GitHubie"
 
+# Support Clipra (Home, Settings' About, the end of the first run; mobile About)
+msgid "Support Clipra"
+msgstr "Wesprzyj Cliprę"
+
+msgid "Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development."
+msgstr "Clipra to darmowe i otwarte oprogramowanie, tworzone po godzinach i napędzane dobrą wolą i kawą. Jeśli oszczędza Ci czas, wesprzyj jego rozwój."
+
+msgid "Buy me a coffee"
+msgstr "Postaw mi kawę"
+
+msgid "Sponsor on GitHub"
+msgstr "Wesprzyj na GitHubie"
+
+msgid "Free software runs on coffee"
+msgstr "Wolne oprogramowanie napędza kawa"
+
 msgid "Get the source"
 msgstr "Pobierz kod źródłowy"
 

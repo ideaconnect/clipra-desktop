@@ -18,7 +18,7 @@ Screens referenced below live in `design/screens/` (see `design/README.md`). The
 
 Screens: `TabletHome`, `NewProject`, `Main`.
 
-- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media.
+- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media. Under the library, the support bar (section 17).
 - Auto captions on Home starts a new project: after Create the file dialog opens, and once the picked media brings sound, Auto captions (section 12) opens over the editor. Without sound the editor says to add a clip with sound first.
 - Aspect ratios: 9:16 (Reels), 16:9 (YouTube), 1:1 (Square), 4:5 (Feed), 4:3 (Classic), 21:9 (Cinema).
 - Layouts ("mosaic" = split screen): Single, Split 2, Split 3, 2×2, 3×3. Each cell is a region clips can be dropped into.
@@ -219,6 +219,8 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 
 Not on desktop. There are no ads, no consent form, no purchase and no Pro entry points.
 
+Support links, as in the mobile app's About: "Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development." Buy me a coffee (Buy Me a Coffee's yellow, the coffee icon) opens `https://buymeacoffee.com/idct`; Sponsor on GitHub (GitHub's dark button, the pink heart) opens `https://github.com/sponsors/ideaconnect`. Both open the page in the browser and unlock nothing. They are on Home (the support bar under the library), in Settings, About (Support Clipra) and in the question that ends the first run (section 19).
+
 ## 18. AI models
 
 Screens: `Models`, `Models--tiny-downloaded`, `Onboarding`.
@@ -238,6 +240,7 @@ Screen: `Onboarding`.
 - Three on-device highlights: captions and editing by text offline, voice cleanup, face blur and reframing.
 - Choose what to download now (Whisper Base and DeepFilterNet 3 preselected, Whisper Small optional) with the total size; skip is allowed.
 - Desktop: if the GPU or its driver misses something the app needs (Vulkan 1.3, a hardware decoder for H.264 or HEVC), the first run says so once and explains how to fix it.
+- Desktop: when the first run ends (Start editing or Skip downloads for now), "Free software runs on coffee" asks once over Home, after any metered-connection question: why Clipra asks, Buy me a coffee, Sponsor on GitHub and Not now (section 17). A button opens its page and closes it; Not now, Esc or a click outside close it. It is not shown again.
 
 ## 20. Desktop layout
 
@@ -259,6 +262,7 @@ Screens: all `Tablet*` boards.
 ## 22. Check for updates
 
 - Settings, About shows the running version and a "Check for updates" button. Nothing is checked automatically or in the background.
+- About also has Open-source licenses, Releases on GitHub and Support Clipra (section 17).
 - A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page. Development builds show their build instead of comparing.
 - In the Flatpak build the result adds "Update from your software centre".
 
