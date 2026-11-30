@@ -9,6 +9,7 @@ use crate::clip::ClipType;
 use crate::format::{Format, FrameRate, Resolution, Size};
 use crate::kotlin::round_to_int;
 use crate::project::Project;
+use crate::srt::Srt;
 
 /// Video codecs Clipra exports: `factor` scales the H.264 bitrate for the same quality.
 #[derive(
@@ -149,6 +150,22 @@ impl ExportSettings {
             layer.clips.retain(|c| c.r#type != ClipType::Caption);
         }
         p
+    }
+
+    /// The files this export saves next to the video: the `extras`, and the captions also when
+    /// they are a separate file. Captions only when there are some, sound only when some plays.
+    pub fn saved_extras(&self, project: &Project) -> BTreeSet<ExportExtra> {
+        let mut saved = self.extras.clone();
+        if self.captions == CaptionMode::Srt {
+            saved.insert(ExportExtra::Captions);
+        }
+        if Srt::cues(project).is_empty() {
+            saved.remove(&ExportExtra::Captions);
+        }
+        if !project.has_sound() {
+            saved.remove(&ExportExtra::Audio);
+        }
+        saved
     }
 
     /// The video bitrate: the H.264 base for the resolution at 30 fps (720p 7.5, 1080p 12,

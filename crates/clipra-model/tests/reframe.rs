@@ -1,0 +1,438 @@
+//! The mobile `ReframeTest`: Auto-reframe (#53), the crop path, the formats offered, and titles
+//! kept inside.
+
+use std::collections::HashMap;
+
+use clipra_model::geometry::ClipGeometry;
+use clipra_model::reframe::{Follow, Reframe, TitleBox};
+use clipra_model::*;
+
+const SEC: i64 = 1_000_000;
+const HD: Size = Size::new(1920, 1080);
+const TALL: Size = Size::new(1080, 1920);
+const MIDDLE: Point = Point::new(0.5, 0.5);
+
+fn video() -> MediaAsset {
+    MediaAsset {
+        duration_us: 10 * SEC,
+        width: 1920,
+        height: 1080,
+        has_audio: true,
+        ..MediaAsset::new("tram", "content://tram", MediaKind::Video)
+    }
+}
+
+fn samples(points: &[Option<Point>]) -> Vec<(i64, Option<Point>)> {
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i as i64 * Reframe::SAMPLE_US, *p))
+        .collect()
+}
+
+fn media_clip(id: &str, r#type: ClipType, start: i64, duration: i64, source: MediaRef) -> Clip {
+    let mut clip = Clip::new(id, r#type, start, duration);
+    clip.source = Some(source);
+    clip
+}
+
+fn with_transform(clip: &Clip, transform: Transform) -> Clip {
+    Clip {
+        transform: Keyframed::new(transform),
+        ..clip.clone()
+    }
+}
+
+fn near(expected: f32, actual: f32, delta: f32) -> bool {
+    (expected - actual).abs() <= delta
+}
+
+fn project_in(ratio: AspectRatio) -> Project {
+    let mut project = Project::new("p", "p");
+    project.format.ratio = ratio;
+    project
+}
+
+#[test]
+fn the_boards_formats_are_offered_but_never_the_projects_own() {
+    assert_eq!(
+        vec![
+            AspectRatio::Portrait9x16,
+            AspectRatio::Square1x1,
+            AspectRatio::Portrait4x5
+        ],
+        Reframe::ratios(&project_in(AspectRatio::Landscape16x9))
+    );
+    assert_eq!(
+        vec![
+            AspectRatio::Square1x1,
+            AspectRatio::Portrait4x5,
+            AspectRatio::Landscape16x9
+        ],
+        Reframe::ratios(&project_in(AspectRatio::Portrait9x16))
+    );
+}
+
+#[test]
+fn only_clips_covering_the_frame_get_a_crop_path() {
+    let clip = media_clip("v", ClipType::Video, 0, SEC, MediaRef::new("tram", 0, SEC));
+    assert!(Reframe::follows(&clip));
+    assert!(Reframe::follows(&Clip {
+        r#type: ClipType::Photo,
+        ..clip.clone()
+    }));
+    // Picture in picture, turned, fitted, in a mosaic cell, keyframed: they keep their place.
+    let transform = Transform::default();
+    assert!(!Reframe::follows(&with_transform(
+        &clip,
+        Transform {
+            scale: 0.5,
+            ..transform
+        }
+    )));
+    assert!(!Reframe::follows(&with_transform(
+        &clip,
+        Transform {
+            rotation: 5.0,
+            ..transform
+        }
+    )));
+    assert!(!Reframe::follows(&with_transform(
+        &clip,
+        Transform {
+            fit: Fit::Fit,
+            ..transform
+        }
+    )));
+    assert!(!Reframe::follows(&Clip {
+        cell: Some(1),
+        ..clip.clone()
+    }));
+    assert!(!Reframe::follows(&Clip {
+        transform: Keyframed::with_keyframes(
+            Transform::default(),
+            vec![Keyframe::new(
+                0,
+                Transform {
+                    x: 0.1,
+                    ..transform
+                }
+            )],
+        ),
+        ..clip.clone()
+    }));
+    assert!(!Reframe::follows(&Clip {
+        r#type: ClipType::Text,
+        source: None,
+        ..clip.clone()
+    }));
+}
+
+#[test]
+fn gaps_take_the_nearest_sighting_and_nothing_seen_is_no_path() {
+    let left = Some(Point::new(0.2, 0.5));
+    let right = Some(Point::new(0.8, 0.5));
+    // Quick, so the smoothing hardly reaches past a sample or two.
+    let path = Reframe::path(
+        &samples(&[None, left, None, None, None, None, right, None]),
+        100,
+        None,
+    )
+    .unwrap();
+    assert_eq!(8, path.len());
+    // The jump between them tilts the line a little at the ends.
+    assert!(near(0.2, path[0].1.x, 0.025));
+    assert!(near(0.8, path[7].1.x, 0.025));
+    assert_eq!(700_000, path[7].0);
+    assert_eq!(None, Reframe::path(&samples(&[None, None]), 50, None));
+}
+
+fn jump() -> Vec<Option<Point>> {
+    (0..40)
+        .map(|i| {
+            Some(if i < 20 {
+                Point::new(0.3, 0.5)
+            } else {
+                Point::new(0.7, 0.5)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn smooth_camera_motion_moves_later() {
+    // The subject jumps from left to right after two seconds.
+    let points = jump();
+    let quick = Reframe::path(&samples(&points), 100, None).unwrap();
+    let smooth = Reframe::path(&samples(&points), 0, None).unwrap();
+    // Half a second before the jump the quick crop is still on the left, the smooth one
+    // already on its way.
+    assert!(near(0.3, quick[15].1.x, 0.01));
+    assert!(smooth[15].1.x > 0.4);
+    assert!(Reframe::sigma_us(0) > Reframe::sigma_us(Reframe::DEFAULT_MOTION));
+    assert!(Reframe::sigma_us(Reframe::DEFAULT_MOTION) > Reframe::sigma_us(100));
+}
+
+#[test]
+fn a_steady_move_is_followed_right_to_the_ends() {
+    // Left to right over three seconds: even the smoothest camera is on it at the cut.
+    let walk: Vec<(i64, Option<Point>)> = (0..=30)
+        .map(|i| {
+            (
+                i * Reframe::SAMPLE_US,
+                Some(Point::new(0.2 + i as f32 * 0.02, 0.5)),
+            )
+        })
+        .collect();
+    let path = Reframe::path(&walk, 0, None).unwrap();
+    assert!(near(0.2, path[0].1.x, 0.005));
+    assert!(near(0.8, path[path.len() - 1].1.x, 0.005));
+    assert!(near(0.5, path[15].1.x, 0.005));
+}
+
+#[test]
+fn the_leash_keeps_a_jumping_subject_in_frame() {
+    let points = jump();
+    let leash = Point::new(0.08, 0.5);
+    let path = Reframe::path(&samples(&points), 0, Some(leash)).unwrap();
+    for (i, (_, p)) in path.iter().enumerate() {
+        assert!(
+            (p.x - points[i].unwrap().x).abs() <= 0.08 + 1e-4,
+            "at {i}: {}",
+            p.x
+        );
+    }
+    // The window of a 16:9 picture in a 9:16 frame is 0.32 of it: 80 % of half is 0.13.
+    assert!(near(
+        0.1266,
+        Reframe::leash(&Transform::default(), TALL, HD).x,
+        0.001
+    ));
+    assert!(near(
+        0.4,
+        Reframe::leash(&Transform::default(), TALL, HD).y,
+        0.001
+    ));
+}
+
+#[test]
+fn the_crop_keeps_the_subject_in_the_middle_as_far_as_the_picture_reaches() {
+    // A 16:9 shot in a 9:16 frame is 3413 px wide: it can move 1.08 frames either way.
+    let centred = Reframe::centre_on(
+        &Transform::default(),
+        TALL,
+        HD,
+        Point::new(0.75, 0.5),
+        MIDDLE,
+    );
+    let at = ClipGeometry::to_frame(&centred, TALL, HD, 0.75, 0.5);
+    assert!(near(540.0, at.x, 1.0));
+    assert!(near(0.0, centred.y, 0.0001));
+    // At the picture's edge the crop stops where the picture ends.
+    let edge = Reframe::centre_on(
+        &Transform::default(),
+        TALL,
+        HD,
+        Point::new(1.0, 0.5),
+        MIDDLE,
+    );
+    let corners = ClipGeometry::corners(&edge, TALL, HD);
+    let right = corners.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+    assert!(near(1080.0, right, 1.0));
+    // A face sits a little above the middle when the picture is taller than the frame.
+    let portrait = Size::new(1080, 1920);
+    let face = Reframe::centre_on(
+        &Transform::default(),
+        Size::new(1080, 1080),
+        portrait,
+        Point::new(0.5, 0.5),
+        Reframe::aim(Follow::Face),
+    );
+    assert!(near(
+        0.42 * 1080.0,
+        ClipGeometry::to_frame(&face, Size::new(1080, 1080), portrait, 0.5, 0.5).y,
+        1.0
+    ));
+}
+
+#[test]
+fn the_path_becomes_few_keyframes() {
+    let clip = media_clip(
+        "v",
+        ClipType::Video,
+        0,
+        4 * SEC,
+        MediaRef::new("tram", 0, 4 * SEC),
+    );
+    // A steady pan from left to right: a start and an end are enough.
+    let pan: Vec<(i64, Point)> = (0..=40)
+        .map(|i| {
+            (
+                i * Reframe::SAMPLE_US,
+                Point::new(0.3 + i as f32 * 0.01, 0.5),
+            )
+        })
+        .collect();
+    let path = Reframe::crop_path(&clip, TALL, HD, &pan, MIDDLE);
+    assert_eq!(
+        vec![0, 4 * SEC],
+        path.keyframes.iter().map(|k| k.time_us).collect::<Vec<_>>()
+    );
+    assert_eq!(path.value, path.keyframes[0].value);
+    assert_eq!(Easing::Linear, path.keyframes[0].easing);
+    // There and back: the turn gets a keyframe too.
+    let back: Vec<(i64, Point)> = (0..=40)
+        .map(|i| {
+            let f = if i <= 20 {
+                i as f32 / 20.0
+            } else {
+                (40 - i) as f32 / 20.0
+            };
+            (i * Reframe::SAMPLE_US, Point::new(0.3 + 0.4 * f, 0.5))
+        })
+        .collect();
+    let turn = Reframe::crop_path(&clip, TALL, HD, &back, MIDDLE);
+    assert!(turn.keyframes.iter().any(|k| k.time_us == 2 * SEC));
+    // Standing still: no keyframes.
+    let still: Vec<(i64, Point)> = (0..=40)
+        .map(|i| (i * Reframe::SAMPLE_US, Point::new(0.6, 0.5)))
+        .collect();
+    assert!(
+        Reframe::crop_path(&clip, TALL, HD, &still, MIDDLE)
+            .keyframes
+            .is_empty()
+    );
+}
+
+#[test]
+fn titles_are_moved_just_inside_the_frame() {
+    let title = TitleBox::new(0.3, 0.45, 0.7, 0.55);
+    // A title on the right of a 16:9 frame is half out of a 9:16 one.
+    let moved = Reframe::inside(
+        &Transform {
+            x: 0.35,
+            ..Transform::default()
+        },
+        &title,
+    );
+    assert!(near(0.95, 0.5 + (0.7 - 0.5) + moved.x, 0.0001));
+    assert!(near(0.0, moved.y, 0.0001));
+    // Already inside: it stays.
+    let inside = Transform {
+        y: 0.2,
+        ..Transform::default()
+    };
+    assert_eq!(inside, Reframe::inside(&inside, &title));
+    // Too wide to fit: centred.
+    let wide = Reframe::inside(
+        &Transform {
+            x: 0.2,
+            ..Transform::default()
+        },
+        &TitleBox::new(0.0, 0.4, 1.0, 0.6),
+    );
+    assert!(near(0.0, wide.x, 0.0001));
+}
+
+#[test]
+fn a_copy_in_the_new_format_follows_centres_and_keeps_titles_in() {
+    let follow = media_clip(
+        "a",
+        ClipType::Video,
+        0,
+        4 * SEC,
+        MediaRef::new("tram", 0, 4 * SEC),
+    );
+    let other = with_transform(
+        &media_clip(
+            "b",
+            ClipType::Video,
+            4 * SEC,
+            2 * SEC,
+            MediaRef::new("tram", 4 * SEC, 6 * SEC),
+        ),
+        Transform {
+            x: 0.2,
+            ..Transform::default()
+        },
+    );
+    let pip = with_transform(
+        &media_clip(
+            "pip",
+            ClipType::Video,
+            0,
+            2 * SEC,
+            MediaRef::new("tram", 0, 2 * SEC),
+        ),
+        Transform {
+            scale: 0.4,
+            x: 0.25,
+            ..Transform::default()
+        },
+    );
+    let mut title = Clip::new("title", ClipType::Text, 0, 2 * SEC);
+    title.text = Some(TextSpec::new("DAY ONE"));
+    title.transform = Keyframed::new(Transform {
+        x: 0.35,
+        ..Transform::default()
+    });
+    let mut project = Project::new("p", "Lisbon weekend");
+    project.format.ratio = AspectRatio::Landscape16x9;
+    project.media = vec![video()];
+    project.layers = vec![
+        Layer {
+            clips: vec![follow, other],
+            ..Layer::new("L1")
+        },
+        Layer {
+            clips: vec![pip.clone()],
+            ..Layer::new("L2")
+        },
+        Layer {
+            clips: vec![title.clone()],
+            ..Layer::new("L3")
+        },
+    ];
+    let moving: Vec<(i64, Option<Point>)> = (0..=40)
+        .map(|i| {
+            (
+                i * Reframe::SAMPLE_US,
+                Some(Point::new(0.3 + i as f32 * 0.01, 0.5)),
+            )
+        })
+        .collect();
+    let samples = HashMap::from([("a".to_string(), moving)]);
+    let boxes = HashMap::from([("title".to_string(), TitleBox::new(0.3, 0.45, 0.7, 0.55))]);
+    let copy = Reframe::apply(
+        &project,
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        Reframe::DEFAULT_MOTION,
+        Some(&boxes),
+    );
+    assert_eq!(AspectRatio::Portrait9x16, copy.format.ratio);
+    assert_eq!(project.format.resolution, copy.format.resolution);
+    let (_, a) = copy.find_clip("a").unwrap();
+    assert_eq!(2, a.transform.keyframes.len());
+    // b had nothing to follow: the middle of its picture, in the middle.
+    let (_, b) = copy.find_clip("b").unwrap();
+    assert_eq!(Transform::default(), b.transform.value);
+    // The picture in picture keeps its place; the title comes inside.
+    assert_eq!(pip.transform, copy.find_clip("pip").unwrap().1.transform);
+    let moved_title = copy.find_clip("title").unwrap().1.transform.value;
+    assert!((moved_title.x - 0.25).abs() < 0.0001);
+    // Without boxes, titles stay where they were.
+    let loose = Reframe::apply(
+        &project,
+        AspectRatio::Portrait9x16,
+        Follow::Fixed,
+        &HashMap::new(),
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    assert_eq!(
+        title.transform,
+        loose.find_clip("title").unwrap().1.transform
+    );
+}
