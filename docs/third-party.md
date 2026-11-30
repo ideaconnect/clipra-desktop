@@ -20,6 +20,13 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | Sonic, as in AndroidX Media3 1.11.0 (`Sonic.java`, based on Bill Cox's Sonic library), ported to Rust in `crates/clipra-audio/src/sonic.rs` with its license header | Speed changes with pitch kept, pitch and rate changes (`clipra-audio`) | Apache-2.0 |
 | parley, vello, skrifa | Text layout and GPU rendering (`clipra-text`) | MIT or Apache-2.0 |
 | serde, serde_json | Project files (`clipra-model`) | MIT or Apache-2.0 |
+| rtrb | The lock-free queue between the audio mixer and the sound device (`clipra-audio`) | MIT or Apache-2.0 |
+| image (PNG and JPEG only) | Thumbnails, filmstrips, photos (`clipra-engine`) | MIT or Apache-2.0 |
+| rfd (XDG portal backend) | Native file dialogs (`clipra-platform`) | MIT |
+| open | Opening files and folders with the system's apps (`clipra-platform`) | MIT |
+| sha2 | Media fingerprints and model checksums (`clipra-media`) | MIT or Apache-2.0 |
+| bindgen (build time) | Generates the FFmpeg bindings (`clipra-media-sys`) | BSD-3-Clause |
+| tiny-skia, png (tests only) | Rebuild the mobile golden scenes, read and write golden images | BSD-3-Clause; MIT or Apache-2.0 |
 
 ## Models
 

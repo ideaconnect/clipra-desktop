@@ -56,7 +56,8 @@ Rules:
 
 - `SharedDevice::create()` picks the adapter, creates the Vulkan device through `wgpu-hal` with the graphics, compute, transfer, video decode and video encode queues and the needed extensions, and wraps it as a `wgpu::Device` and `wgpu::Queue`. The same device is handed to FFmpeg (filling `AVVulkanDeviceContext`, with queue locking) and to Slint (`WGPUConfiguration::Manual`).
 - `import_vk_frame(&AVVkFrame)` wraps the decoded `VkImage` planes as wgpu textures with their current layout and registers the frame's timeline semaphore as a wait on the next submission.
-- Passes (WGSL, ported from the mobile `Shaders.kt`): `yuv_to_rgb` (NV12, P010, BT.601/709, full or limited range), `clip` (draw a transformed, cropped quad), `blend` (16 modes), `grade` (adjust, HSL, LUT as a 3D texture), `filter` (24 filters), `blur` (separable Gaussian, compute), `transition` (24), `cutout` (mask and chroma key), `mask` (rectangle and oval with feather), `copy`, `tone_map` (HDR to SDR).
+- Passes (WGSL, ported from the mobile `Shaders.kt`, `crates/clipra-gpu/src/shaders/`): `yuv_to_rgb` (NV12, P010, BT.601/709, full or limited range), `clip` (draw a transformed, cropped quad), `blend` (16 modes), `grade` (adjust, HSL, LUT as a 3D half-float texture), `filter` (24 filters; the rectangle or oval mask with feather and invert is applied inside it, as on mobile), `blur` (25-tap Gaussian, a fragment pass as on mobile), `transition` (24), `cutout` (person mask and chroma key), `copy`. `tone_map` (HDR to SDR) is still to come (ADR 0004).
+- Textures between passes keep straight alpha, as on mobile (premultiplied only inside the transition and gradient maths), in `Rgba16Float`, clamped to 0..1 after each pass.
 - Render targets are `Rgba16Float`. The final frame is converted to the output format (`Rgba8Unorm` for the preview, NV12 for the encoder) in a last pass.
 
 ## 6. Engine (`clipra-engine`)
