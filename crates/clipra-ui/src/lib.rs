@@ -25,6 +25,7 @@ mod masks;
 pub mod models_vm;
 pub mod onboarding;
 pub mod openh264_vm;
+pub mod panes;
 pub mod reframe;
 pub mod settings_vm;
 pub mod spike;

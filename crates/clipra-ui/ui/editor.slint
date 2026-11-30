@@ -5,7 +5,8 @@
 // project state of its own.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, Icons, KeyboardFocus, Metrics, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, EditorPanes, Icons, KeyboardFocus, Metrics, Pressable } from "components/base.slint";
+import { Splitter } from "components/splitter.slint";
 import { GhostButton, IconButton, PrimaryButton, SecondaryButton, TogglePill } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
 import { TabStrip } from "components/segmented.slint";
@@ -1093,9 +1094,18 @@ component Toast inherits Rectangle {
 }
 
 export component EditorScreen inherits Rectangle {
-    // The timeline keeps the board's 320 px from the minimum window height to the reference
-    // size and takes the extra height beyond; the preview takes the extra width.
-    private property <length> main-height: max(Metrics.editor-main-min-height, min(Metrics.editor-main-max-height, root.height - Metrics.editor-header-height - Metrics.timeline-height));
+    // The height under the header, which the row of panes and the timeline share.
+    private property <length> below-header: root.height - Metrics.editor-header-height;
+    // The timeline as it was dragged, or by default 40% of the height under the header and at
+    // least the board's 320 px (so the boards' 1280 × 800 keeps the board's sizes). The row above
+    // keeps at least 348 px and the timeline at least 200 px. The preview takes the extra width.
+    private property <length> timeline-wanted: EditorPanes.timeline-height > 0 ? EditorPanes.timeline-height : max(Metrics.timeline-height, root.below-header * 0.4);
+    private property <length> main-height: max(Metrics.editor-main-min-height, min(root.below-header - EditorPanes.timeline-min-height, root.below-header - root.timeline-wanted));
+    // The side panes as they were dragged, never narrower than the boards' and leaving the
+    // preview at least 400 px.
+    private property <length> preview-min-width: 400px;
+    private property <length> inspector-width: max(Metrics.inspector-width, min(EditorPanes.inspector-width, EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - Metrics.library-width - root.preview-min-width));
+    private property <length> library-width: max(Metrics.library-width, min(EditorPanes.library-width, EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - root.inspector-width - root.preview-min-width));
     // Captions has its own panels (ui/captions/, ui/transcript.slint).
     private property <bool> captions: EditorState.tool == EditorTool.captions;
     private property <bool> edit-by-text: root.captions && CaptionsState.edit-by-text;
@@ -1111,8 +1121,12 @@ export component EditorScreen inherits Rectangle {
         HorizontalLayout {
             height: root.main-height;
             ToolRail { }
-            if !root.captions: LibraryPanel { }
-            if root.captions && !root.edit-by-text: CaptionsLibrary { }
+            if !root.captions: LibraryPanel {
+                width: root.library-width;
+            }
+            if root.captions && !root.edit-by-text: CaptionsLibrary {
+                width: root.library-width;
+            }
             // Wide beside the preview, a little wider than it (TabletTranscript).
             if root.edit-by-text: EditByTextPanel {
                 horizontal-stretch: 1.1;
@@ -1122,10 +1136,14 @@ export component EditorScreen inherits Rectangle {
             PreviewPane {
                 horizontal-stretch: 1;
             }
-            if !root.stabilizing && !root.captions && !root.tool-panel && LibraryState.inspector == LibraryInspector.none: Inspector { }
-            if !root.stabilizing && root.captions && !root.edit-by-text: CaptionsInspector { }
+            if !root.stabilizing && !root.captions && !root.tool-panel && LibraryState.inspector == LibraryInspector.none: Inspector {
+                width: root.inspector-width;
+            }
+            if !root.stabilizing && root.captions && !root.edit-by-text: CaptionsInspector {
+                width: root.inspector-width;
+            }
             if !root.stabilizing && root.tool-panel: Rectangle {
-                width: Metrics.inspector-width;
+                width: root.inspector-width;
                 Divider {
                     x: 0;
                     width: Metrics.divider;
@@ -1140,7 +1158,7 @@ export component EditorScreen inherits Rectangle {
                 }
             }
             if !root.stabilizing && !root.captions && !root.tool-panel && LibraryState.inspector != LibraryInspector.none: Rectangle {
-                width: Metrics.inspector-width;
+                width: root.inspector-width;
                 Divider {
                     x: 0;
                     width: Metrics.divider;
@@ -1158,7 +1176,9 @@ export component EditorScreen inherits Rectangle {
                     width: parent.width - Metrics.divider;
                 }
             }
-            if root.stabilizing: StabilizePanel { }
+            if root.stabilizing: StabilizePanel {
+                width: root.inspector-width;
+            }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -1261,6 +1281,59 @@ export component EditorScreen inherits Rectangle {
                 height: parent.height - self.y;
                 scroll: EditorState.timeline-scroll;
             }
+        }
+    }
+
+    // The borders that can be dragged (desktop): the timeline's top, the library's right edge and
+    // the inspector's left edge. A double-click puts one back.
+    Splitter {
+        x: 0;
+        y: Metrics.editor-header-height + root.main-height - self.height / 2;
+        width: root.width;
+        height: 6px;
+        dragged(y) => {
+            EditorPanes.timeline-height = max(EditorPanes.timeline-min-height, min(root.below-header - Metrics.editor-main-min-height, root.height - (y - root.absolute-position.y)));
+        }
+        released => {
+            EditorPanes.changed();
+        }
+        reset => {
+            EditorPanes.timeline-height = 0;
+            EditorPanes.changed();
+        }
+    }
+    if !root.edit-by-text: Splitter {
+        vertical: true;
+        x: Metrics.tool-rail-width + root.library-width - self.width / 2;
+        y: Metrics.editor-header-height;
+        width: 6px;
+        height: root.main-height;
+        dragged(x) => {
+            EditorPanes.library-width = max(Metrics.library-width, min(EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - root.inspector-width - root.preview-min-width, x - root.absolute-position.x - Metrics.tool-rail-width));
+        }
+        released => {
+            EditorPanes.changed();
+        }
+        reset => {
+            EditorPanes.library-width = Metrics.library-width;
+            EditorPanes.changed();
+        }
+    }
+    if !root.edit-by-text: Splitter {
+        vertical: true;
+        x: root.width - root.inspector-width - self.width / 2;
+        y: Metrics.editor-header-height;
+        width: 6px;
+        height: root.main-height;
+        dragged(x) => {
+            EditorPanes.inspector-width = max(Metrics.inspector-width, min(EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - root.library-width - root.preview-min-width, root.width - (x - root.absolute-position.x)));
+        }
+        released => {
+            EditorPanes.changed();
+        }
+        reset => {
+            EditorPanes.inspector-width = Metrics.inspector-width;
+            EditorPanes.changed();
         }
     }
 

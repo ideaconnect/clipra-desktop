@@ -247,6 +247,7 @@ Screen: `Onboarding`.
 Screens: all `Tablet*` boards.
 
 - Landscape layout: tool rail (Media, Audio, Text, Effects, Transitions, Captions), a library panel, the preview, an inspector, and a full-width timeline with layer headers.
+- Desktop: the borders between the panes can be dragged: the timeline's top (the timeline keeps at least 200 px and the row above at least 348 px), the library's right edge and the inspector's left edge (from the boards' 300 and 320 px up to 640 px, leaving the preview at least 400 px). A double-click puts a border back. The sizes are kept between sessions. By default the timeline takes 40% of the height under the header, at least the board's 320 px, so the boards' 1280 × 800 shows the board's sizes and a larger window gives the preview the room.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
 - Home combines the project grid with an inline New project panel.
 - Dark theme only, as on mobile.

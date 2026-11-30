@@ -30,6 +30,19 @@ fn yes() -> bool {
     true
 }
 
+/// The editor's panes as they were dragged (spec section 20), in logical pixels. The UI keeps
+/// them within the window, so any value read here is safe to show.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaneSizes {
+    /// The timeline's height; 0 for the default share of the window.
+    #[serde(rename = "timelineHeight")]
+    pub timeline_height: f32,
+    #[serde(rename = "libraryWidth")]
+    pub library_width: f32,
+    #[serde(rename = "inspectorWidth")]
+    pub inspector_width: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -53,6 +66,9 @@ pub struct Settings {
     /// loaded, and a downloaded one stays on disk.
     #[serde(rename = "useOpenH264")]
     pub use_openh264: bool,
+    /// Desktop: the editor's panes as they were last dragged; `None` for the defaults.
+    #[serde(rename = "editorPanes", skip_serializing_if = "Option::is_none")]
+    pub editor_panes: Option<PaneSizes>,
 }
 
 impl Default for Settings {
@@ -65,6 +81,7 @@ impl Default for Settings {
             onboarded: false,
             caption_model: None,
             use_openh264: yes(),
+            editor_panes: None,
         }
     }
 }
@@ -140,6 +157,36 @@ mod tests {
         assert_eq!(Settings::load(&path), off);
         std::fs::write(&path, r#"{"askOnMetered":false}"#).unwrap();
         assert!(Settings::load(&path).use_openh264);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The dragged panes are kept, and settings without them read as the defaults.
+    #[test]
+    fn the_editor_panes_round_trip() {
+        let dir =
+            std::env::temp_dir().join(format!("clipra-settings-{}", crate::library::new_id()));
+        let path = dir.join("settings.json");
+        Settings::default().save(&path).unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("editorPanes")
+        );
+        let dragged = Settings {
+            editor_panes: Some(PaneSizes {
+                timeline_height: 540.0,
+                library_width: 420.0,
+                inspector_width: 380.0,
+            }),
+            ..Settings::default()
+        };
+        dragged.save(&path).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"timelineHeight\": 540.0")
+        );
+        assert_eq!(Settings::load(&path), dragged);
         std::fs::remove_dir_all(dir).ok();
     }
 }

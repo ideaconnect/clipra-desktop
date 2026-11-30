@@ -67,16 +67,30 @@ export global Metrics {
     out property <length> tool-rail-width: 72px;
     out property <length> library-width: 300px;
     out property <length> inspector-width: 320px;
-    // The main row (library, preview, inspector): the board's 400 px plus the 28 px its tablet
-    // status area takes, so the timeline keeps the board's 320 px at the 1280 × 800 reference.
-    // It gives way down to 348 px so the timeline keeps 320 px at the 720 px minimum height.
-    out property <length> editor-main-max-height: 428px;
+    // The main row (library, preview, inspector) is the board's 400 px plus the 28 px its tablet
+    // status area takes at the 1280 × 800 reference, so the timeline keeps the board's 320 px. It
+    // gives way down to 348 px so the timeline keeps 320 px at the 720 px minimum height.
     out property <length> editor-main-min-height: 348px;
     out property <length> timeline-height: 320px;
     out property <length> timeline-toolbar-height: 48px;
     out property <length> home-header-height: 64px;
     out property <length> new-project-width: 440px;
     out property <length> divider: 1px;
+}
+
+// The editor's panes as they were dragged (desktop, spec section 20): the timeline's height and
+// the library's and the inspector's widths. The view model keeps them between sessions. A
+// timeline height of 0 is the default: 40% of the height under the header, at least the board's
+// 320 px.
+export global EditorPanes {
+    in-out property <length> timeline-height: 0px;
+    in-out property <length> library-width: Metrics.library-width;
+    in-out property <length> inspector-width: Metrics.inspector-width;
+    // The narrowest the timeline and the row above it get, and the widest the side panes get.
+    out property <length> timeline-min-height: 200px;
+    out property <length> side-max-width: 640px;
+    // A border was let go, or put back with a double-click: the view model keeps the sizes.
+    callback changed();
 }
 
 // A 1 px divider line between panes.

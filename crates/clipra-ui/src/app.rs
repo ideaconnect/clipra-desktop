@@ -231,6 +231,7 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
     crate::onboarding::bind(&ui);
     crate::export_vm::bind(&ui);
     crate::support::bind(&ui);
+    crate::panes::bind(&ui);
     window.on_key_pressed(|text, control, shift, alt| {
         let mut handled = false;
         with_ui(|ui| {
