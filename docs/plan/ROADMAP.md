@@ -287,7 +287,7 @@ Budgets met on the reference and minimum machines, accessibility, onboarding, fi
 - [~] `M10-budgets` Meet the budgets on both machines - depends on M6-export, M8-whisper, M9-cutout
   - cargo xtask budgets on the reference and minimum machines; profile and fix.
   - Done when: Every budget of ADR 0006 holds
-- [ ] `M10-a11y` Accessibility - depends on M3-input
+- [~] `M10-a11y` Accessibility - depends on M3-input
   - Accessible names, clip announcements, focus order, contrast checks.
   - Done when: Orca reads every control and timeline clip
 - [x] `M10-onboarding` Onboarding and first-run checks - depends on M8-models
