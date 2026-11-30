@@ -1,0 +1,156 @@
+//! The desktop media resolver: what the render timeline needs from outside the project
+//! (ProjectRender's `MediaResolver`). Media are files at the `file://` paths of the project's
+//! assets (ADR 0003); the preview uses a proxy when one is made and proxies are on (ADR 0004,
+//! point 8); the export always reads originals. Pictures are only described here; the
+//! compositor draws them.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use clipra_model::animations::TextMotion;
+use clipra_model::cube_lut::CubeLut;
+use clipra_model::{CaptionSpec, MediaAsset, TextSpec};
+
+use crate::cache::MediaCache;
+use crate::import::uri_path;
+use crate::render::project_render::{MediaResolver, built_in_lut};
+use crate::render::timeline::Picture;
+
+/// Which files a render reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// The preview: proxies where they are made (and proxies are on).
+    Preview { proxies: bool },
+    /// The export: originals only.
+    Export,
+}
+
+pub struct DesktopResolver {
+    cache: MediaCache,
+    luts_dir: PathBuf,
+    purpose: Purpose,
+    imported_luts: Mutex<HashMap<String, Option<Arc<CubeLut>>>>,
+}
+
+impl DesktopResolver {
+    pub fn new(cache: MediaCache, luts_dir: impl Into<PathBuf>, purpose: Purpose) -> Self {
+        Self {
+            cache,
+            luts_dir: luts_dir.into(),
+            purpose,
+            imported_luts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The original file of `asset`, when it is where the project says.
+    pub fn original(asset: &MediaAsset) -> Option<PathBuf> {
+        uri_path(&asset.uri).filter(|p| p.is_file())
+    }
+
+    /// Whether `asset` is missing (deleted, moved, or a phone's `content://` link): it plays as
+    /// missing media until it is relinked (ADR 0003).
+    pub fn is_missing(asset: &MediaAsset) -> bool {
+        Self::original(asset).is_none()
+    }
+
+    fn imported_lut(&self, hash: &str) -> Option<Arc<CubeLut>> {
+        let mut luts = self.imported_luts.lock().unwrap();
+        luts.entry(hash.to_string())
+            .or_insert_with(|| {
+                let path = self.luts_dir.join(format!("{hash}.cube"));
+                let text = std::fs::read_to_string(&path).ok()?;
+                match CubeLut::parse(&text) {
+                    Ok(lut) => Some(Arc::new(lut)),
+                    Err(e) => {
+                        log::warn!("LUT {}: {e:?}", path.display());
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+}
+
+impl MediaResolver for DesktopResolver {
+    fn source(&self, asset: &MediaAsset) -> Option<PathBuf> {
+        if let Purpose::Preview { proxies: true } = self.purpose {
+            let proxy = self.cache.proxy(&asset.id);
+            if proxy.is_file() {
+                return Some(proxy);
+            }
+        }
+        Self::original(asset)
+    }
+
+    fn image(&self, asset: &MediaAsset) -> Option<Picture> {
+        Self::original(asset).map(|path| Picture::Photo {
+            media_id: asset.id.clone(),
+            path,
+        })
+    }
+
+    fn text(&self, spec: &Arc<TextSpec>, card: bool, width: i32, height: i32) -> Option<Picture> {
+        Some(Picture::Text {
+            spec: spec.clone(),
+            card,
+            width,
+            height,
+            motion: None,
+        })
+    }
+
+    fn animated_text(
+        &self,
+        spec: &Arc<TextSpec>,
+        card: bool,
+        width: i32,
+        height: i32,
+        motion: &TextMotion,
+    ) -> Option<Picture> {
+        Some(Picture::Text {
+            spec: spec.clone(),
+            card,
+            width,
+            height,
+            motion: Some(motion.clone()),
+        })
+    }
+
+    fn caption(
+        &self,
+        caption: &Arc<CaptionSpec>,
+        current: i32,
+        width: i32,
+        height: i32,
+    ) -> Option<Picture> {
+        Some(Picture::Caption {
+            caption: caption.clone(),
+            current,
+            width,
+            height,
+        })
+    }
+
+    fn lut(&self, id: &str) -> Option<Arc<CubeLut>> {
+        match id.split_once(':') {
+            Some(("builtin", _)) | None => built_in_lut(id),
+            Some(("imported", hash)) => self.imported_lut(hash),
+            Some(_) => None,
+        }
+    }
+}
+
+/// Copies a `.cube` file into the LUT library under its content hash (spec section 9: imported
+/// LUTs live outside the project), and returns its id (`imported:<hash>`).
+pub fn import_lut(luts_dir: &Path, file: &Path) -> std::io::Result<String> {
+    let (hash, _) = clipra_media::fingerprint(file)?;
+    std::fs::create_dir_all(luts_dir)?;
+    std::fs::copy(file, luts_dir.join(format!("{hash}.cube")))?;
+    let name = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::fs::write(luts_dir.join(format!("{hash}.name")), name)?;
+    Ok(format!("imported:{hash}"))
+}

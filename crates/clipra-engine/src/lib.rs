@@ -8,6 +8,7 @@ pub mod import;
 pub mod jobs;
 pub mod library;
 pub mod render;
+pub mod resolver;
 pub mod session;
 pub mod source;
 pub mod video_import;
