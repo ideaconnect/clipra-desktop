@@ -192,7 +192,7 @@ fn build_rnnoise(out: &Path) -> PathBuf {
     let build = out.join("rnnoise-build");
     let mut configure = Command::new("cmake");
     configure.arg("-S").arg(&native).arg("-B").arg(&build);
-    if !build.join("CMakeCache.txt").is_file() && has_ninja() {
+    if !build.join("CMakeCache.txt").is_file() && use_ninja() {
         configure.args(["-G", "Ninja"]);
     }
     configure
@@ -208,6 +208,13 @@ fn build_rnnoise(out: &Path) -> PathBuf {
         &jobs,
     ]));
     build.join("lib")
+}
+
+/// Ninja when it is installed, except for MSVC targets: Ninja builds with the first C compiler on
+/// the PATH, which on a Windows machine can be MinGW's GCC (its objects don't link with MSVC's
+/// runtime), while CMake's default Visual Studio generator finds MSVC itself.
+fn use_ninja() -> bool {
+    env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") && has_ninja()
 }
 
 fn is_set(var: &str) -> bool {
@@ -346,7 +353,7 @@ fn build(source: &Path, spirv: Option<&Path>, out: &Path) -> PathBuf {
     let on = |b: bool| if b { "ON" } else { "OFF" };
     let mut configure = Command::new("cmake");
     configure.arg("-S").arg(&native).arg("-B").arg(&build);
-    if !build.join("CMakeCache.txt").is_file() && has_ninja() {
+    if !build.join("CMakeCache.txt").is_file() && use_ninja() {
         configure.args(["-G", "Ninja"]);
     }
     configure
@@ -532,7 +539,7 @@ fn build_marian(tree: &Path, out: &Path) -> PathBuf {
     let build = out.join("marian-build");
     let mut configure = Command::new("cmake");
     configure.arg("-S").arg(&native).arg("-B").arg(&build);
-    if !build.join("CMakeCache.txt").is_file() && has_ninja() {
+    if !build.join("CMakeCache.txt").is_file() && use_ninja() {
         configure.args(["-G", "Ninja"]);
     }
     configure
