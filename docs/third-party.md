@@ -11,7 +11,11 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | Slint (`slint` and its `i-slint-*` crates) | The UI (`clipra-ui`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (reviewed exception, ADR 0002) |
 | wgpu, wgpu-hal, naga | GPU rendering and compute on Vulkan (`clipra-gpu`) | MIT or Apache-2.0 |
 | ash | Vulkan bindings (`clipra-gpu`) | MIT or Apache-2.0 |
-| whisper.cpp (ggml-org/whisper.cpp), built with the Vulkan backend | Speech to text (`clipra-ml`) | MIT |
+| whisper.cpp v1.9.6 (ggml-org/whisper.cpp, release tarball SHA-256 `7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445`), with ggml, built by `crates/clipra-ml/build.rs` with the Vulkan backend and the CPU backend as the fallback, linked statically | Speech to text, language detection, translate to English (`clipra-ml`) | MIT |
+| SPIRV-Headers `vulkan-sdk-1.4.363.0` (KhronosGroup/SPIRV-Headers, tarball SHA-256 `5b3a0d099f5c7649e29c0938476c462e71d66ad89a0bde42fa1ba3eb476956c9`), header only, at build time | Included by ggml's Vulkan backend (`clipra-ml` build) | MIT (Khronos variant) |
+| ureq 3.5 and ureq-proto, with rustls 0.23, rustls-webpki, ring 0.17 and webpki-roots 1.0 (the Mozilla CA roots) | Model downloads over HTTPS with resumable range requests (`clipra-ml`) | MIT or Apache-2.0; rustls Apache-2.0, ISC or MIT; rustls-webpki ISC; ring Apache-2.0 and ISC; webpki-roots CDLA-Permissive-2.0 |
+| flate2 1.1 (miniz_oxide backend) | Unpacking gzipped model files (`clipra-ml`) | MIT or Apache-2.0 |
+| sha2 0.10 | SHA-256 checks of downloaded models and of the native sources (`clipra-ml`) | MIT or Apache-2.0 |
 | ONNX Runtime, through `ort` | DeepFilterNet 3 and the MediaPipe models (`clipra-ml`) | MIT |
 | Marian NMT, browsermt fork, and the libraries it builds in (as listed in the mobile `docs/third-party.md`) | Offline caption translation (`clipra-ml`) | MIT and the licenses listed there |
 | RNNoise v0.2 | Lite voice cleanup (`clipra-audio`) | BSD-3-Clause |
@@ -37,6 +41,12 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | DeepFilterNet 3 (`Rikorose/DeepFilterNet` v0.5.6, ONNX) | AI voice cleanup | MIT or Apache-2.0 | Downloaded at run time, SHA-256 checked |
 | MediaPipe selfie segmenter, BlazeFace short range, BlazeFace full range | Cutout, Follow face, Reframe | Apache-2.0 | Converted to ONNX by `xtask models` and bundled, with provenance (ADR 0005) |
 | Mozilla Firefox Translations models (en-pl, en-de) | Offline caption translation | MPL-2.0 (model data) | Downloaded at run time from Mozilla, unmodified (ADR 0002) |
+
+## Test media
+
+| File | Source | License |
+|---|---|---|
+| `tests/media/speech-english-16k.wav` | 42 s of LibriVox "Grim: The Story of a Pike", chapter 1 (archive.org `storyofapike_1304_librivox`): the mobile golden clip `golden/speech/english.flac`, decoded to 16 kHz mono 16-bit PCM | Public domain (CC0) |
 
 ## Fonts
 

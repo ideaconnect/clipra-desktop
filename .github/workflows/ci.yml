@@ -12,6 +12,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # clipra-ml without whisper.cpp: these machines have no glslc for ggml's Vulkan shaders.
+  # Whisper::load says it is not available and the transcription tests skip.
+  CLIPRA_NO_WHISPER: "1"
 
 jobs:
   linux:
