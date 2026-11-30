@@ -2,10 +2,12 @@ import { Theme } from "theme.slint";
 import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView } from "timeline.slint";
 import { EditorScreen, EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage } from "editor.slint";
 import { HomeScreen, HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
+import { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView } from "captions/captions.slint";
 
 export { TimelineClipView, ClipKind, ClipMenu, LayerView, TransitionView }
 export { EditorState, EditorTool, MediaSource, InspectorTab, TimelineTool, TransformField, MediaItemView, PreviewSelection, ClipInspectorView, EditorMessage }
 export { HomeState, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
+export { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView }
 
 export enum Screen { home, editor }
 

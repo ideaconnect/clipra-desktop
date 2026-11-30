@@ -17,7 +17,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | flate2 1.1 (miniz_oxide backend) | Unpacking gzipped model files (`clipra-ml`) | MIT or Apache-2.0 |
 | sha2 0.10 | SHA-256 checks of downloaded models and of the native sources (`clipra-ml`) | MIT or Apache-2.0 |
 | ONNX Runtime, through `ort` | DeepFilterNet 3 and the MediaPipe models (`clipra-ml`) | MIT |
-| Marian NMT, browsermt fork, and the libraries it builds in (as listed in the mobile `docs/third-party.md`) | Offline caption translation (`clipra-ml`) | MIT and the licenses listed there |
+| Marian NMT, browsermt fork (`browsermt/marian-dev` at `2781d735`), with SentencePiece (`browsermt/sentencepiece` at `ae41b774`), intgemm (`kpu/intgemm` at `f7401513`), ruy (`google/ruy` at `2d950b3b`), cpuinfo and clog (`pytorch/cpuinfo` at `5916273f`) and simd_utils (`browsermt/simd_utils` at `d0793d86`), the commits the mobile app pins, each GitHub archive checked with SHA-256 and built by `crates/clipra-ml/build.rs` for the CPU (int8 products through intgemm, float products through ruy, no BLAS), linked statically; with the code Marian builds in (CLI11, cnpy, faiss, mio, phf, spdlog, yaml-cpp, zstr, pathie-cpp, zlib, half_float, sse_mathfun) | Offline caption translation (`clipra-ml`, ADR 0005) | MIT (Marian, intgemm); SentencePiece and ruy Apache-2.0; cpuinfo, clog, simd_utils and pathie-cpp BSD-2-Clause; CLI11 BSD-3-Clause; cnpy, faiss, mio, phf, spdlog, yaml-cpp and zstr MIT; zlib and sse_mathfun Zlib; half_float BSD-3-Clause |
 | RNNoise v0.2 | Lite voice cleanup (`clipra-audio`) | BSD-3-Clause |
 | dav1d, SVT-AV1, OpenH264, libopus (linked by our FFmpeg) | Software AV1 decode, AV1 and H.264 software encode, Opus | dav1d: BSD-2-Clause AND ISC; SVT-AV1: BSD-3-Clause-Clear with the Alliance for Open Media Patent License 1.0, AND MIT, ISC, BSD-2-Clause and public domain parts (Fedora's expression: `LicenseRef-BSD-3-Clause-Clear-WITH-AdditionRef-AOMPL-1.0 AND MIT AND ISC AND LicenseRef-Fedora-Public-Domain AND BSD-2-Clause`); OpenH264: BSD-2-Clause; libopus: BSD-3-Clause AND BSD-2-Clause |
 | noopenh264 2.6.0 (`distro-openh264/noopenh264`), Flatpak only | Stands in for OpenH264 so that FFmpeg links; it fails cleanly when asked to encode | BSD-2-Clause AND LGPL-2.1-or-later |
@@ -32,7 +32,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | image (PNG and JPEG only) | Thumbnails, filmstrips, photos (`clipra-engine`) | MIT or Apache-2.0 |
 | rfd (XDG portal backend) | Native file dialogs (`clipra-platform`) | MIT |
 | open | Opening files and folders with the system's apps (`clipra-platform`) | MIT |
-| jiff | Local calendar days and dates for "Edited yesterday" on Home (`clipra-ui`) | MIT or Unlicense |
+| jiff | Local calendar days and dates for "Edited yesterday" on Home, and the time in a saved `.srt` file's name (`clipra-ui`) | MIT or Unlicense |
 | sys-locale | The system language, so the view models' words follow it as Slint's do (`clipra-ui`) | MIT or Apache-2.0 |
 | sha2 | Media fingerprints and model checksums (`clipra-media`) | MIT or Apache-2.0 |
 | bindgen (build time) | Generates the FFmpeg bindings (`clipra-media-sys`) | BSD-3-Clause |

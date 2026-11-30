@@ -63,6 +63,9 @@ jobs:
     env:
       FFMPEG_DIR: ${{ github.workspace }}\ffmpeg
       VULKAN_HEADERS_DIR: ${{ github.workspace }}\vulkan-headers
+      # clipra-ml without Marian: its MSVC build is not set up yet. Marian::open says it is not
+      # available and the translation test skips.
+      CLIPRA_NO_MARIAN: "1"
     steps:
       - uses: actions/checkout@v4
       - name: FFmpeg 9.1 (LGPL, shared) and Vulkan headers

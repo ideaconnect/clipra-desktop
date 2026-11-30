@@ -20,8 +20,7 @@ use crate::app::{Ui, post, with_ui};
 use crate::labels;
 use crate::tr::tr;
 use crate::{
-    EditorTool, HomeState, MosaicLayout, ProjectBackground, ProjectCardView, ProjectRatio,
-    ProjectResolution,
+    HomeState, MosaicLayout, ProjectBackground, ProjectCardView, ProjectRatio, ProjectResolution,
 };
 
 /// How the library is ordered.
@@ -212,12 +211,7 @@ fn create(ui: &Rc<Ui>, then: Then) {
             Then::Edit => {}
             Then::TextCard => editor.select_first(ui),
             Then::Import => editor.import_media(ui),
-            Then::Captions => {
-                ui.window
-                    .global::<crate::EditorState>()
-                    .set_tool(EditorTool::Captions);
-                editor.import_media(ui);
-            }
+            Then::Captions => crate::captions::start_from_home(ui),
             Then::Files(files) => crate::editor::import_files(ui, files),
         }
     }

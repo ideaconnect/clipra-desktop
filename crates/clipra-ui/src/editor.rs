@@ -153,6 +153,8 @@ pub struct EditorVm {
     /// Media whose camera motion is being analysed, and when that was last checked.
     stabilizing: HashSet<String>,
     stabilize_checked: Instant,
+    /// Auto captions, caption editing, translation and Edit by text (src/captions/).
+    pub(crate) captions: crate::captions::CaptionsVm,
 }
 
 impl EditorVm {
@@ -209,14 +211,16 @@ impl EditorVm {
             exporting: None,
             stabilizing: HashSet::new(),
             stabilize_checked: Instant::now(),
+            captions: crate::captions::CaptionsVm::new(ui),
         }
     }
 
     /// Saves what is pending; the editor is closing.
-    pub fn close(self) {
+    pub fn close(mut self) {
         if let Some(e) = &self.exporting {
             e.control.cancel();
         }
+        self.captions.stop();
         self.session.flush();
     }
 
@@ -964,6 +968,7 @@ impl EditorVm {
     /// Draws the preview when it plays or changed; called every few milliseconds.
     pub fn tick(&mut self, ui: &Rc<Ui>) {
         self.check_stabilizing(ui);
+        self.tick_captions(ui);
         if let Some((speed, since)) = self.reverse {
             let back = (since.elapsed().as_secs_f64() * speed * 1e6) as i64;
             self.reverse = Some((speed, Instant::now()));
@@ -1189,6 +1194,7 @@ impl EditorVm {
                 )),
             });
         }
+        self.refresh_captions(ui);
     }
 
     /// The filmstrip frame of a video clip (its first frame), or a photo's thumbnail.
@@ -1558,6 +1564,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
     });
+    crate::captions::bind(ui);
 }
 
 #[cfg(test)]

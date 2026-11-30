@@ -601,3 +601,427 @@ msgstr "Kopiuj"
 
 msgid "Paste"
 msgstr "Wklej"
+
+# ---------------------------------------------------------------------------------------------
+# Auto captions, caption editing and styles, offline translation and Edit by text
+# (ui/captions/, ui/transcript.slint, src/captions/; M8-captions, M8-translate, M8-edit-by-text).
+# The words and plurals follow the mobile feature/captions values-pl; "phone" becomes "computer".
+# ---------------------------------------------------------------------------------------------
+
+msgid "All tracks"
+msgstr "Wszystkie ścieżki"
+
+msgid "Auto-detect"
+msgstr "Wykryj"
+
+msgid "Bold pop"
+msgstr "Wyrazisty"
+
+msgid "Bottom"
+msgstr "Dół"
+
+msgid "Boxed"
+msgstr "W ramce"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "Caption styles"
+msgstr "Style napisów"
+
+msgid "Captions in {} added"
+msgstr "Dodano napisy: {}"
+
+msgid "Captions saved"
+msgstr "Napisy zapisane"
+
+msgid "Clean"
+msgstr "Czysty"
+
+msgid "Close search"
+msgstr "Zamknij wyszukiwanie"
+
+msgid "Couldn't read captions from that file"
+msgstr "Nie udało się odczytać napisów z tego pliku"
+
+msgid "Couldn't save the captions there"
+msgstr "Nie udało się tam zapisać napisów"
+
+msgid "Couldn't translate the captions. Try again."
+msgstr "Nie udało się przetłumaczyć napisów. Spróbuj ponownie."
+
+msgid "Cut filler words"
+msgstr "Wytnij wtrącenia"
+
+msgid "Cut pauses"
+msgstr "Wytnij pauzy"
+
+msgid "Cuts ripple through every layer"
+msgstr "Cięcia przesuwają każdą warstwę"
+
+msgid "Download {}"
+msgstr "Pobierz {}"
+
+msgid "Download {} and generate"
+msgstr "Pobierz {} i utwórz"
+
+msgid "Downloading…"
+msgstr "Pobieranie…"
+
+msgid "Edit by text"
+msgstr "Edycja przez tekst"
+
+msgid "Edit word"
+msgstr "Edytuj słowo"
+
+msgid "Fastest, rough on accents and noise"
+msgstr "Najszybszy, słabszy przy szumie"
+
+msgid "Find"
+msgstr "Znajdź"
+
+msgid "From {} into"
+msgstr "Z języka: {} na"
+
+msgid "Generate captions"
+msgstr "Utwórz napisy"
+
+msgid "Generate with {}"
+msgstr "Utwórz modelem {}"
+
+msgid "Get"
+msgstr "Pobierz"
+
+msgid "Get {}"
+msgstr "Pobierz {}"
+
+msgid "Good balance for most computers"
+msgstr "Dobry kompromis"
+
+msgid "Highlight each word as it is spoken"
+msgstr "Podświetlaj słowo, które właśnie pada"
+
+msgid "Import .srt"
+msgstr "Importuj .srt"
+
+msgid "Import .srt instead"
+msgstr "Zamiast tego importuj .srt"
+
+msgid "Installed"
+msgstr "Zainstalowany"
+
+msgid "Karaoke"
+msgstr "Karaoke"
+
+msgid "Length"
+msgstr "Długość"
+
+msgid "Listen to"
+msgstr "Słuchaj"
+
+msgid "L{} · top of the stack"
+msgstr "L{} · na samej górze"
+
+msgid "Main clips"
+msgstr "Główne klipy"
+
+msgid "Max 2 lines per caption"
+msgstr "Maks. 2 wiersze na napis"
+
+msgid "Merge with next"
+msgstr "Połącz z następnym"
+
+msgid "Middle"
+msgstr "Środek"
+
+msgid "Minimal"
+msgstr "Minimalny"
+
+msgid "More accurate, a few times slower"
+msgstr "Dokładniejszy, wolniejszy"
+
+msgid "No captions yet. Auto captions writes them from the speech, on this device."
+msgstr "Nie ma jeszcze napisów. Automatyczne napisy zapiszą je z mowy, na tym urządzeniu."
+
+msgid "No clips with sound to listen to"
+msgstr "Brak klipów z dźwiękiem do odsłuchania"
+
+msgid "No cuts yet"
+msgstr "Brak cięć"
+
+msgid "On layer"
+msgstr "Na warstwie"
+
+msgid "On this computer"
+msgstr "Na tym komputerze"
+
+msgid "On-device"
+msgstr "Na urządzeniu"
+
+msgid "Original"
+msgstr "Oryginał"
+
+msgid "Pauses longer than"
+msgstr "Pauzy dłuższe niż"
+
+msgid "Position"
+msgstr "Pozycja"
+
+msgid "Put captions on a new top layer"
+msgstr "Umieść napisy na nowej górnej warstwie"
+
+msgid "Quantized. Most accurate, needs a fast GPU"
+msgstr "Najdokładniejszy, wymaga szybkiego GPU"
+
+msgid "Recommended"
+msgstr "Polecany"
+
+msgid "Regenerate with {}"
+msgstr "Utwórz ponownie modelem {}"
+
+msgid "Remove filler words (um, uh)"
+msgstr "Usuń wtrącenia (yyy, eee)"
+
+msgid "Removed by the transcript, closes the gap on every layer"
+msgstr "Usunięte przez transkrypcję, luka zamyka się na każdej warstwie"
+
+msgid "Replace all"
+msgstr "Zamień wszystkie"
+
+msgid "Replace the captions?"
+msgstr "Zastąpić napisy?"
+
+msgid "Replace with"
+msgstr "Zamień na"
+
+msgid "Restore all"
+msgstr "Przywróć wszystko"
+
+msgid "Runs on this computer"
+msgstr "Działa na tym komputerze"
+
+msgid "Runs on this computer. The captions never leave it."
+msgstr "Działa na tym komputerze. Napisy nigdy go nie opuszczają."
+
+msgid "Save"
+msgstr "Zapisz"
+
+msgid "Save .srt"
+msgstr "Zapisz .srt"
+
+msgid "Search and replace"
+msgstr "Szukaj i zamień"
+
+msgid "Size"
+msgstr "Rozmiar"
+
+msgid "Small or larger is noticeably more accurate for Polish."
+msgstr "Small lub większy jest wyraźnie dokładniejszy dla polskiego."
+
+msgid "Split caption"
+msgstr "Podziel napis"
+
+msgid "Split caption here"
+msgstr "Podziel napis tutaj"
+
+msgid "Spoken language"
+msgstr "Język mowy"
+
+msgid "Style"
+msgstr "Styl"
+
+msgid "The captions are in"
+msgstr "Napisy są w języku"
+
+msgid "Top"
+msgstr "Góra"
+
+msgid "Transcribe"
+msgstr "Transkrybuj"
+
+msgid "Transcribe the speech first, then cut it by its words."
+msgstr "Najpierw utwórz transkrypcję mowy, potem tnij po słowach."
+
+msgid "Transcribing… {}%"
+msgstr "Transkrypcja… {}%"
+
+msgid "Transcript"
+msgstr "Transkrypcja"
+
+msgid "Transcription failed. Try again."
+msgstr "Transkrypcja nie powiodła się. Spróbuj ponownie."
+
+msgid "Translate"
+msgstr "Tłumacz"
+
+msgid "Translate captions"
+msgstr "Przetłumacz napisy"
+
+msgid "Translate to English"
+msgstr "Tłumacz na angielski"
+
+msgid "Translating…"
+msgstr "Tłumaczenie…"
+
+msgid "Voiceover"
+msgstr "Lektor"
+
+msgid "Waiting"
+msgstr "Czeka"
+
+msgid "Waiting for the model…"
+msgstr "Czekam na model…"
+
+msgid "Whisper model"
+msgstr "Model Whisper"
+
+msgid "Whisper model (on this computer)"
+msgstr "Model Whisper (na tym komputerze)"
+
+msgid "Whisper transcribes on this computer. Your audio never leaves it, and it works offline."
+msgstr "Whisper transkrybuje na tym komputerze. Dźwięk nigdy go nie opuszcza i działa offline."
+
+msgid "Word"
+msgstr "Słowo"
+
+msgid "pause {} s"
+msgstr "pauza {} s"
+
+msgid "{count} longer than {seconds} s"
+msgstr "Dłuższe niż {seconds} s: {count}"
+
+msgid "{} found"
+msgstr "Wykryto {}"
+
+msgid "{} pt"
+msgstr "{} pt"
+
+msgid "{} · original"
+msgstr "{} · oryginał"
+
+# Spoken and caption languages, by their names (src/captions/languages.rs)
+
+msgid "English"
+msgstr "Angielski"
+
+msgid "Polish"
+msgstr "Polski"
+
+msgid "German"
+msgstr "Niemiecki"
+
+msgid "Spanish"
+msgstr "Hiszpański"
+
+msgid "French"
+msgstr "Francuski"
+
+msgid "Italian"
+msgstr "Włoski"
+
+msgid "Portuguese"
+msgstr "Portugalski"
+
+msgid "Dutch"
+msgstr "Niderlandzki"
+
+msgid "Ukrainian"
+msgstr "Ukraiński"
+
+msgid "Czech"
+msgstr "Czeski"
+
+msgid "Slovak"
+msgstr "Słowacki"
+
+msgid "Swedish"
+msgstr "Szwedzki"
+
+msgid "Danish"
+msgstr "Duński"
+
+msgid "Norwegian"
+msgstr "Norweski"
+
+msgid "Finnish"
+msgstr "Fiński"
+
+msgid "Hungarian"
+msgstr "Węgierski"
+
+msgid "Romanian"
+msgstr "Rumuński"
+
+msgid "Greek"
+msgstr "Grecki"
+
+msgid "Turkish"
+msgstr "Turecki"
+
+msgid "Russian"
+msgstr "Rosyjski"
+
+msgid "Arabic"
+msgstr "Arabski"
+
+msgid "Hindi"
+msgstr "Hindi"
+
+msgid "Japanese"
+msgstr "Japoński"
+
+msgid "Korean"
+msgstr "Koreański"
+
+msgid "Chinese"
+msgstr "Chiński"
+
+# Plurals
+
+msgid "Imported {n} caption"
+msgid_plural "Imported {n} captions"
+msgstr[0] "Zaimportowano {n} napis"
+msgstr[1] "Zaimportowano {n} napisy"
+msgstr[2] "Zaimportowano {n} napisów"
+
+msgid "Replaces the caption and its translations, edits included."
+msgid_plural "Replaces the {n} captions and their translations, edits included."
+msgstr[0] "Zastąpi napis i jego tłumaczenia, razem z poprawkami."
+msgstr[1] "Zastąpi {n} napisy i ich tłumaczenia, razem z poprawkami."
+msgstr[2] "Zastąpi {n} napisów i ich tłumaczenia, razem z poprawkami."
+
+msgid "Replaces the caption made from these clips, edits included"
+msgid_plural "Replaces the {n} captions made from these clips, edits included"
+msgstr[0] "Zastąpi napis zrobiony z tych klipów, razem z poprawkami"
+msgstr[1] "Zastąpi {n} napisy zrobione z tych klipów, razem z poprawkami"
+msgstr[2] "Zastąpi {n} napisów zrobionych z tych klipów, razem z poprawkami"
+
+msgid "Replaces the caption, edits included."
+msgid_plural "Replaces the {n} captions, edits included."
+msgstr[0] "Zastąpi napis, razem z poprawkami."
+msgstr[1] "Zastąpi {n} napisy, razem z poprawkami."
+msgstr[2] "Zastąpi {n} napisów, razem z poprawkami."
+
+msgid "{n} caption"
+msgid_plural "{n} captions"
+msgstr[0] "Napisy: {n}"
+msgstr[1] "Napisy: {n}"
+msgstr[2] "Napisy: {n}"
+
+msgid "{n} cut · {} s shorter"
+msgid_plural "{n} cuts · {} s shorter"
+msgstr[0] "{n} cięcie · krócej o {} s"
+msgstr[1] "{n} cięcia · krócej o {} s"
+msgstr[2] "{n} cięć · krócej o {} s"
+
+msgid "{n} match"
+msgid_plural "{n} matches"
+msgstr[0] "{n} wystąpienie"
+msgstr[1] "{n} wystąpienia"
+msgstr[2] "{n} wystąpień"
+
+msgid "{n} word to check"
+msgid_plural "{n} words to check"
+msgstr[0] "Słowa do sprawdzenia: {n}"
+msgstr[1] "Słowa do sprawdzenia: {n}"
+msgstr[2] "Słowa do sprawdzenia: {n}"

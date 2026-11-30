@@ -1,7 +1,7 @@
 //! Every user-visible string goes through `@tr()` with English and Polish (CLAUDE.md): each
-//! `@tr` string in `ui/`, and each `tr`, `trf` and `tr_n` string of the view models in `src/`,
-//! has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file has no stale
-//! entries.
+//! `@tr` string in `ui/`, and each `tr`, `trf` and `tr_n` string of the view models in `src/`
+//! and its folders, has a Polish translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file
+//! has no stale entries.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -81,6 +81,18 @@ fn slint_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The view models' sources, in `src/` and its folders (`src/captions/`).
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
 /// msgid (and msgid_plural) → whether every msgstr of the entry is non-empty.
 fn po_entries(po: &str) -> Vec<(String, bool)> {
     let mut entries = Vec::new();
@@ -123,9 +135,10 @@ fn every_string_has_a_polish_translation() {
         tr_strings(&std::fs::read_to_string(file).unwrap(), &mut used);
     }
     assert!(used.len() > 50, "found only {} @tr strings", used.len());
-    for entry in std::fs::read_dir(root.join("src")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tr.rs") {
+    let mut sources = Vec::new();
+    rust_files(&root.join("src"), &mut sources);
+    for path in sources {
+        if !path.ends_with("tr.rs") {
             rust_tr_strings(&std::fs::read_to_string(&path).unwrap(), &mut used);
         }
     }

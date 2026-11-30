@@ -47,6 +47,7 @@ clipra-gpu = { path = "crates/clipra-gpu" }
 clipra-engine = { path = "crates/clipra-engine" }
 clipra-ui = { path = "crates/clipra-ui" }
 clipra-text = { path = "crates/clipra-text" }
+clipra-ml = { path = "crates/clipra-ml" }
 vello = { version = "0.12", default-features = false, features = ["wgpu"] }
 parley = { version = "0.13", default-features = false, features = ["std"] }
 
