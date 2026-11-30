@@ -28,3 +28,5 @@ image.workspace = true
 [dev-dependencies]
 env_logger.workspace = true
 pollster.workspace = true
+png = "0.18"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

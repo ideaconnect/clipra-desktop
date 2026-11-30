@@ -4,6 +4,7 @@
 pub mod audio_mix;
 pub mod cache;
 pub mod encode_frame;
+pub mod frame_builder;
 pub mod import;
 pub mod jobs;
 pub mod library;
@@ -12,6 +13,9 @@ pub mod render;
 pub mod resolver;
 pub mod session;
 pub mod source;
+pub mod timeline_compositor;
 pub mod video_import;
 
+pub use frame_builder::FramePlan;
+pub use timeline_compositor::{FrameInput, TimelineCompositor};
 pub use video_import::{FrameImporter, GpuFrame, ImportError, read_rgba, upload_frame};

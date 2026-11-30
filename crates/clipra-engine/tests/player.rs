@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clipra_engine::FrameImporter;
-use clipra_engine::player::{Player, TopClipCompositor};
+use clipra_engine::player::Player;
 use clipra_engine::read_rgba;
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
+use clipra_engine::{FrameImporter, TimelineCompositor};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 
@@ -60,7 +60,7 @@ fn plays_seeks_and_draws() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let mut compositor = TopClipCompositor::new();
+    let mut compositor = TimelineCompositor::new(640);
     // The mean of the colour channels (alpha left out).
     let brightness = |pixels: &[u8]| {
         let rgb: Vec<u64> = pixels

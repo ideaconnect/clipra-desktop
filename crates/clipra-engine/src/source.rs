@@ -55,6 +55,7 @@ impl VideoSource {
         let stream = demuxer
             .best_stream(StreamKind::Video)
             .ok_or_else(|| MediaError::Unsupported("no video stream".into()))?;
+        let rotation = demuxer.stream_info(stream).rotation;
         let (commands, rx) = channel();
         commands.send(Command::Seek(start_us)).ok();
         let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
@@ -65,7 +66,7 @@ impl VideoSource {
             .spawn(move || {
                 let result = decode_loop(
                     demuxer,
-                    stream,
+                    (stream, rotation),
                     rx,
                     &thread_shared,
                     &thread_gpu,
@@ -118,6 +119,35 @@ impl VideoSource {
             return None;
         }
         Some(GpuFrameRef { guard: s })
+    }
+
+    /// Waits until the frame showing at `time_us` (media time) is settled: a later frame is
+    /// decoded too, or the stream ended. Older frames are given back on the way. For readers
+    /// that must show exactly the frame due (the export, tests); the preview takes what is
+    /// there. Returns whether a frame is ready.
+    pub fn wait_for(&self, time_us: i64, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let (lock, cv) = &*self.shared;
+        let mut s = lock.lock().unwrap();
+        loop {
+            while s.frames.len() > 1 && s.frames[1].pts_us.unwrap_or(i64::MIN) <= time_us {
+                let old = s.frames.pop_front().unwrap();
+                old.release_after(&self.gpu.queue);
+                cv.notify_all();
+            }
+            let later = s
+                .frames
+                .back()
+                .is_some_and(|f| f.pts_us.unwrap_or(i64::MIN) > time_us);
+            if later || s.ended || s.error.is_some() {
+                return !s.frames.is_empty();
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            s = cv.wait_timeout(s, deadline - now).unwrap().0;
+        }
     }
 
     /// Waits until a frame for the current seek is ready (or the stream ended).
@@ -174,7 +204,7 @@ impl Drop for VideoSource {
 
 fn decode_loop(
     mut demuxer: Demuxer,
-    stream: usize,
+    (stream, rotation): (usize, i32),
     commands: Receiver<Command>,
     shared: &Arc<(Mutex<Shared>, Condvar)>,
     gpu: &Arc<SharedDevice>,
@@ -250,13 +280,14 @@ fn decode_loop(
             let pts = frame.pts_us().unwrap_or(0);
             // Frames before the seek target are skipped, except the one just before it, which
             // shows at the target.
-            let gpu_frame = if frame.is_vulkan() {
+            let mut gpu_frame = if frame.is_vulkan() {
                 importer
                     .import(frame)
                     .map_err(|e| MediaError::Unsupported(e.to_string()))?
             } else {
                 upload_frame(gpu, &frame).map_err(|e| MediaError::Unsupported(e.to_string()))?
             };
+            gpu_frame.rotation = rotation;
             let (lock, cv) = &**shared;
             let mut s = lock.lock().unwrap();
             if s.generation != generation {
