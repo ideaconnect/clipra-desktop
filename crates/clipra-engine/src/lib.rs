@@ -2,6 +2,7 @@
 //! (docs/architecture.md, section 6).
 
 pub mod audio_mix;
+pub mod backwards;
 pub mod cache;
 pub mod cutout_file;
 pub mod cutouts;
@@ -20,6 +21,7 @@ pub mod reframer;
 pub mod relink;
 pub mod render;
 pub mod resolver;
+pub mod reversed;
 pub mod session;
 pub mod settings;
 pub mod sound_analysis;

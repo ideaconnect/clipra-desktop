@@ -40,6 +40,7 @@ use crate::{
 
 mod missing;
 mod proxies;
+mod reversed;
 mod sound;
 mod stabilize;
 
@@ -152,6 +153,9 @@ pub struct EditorVm {
     /// Videos whose need for a proxy was checked, and the proxies being made.
     proxies_checked: HashSet<String>,
     proxies_making: HashSet<String>,
+    /// Reversed clips' pictures laid out back to front for the preview (#229), one at a time;
+    /// what is being made stops when the editor closes.
+    reversed: clipra_engine::reversed::ReversedVideos,
     /// Set when the editor closes: background work for it stops.
     cancel: Arc<AtomicBool>,
     stabilize_checked: Instant,
@@ -226,6 +230,12 @@ impl EditorVm {
             relink_candidate: None,
             proxies_checked: HashSet::new(),
             proxies_making: HashSet::new(),
+            reversed: clipra_engine::reversed::ReversedVideos::new(
+                ctx.cache.clone(),
+                ctx.gpu.clone(),
+                ctx.hw.clone(),
+                ctx.importer.clone(),
+            ),
             cancel: Arc::new(AtomicBool::new(false)),
             stabilize_checked: Instant::now(),
             inspector: inspector::InspectorVm::new(ui),
@@ -280,6 +290,7 @@ impl EditorVm {
     pub(crate) fn changed(&mut self, ui: &Rc<Ui>) {
         self.request_proxies(ui);
         self.request_sound(ui);
+        self.request_reversed(ui);
         let project = self.project();
         let live: HashSet<&str> = project
             .layers

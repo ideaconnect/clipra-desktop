@@ -1,6 +1,7 @@
 //! What the export makes ready before it draws (mobile `ExportRenderer.prepareVoices` and
 //! `measured`): every clip's cleaned voice and noise reduction where the background work has not
-//! finished (#38, #39), the speech that ducking needs (#40), and every normalized clip measured
+//! finished (#38, #39), reversed clips' sound played back to front (#22), so the export never
+//! has a silent reversed clip, the speech that ducking needs (#40), and every normalized clip measured
 //! on what it plays (#37), so the export reaches the loudness target even when the cleanup took
 //! loudness away after the clip was measured.
 
@@ -10,6 +11,7 @@ use clipra_model::{Clip, ClipType, MediaAsset, Project};
 
 use crate::cache::MediaCache;
 use crate::resolver::DesktopResolver;
+use crate::reversed::ReversedSounds;
 use crate::sound_analysis::{SoundAnalyzer, loudness};
 use crate::voice_cleaner::{VoiceCleaner, played};
 
@@ -37,6 +39,8 @@ pub fn prepare(
             log::warn!("voice cleanup of {} for the export: {e}", asset.id);
         }
     }
+    // After the voices: a reversed clip plays its cleaned voice back to front (#22).
+    ReversedSounds::prepare_all(project, cache, stopped);
     analyzer.prepare(project, stopped);
     measured(project, cache)
 }

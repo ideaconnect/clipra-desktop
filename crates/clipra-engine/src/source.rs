@@ -7,6 +7,12 @@
 //! are not decoded at all. A seek just ahead (a frame step, a short scrub forward) keeps the frames
 //! decoded and decodes on from them, without going back to the key frame. A seek that lands on a
 //! key frame showing after the time (B-frames) goes back to the key frame before it.
+//!
+//! A reversed clip (#22) reads its file one of two other ways ([`Playback`]): its media back to
+//! front, a stretch at a time ([`crate::backwards`]), or the copy of it laid out back to front
+//! (#229, `reversed::ReversedVideos`), forwards, its frames given the media's times. Either way
+//! the source speaks in media time, as the mobile `VideoFrameSource` and `ReversedFrameSource`
+//! do, and its frames come in falling media time.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -17,6 +23,7 @@ use std::thread::JoinHandle;
 use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, HwDevice, MediaError, StreamKind, VideoDecoder};
 
+pub use crate::backwards::Kept;
 use crate::video_import::{FrameImporter, GpuFrame, upload_frame};
 
 /// How many decoded frames wait ahead of the playhead.
@@ -25,20 +32,90 @@ const AHEAD: usize = 4;
 /// before it: at most this much decoding instead of up to a whole GOP.
 const DECODE_ON_US: i64 = 500_000;
 
-enum Command {
-    Seek(i64),
-    /// Decode on to this time: the frames decoded so far come before it.
+/// The frame times of a copy laid out back to front are whole microseconds of its own frame
+/// rate and its muxer's time scale, a few off the media's, which would miss a frame that the
+/// media has exactly at the time (mobile `VideoFrameSource.MIRROR_ROUNDING_US`).
+pub const MIRROR_ROUNDING_US: i64 = 200;
+
+/// How a source reads its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Playback {
+    /// Forwards, as recorded.
+    Forwards,
+    /// Back to front (#22): a stretch at a time, each decoded forwards from its key frame and
+    /// handed out last frame first, while the stretch before it decodes.
+    Backwards(Kept),
+    /// A copy laid out back to front (#229), forwards: its frame at `t` holds the media's frame
+    /// at `mirror_us - t`. The source still speaks in the media's time.
+    Mirrored { mirror_us: i64 },
+}
+
+/// The file a video clip's frames come from, and how it is read
+/// ([`crate::frame_builder::clip_read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipRead {
+    pub path: PathBuf,
+    pub playback: Playback,
+}
+
+pub(crate) enum Command {
+    /// Decode from this file time, for the seek that made `generation` the source's.
+    Seek(i64, u64),
+    /// Decode on to this file time: the frames decoded so far come before it.
     Forward(i64),
     Stop,
 }
 
 #[derive(Default)]
-struct Shared {
-    frames: VecDeque<GpuFrame>,
+pub(crate) struct Shared {
+    pub(crate) frames: VecDeque<GpuFrame>,
     /// Bumped by each seek; frames decoded for an older seek are dropped.
-    generation: u64,
-    ended: bool,
-    error: Option<String>,
+    pub(crate) generation: u64,
+    pub(crate) ended: bool,
+    pub(crate) error: Option<String>,
+    /// `Some` when the frames come in falling media time (a reversed clip): the frame shown is
+    /// then the first that is not after the time asked for, give or take this much.
+    pub(crate) falling: Option<i64>,
+    /// How many frames the decoder has put out, shown or not: what reading the file cost.
+    pub(crate) decoded: u64,
+    /// How many frames reading back to front keeps at most (0 otherwise).
+    pub(crate) slots: usize,
+}
+
+impl Shared {
+    /// Gives back the frames before the one showing at `time_us`; whether any went.
+    fn pass(&mut self, time_us: i64, queue: &wgpu::Queue) -> bool {
+        let mut passed = false;
+        loop {
+            let done = match self.falling {
+                None => self.frames.len() > 1 && time(&self.frames[1]) <= time_us,
+                Some(rounding) => {
+                    self.frames.len() > 1 && time(&self.frames[0]) > time_us + rounding
+                }
+            };
+            if !done {
+                return passed;
+            }
+            let old = self.frames.pop_front().expect("two frames or more");
+            old.release_after(queue);
+            passed = true;
+        }
+    }
+
+    /// Whether the frame showing at `time_us` can't change any more: one past it is decoded.
+    fn settled(&self, time_us: i64) -> bool {
+        let Some(last) = self.frames.back() else {
+            return false;
+        };
+        match self.falling {
+            None => time(last) > time_us,
+            Some(rounding) => time(last) <= time_us + rounding,
+        }
+    }
+}
+
+fn time(frame: &GpuFrame) -> i64 {
+    frame.pts_us.unwrap_or(i64::MIN)
 }
 
 /// Decodes one file's video on its own thread.
@@ -47,12 +124,43 @@ pub struct VideoSource {
     shared: Arc<(Mutex<Shared>, Condvar)>,
     thread: Option<JoinHandle<()>>,
     gpu: Arc<SharedDevice>,
+    playback: Playback,
 }
 
 impl VideoSource {
-    /// Starts decoding `path` from `start_us` (media time).
+    /// Starts decoding `path` forwards from `start_us` (media time).
     pub fn open(
         path: PathBuf,
+        start_us: i64,
+        gpu: Arc<SharedDevice>,
+        hw: Option<Arc<HwDevice>>,
+        importer: Arc<FrameImporter>,
+    ) -> Result<Self, MediaError> {
+        Self::open_as(path, Playback::Forwards, start_us, gpu, hw, importer)
+    }
+
+    /// Starts decoding a clip's file as [`ClipRead`] says, from `start_us` (media time).
+    pub fn open_read(
+        read: &ClipRead,
+        start_us: i64,
+        gpu: Arc<SharedDevice>,
+        hw: Option<Arc<HwDevice>>,
+        importer: Arc<FrameImporter>,
+    ) -> Result<Self, MediaError> {
+        Self::open_as(
+            read.path.clone(),
+            read.playback,
+            start_us,
+            gpu,
+            hw,
+            importer,
+        )
+    }
+
+    /// Starts decoding `path` the `playback` way from `start_us` (media time).
+    pub fn open_as(
+        path: PathBuf,
+        playback: Playback,
         start_us: i64,
         gpu: Arc<SharedDevice>,
         hw: Option<Arc<HwDevice>>,
@@ -65,22 +173,55 @@ impl VideoSource {
             .ok_or_else(|| MediaError::Unsupported("no video stream".into()))?;
         let rotation = demuxer.stream_info(stream).rotation;
         let (commands, rx) = channel();
-        commands.send(Command::Seek(start_us)).ok();
-        let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
+        commands
+            .send(Command::Seek(file_time(playback, start_us), 0))
+            .ok();
+        let shared = Shared {
+            falling: match playback {
+                Playback::Forwards => None,
+                Playback::Backwards(_) => Some(0),
+                Playback::Mirrored { .. } => Some(MIRROR_ROUNDING_US),
+            },
+            ..Shared::default()
+        };
+        let shared = Arc::new((Mutex::new(shared), Condvar::new()));
         let thread_shared = shared.clone();
         let thread_gpu = gpu.clone();
         let thread = std::thread::Builder::new()
             .name("video source".into())
             .spawn(move || {
-                let result = decode_loop(
-                    demuxer,
-                    (stream, rotation),
-                    rx,
-                    &thread_shared,
-                    &thread_gpu,
-                    hw,
-                    &importer,
-                );
+                let result = match playback {
+                    Playback::Backwards(kept) => crate::backwards::decode(
+                        demuxer,
+                        (stream, rotation),
+                        rx,
+                        &thread_shared,
+                        &thread_gpu,
+                        hw,
+                        &importer,
+                        kept,
+                    ),
+                    Playback::Forwards => decode_loop(
+                        demuxer,
+                        (stream, rotation),
+                        rx,
+                        &thread_shared,
+                        &thread_gpu,
+                        hw,
+                        &importer,
+                        None,
+                    ),
+                    Playback::Mirrored { mirror_us } => decode_loop(
+                        demuxer,
+                        (stream, rotation),
+                        rx,
+                        &thread_shared,
+                        &thread_gpu,
+                        hw,
+                        &importer,
+                        Some(mirror_us),
+                    ),
+                };
                 let (lock, cv) = &*thread_shared;
                 let mut s = lock.lock().unwrap();
                 if let Err(e) = result {
@@ -95,23 +236,29 @@ impl VideoSource {
             shared,
             thread: Some(thread),
             gpu,
+            playback,
         })
     }
 
-    /// Jumps to `time_us` (media time): drops what is queued and decodes from there. A jump to
-    /// the frames queued or a little past them (a frame step) keeps the frame showing until the
-    /// one due comes, and decodes on.
+    /// How the source reads its file.
+    pub fn playback(&self) -> Playback {
+        self.playback
+    }
+
+    /// Jumps to `time_us` (media time): drops what is queued and decodes from there. Read
+    /// forwards, a jump to the frames queued or a little past them (a frame step) keeps the
+    /// frame showing until the one due comes, and decodes on.
     pub fn seek(&self, time_us: i64) {
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
-        let pts = |f: &GpuFrame| f.pts_us.unwrap_or(i64::MIN);
-        let forward = s.error.is_none()
-            && s.frames.front().is_some_and(|f| pts(f) <= time_us)
+        let forward = self.playback == Playback::Forwards
+            && s.error.is_none()
+            && s.frames.front().is_some_and(|f| time(f) <= time_us)
             && s.frames
                 .back()
-                .is_some_and(|f| time_us - pts(f) <= DECODE_ON_US);
+                .is_some_and(|f| time_us - time(f) <= DECODE_ON_US);
         if forward {
-            while s.frames.len() > 1 && pts(&s.frames[1]) <= time_us {
+            while s.frames.len() > 1 && time(&s.frames[1]) <= time_us {
                 let old = s.frames.pop_front().unwrap();
                 old.release_after(&self.gpu.queue);
             }
@@ -127,20 +274,21 @@ impl VideoSource {
             f.release_after(&self.gpu.queue);
         }
         s.ended = false;
+        let generation = s.generation;
         cv.notify_all();
         drop(s);
-        self.commands.send(Command::Seek(time_us)).ok();
+        self.commands
+            .send(Command::Seek(file_time(self.playback, time_us), generation))
+            .ok();
     }
 
     /// The frame showing at `time_us` (media time): the last one whose time is not after it.
-    /// Older frames are given back to the decoder. `None` while the first frame after a seek is
-    /// still decoding.
+    /// Older frames (later ones, played back to front) are given back to the decoder. `None`
+    /// while the first frame after a seek is still decoding.
     pub fn frame_at(&self, time_us: i64) -> Option<GpuFrameRef<'_>> {
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
-        while s.frames.len() > 1 && s.frames[1].pts_us.unwrap_or(i64::MIN) <= time_us {
-            let old = s.frames.pop_front().unwrap();
-            old.release_after(&self.gpu.queue);
+        if s.pass(time_us, &self.gpu.queue) {
             cv.notify_all();
         }
         if s.frames.is_empty() {
@@ -150,24 +298,18 @@ impl VideoSource {
     }
 
     /// Waits until the frame showing at `time_us` (media time) is settled: a later frame is
-    /// decoded too, or the stream ended. Older frames are given back on the way. For readers
-    /// that must show exactly the frame due (the export, tests); the preview takes what is
-    /// there. Returns whether a frame is ready.
+    /// decoded too (an earlier one, played back to front), or the stream ended. Older frames are
+    /// given back on the way. For readers that must show exactly the frame due (the export,
+    /// tests); the preview takes what is there. Returns whether a frame is ready.
     pub fn wait_for(&self, time_us: i64, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
         loop {
-            while s.frames.len() > 1 && s.frames[1].pts_us.unwrap_or(i64::MIN) <= time_us {
-                let old = s.frames.pop_front().unwrap();
-                old.release_after(&self.gpu.queue);
+            if s.pass(time_us, &self.gpu.queue) {
                 cv.notify_all();
             }
-            let later = s
-                .frames
-                .back()
-                .is_some_and(|f| f.pts_us.unwrap_or(i64::MIN) > time_us);
-            if later || s.ended || s.error.is_some() {
+            if s.settled(time_us) || s.ended || s.error.is_some() {
                 return !s.frames.is_empty();
             }
             let now = std::time::Instant::now();
@@ -197,6 +339,27 @@ impl VideoSource {
 
     pub fn error(&self) -> Option<String> {
         self.shared.0.lock().unwrap().error.clone()
+    }
+
+    /// How many frames the decoder has put out, shown or not: what reading the file cost (the
+    /// mobile `decodedFrames`).
+    pub fn decoded_frames(&self) -> u64 {
+        self.shared.0.lock().unwrap().decoded
+    }
+
+    /// How many frames reading back to front keeps at most; 0 for the other ways.
+    pub fn slots(&self) -> usize {
+        self.shared.0.lock().unwrap().slots
+    }
+}
+
+/// Where in the file a media time is.
+fn file_time(playback: Playback, time_us: i64) -> i64 {
+    match playback {
+        Playback::Forwards | Playback::Backwards(_) => time_us,
+        // The media's last frame at or before a time is the copy's first frame at or after the
+        // mirrored time.
+        Playback::Mirrored { mirror_us } => mirror_us - time_us - MIRROR_ROUNDING_US,
     }
 }
 
@@ -237,6 +400,9 @@ impl Drop for VideoSource {
     }
 }
 
+/// Decodes forwards. With `mirror` the file is a copy laid out back to front: each frame is
+/// given the media time it holds, `mirror` less its own.
+#[allow(clippy::too_many_arguments)]
 fn decode_loop(
     mut demuxer: Demuxer,
     (stream, rotation): (usize, i32),
@@ -245,6 +411,7 @@ fn decode_loop(
     gpu: &Arc<SharedDevice>,
     hw: Option<Arc<HwDevice>>,
     importer: &FrameImporter,
+    mirror: Option<i64>,
 ) -> Result<(), MediaError> {
     let mut decoder = VideoDecoder::new(&demuxer, stream, hw.as_deref())?;
     let mut target: Option<i64> = None;
@@ -256,13 +423,13 @@ fn decode_loop(
         // Commands: the newest seek wins.
         loop {
             match commands.try_recv() {
-                Ok(Command::Seek(t)) => {
+                Ok(Command::Seek(t, of)) => {
                     demuxer.seek(stream, t)?;
                     decoder.flush();
                     landing = Some(t);
                     target = Some(t);
                     eof = false;
-                    generation = shared.0.lock().unwrap().generation;
+                    generation = of;
                 }
                 Ok(Command::Forward(t)) => target = Some(t),
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
@@ -308,24 +475,23 @@ fn decode_loop(
                 Ok(None) => break,
                 Err(MediaError::Eof) => {
                     let (lock, cv) = &**shared;
-                    {
-                        let mut s = lock.lock().unwrap();
-                        // Not when a seek came meanwhile: its frames are still to come.
-                        if s.generation == generation {
-                            s.ended = true;
-                        }
+                    let mut s = lock.lock().unwrap();
+                    // The end of what an older seek read says nothing of the newer one's.
+                    if s.generation == generation {
+                        s.ended = true;
                     }
+                    drop(s);
                     cv.notify_all();
                     // Wait for a seek or stop; past the end there is nothing to decode on to.
                     loop {
                         match commands.recv() {
-                            Ok(Command::Seek(t)) => {
+                            Ok(Command::Seek(t, of)) => {
                                 demuxer.seek(stream, t)?;
                                 decoder.flush();
                                 landing = Some(t);
                                 target = Some(t);
                                 eof = false;
-                                generation = shared.0.lock().unwrap().generation;
+                                generation = of;
                                 break;
                             }
                             Ok(Command::Forward(_)) => {}
@@ -362,8 +528,12 @@ fn decode_loop(
                 upload_frame(gpu, &frame).map_err(|e| MediaError::Unsupported(e.to_string()))?
             };
             gpu_frame.rotation = rotation;
+            if let Some(mirror) = mirror {
+                gpu_frame.pts_us = Some(mirror - pts);
+            }
             let (lock, cv) = &**shared;
             let mut s = lock.lock().unwrap();
+            s.decoded += 1;
             if s.generation != generation {
                 gpu_frame.release_after(&gpu.queue);
                 continue;

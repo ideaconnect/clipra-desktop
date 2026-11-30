@@ -23,9 +23,9 @@ use clipra_model::{Project, Srt};
 
 use crate::audio_mix::PreviewMixer;
 use crate::encode_frame::EncodeBridge;
-use crate::frame_builder::{video_clips_at, video_time_us};
+use crate::frame_builder::{clip_read, video_clips_at, video_time_us};
 use crate::player::{Compositor, FrameRequest};
-use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
+use crate::render::timeline::{RenderClip, RenderTimeline};
 use crate::source::{GpuFrameRef, VideoSource};
 use crate::video_import::FrameImporter;
 
@@ -215,16 +215,17 @@ pub fn export(
         for i in 0..total {
             control.checkpoint()?;
             let t = (i as f64 * 1e6 / fps as f64).round() as i64;
-            // Decoders for the clips on screen at t.
+            // Decoders for the clips on screen at t; a reversed clip (#22) reads its original
+            // back to front, as mobile's export does.
             let on_screen = video_clips_at(&timeline, t);
             sources.retain(|id, _| on_screen.iter().any(|c| &c.id == id));
             for clip in &on_screen {
                 if !sources.contains_key(&clip.id)
-                    && let RenderSource::Video { path, .. } = &clip.source
+                    && let Some(read) = clip_read(clip, w.max(h))
                     && let Some(start) = video_time_us(clip, timeline.frame_rate, t)
                 {
-                    let source = VideoSource::open(
-                        path.clone(),
+                    let source = VideoSource::open_read(
+                        &read,
                         start,
                         gpu.clone(),
                         hw.cloned(),

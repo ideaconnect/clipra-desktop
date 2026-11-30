@@ -12,7 +12,7 @@ Status: `[x]` done, `[~]` in progress, `[ ]` not started.
 | M1 · Spike: shared device and zero-copy preview | Prove the riskiest bet: one Vulkan device shared by FFmpeg, wgpu and Slint, with a 4K60 hardware-decoded frame shown in Slint without a copy, and a timeline prototype at 60 fps. | 6 | 6 |
 | M2 · Engine core | Play a layered project in real time: render timeline, compositor base, decoder pool with seeking, audio mixing on the audio clock, import, probing, proxies and the job queue. | 7 | 7 |
 | M3 · Editor UI | The desktop editor from the tablet boards: Home, New project, the editor panes, a full timeline with editing, shortcuts, undo, autosave, settings, English and Polish. | 7 | 7 |
-| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 6 |
+| M4 · Compositing and effects | Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filters, 24 transitions, masks, colour grading with LUTs, adjustment clips and mosaic layouts, matching the mobile goldens. | 7 | 7 |
 | M5 · Text | Text cards, titles and captions drawn on the GPU with 12 effects, animations and templates, matching the mobile text goldens. | 4 | 4 |
 | M6 · Export | Export H.264, HEVC or AV1 from originals with hardware encoders, in the background, with extras and the Saved screen. | 4 | 4 |
 | M7 · Audio tools | Loudness normalization, noise reduction, AI voice cleanup, ducking, beat markers, waveforms and voiceover recording. | 5 | 5 |
@@ -164,7 +164,7 @@ Transform with handles and keyframes, 16 blend modes, speed and ramps, 24 filter
 - [x] `M4-blend` 16 blend modes - depends on M2-compositor
   - Port the BLEND shader to WGSL.
   - Done when: Blend goldens match the CPU reference within tolerance
-- [~] `M4-speed` Speed, ramps, reverse and freeze - depends on M2-player
+- [x] `M4-speed` Speed, ramps, reverse and freeze - depends on M2-player
   - Constant speed with pitch kept (Sonic port), ramps, reversed clips, freeze frames.
   - Done when: Speed tests match mobile SpeedCurve
   - Done when: Reversed clips play in real time with proxies

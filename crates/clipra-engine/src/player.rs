@@ -9,7 +9,6 @@
 //! clock falls back to wall time.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -20,10 +19,10 @@ use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 
 use crate::audio_mix::PreviewMixer;
-use crate::frame_builder::{video_clips_at, video_clips_between, video_time_us};
+use crate::frame_builder::{clip_read, video_clips_at, video_clips_between, video_time_us};
 use crate::render::live_edits::LiveEdits;
-use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
-use crate::source::{GpuFrameRef, VideoSource};
+use crate::render::timeline::{RenderClip, RenderTimeline};
+use crate::source::{ClipRead, GpuFrameRef, VideoSource};
 use crate::timeline_compositor::FrameInput;
 use crate::video_import::FrameImporter;
 
@@ -85,7 +84,7 @@ pub struct Player {
     importer: Arc<FrameImporter>,
     timeline: Arc<RenderTimeline>,
     live: Option<Arc<LiveEdits>>,
-    sources: HashMap<String, (PathBuf, VideoSource)>,
+    sources: HashMap<String, (ClipRead, VideoSource)>,
     playing: bool,
     /// The timeline time the clock started from.
     origin_us: i64,
@@ -275,22 +274,19 @@ impl Player {
     }
 
     /// Opens decoders for the clips on screen or coming within a second (both clips of a
-    /// transition among them), closes the rest.
+    /// transition among them), closes the rest. A reversed clip (#22) reads its copy laid out
+    /// back to front once that is made, and its media back to front until then, its frames kept
+    /// for the timeline's frame ([`clip_read`]).
     fn update_sources(&mut self, timeline: &RenderTimeline, t: i64) {
         let horizon = t + if self.playing { PRELOAD_US } else { 0 };
-        let mut wanted: Vec<(&RenderClip, PathBuf)> = Vec::new();
-        for clip in video_clips_between(timeline, t, horizon) {
-            if let RenderSource::Video { path, .. } = &clip.source {
-                let path = clip
-                    .reversed_video_path
-                    .clone()
-                    .unwrap_or_else(|| path.clone());
-                wanted.push((clip, path));
-            }
-        }
+        let frame_side = timeline.width.max(timeline.height).max(1) as u32;
+        let wanted: Vec<(&RenderClip, ClipRead)> = video_clips_between(timeline, t, horizon)
+            .into_iter()
+            .filter_map(|clip| Some((clip, clip_read(clip, frame_side)?)))
+            .collect();
         self.sources
-            .retain(|id, (path, _)| wanted.iter().any(|(c, p)| &c.id == id && p == path));
-        for (clip, path) in wanted {
+            .retain(|id, (read, _)| wanted.iter().any(|(c, r)| &c.id == id && r == read));
+        for (clip, read) in wanted {
             if self.sources.contains_key(&clip.id) {
                 continue;
             }
@@ -301,17 +297,17 @@ impl Player {
                 t.max(first_shown_us(timeline, clip)),
             )
             .unwrap_or(0);
-            match VideoSource::open(
-                path.clone(),
+            match VideoSource::open_read(
+                &read,
                 start,
                 self.gpu.clone(),
                 self.hw.clone(),
                 self.importer.clone(),
             ) {
                 Ok(source) => {
-                    self.sources.insert(clip.id.clone(), (path, source));
+                    self.sources.insert(clip.id.clone(), (read, source));
                 }
-                Err(e) => log::warn!("cannot play {}: {e}", path.display()),
+                Err(e) => log::warn!("cannot play {}: {e}", read.path.display()),
             }
         }
     }

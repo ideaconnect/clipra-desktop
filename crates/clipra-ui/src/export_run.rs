@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 
 use clipra_engine::TimelineCompositor;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, ExportResult, export};
-use clipra_engine::frame_builder::{video_clips_at, video_time_us};
+use clipra_engine::frame_builder::{clip_read, video_clips_at, video_time_us};
 use clipra_engine::jobs::Priority;
 use clipra_engine::player::{Compositor, FrameRequest};
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::render::project_render::ProjectRender;
-use clipra_engine::render::timeline::{RenderClip, RenderSource, RenderTimeline};
+use clipra_engine::render::timeline::{RenderClip, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::source::{GpuFrameRef, VideoSource};
 use clipra_engine::{FrameImporter, read_rgba};
@@ -224,20 +224,20 @@ fn draw_stills(
         let on_screen = video_clips_at(timeline, t);
         let mut sources: Vec<(&RenderClip, i64, VideoSource)> = Vec::new();
         for clip in on_screen {
-            if let RenderSource::Video { path, .. } = &clip.source
+            // As the preview plays it: a reversed clip from its reversed copy once made, its
+            // media back to front until then (#22).
+            if let Some(read) = clip_read(clip, w.max(h))
                 && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
             {
-                // As the preview plays it: a reversed clip from its reversed copy once made.
-                let path = clip.reversed_video_path.as_ref().unwrap_or(path);
-                match VideoSource::open(
-                    path.clone(),
+                match VideoSource::open_read(
+                    &read,
                     time,
                     gpu.clone(),
                     hw.cloned(),
                     importer.clone(),
                 ) {
                     Ok(source) => sources.push((clip, time, source)),
-                    Err(e) => log::warn!("no still of {}: {e}", path.display()),
+                    Err(e) => log::warn!("no still of {}: {e}", read.path.display()),
                 }
             }
         }

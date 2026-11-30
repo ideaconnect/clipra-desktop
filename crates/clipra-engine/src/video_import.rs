@@ -145,6 +145,38 @@ impl GpuFrame {
         Some(encoder.finish())
     }
 
+    /// A frame of planes of its own, as an upload has them: `y` and `uv` (half its size) in
+    /// any sampleable formats. A copy of a decoded frame that a reader keeps (`backwards`).
+    pub(crate) fn of_planes(
+        y: wgpu::Texture,
+        uv: &wgpu::Texture,
+        ten_bit: bool,
+        color: ColorInfo,
+        pts_us: Option<i64>,
+        rotation: i32,
+    ) -> Self {
+        Self {
+            y: y.create_view(&Default::default()),
+            uv: uv.create_view(&Default::default()),
+            width: y.width(),
+            height: y.height(),
+            texture: y,
+            ten_bit,
+            color,
+            pts_us,
+            rotation,
+            image: vk::Image::null(),
+            semaphore: vk::Semaphore::null(),
+            frame: None,
+        }
+    }
+
+    /// Whether the frame is FFmpeg's picture, which its decoder needs back (not an upload or a
+    /// copy of its own).
+    pub(crate) fn is_decoders(&self) -> bool {
+        self.frame.is_some()
+    }
+
     /// Hands the frame back to FFmpeg once the GPU has finished the work submitted so far.
     pub fn release_after(self, queue: &wgpu::Queue) {
         queue.on_submitted_work_done(move || drop(self));

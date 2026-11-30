@@ -36,8 +36,9 @@ impl MediaCache {
         }
     }
 
-    /// Changes each time a cleaned voice (#39), a noise reduction (#38) or an analysis (#40) is
-    /// ready, or the cache is cleared, so the preview can pick them up.
+    /// Changes each time a cleaned voice (#39), a noise reduction (#38), an analysis (#40) or a
+    /// reversed clip's sound or picture (#22, #229) is ready, or the cache is cleared, so the
+    /// preview can pick them up.
     pub fn voice_version(&self) -> u64 {
         self.voices.load(Ordering::Relaxed)
     }
@@ -81,6 +82,22 @@ impl MediaCache {
         self.root
             .join("voice")
             .join(format!("{media_id}{cleaned}-gate{percent}.wav"))
+    }
+
+    /// A reversed clip's sound (#22): `key`'s sound (`reversed::ReversedSounds::key`) from
+    /// `from_us` to `to_us` of the media, back to front.
+    pub fn reversed_sound(&self, key: &str, from_us: i64, to_us: i64) -> PathBuf {
+        self.root
+            .join("reversed")
+            .join(format!("{key}-{from_us}-{to_us}.wav"))
+    }
+
+    /// A reversed clip's picture for the preview (#229): `media_id` from `from_us` to `to_us` at
+    /// proxy size, laid out back to front (`reversed::ReversedVideos`).
+    pub fn reversed_video(&self, media_id: &str, from_us: i64, to_us: i64) -> PathBuf {
+        self.root
+            .join("reversed")
+            .join(format!("{media_id}-{from_us}-{to_us}.mp4"))
     }
 
     /// The waveform of a voice `mix`.

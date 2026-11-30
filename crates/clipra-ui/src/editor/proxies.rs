@@ -58,9 +58,13 @@ impl EditorVm {
                         with_editor(|e, ui| {
                             e.proxies_making.remove(&id);
                             match outcome {
-                                Outcome::NotNeeded => {}
+                                // Reversed clips' copies (#229) waited for the proxy.
+                                Outcome::NotNeeded => e.request_reversed(ui),
                                 Outcome::Made => e.changed(ui),
-                                Outcome::Failed(why) => log::warn!("no proxy for {id}: {why}"),
+                                Outcome::Failed(why) => {
+                                    log::warn!("no proxy for {id}: {why}");
+                                    e.request_reversed(ui);
+                                }
                             }
                             e.refresh_header(ui);
                         })

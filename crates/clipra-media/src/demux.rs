@@ -248,6 +248,16 @@ impl Demuxer {
         Ok(Some(packet))
     }
 
+    /// When `packet` shows, in microseconds of its stream; `None` when the file doesn't say.
+    pub fn packet_time_us(&self, packet: &Packet) -> Option<i64> {
+        let pts = unsafe { (*packet.ptr).pts };
+        if pts == sys::AV_NOPTS_VALUE {
+            return None;
+        }
+        let tb = unsafe { (*self.stream(packet.stream_index())).time_base };
+        Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) })
+    }
+
     /// Seeks to the key frame at or before `time_us` in `stream`.
     pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
         let tb = unsafe { (*self.stream(stream)).time_base };
