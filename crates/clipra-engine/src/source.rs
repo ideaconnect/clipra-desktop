@@ -120,6 +120,35 @@ impl VideoSource {
         Some(GpuFrameRef { guard: s })
     }
 
+    /// The frame showing at `time_us` (media time), waiting until it is certain: a later frame
+    /// is decoded, or the stream ended (the export, which must not show a stale frame). `None`
+    /// when nothing arrives within `timeout`.
+    pub fn frame_for(&self, time_us: i64, timeout: std::time::Duration) -> Option<GpuFrameRef<'_>> {
+        let (lock, cv) = &*self.shared;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut s = lock.lock().unwrap();
+        loop {
+            while s.frames.len() > 1 && s.frames[1].pts_us.unwrap_or(i64::MIN) <= time_us {
+                let old = s.frames.pop_front().unwrap();
+                old.release_after(&self.gpu.queue);
+                cv.notify_all();
+            }
+            let settled = match s.frames.len() {
+                0 => s.ended,
+                1 => s.ended || s.frames[0].pts_us.unwrap_or(i64::MIN) > time_us,
+                _ => true,
+            };
+            if settled {
+                return (!s.frames.is_empty()).then_some(GpuFrameRef { guard: s });
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return (!s.frames.is_empty()).then_some(GpuFrameRef { guard: s });
+            }
+            s = cv.wait_timeout(s, deadline - now).unwrap().0;
+        }
+    }
+
     /// Waits until a frame for the current seek is ready (or the stream ended).
     pub fn wait_ready(&self, timeout: std::time::Duration) -> bool {
         let (lock, cv) = &*self.shared;

@@ -31,9 +31,27 @@ pub struct AudioSource {
     /// Speed changes with the pitch kept (ADR 0004): Media3's time stretcher, as on mobile.
     sonic: Option<Sonic>,
     speed: f32,
+    /// The export waits for every sample; the preview plays silence for late ones.
+    blocking: bool,
 }
 
 impl AudioSource {
+    /// Like [`AudioSource::open`], but reads wait for the decoder instead of playing silence
+    /// (the export).
+    pub fn open_blocking(path: PathBuf, start_us: i64) -> Result<Self, MediaError> {
+        let mut source = Self::open(path, start_us)?;
+        source.blocking = true;
+        Ok(source)
+    }
+
+    fn next_chunk(&self) -> Result<AudioChunk, TryRecvError> {
+        if self.blocking {
+            self.chunks.recv().map_err(|_| TryRecvError::Disconnected)
+        } else {
+            self.chunks.try_recv()
+        }
+    }
+
     /// Starts decoding the sound of `path` from `start_us` (media time).
     pub fn open(path: PathBuf, start_us: i64) -> Result<Self, MediaError> {
         let demuxer = Demuxer::open(&path)?;
@@ -56,6 +74,7 @@ impl AudioSource {
             owed: 0,
             sonic: None,
             speed: 1.0,
+            blocking: false,
         })
     }
 
@@ -75,7 +94,12 @@ impl AudioSource {
         }
         let wanted = out.len() + self.owed;
         while sonic.frames_available() * CHANNELS < wanted && !self.ended {
-            match self.chunks.try_recv() {
+            let next = if self.blocking {
+                self.chunks.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                self.chunks.try_recv()
+            };
+            match next {
                 Ok(chunk) => sonic.queue_input(&chunk.samples),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -100,7 +124,7 @@ impl AudioSource {
     /// Returns how many samples were real sound.
     pub fn read(&mut self, out: &mut [f32]) -> usize {
         while self.buffer.len() < out.len() + self.owed && !self.ended {
-            match self.chunks.try_recv() {
+            match self.next_chunk() {
                 Ok(chunk) => self.buffer.extend(chunk.samples),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => self.ended = true,
@@ -170,6 +194,7 @@ fn decode(
 
 /// Mixes a render timeline's sound from a playhead on.
 pub struct PreviewMixer {
+    blocking: bool,
     timeline: Arc<RenderTimeline>,
     /// The timeline time of the next sample to mix.
     time_us: i64,
@@ -180,10 +205,19 @@ pub struct PreviewMixer {
 impl PreviewMixer {
     pub fn new(timeline: Arc<RenderTimeline>, time_us: i64) -> Self {
         Self {
+            blocking: false,
             timeline,
             time_us,
             playing: HashMap::new(),
             scratch: Vec::new(),
+        }
+    }
+
+    /// A mixer for the export: it waits for every clip's sound instead of playing silence.
+    pub fn for_export(timeline: Arc<RenderTimeline>, time_us: i64) -> Self {
+        Self {
+            blocking: true,
+            ..Self::new(timeline, time_us)
         }
     }
 
@@ -225,7 +259,12 @@ impl PreviewMixer {
                     // Starts where the playhead is in the clip (or at its start).
                     let from = start.max(clip.start_us);
                     let media = in_point(clip) + clip.source_offset_at(from);
-                    let Ok(source) = AudioSource::open(path, media) else {
+                    let opened = if self.blocking {
+                        AudioSource::open_blocking(path, media)
+                    } else {
+                        AudioSource::open(path, media)
+                    };
+                    let Ok(source) = opened else {
                         continue;
                     };
                     let mut gain = ClipGain::new(

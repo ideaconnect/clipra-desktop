@@ -4,6 +4,7 @@
 pub mod audio_mix;
 pub mod cache;
 pub mod encode_frame;
+pub mod export;
 pub mod import;
 pub mod jobs;
 pub mod library;
