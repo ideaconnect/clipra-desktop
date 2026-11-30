@@ -86,12 +86,77 @@ impl Library {
         Ok(path)
     }
 
+    /// Deletes the project, and the voiceovers recorded for it (#41) that no other project (a
+    /// duplicate) uses (mobile `ProjectRepository.delete`). Only recordings in the app's own
+    /// recordings folder are ever removed. When another project can't be read, its recordings
+    /// may be in it: they stay.
     pub fn delete(&self, id: &str) -> Result<(), LibraryError> {
+        let recorded: Vec<PathBuf> = self
+            .load(id)
+            .map(|p| {
+                p.media
+                    .iter()
+                    .filter(|a| a.recorded)
+                    .filter_map(|a| crate::import::uri_path(&a.uri))
+                    .filter(|path| path.starts_with(self.dirs.recordings()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let folder = self.dirs.projects().join(id);
         if folder.starts_with(self.dirs.projects()) && folder != self.dirs.projects() {
             std::fs::remove_dir_all(folder)?;
         }
+        if recorded.is_empty() {
+            return Ok(());
+        }
+        let Some(used) = self.media_uris() else {
+            return Ok(());
+        };
+        for path in recorded {
+            if !used.contains(&crate::import::file_uri(&path)) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
         Ok(())
+    }
+
+    /// The media URIs of every project; `None` when one can't be read.
+    fn media_uris(&self) -> Option<std::collections::HashSet<String>> {
+        let entries = std::fs::read_dir(self.dirs.projects()).ok()?;
+        let mut uris = std::collections::HashSet::new();
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path().join("project.json");
+            if !path.is_file() {
+                continue;
+            }
+            let project = read(&path).ok()?;
+            uris.extend(project.media.into_iter().map(|a| a.uri));
+        }
+        Some(uris)
+    }
+
+    /// Renames the project (mobile `ProjectRepository.rename`).
+    pub fn rename(&self, id: &str, name: &str) -> Result<Project, LibraryError> {
+        let mut project = self.load(id)?;
+        project.name = name.trim().to_string();
+        self.save(&project)?;
+        Ok(project)
+    }
+
+    /// A copy with a new id and `name`, made now; the original is unchanged (mobile
+    /// `ProjectRepository.duplicate`).
+    pub fn duplicate(
+        &self,
+        id: &str,
+        name: &str,
+        now_millis: i64,
+    ) -> Result<Project, LibraryError> {
+        let mut copy = self.load(id)?;
+        copy.id = new_id();
+        copy.name = name.to_string();
+        copy.created_at_millis = now_millis;
+        self.save(&copy)?;
+        Ok(copy)
     }
 
     /// Copies a `project.json` from outside the library in, with a new id (so importing the same
@@ -152,6 +217,50 @@ mod tests {
             std::env::temp_dir().join(format!("clipra-lib-{}-{}", std::process::id(), new_id()));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn renames_duplicates_and_deletes_unshared_recordings() {
+        let root = temp();
+        let dirs = AppDirs::under(&root);
+        let library = Library::new(dirs.clone());
+        std::fs::create_dir_all(dirs.recordings()).unwrap();
+        let voice = |name: &str| {
+            let path = dirs.recordings().join(name);
+            std::fs::write(&path, b"wav").unwrap();
+            let mut asset = clipra_model::MediaAsset::new(
+                name,
+                crate::import::file_uri(&path),
+                clipra_model::MediaKind::Audio,
+            );
+            asset.recorded = true;
+            (path, asset)
+        };
+        let (shared, shared_asset) = voice("shared.wav");
+        let (own, own_asset) = voice("own.wav");
+        let mut a = Project::new(new_id(), "Lisbon");
+        a.media = vec![shared_asset, own_asset];
+        library.save(&a).unwrap();
+
+        let renamed = library.rename(&a.id, "  Lisbon weekend ").unwrap();
+        assert_eq!(renamed.name, "Lisbon weekend");
+        let copy = library.duplicate(&a.id, "Lisbon weekend copy", 42).unwrap();
+        assert_ne!(copy.id, a.id);
+        assert_eq!(copy.created_at_millis, 42);
+        assert_eq!(library.load(&a.id).unwrap().name, "Lisbon weekend");
+
+        // The copy keeps using the shared recording only.
+        let mut copy = copy;
+        copy.media.retain(|m| m.id == "shared.wav");
+        library.save(&copy).unwrap();
+        library.delete(&a.id).unwrap();
+        assert!(library.load(&a.id).is_err());
+        assert!(shared.exists(), "a recording another project uses stays");
+        assert!(
+            !own.exists(),
+            "a recording only the deleted project used goes"
+        );
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
