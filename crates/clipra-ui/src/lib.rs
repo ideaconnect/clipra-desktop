@@ -15,6 +15,7 @@ pub mod app;
 pub mod editor;
 pub mod home;
 pub mod labels;
+pub mod models_vm;
 pub mod spike;
 pub mod tr;
 

@@ -20,6 +20,7 @@ use slint::ComponentHandle;
 
 use crate::editor::EditorVm;
 use crate::home::HomeVm;
+use crate::models_vm::ModelsVm;
 use crate::{AppWindow, Screen};
 
 /// What the whole app shares: the GPU, the folders, the library, background jobs, settings.
@@ -73,6 +74,8 @@ pub struct Ui {
     pub ctx: AppContext,
     pub home: RefCell<HomeVm>,
     pub editor: RefCell<Option<EditorVm>>,
+    /// The AI models and their downloads.
+    pub models: RefCell<ModelsVm>,
     /// Pictures decoded from cache files (thumbnails, filmstrip frames), by file.
     images: RefCell<HashMap<PathBuf, Option<slint::Image>>>,
 }
@@ -172,16 +175,19 @@ fn decode_rgba(path: &Path) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel
 pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
     crate::tr::select(ctx.settings.borrow().language);
+    let models = RefCell::new(ModelsVm::new(&ctx));
     let ui = Rc::new(Ui {
         window: window.clone_strong(),
         ctx,
         home: RefCell::new(HomeVm::default()),
         editor: RefCell::new(None),
+        models,
         images: RefCell::new(HashMap::new()),
     });
     UI.with(|u| *u.borrow_mut() = Some(ui.clone()));
     crate::home::bind(&ui);
     crate::editor::bind(&ui);
+    crate::models_vm::bind(&ui);
     window.on_key_pressed(|text, control, shift, alt| {
         let mut handled = false;
         with_ui(|ui| {

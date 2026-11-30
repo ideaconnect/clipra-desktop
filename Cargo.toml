@@ -36,6 +36,9 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 cpal = "0.18"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 open = "5"
+# The metered-connection check over D-Bus (clipra-platform, Linux): already in the tree through
+# AccessKit; the blocking API on its own async-io executor, no tokio.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 clipra-platform = { path = "crates/clipra-platform" }
 rtrb = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -47,6 +50,7 @@ clipra-gpu = { path = "crates/clipra-gpu" }
 clipra-engine = { path = "crates/clipra-engine" }
 clipra-ui = { path = "crates/clipra-ui" }
 clipra-text = { path = "crates/clipra-text" }
+clipra-ml = { path = "crates/clipra-ml" }
 vello = { version = "0.12", default-features = false, features = ["wgpu"] }
 parley = { version = "0.13", default-features = false, features = ["std"] }
 
