@@ -1,0 +1,225 @@
+// Auto captions, caption editing and styles, offline translation and Edit by text (spec sections
+// 12 and 13; TabletCaptions, TabletCaptions--transcribe-tab, TabletTranscript, CaptionsSetup).
+//
+// The Rust view model (src/captions/) fills `CaptionsState` and handles its callbacks; the
+// screens hold no project state of their own.
+
+// The tabs of the captions inspector.
+export enum CaptionsTab { style, transcribe }
+
+// Which clips Auto captions listens to.
+export enum CaptionsListenTo { main-clips, voiceover, all-tracks }
+
+export enum CaptionsStyleKind { clean, bold-pop, boxed, karaoke, minimal }
+
+export enum CaptionsPositionKind { top, middle, bottom }
+
+// Where a Whisper model stands on this machine.
+export enum WhisperModelState { missing, installed, downloading, waiting }
+
+export enum TranscriptTokenKind { word, filler, pause }
+
+// The Auto captions options.
+export enum CaptionsOption { highlight-words, remove-fillers, new-layer }
+
+// A word of a caption in the transcript: `unsure` words are to check (underlined), `found`
+// matches the search, `picked` is the word being edited.
+export struct CaptionWordView {
+    text: string,
+    unsure: bool,
+    found: bool,
+    picked: bool,
+}
+
+// A caption: "00:06.0 → 00:08.8" and its words; `active` under the playhead.
+export struct CaptionRowView {
+    time: string,
+    active: bool,
+    words: [CaptionWordView],
+}
+
+// A language chip: "EN · original", "PL".
+export struct CaptionLanguageView {
+    label: string,
+    selected: bool,
+}
+
+// A Whisper model: name, real size, what it is good for, and its state.
+export struct WhisperModelView {
+    name: string,
+    size: string,
+    note: string,
+    recommended: bool,
+    state: WhisperModelState,
+    percent: int,
+}
+
+// A language the captions can go into, with what it still needs or what it is doing.
+export struct TranslateTargetView {
+    name: string,
+    detail: string,
+    busy: bool,
+}
+
+// A word, filler or pause of Edit by text.
+export struct TranscriptTokenView {
+    text: string,
+    kind: TranscriptTokenKind,
+    cut: bool,
+    spoken: bool,
+}
+
+// A transcribed source: "00:05.5", "clip audio · L3", and its tokens.
+export struct TranscriptSourceView {
+    time: string,
+    title: string,
+    tokens: [TranscriptTokenView],
+}
+
+// A stretch Edit by text cuts, in timeline pixels.
+export struct CutBandView {
+    x: length,
+    width: length,
+}
+
+export global CaptionsState {
+    // The transcript (library column, TabletCaptions).
+    in property <[CaptionRowView]> captions;
+    // "5 captions"
+    in property <string> count;
+    // "2 words to check", or "" with none.
+    in property <string> to-check;
+    in property <[CaptionLanguageView]> languages;
+    // A short note after saving, importing or translating; "" for none.
+    in property <string> message;
+    callback caption-clicked(index: int);
+    callback word-clicked(row: int, index: int);
+    callback first-to-check();
+    callback show-language(index: int);
+    callback open-translate();
+    callback save-srt();
+    callback import-srt();
+    callback auto-captions();
+    callback open-edit-by-text();
+
+    // Editing a word.
+    in property <bool> picking;
+    in property <string> picked-word;
+    in property <bool> can-split;
+    in property <bool> can-merge;
+    callback save-word(text: string);
+    callback split-word();
+    callback merge-word();
+    callback close-word();
+    // The captions toolbar: at the picked word, or the caption under the playhead.
+    callback split-caption();
+    callback merge-caption();
+
+    // Search and replace.
+    in-out property <bool> searching;
+    // "3 matches", or "Search and replace" before typing.
+    in property <string> matches;
+    in property <bool> has-matches;
+    callback toggle-search();
+    callback find-changed(text: string);
+    callback replace-all(replacement: string);
+
+    // Asking before an .srt import replaces the captions.
+    in property <bool> ask-import;
+    in property <string> ask-import-text;
+    callback confirm-import();
+    callback cancel-import();
+
+    // The captions inspector: the look every caption shares, and Transcribe.
+    in-out property <CaptionsTab> tab: CaptionsTab.style;
+    in property <bool> has-look;
+    in property <CaptionsStyleKind> style;
+    in property <CaptionsPositionKind> position;
+    in-out property <float> scale: 1;
+    // "22 pt"
+    in property <string> points;
+    in property <bool> max-two-lines: true;
+    // "L6 · top of the stack"
+    in property <string> layer-line;
+    callback style-changed(style: CaptionsStyleKind);
+    callback position-changed(position: CaptionsPositionKind);
+    callback scale-changed(scale: float);
+    callback max-two-lines-changed(on: bool);
+    callback tab-changed(tab: CaptionsTab);
+
+    // Auto captions: the dialog over the editor (CaptionsSetup) and the Transcribe tab.
+    in-out property <bool> setup-open;
+    in property <CaptionsListenTo> listen-to;
+    // The spoken language's name ("Auto-detect", "English · detected").
+    in property <string> language;
+    // The languages to pick from, Auto-detect first.
+    in property <[string]> language-names;
+    in property <bool> translate-to-english;
+    in property <[WhisperModelView]> models;
+    in property <int> model;
+    in property <bool> polish-hint;
+    in property <bool> highlight-words: true;
+    in property <bool> remove-fillers;
+    in property <bool> new-layer: true;
+    // "Generate captions", "Download 148 MB and generate", "Transcribing… 40%".
+    in property <string> generate-text;
+    in property <bool> generate-enabled;
+    in property <bool> running;
+    // A line over Generate: what went wrong, or what generating replaces; "" for none.
+    in property <string> note;
+    in property <bool> note-warning;
+    callback listen-to-changed(listen-to: CaptionsListenTo);
+    callback language-picked(index: int);
+    callback translate-to-english-changed(on: bool);
+    callback model-picked(index: int);
+    callback model-get(index: int);
+    callback option-changed(option: CaptionsOption, on: bool);
+    callback generate();
+    callback cancel();
+    callback close-setup();
+    callback import-srt-instead();
+
+    // Translate offline.
+    in property <bool> translate-open;
+    // Whether a transcript says what the captions are in; if not, `translate-sources` first.
+    in property <bool> translate-knows-source;
+    // "From English into"
+    in property <string> translate-from;
+    in property <[string]> translate-sources;
+    in property <[TranslateTargetView]> translate-targets;
+    in property <bool> translate-busy;
+    callback pick-source(index: int);
+    callback translate-to(index: int);
+    callback close-translate();
+
+    // Edit by text (TabletTranscript).
+    in-out property <bool> edit-by-text;
+    in property <bool> has-transcript;
+    in property <[TranscriptSourceView]> sources;
+    in property <bool> cut-fillers: true;
+    in property <bool> cut-pauses: true;
+    in property <int> fillers-count;
+    // Pauses longer than the threshold.
+    in property <int> pauses-count;
+    // "4 found · um, uh, you know"
+    in property <string> fillers-note;
+    // "3 longer than 0.5 s"
+    in property <string> pauses-note;
+    // Seconds, 0.3 to 2.0.
+    in-out property <float> threshold: 0.5;
+    // "0.5 s"
+    in property <string> threshold-text;
+    in property <string> old-length;
+    in property <string> new-length;
+    in property <bool> has-cuts;
+    // "7 cuts · 3.4 s shorter", or "No cuts yet".
+    in property <string> cuts-text;
+    in property <[CutBandView]> bands;
+    callback fillers-changed(on: bool);
+    callback pauses-changed(on: bool);
+    callback threshold-changed(seconds: float);
+    callback token-clicked(source: int, index: int);
+    callback restore-all();
+    callback make-cuts();
+    callback close-edit-by-text();
+}

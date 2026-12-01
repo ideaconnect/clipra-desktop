@@ -1,0 +1,286 @@
+// The inspector's building blocks (TabletEditor board, its tab states): a labelled slider whose
+// value can be typed, a switch row, the small and square buttons, ramp options.
+
+import { Theme } from "../theme.slint";
+import { FocusRing, Pressable, TextKeys } from "../components/base.slint";
+import { Slider, Switch } from "../components/controls.slint";
+
+// A value shown in Geist Mono that can be clicked and typed over (desktop: typed values). It
+// reports the text on Enter or when focus leaves it, and shows `text` again after.
+export component ValueField inherits Rectangle {
+    in property <string> text;
+    // The accessible name ("Opacity").
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback typed(text: string);
+
+    border-radius: 6px;
+    background: input.has-focus ? Theme.surface-raised : hover.has-hover ? Theme.surface : transparent;
+    forward-focus: input;
+
+    changed text => {
+        if !input.has-focus {
+            input.text = root.text;
+        }
+    }
+
+    TextKeys {
+        input := TextInput {
+            x: Theme.space-1;
+            width: parent.width - 2 * Theme.space-1;
+            text: root.text;
+            enabled: root.enabled;
+            color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+            selection-background-color: Theme.accent-selected-border;
+            selection-foreground-color: Theme.text-primary;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-label: root.label;
+            accepted => {
+                root.typed(self.text);
+                self.text = root.text;
+                self.select-all();
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    self.select-all();
+                } else {
+                    if self.text != root.text {
+                        root.typed(self.text);
+                    }
+                    self.text = root.text;
+                }
+            }
+        }
+
+        // Until it has focus, a click selects the whole value to type over.
+        hover := TouchArea {
+            enabled: root.enabled && !input.has-focus;
+            mouse-cursor: MouseCursor.text;
+            clicked => {
+                input.focus();
+                input.select-all();
+            }
+        }
+    }
+
+    if input.has-focus: FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius;
+    }
+}
+
+// "Opacity ━━━●━━ 100%": a label, a slider and its value, which can be typed.
+export component SliderRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    // The value as shown ("+10", "0.0 dB").
+    in property <string> text;
+    // `InspectorState.revision`: the slider goes back to `value` after each refresh.
+    in property <int> revision;
+    in property <length> label-width: 52px;
+    in property <length> value-width: 44px;
+    in property <bool> enabled: true;
+    callback moved(value: float);
+    callback released(value: float);
+    callback typed(text: string);
+
+    spacing: Theme.space-4;
+    cross-axis-alignment: center;
+
+    changed value => {
+        slider.value = root.value;
+    }
+    changed revision => {
+        slider.value = root.value;
+    }
+
+    Text {
+        width: root.label-width;
+        text: root.label;
+        color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+        font-size: Theme.caption-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    slider := Slider {
+        horizontal-stretch: 1;
+        height: 24px;
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        enabled: root.enabled;
+        label: root.label;
+        changed(v) => {
+            root.moved(v);
+        }
+        released(v) => {
+            root.released(v);
+        }
+    }
+    ValueField {
+        width: root.value-width;
+        height: 24px;
+        text: root.text;
+        label: root.label;
+        enabled: root.enabled;
+        typed(t) => {
+            root.typed(t);
+        }
+    }
+}
+
+// A row that switches something on and off: a title, an optional detail in Geist Mono (or a
+// subtitle under the title), and the switch. A click anywhere on it toggles.
+export component SwitchRow inherits Pressable {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> subtitle;
+    // The model's value: a click asks for the other one through `toggled`.
+    in property <bool> checked;
+    callback toggled(on: bool);
+
+    min-height: 44px;
+    border-radius: Theme.radius-segment;
+    background: root.hovered && root.enabled ? Theme.surface-raised : Theme.surface;
+    accessible-role: switch;
+    accessible-label: root.title;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-description: root.subtitle != "" ? root.subtitle : root.detail;
+    clicked => {
+        root.toggled(!root.checked);
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        padding-top: Theme.space-2;
+        padding-bottom: Theme.space-2;
+        spacing: Theme.space-3;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.title;
+                color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+                font-size: Theme.section-label-size;
+                font-weight: Theme.chip-weight;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        // Drawn only: the row takes the clicks.
+        Switch {
+            compact: true;
+            width: 40px;
+            height: 24px;
+            checked: root.checked;
+            enabled: false;
+            accessible-role: none;
+        }
+    }
+}
+
+// A small header button ("Auto", "Reset"): `accent` is the tinted one.
+export component SmallButton inherits Pressable {
+    in property <string> text;
+    in property <bool> accent;
+
+    height: 28px;
+    width: label.preferred-width + 2 * Theme.space-4;
+    border-radius: 8px;
+    background: !root.enabled ? Theme.surface : root.accent ? (root.hovered ? Theme.accent-chip-background : Theme.accent-selected-background) : root.hovered ? Theme.border : Theme.surface-raised;
+    accessible-label: root.text;
+
+    label := Text {
+        text: root.text;
+        color: !root.enabled ? Theme.text-disabled : root.accent ? Theme.accent : Theme.text-primary;
+        font-size: Theme.caption-size;
+        font-weight: Theme.chip-weight;
+        accessible-role: none;
+    }
+}
+
+// A square icon button of the Clip tab (Crop, Flip, Fit); `selected` shows it on.
+export component SquareButton inherits Pressable {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> selected;
+
+    height: Theme.size-segment-height;
+    border-radius: Theme.radius-segment;
+    background: root.selected ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: root.selected ? 1px : 0;
+    border-color: Theme.accent-selected-border;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    Image {
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: !root.enabled ? Theme.text-disabled : root.selected ? Theme.accent : Theme.text-primary;
+        accessible-role: none;
+    }
+
+    Tooltip {
+        text: @markdown("\{root.label}");
+    }
+}
+
+// One of a grid of options (speed ramps): the picked one has the accent border.
+export component OptionButton inherits Pressable {
+    in property <string> text;
+    in property <bool> selected;
+
+    height: Theme.size-segment-height;
+    border-radius: Theme.radius-segment;
+    background: root.selected ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: root.selected ? 1px : 0;
+    border-color: Theme.accent;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    Text {
+        width: parent.width - 2 * Theme.space-1;
+        text: root.text;
+        color: root.selected ? Theme.accent : Theme.text-primary;
+        font-size: Theme.caption-size;
+        font-weight: Theme.chip-weight;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "clipra-audio"
+description = "Audio mixing, time stretch, DSP and audio I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+cpal.workspace = true
+rtrb.workspace = true
+log.workspace = true
+thiserror.workspace = true

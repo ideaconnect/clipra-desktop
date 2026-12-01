@@ -1,0 +1,199 @@
+// Stabilize (#54), the mobile StabilizeScreen as a panel over the inspector: the switch, the
+// strength, the analysis of the camera's motion with its progress, and the crop the strength
+// costs. The preview stays in view, so the strength can be judged while playing.
+
+import { Theme } from "theme.slint";
+import { Divider, Icons, Metrics } from "components/base.slint";
+import { IconButton, SecondaryButton } from "components/buttons.slint";
+import { Slider, Switch } from "components/controls.slint";
+
+export enum StabilizeAnalysis { off, working, ready, failed }
+
+export global StabilizeState {
+    in-out property <bool> shown;
+    // "Video · 00:03.00-00:09.20"
+    in property <string> clip;
+    in property <bool> on;
+    in-out property <float> strength: 50;
+    in property <StabilizeAnalysis> analysis;
+    // 0..1 while working.
+    in property <float> progress;
+    // The share of the picture the strength crops, 0..1.
+    in property <float> crop;
+    callback toggled(on: bool);
+    callback strength-released(strength: float);
+    callback cancel();
+    callback retry();
+    callback done();
+}
+
+export component StabilizePanel inherits Rectangle {
+    width: Metrics.inspector-width;
+    background: Theme.surface-sunken;
+    accessible-role: groupbox;
+    accessible-label: @tr("Stabilize");
+
+    // Clicks on the panel stay on it.
+    TouchArea { }
+    Divider {
+        x: 0;
+        width: Metrics.divider;
+    }
+
+    VerticalLayout {
+        x: Metrics.divider;
+        width: parent.width - Metrics.divider;
+        padding: Theme.space-6;
+        spacing: Theme.space-4;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: @tr("Stabilize");
+                    color: Theme.text-primary;
+                    font-family: Theme.screen-title-family;
+                    font-size: Theme.screen-title-size;
+                    font-weight: Theme.screen-title-weight;
+                }
+                Text {
+                    text: StabilizeState.clip;
+                    color: Theme.text-tertiary;
+                    font-size: Theme.meta-size;
+                    font-family: Theme.meta-family;
+                    overflow: elide;
+                }
+            }
+            IconButton {
+                icon: Icons.close;
+                accessible-label: @tr("Done");
+                clicked => {
+                    StabilizeState.done();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-4;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: @tr("Stabilize");
+                    color: Theme.text-primary;
+                    font-weight: 600;
+                }
+                Text {
+                    text: @tr("Smooths out handheld shake, on this computer.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: StabilizeState.on;
+                label: @tr("Stabilize");
+                toggled(on) => {
+                    StabilizeState.toggled(on);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-4;
+            Text {
+                width: 72px;
+                text: @tr("Strength");
+                color: StabilizeState.on ? Theme.text-primary : Theme.text-disabled;
+                vertical-alignment: center;
+            }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0;
+                maximum: 100;
+                step: 1;
+                wheel-step: 5;
+                enabled: StabilizeState.on;
+                label: @tr("Strength");
+                value <=> StabilizeState.strength;
+                released(value) => {
+                    StabilizeState.strength-released(value);
+                }
+            }
+            Text {
+                width: 32px;
+                text: round(StabilizeState.strength);
+                color: Theme.text-secondary;
+                font-family: Theme.meta-family;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        if StabilizeState.analysis == StabilizeAnalysis.ready: HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Stabilize" => "Crop");
+                color: Theme.text-secondary;
+            }
+            Text {
+                text: round(StabilizeState.crop * 100) + "%";
+                color: Theme.text-primary;
+                font-family: Theme.meta-family;
+            }
+        }
+
+        if StabilizeState.analysis == StabilizeAnalysis.working: VerticalLayout {
+            spacing: Theme.space-3;
+            Text {
+                text: @tr("Analysing the camera's motion · {}%", round(StabilizeState.progress * 100));
+                color: Theme.text-secondary;
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.surface-raised;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(StabilizeState.progress, 0, 1);
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                SecondaryButton {
+                    text: @tr("Cancel");
+                    clicked => {
+                        StabilizeState.cancel();
+                    }
+                }
+            }
+        }
+
+        if StabilizeState.analysis == StabilizeAnalysis.failed: VerticalLayout {
+            spacing: Theme.space-3;
+            Text {
+                text: @tr("This clip couldn't be analysed.");
+                color: Theme.danger;
+            }
+            HorizontalLayout {
+                alignment: start;
+                SecondaryButton {
+                    text: @tr("Try again");
+                    clicked => {
+                        StabilizeState.retry();
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: @tr("More strength is smoother and crops more: the clip zooms in just enough that no edge shows. Until the analysis is done, the clip plays as it was shot.");
+            color: Theme.text-tertiary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+    }
+}

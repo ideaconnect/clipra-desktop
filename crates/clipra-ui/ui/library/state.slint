@@ -1,0 +1,206 @@
+// What the library panels show and ask for (Text, Effects, Transitions, Audio and the
+// voiceover). The Rust view model (src/library) fills `LibraryState` and handles its callbacks;
+// the panels hold no project state of their own.
+
+import { ClipKind } from "../timeline.slint";
+
+// What the inspector column shows instead of the clip inspector (mobile `TabletPanels.inspector`):
+// the Text inspector for a text clip, the effect stack on Effects, the cut's transition on
+// Transitions.
+export enum LibraryInspector { none, text, effect-stack, transition }
+
+// The voiceover panel (mobile `VoiceoverState`), which takes the library column while open.
+export enum VoiceoverStage { closed, ready, recording, saving }
+
+// A picture tile in a picker: a filter, a transition, a text effect.
+export struct TileView {
+    name: string,
+    tile: image,
+    selected: bool,
+}
+
+// A text template: a built-in look or one the user saved (which can be deleted).
+export struct TemplateView {
+    name: string,
+    tile: image,
+    selected: bool,
+    saved: bool,
+}
+
+// One effect of the selected clip's stack, in the order they apply.
+export struct EffectView {
+    // "Look: Cinematic", "Mosaic".
+    name: string,
+    enabled: bool,
+    // 0..1
+    strength: float,
+    // The clip's mask limits this effect.
+    masked: bool,
+    // Mosaic: its block size too, 0.02..0.2 of the frame.
+    mosaic: bool,
+    block: float,
+}
+
+// A sound of the project in the Audio library: a voiceover, music, or the sound of a video.
+export struct SoundView {
+    // "voiceover.m4a", "sunset.mp4 audio".
+    name: string,
+    // "Voice · 0:09 · recorded".
+    details: string,
+    // voice, audio (music) or video: the icon and its tint.
+    kind: ClipKind,
+    selected: bool,
+    // AI voice cleanup is on.
+    cleaned: bool,
+}
+
+// The selected text clip in the Text inspector.
+export struct TextClipView {
+    // A text card (full frame, with its colour) rather than text over the video.
+    card: bool,
+    // "L3 · 3.0 s"
+    place: string,
+    words: string,
+    // Changes when the words change from outside the field (another clip, undo).
+    revision: int,
+    // Index in `LibraryState.fonts`.
+    font: int,
+    // 0 start, 1 centre, 2 end.
+    align: int,
+    // A share of the frame's height, 0.02..0.2.
+    size: float,
+    // 0 Regular, 1 Medium, 2 Bold, 3 Heavy; -1 another weight.
+    weight: int,
+    // The card colour: -1 none, 0..5 the palette, 6 custom.
+    card-color: int,
+    custom-card: color,
+    // Where the custom colour starts: the card's (or yellow) and the text's, hue 0..360 and
+    // shade 0.2..1.
+    card-hue: float,
+    card-shade: float,
+    // The text colour: 0..5 the palette, 6 custom.
+    text-color: int,
+    custom-text: color,
+    text-hue: float,
+    text-shade: float,
+    // Index in None + the animations in, and None + the animations out.
+    enter: int,
+    exit: int,
+    // How long they last, in seconds ("0.6"); empty for None.
+    enter-length: string,
+    exit-length: string,
+}
+
+// The cut the Transitions panel works on and its transition.
+export struct CutView {
+    // "sunset.mp4 → tram.mp4 · 00:09.20"
+    route: string,
+    // The transition's name, "None" without one.
+    name: string,
+    has-transition: bool,
+    // Seconds, and as shown ("0.6 s").
+    duration: float,
+    duration-label: string,
+    // The longest that fits the two clips, at most 2 s.
+    longest: float,
+    // 0 Linear, 1 Ease in-out, 2 Ease out.
+    easing: int,
+    // Cuts in the unlocked layers, for Apply to all.
+    cuts: int,
+}
+
+export global LibraryState {
+    in property <LibraryInspector> inspector: LibraryInspector.none;
+
+    // Text (mobile `TextLibrary`, `TextInspector`).
+    in property <[TemplateView]> templates;
+    // A text clip is selected: its look can be saved, and the effects show.
+    in property <bool> has-text;
+    in property <[TileView]> text-effects;
+    in property <TextClipView> text;
+    in property <[string]> fonts;
+    // The project's output height, for the size in pixels.
+    in property <int> output-height: 1080;
+    callback add-text();
+    callback template-clicked(index: int);
+    callback delete-template(index: int);
+    callback save-template();
+    callback text-effect-clicked(index: int);
+    // The words as typed; committed a moment after typing stops.
+    callback words-edited(words: string);
+    callback font-picked(index: int);
+    callback align-clicked();
+    callback weight-picked(index: int);
+    callback size-changed(size: float);
+    callback card-color-picked(index: int);
+    callback text-color-picked(index: int);
+    // A custom colour: hue 0..359, shade 0.2..1 (mobile `CustomColor`).
+    callback custom-color-picked(card: bool, hue: float, shade: float);
+    callback enter-picked(index: int);
+    callback exit-picked(index: int);
+    // A length typed for the animation in, or out (`out`).
+    callback animation-length-edited(out: bool, text: string);
+
+    // Filters (mobile `FiltersLibrary`).
+    in-out property <int> filter-category;
+    // None first, then the category's filters.
+    in property <[TileView]> filters;
+    // The selected clip takes filters.
+    in property <bool> can-filter;
+    callback filter-category-changed(index: int);
+    callback filter-clicked(index: int);
+    callback apply-filter-to-all();
+    callback add-adjustment();
+
+    // The effect stack (mobile `EffectStack`).
+    in property <string> stack-clip;
+    in property <[EffectView]> effects;
+    in property <[string]> addable-looks;
+    in property <[string]> addable-stylized;
+    in property <bool> can-paste;
+    callback effect-enabled(index: int, on: bool);
+    callback effect-strength(index: int, strength: float);
+    callback effect-block(index: int, size: float);
+    callback effect-moved(from: int, to: int);
+    callback effect-removed(index: int);
+    callback effect-added(stylized: bool, index: int);
+    callback copy-effects();
+    callback paste-effects();
+
+    // Transitions.
+    in-out property <int> transition-category;
+    // None first, then the category's transitions.
+    in property <[TileView]> transitions;
+    // There is a cut to work on.
+    in property <bool> has-cut;
+    in property <CutView> cut;
+    callback transition-category-changed(index: int);
+    callback transition-picked(index: int);
+    callback transition-duration(seconds: float);
+    callback transition-easing(index: int);
+    callback apply-transition-to-all();
+    callback remove-transition();
+
+    // Audio (mobile `AudioLibrary`).
+    in property <[SoundView]> sounds;
+    callback import-sound();
+    callback sound-clicked(index: int);
+    callback record-voiceover();
+
+    // The voiceover (mobile `VoiceoverPanel`).
+    in property <VoiceoverStage> voiceover: VoiceoverStage.closed;
+    // The input devices, the system's default first.
+    in property <[string]> input-devices;
+    in-out property <int> input-device;
+    // "00:04.12"
+    in property <string> recording-time;
+    // The last levels in dBFS, oldest first.
+    in property <[float]> levels;
+    // The current level in whole dB, for screen readers.
+    in property <int> level;
+    callback input-device-changed(index: int);
+    callback voiceover-record();
+    callback voiceover-stop();
+    callback voiceover-discard();
+    callback voiceover-close();
+}

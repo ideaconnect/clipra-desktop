@@ -1,0 +1,148 @@
+// The Color tab (TabletEditor--color-tab; mobile `ColorTab`; spec section 9): Auto and Reset,
+// the four main sliders, the LUT with imported .cube files and its strength, and paste to the
+// other clips.
+
+import { Theme } from "../theme.slint";
+import { SecondaryButton } from "../components/buttons.slint";
+import { AddChip, Chip, ChipLook } from "../components/chips.slint";
+import { SectionLabel } from "../components/controls.slint";
+import { InspectorSlider, InspectorState } from "state.slint";
+import { SliderRow, SmallButton } from "parts.slint";
+
+// A grade slider, -100 to +100.
+component GradeRow inherits SliderRow {
+    in property <InspectorSlider> slider;
+
+    height: 32px;
+    minimum: -100;
+    maximum: 100;
+    step: 1;
+    revision: InspectorState.revision;
+    label-width: 78px;
+    value-width: 52px;
+    moved(v) => {
+        InspectorState.slider-moved(root.slider, v);
+    }
+    released(v) => {
+        InspectorState.slider-released(root.slider, v);
+    }
+    typed(t) => {
+        InspectorState.slider-typed(root.slider, t);
+    }
+}
+
+export component ColorTab inherits VerticalLayout {
+    spacing: Theme.space-3;
+
+    HorizontalLayout {
+        height: 28px;
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        SectionLabel {
+            text: @tr("Grade this clip");
+            small: true;
+            horizontal-stretch: 1;
+        }
+        SmallButton {
+            text: @tr("Auto");
+            accent: true;
+            enabled: !InspectorState.color.busy;
+            clicked => {
+                InspectorState.auto-color();
+            }
+        }
+        SmallButton {
+            text: @tr("Reset");
+            accessible-label: @tr("Reset grade");
+            clicked => {
+                InspectorState.reset-color();
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-1;
+        GradeRow {
+            slider: InspectorSlider.exposure;
+            label: @tr("Exposure");
+            value: InspectorState.color.exposure;
+            text: InspectorState.color.exposure-text;
+        }
+        GradeRow {
+            slider: InspectorSlider.contrast;
+            label: @tr("Contrast");
+            value: InspectorState.color.contrast;
+            text: InspectorState.color.contrast-text;
+        }
+        GradeRow {
+            slider: InspectorSlider.saturation;
+            label: @tr("Saturation");
+            value: InspectorState.color.saturation;
+            text: InspectorState.color.saturation-text;
+        }
+        GradeRow {
+            slider: InspectorSlider.temperature;
+            label: @tr("Temperature");
+            value: InspectorState.color.temperature;
+            text: InspectorState.color.temperature-text;
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SectionLabel {
+            text: @tr("LUT");
+            small: true;
+        }
+        FlexboxLayout {
+            spacing: Theme.space-2;
+            accessible-role: radio-group;
+            accessible-label: @tr("LUT");
+            for lut[i] in InspectorState.color.luts: Chip {
+                height: 32px;
+                text: lut.label;
+                selected: lut.selected;
+                look: ChipLook.tinted;
+                clicked => {
+                    InspectorState.lut-picked(i);
+                }
+            }
+            AddChip {
+                label: @tr("Import a .cube LUT");
+                clicked => {
+                    InspectorState.import-lut();
+                }
+            }
+        }
+    }
+
+    if InspectorState.color.has-lut: SliderRow {
+        height: 32px;
+        label: @tr("Strength");
+        value: InspectorState.color.lut-strength;
+        text: InspectorState.color.lut-strength-text;
+        revision: InspectorState.revision;
+        label-width: 78px;
+        value-width: 52px;
+        moved(v) => {
+            InspectorState.slider-moved(InspectorSlider.lut-strength, v);
+        }
+        released(v) => {
+            InspectorState.slider-released(InspectorSlider.lut-strength, v);
+        }
+        typed(t) => {
+            InspectorState.slider-typed(InspectorSlider.lut-strength, t);
+        }
+    }
+
+    if InspectorState.color.paste != "": SecondaryButton {
+        height: 40px;
+        border-radius: Theme.radius-segment;
+        icon: @image-url("../icons/copy.svg");
+        icon-size: 16px;
+        text: InspectorState.color.paste;
+        clicked => {
+            InspectorState.paste-color();
+        }
+    }
+}

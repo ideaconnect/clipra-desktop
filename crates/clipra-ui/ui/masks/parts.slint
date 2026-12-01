@@ -1,0 +1,48 @@
+// Pieces the Mask and Cutout panels share: the header with the clip and Done, and the icons
+// only they use.
+
+import { Theme } from "../theme.slint";
+import { PrimaryButton } from "../components/buttons.slint";
+
+export global ToolIcons {
+    out property <image> mask: @image-url("../icons/mask.svg");
+    out property <image> cutout: @image-url("../icons/cutout.svg");
+    out property <image> eyedropper: @image-url("../icons/eyedropper.svg");
+    out property <image> reset: @image-url("../icons/reset.svg");
+}
+
+// "Mask" over "Mosaic effect · sunset.mp4", and Done (mobile `ScreenHeader` with Done).
+export component ToolHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    callback done();
+
+    spacing: Theme.space-3;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: Theme.space-0;
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.header-title-size;
+            font-weight: Theme.button-weight;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.subtitle;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            overflow: elide;
+        }
+    }
+    PrimaryButton {
+        compact: true;
+        text: @tr("Done");
+        clicked => {
+            root.done();
+        }
+    }
+}

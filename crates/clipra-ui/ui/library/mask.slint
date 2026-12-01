@@ -1,0 +1,207 @@
+// The mask of the selected clip in the effect stack, and Follow face (TabletEffects board,
+// design/canvas/TabletEffects.dc.html; spec section 8; mobile `MasksScreen`): the shape, the
+// feather and Invert in the card of the effect the mask limits; Follow face and the mask's
+// keyframe below the cards. Follow face finds the face along the clip on this computer and makes
+// the mask follow it as keyframes (#52).
+//
+// The Rust view model (src/reframe/follow_face.rs) fills `StackMaskState` and handles its callbacks.
+
+import { Theme } from "../theme.slint";
+import { Icons, Pressable } from "../components/base.slint";
+import { TabStrip } from "../components/segmented.slint";
+import { LabelledSlider, ProjectSwitch } from "parts.slint";
+
+export global StackMaskState {
+    // The stack's card (an index) whose effect the mask limits, or would: -1 for none.
+    in property <int> card: -1;
+    // 0 None, 1 Rectangle, 2 Oval.
+    in property <int> shape;
+    // In fractions of the picture's shorter side, 0..0.15, shown as pixels of the export.
+    in property <float> feather;
+    in property <int> short-side: 1080;
+    in property <bool> invert;
+    callback shape-picked(index: int);
+    callback feather-changed(value: float);
+    callback invert-toggled(on: bool);
+
+    // Follow face: shown for a clip with a picture of its own.
+    in property <bool> can-follow;
+    // ONNX Runtime is here, so faces can be found.
+    in property <bool> available: true;
+    // The mask follows a face, or the face is being found.
+    in property <bool> following;
+    // "Tracked on this computer, frame by frame", "Tracking face 42%", "No face found in this
+    // clip"; `warning` shows it as a problem.
+    in property <string> note;
+    in property <bool> warning;
+    callback follow-face(on: bool);
+
+    // The mask's keyframe at the playhead: there is one, a mask to key, and what a click does.
+    in property <bool> keyed;
+    in property <bool> can-key;
+    in property <string> keyframe-label;
+    callback keyframe();
+}
+
+// The mask's shape, feather and Invert, in the card of the effect it limits (the board's Mosaic
+// card). Without a mask only the shape shows, on None.
+export component MaskControls inherits VerticalLayout {
+    spacing: Theme.space-2;
+
+    TabStrip {
+        items: [{ label: @tr("None") }, { label: @tr("Rectangle") }, { label: @tr("Oval") }];
+        current: StackMaskState.shape;
+        segment-height: 38px;
+        font-size: Theme.caption-size;
+        label: @tr("Mask shape");
+        changed(i) => {
+            StackMaskState.shape-picked(i);
+        }
+    }
+    if StackMaskState.shape != 0: LabelledSlider {
+        label: @tr("Feather");
+        minimum: 0;
+        maximum: 0.15;
+        step: 0.005;
+        value: StackMaskState.feather;
+        value-text: @tr("{} px", round(self.shown * StackMaskState.short-side));
+        label-width: 72px;
+        released(v) => {
+            StackMaskState.feather-changed(v);
+        }
+    }
+    if StackMaskState.shape != 0: HorizontalLayout {
+        height: 36px;
+        spacing: Theme.space-4;
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Invert mask");
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        ProjectSwitch {
+            y: (parent.height - self.height) / 2;
+            checked: StackMaskState.invert;
+            label: @tr("Invert mask");
+            toggled(on) => {
+                StackMaskState.invert-toggled(on);
+            }
+        }
+    }
+}
+
+// The small "On-device" badge.
+component OnDeviceBadge inherits Rectangle {
+    border-radius: 5px;
+    background: Theme.on-device-background;
+    width: badge.preferred-width + 12px;
+    height: badge.preferred-height + 2px;
+    badge := Text {
+        text: @tr("On-device");
+        color: Theme.on-device-text;
+        font-size: 10px;
+        font-weight: 700;
+        accessible-role: none;
+    }
+}
+
+// Follow face (#52) and the mask's keyframe at the playhead (#21), as on the board: the whole
+// row is the switch.
+export component FollowFaceRow inherits HorizontalLayout {
+    spacing: Theme.space-2;
+
+    follow := Pressable {
+        horizontal-stretch: 1;
+        min-height: 40px;
+        border-radius: Theme.radius-button;
+        background: self.hovered && self.enabled ? Theme.surface-raised : Theme.surface;
+        enabled: StackMaskState.available;
+        accessible-role: switch;
+        accessible-label: @tr("Follow face");
+        accessible-description: StackMaskState.note;
+        accessible-checkable: true;
+        accessible-checked: StackMaskState.following;
+        clicked => {
+            StackMaskState.follow-face(!StackMaskState.following);
+        }
+
+        HorizontalLayout {
+            padding-left: Theme.space-4;
+            padding-right: Theme.space-4;
+            padding-top: Theme.space-1;
+            padding-bottom: Theme.space-1;
+            spacing: Theme.space-3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    alignment: start;
+                    Text {
+                        text: @tr("Follow face");
+                        color: StackMaskState.available ? Theme.text-primary : Theme.text-disabled;
+                        font-size: Theme.body-size;
+                        font-weight: Theme.button-weight;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OnDeviceBadge { }
+                    }
+                }
+                if StackMaskState.note != "": Text {
+                    text: StackMaskState.note;
+                    color: StackMaskState.warning ? Theme.danger : Theme.text-secondary;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+            // The look of a switch; the row takes the click.
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 40px;
+                    height: 24px;
+                    border-radius: self.height / 2;
+                    background: StackMaskState.following ? Theme.accent : Theme.border;
+                    Rectangle {
+                        x: StackMaskState.following ? parent.width - self.width - 3px : 3px;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: self.height / 2;
+                        background: StackMaskState.following ? Theme.on-accent : Theme.text-secondary-alt;
+                    }
+                }
+            }
+        }
+    }
+
+    // Adds a mask keyframe at the playhead, or deletes the one there.
+    key := Pressable {
+        width: 44px;
+        min-height: 40px;
+        border-radius: Theme.radius-button;
+        border-width: 1.5px;
+        border-color: self.enabled ? Theme.accent : Theme.border;
+        background: StackMaskState.keyed ? Theme.accent-selected-background : self.hovered && self.enabled ? Theme.surface-raised : transparent;
+        enabled: StackMaskState.can-key;
+        accessible-role: button;
+        accessible-label: StackMaskState.keyframe-label;
+        clicked => {
+            StackMaskState.keyframe();
+        }
+
+        Image {
+            width: 14px;
+            height: 14px;
+            source: Icons.keyframe;
+            colorize: key.enabled ? Theme.accent : Theme.text-disabled;
+            accessible-role: none;
+        }
+    }
+}

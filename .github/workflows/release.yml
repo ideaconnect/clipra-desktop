@@ -1,0 +1,83 @@
+name: Release
+
+# On a version tag (v1.2.3), build the Linux packages (ADR 0006) and attach them to a draft
+# GitHub release, to be checked and published by hand (docs/release/publishing.md).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    container: fedora:45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install system packages
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git gcc gcc-c++ clang-devel cmake make nasm patch pkgconf-pkg-config glslang \
+            libdav1d-devel svt-av1-devel opus-devel libva-devel libdrm-devel \
+            vulkan-headers vulkan-loader-devel zlib-ng-compat-devel bzip2-devel xz-devel \
+            wayland-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel \
+            freetype-devel libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
+            alsa-lib-devel dbus-devel rustup binutils tar gzip curl rpm-build dpkg \
+            desktop-file-utils appstream gh
+          # OpenH264's headers, to build FFmpeg's encoder only: FFmpeg loads OpenH264 at run time
+          # (patch 0002) and the packages never ship it.
+          dnf install -y --setopt=install_weak_deps=False --enablerepo=fedora-cisco-openh264 \
+            openh264-devel
+      - uses: actions/checkout@v4
+      - name: Version from the tag
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: |
+          rustup-init -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Licenses, bans and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+      - name: Desktop file and metainfo
+        run: |
+          desktop-file-validate packaging/linux/tech.idct.Clipra.desktop
+          appstreamcli validate --no-net packaging/linux/tech.idct.Clipra.metainfo.xml
+      - name: Packaging checks
+        run: cargo test -p xtask
+      - name: FFmpeg (LGPL) and the packages
+        run: cargo xtask package --version "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipra-${{ env.VERSION }}-linux
+          path: dist/
+          if-no-files-found: error
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(dist/clipra-"$VERSION"-* dist/clipra-"$VERSION".spdx.json dist/SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --draft --verify-tag \
+              --title "Clipra $VERSION" --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi

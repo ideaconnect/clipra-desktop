@@ -1,0 +1,274 @@
+// Shared building blocks: the bundled fonts, the icon set, the board's layout metrics, the
+// keyboard focus ring and the interaction core every control is built on.
+
+import { Theme } from "../theme.slint";
+
+// The fonts are OFL and bundled with the app, never downloaded (design/design-system.md, Type).
+// Windows set `default-font-family: Theme.body-family` so Geist is the default everywhere.
+import "../../../../assets/fonts/geist.ttf";
+import "../../../../assets/fonts/geist_mono.ttf";
+import "../../../../assets/fonts/bricolage_grotesque.ttf";
+
+// The icon set (ui/icons): white strokes on a 24 grid, tinted with `colorize`.
+export global Icons {
+    out property <image> add: @image-url("../icons/add.svg");
+    out property <image> audio: @image-url("../icons/audio.svg");
+    out property <image> captions: @image-url("../icons/captions.svg");
+    out property <image> check: @image-url("../icons/check.svg");
+    out property <image> chevron-down: @image-url("../icons/chevron-down.svg");
+    out property <image> close: @image-url("../icons/close.svg");
+    out property <image> crop: @image-url("../icons/crop.svg");
+    out property <image> delete: @image-url("../icons/delete.svg");
+    out property <image> duplicate: @image-url("../icons/duplicate.svg");
+    out property <image> export: @image-url("../icons/export.svg");
+    out property <image> filters: @image-url("../icons/filters.svg");
+    out property <image> fit: @image-url("../icons/effects.svg");
+    out property <image> flip: @image-url("../icons/flip.svg");
+    out property <image> forward: @image-url("../icons/forward.svg");
+    out property <image> freeze: @image-url("../icons/freeze.svg");
+    out property <image> full-screen: @image-url("../icons/reframe.svg");
+    out property <image> hidden: @image-url("../icons/hidden.svg");
+    out property <image> image: @image-url("../icons/image.svg");
+    out property <image> video: @image-url("../icons/video.svg");
+    out property <image> keyframe: @image-url("../icons/keyframe.svg");
+    out property <image> layers: @image-url("../icons/layers.svg");
+    out property <image> link: @image-url("../icons/link.svg");
+    out property <image> lock: @image-url("../icons/lock.svg");
+    out property <image> logo: @image-url("../icons/logo.svg");
+    out property <image> mosaic: @image-url("../icons/mosaic.svg");
+    out property <image> music: @image-url("../icons/music.svg");
+    out property <image> muted: @image-url("../icons/muted.svg");
+    out property <image> on-device: @image-url("../icons/on-device.svg");
+    out property <image> pause: @image-url("../icons/pause.svg");
+    out property <image> play: @image-url("../icons/play.svg");
+    out property <image> previous-frame: @image-url("../icons/skip-back.svg");
+    out property <image> next-frame: @image-url("../icons/skip-forward.svg");
+    out property <image> redo: @image-url("../icons/redo.svg");
+    out property <image> ripple: @image-url("../icons/ripple.svg");
+    out property <image> search: @image-url("../icons/search.svg");
+    out property <image> settings: @image-url("../icons/settings.svg");
+    out property <image> snap: @image-url("../icons/snap.svg");
+    out property <image> speed: @image-url("../icons/speed.svg");
+    out property <image> split: @image-url("../icons/split.svg");
+    out property <image> stabilize: @image-url("../icons/stabilize.svg");
+    out property <image> text: @image-url("../icons/text.svg");
+    out property <image> transition: @image-url("../icons/transition.svg");
+    out property <image> undo: @image-url("../icons/undo.svg");
+    out property <image> unlock: @image-url("../icons/unlock.svg");
+    out property <image> visible: @image-url("../icons/visible.svg");
+    out property <image> volume: @image-url("../icons/volume.svg");
+    out property <image> zoom-in: @image-url("../icons/zoom-in.svg");
+    out property <image> zoom-out: @image-url("../icons/zoom-out.svg");
+}
+
+// Pane sizes of the tablet boards at the 1280 × 800 reference window (design-system.md, Layout).
+export global Metrics {
+    out property <length> editor-header-height: 52px;
+    out property <length> tool-rail-width: 72px;
+    out property <length> library-width: 300px;
+    out property <length> inspector-width: 320px;
+    // The main row (library, preview, inspector) is the board's 400 px plus the 28 px its tablet
+    // status area takes at the 1280 × 800 reference, so the timeline keeps the board's 320 px. It
+    // gives way down to 348 px so the timeline keeps 320 px at the 720 px minimum height.
+    out property <length> editor-main-min-height: 348px;
+    out property <length> timeline-height: 320px;
+    out property <length> timeline-toolbar-height: 48px;
+    out property <length> home-header-height: 64px;
+    out property <length> new-project-width: 440px;
+    out property <length> divider: 1px;
+}
+
+// The editor's panes as they were dragged (desktop, spec section 20): the timeline's height and
+// the library's and the inspector's widths. The view model keeps them between sessions. A
+// timeline height of 0 is the default: 40% of the height under the header, at least the board's
+// 320 px.
+export global EditorPanes {
+    in-out property <length> timeline-height: 0px;
+    in-out property <length> library-width: Metrics.library-width;
+    in-out property <length> inspector-width: Metrics.inspector-width;
+    // The narrowest the timeline and the row above it get, and the widest the side panes get.
+    out property <length> timeline-min-height: 200px;
+    out property <length> side-max-width: 640px;
+    // A border was let go, or put back with a double-click: the view model keeps the sizes.
+    callback changed();
+}
+
+// A 1 px divider line between panes.
+export component Divider inherits Rectangle {
+    background: Theme.border-subtle;
+}
+
+// The visible keyboard focus ring (spec 3.1). Place it 3 px outside the focused control:
+// `x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;`.
+export component FocusRing inherits Rectangle {
+    in property <length> radius;
+    border-radius: self.radius + 3px;
+    border-width: 2px;
+    border-color: Theme.accent;
+}
+
+// Where the keyboard goes when it leaves a control: the app window watches `shortcuts-requests`
+// and gives the keyboard back to its shortcuts (spec 3.1) whenever it changes, so Space plays
+// again after a click on the preview or the timeline.
+export global KeyboardFocus {
+    in-out property <int> shortcuts-requests;
+
+    public function to-shortcuts() {
+        self.shortcuts-requests += 1;
+    }
+}
+
+// Put first in a dialog or a popup list: when it opens, the keyboard goes to the first control
+// after it. (A focus scope that can't take the focus passes it on to the next one.)
+export component FocusStart inherits FocusScope {
+    width: 0;
+    height: 0;
+    enabled: false;
+    init => {
+        self.focus();
+    }
+}
+
+// The keyboard of a dialog (spec 3.1), the root of the `PopupWindow` a dialog opens in. The
+// popup keeps Tab and Shift+Tab going round the dialog's own controls; here the first control
+// takes the focus, Esc or a click on the dimmed screen around the card calls `dismissed`, and no
+// key reaches the shortcuts behind the dialog. When the dialog closes, the popup gives the
+// focus back to where it was. Children: the scrim and the card, which stops its own clicks.
+export component DialogKeys inherits FocusScope {
+    callback dismissed();
+    // A click outside the card dismisses (off when the answers must be explicit).
+    in property <bool> click-outside-dismisses: true;
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.dismissed();
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            return reject;
+        }
+        accept
+    }
+
+    TouchArea {
+        clicked => {
+            if root.click-outside-dismisses {
+                root.dismissed();
+            }
+        }
+    }
+    FocusStart { }
+    @children
+}
+
+// Around a text field: the keys the field leaves unused (Ctrl shortcuts, the letters and Space
+// a number field refuses) stop here instead of reaching the editor shortcuts, so typing never
+// splits or deletes a clip. Tab still moves on, Esc goes on to give the keyboard back to the
+// shortcuts (or to close the dialog the field is in), and Export, Import media and Settings
+// (Ctrl+E, Ctrl+I, Ctrl+,) still work.
+export component TextKeys inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape {
+            return reject;
+        }
+        if event.modifiers.control && !event.modifiers.alt && (event.text == "e" || event.text == "E" || event.text == "i" || event.text == "I" || event.text == ",") {
+            return reject;
+        }
+        accept
+    }
+    @children
+}
+
+// The interaction core of every control: pointer, keyboard (Tab to reach it, Space or Enter to
+// activate it), the focus ring and the accessible action. Controls inherit it and draw their look.
+export component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover;
+    out property <bool> pressed: touch.pressed;
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+    // The Menu key or Shift+F10 while it has the focus: open its right-click menu, if it has one.
+    callback menu-requested();
+    // Dragging (off unless `draggable`): past a few pixels a press becomes a drag, which reports
+    // the pointer in window coordinates and ends with `drag-ended`; it is not a click.
+    in property <bool> draggable;
+    out property <bool> dragging;
+    callback drag-moved(x: length, y: length);
+    callback drag-ended();
+    private property <bool> dropped;
+
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if root.dropped {
+                root.dropped = false;
+                return;
+            }
+            root.clicked();
+        }
+        moved => {
+            if !root.draggable || !self.pressed {
+                return;
+            }
+            if !root.dragging && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 6px {
+                root.dragging = true;
+            }
+            if root.dragging {
+                root.drag-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.dropped = false;
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) && root.dragging {
+                root.dragging = false;
+                root.dropped = true;
+                root.drag-ended();
+            }
+        }
+    }
+
+    // Zero-sized, so a click does not move the keyboard focus (desktop toolbars keep it where
+    // it was, for example on the timeline); Tab still reaches it.
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) && !event.modifiers.control && !event.modifiers.alt {
+                root.clicked();
+                return accept;
+            }
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                root.menu-requested();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if focus.has-focus: FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius;
+    }
+}

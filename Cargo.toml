@@ -1,0 +1,83 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/ideaconnect/clipra-desktop"
+authors = ["IDCT Bartosz Pachołek"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+anyhow = "1"
+wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
+wgpu-hal = { version = "30", features = ["vulkan"] }
+ash = "0.38"
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "accessibility", "unstable-wgpu-30"] }
+slint-build = "~1.19"
+# Slint's headless testing backend and core, for the UI's keyboard and accessibility tests: they
+# find elements by accessible label and role, and read the focused element as AccessKit does.
+# Pinned to the exact Slint release, as they are Slint's internals.
+i-slint-backend-testing = "=1.19.1"
+i-slint-core = "=1.19.1"
+bindgen = "0.72"
+pkg-config = "0.3"
+pollster = "0.4"
+sha2 = "0.10"
+flate2 = "1"
+# Pure Rust bzip2 decompression, for Cisco's OpenH264 binary (MIT OR Apache-2.0).
+bzip2-rs = "0.1.2"
+jiff = "1"
+sys-locale = "0.3"
+# Model downloads: rustls with ring and the webpki roots, no gzip (the files are fetched as
+# they are, so sizes, ranges and SHA-256 match the catalog).
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+# ONNX Runtime (ADR 0005), loaded at run time from the shared library `cargo xtask onnxruntime`
+# builds (no download or link at build time): the WebGPU execution provider and the CPU.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "webgpu", "api-31"] }
+cpal = "0.18"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+open = "5"
+# The metered-connection check over D-Bus (clipra-platform, Linux): already in the tree through
+# AccessKit; the blocking API on its own async-io executor, no tokio.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+clipra-platform = { path = "crates/clipra-platform" }
+rtrb = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+clipra-audio = { path = "crates/clipra-audio" }
+clipra-model = { path = "crates/clipra-model" }
+clipra-media-sys = { path = "crates/clipra-media-sys" }
+clipra-media = { path = "crates/clipra-media" }
+clipra-gpu = { path = "crates/clipra-gpu" }
+clipra-engine = { path = "crates/clipra-engine" }
+clipra-ui = { path = "crates/clipra-ui" }
+clipra-text = { path = "crates/clipra-text" }
+clipra-ml = { path = "crates/clipra-ml" }
+vello = { version = "0.12", default-features = false, features = ["wgpu"] }
+parley = { version = "0.13", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

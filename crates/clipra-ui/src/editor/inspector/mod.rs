@@ -1,0 +1,589 @@
+//! The inspector (spec sections 4, 5, 9 and 11; mobile tablet `Inspector.kt` with the Speed,
+//! Animate and Layers boards it reuses): the selected clip's tabs, and its handles on the
+//! preview (`overlay`).
+//!
+//! Each change is one undo step. Gestures (a slider dragged, a handle dragged, the mouse wheel
+//! on a slider) show on the preview through the player's live edits while they go, and become
+//! one edit when they end.
+
+mod animate_tab;
+mod audio_tab;
+mod clip_tab;
+mod color_tab;
+mod format;
+mod overlay;
+mod speed_tab;
+
+pub(crate) use animate_tab::{lengths as animation_lengths, with_length as with_animation_length};
+pub(crate) use format::parse_number;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use clipra_engine::render::live_edits::LiveEdits;
+use clipra_model::{BlendMode, Clip, ClipType, Point, Project};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use super::{EditorVm, with_editor};
+use crate::app::{Ui, with_ui};
+use crate::tr::tr;
+use crate::{
+    EditorState, EditorTool, InspectorSlider, InspectorState, InspectorTab, SegmentItem,
+    TransformOverlayView,
+};
+
+use overlay::Viewport;
+
+/// What the inspector keeps between refreshes.
+pub(super) struct InspectorVm {
+    /// The tab picked last; a clip without it shows its first tab instead (mobile).
+    chosen: InspectorTab,
+    /// The clip shown; another one ends cropping.
+    shown: Option<String>,
+    /// The preview's handles crop the picture.
+    cropping: bool,
+    /// The values of the gesture under way, drawn instead of the clip's own until it lands.
+    live: Option<LiveEdits>,
+    /// A slider being dragged and its value: refreshes keep showing it.
+    slider: Option<(InspectorSlider, f32)>,
+    /// Where the preview's overlay and frame are, once Slint laid them out.
+    viewport: Option<Viewport>,
+    /// A drag of the handles under way.
+    gesture: Option<overlay::Gesture>,
+    /// Volumes before Mute, by clip, to come back to.
+    unmuted: HashMap<String, f32>,
+    /// Clips whose loudness is being measured.
+    measuring: HashSet<String>,
+    /// Auto is looking at a frame.
+    auto_busy: bool,
+    /// The imported LUTs: id and name.
+    luts: Vec<(String, String)>,
+    /// Counts refreshes, so controls a gesture moved go back to the project's values.
+    revision: i32,
+    /// The playhead and whether it played, when the inspector was last filled.
+    filled_at: Option<(i64, bool)>,
+}
+
+impl InspectorVm {
+    /// The inspector of a newly opened project, on the Clip tab.
+    pub(super) fn new(ui: &Rc<Ui>) -> Self {
+        let state = ui.window.global::<InspectorState>();
+        state.set_tab(InspectorTab::Clip);
+        state.set_tab_index(0);
+        state.set_overlay(TransformOverlayView::default());
+        Self {
+            chosen: InspectorTab::Clip,
+            shown: None,
+            cropping: false,
+            live: None,
+            slider: None,
+            viewport: None,
+            gesture: None,
+            unmuted: HashMap::new(),
+            measuring: HashSet::new(),
+            auto_busy: false,
+            luts: imported_luts(&ui.ctx.dirs.luts()),
+            revision: 0,
+            filled_at: None,
+        }
+    }
+}
+
+/// The imported `.cube` files in the LUT library (`<hash>.cube` with its `<hash>.name`), by
+/// name.
+fn imported_luts(dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut luts: Vec<(String, String)> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "cube"))
+        .filter_map(|p| {
+            let hash = p.file_stem()?.to_str()?.to_string();
+            let name = std::fs::read_to_string(p.with_extension("name"))
+                .ok()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| hash.clone());
+            Some((
+                format!("{}{hash}", clipra_model::cube_lut::Luts::IMPORTED),
+                name,
+            ))
+        })
+        .collect();
+    luts.sort_by_key(|(_, name)| name.to_lowercase());
+    luts
+}
+
+/// The tabs `clip` has something for (mobile `tabsFor`): no Clip tab for a sound, Color for
+/// pictures, Audio for sounds and videos with sound, Speed for media that plays, Animate for
+/// everything but sounds and captions.
+pub(super) fn tabs_for(project: &Project, clip: &Clip) -> Vec<InspectorTab> {
+    let sound = clip.r#type == ClipType::Audio
+        || (clip.r#type == ClipType::Video
+            && clip
+                .source
+                .as_ref()
+                .and_then(|s| project.asset(&s.media_id))
+                .is_some_and(|a| a.has_audio));
+    let mut tabs = Vec::new();
+    if clip.r#type != ClipType::Audio {
+        tabs.push(InspectorTab::Clip);
+    }
+    if clip.takes_filters() {
+        tabs.push(InspectorTab::Color);
+    }
+    if sound {
+        tabs.push(InspectorTab::Audio);
+    }
+    if matches!(clip.r#type, ClipType::Video | ClipType::Audio) && clip.source.is_some() {
+        tabs.push(InspectorTab::Speed);
+    }
+    if !matches!(clip.r#type, ClipType::Audio | ClipType::Caption) {
+        tabs.push(InspectorTab::Animate);
+    }
+    if tabs.is_empty() {
+        tabs.push(InspectorTab::Clip);
+    }
+    tabs
+}
+
+fn tab_label(tab: InspectorTab) -> String {
+    match tab {
+        InspectorTab::Clip => tr("Clip"),
+        InspectorTab::Color => tr("Color"),
+        InspectorTab::Audio => tr("Audio"),
+        InspectorTab::Speed => tr("Speed"),
+        InspectorTab::Animate => tr("Animate"),
+    }
+}
+
+/// Mobile `normalizeDegrees`: -180 (excluded) to 180.
+pub(super) fn normalize_degrees(degrees: f32) -> f32 {
+    let mut value = degrees % 360.0;
+    if value > 180.0 {
+        value -= 360.0;
+    }
+    if value <= -180.0 {
+        value += 360.0;
+    }
+    value
+}
+
+pub(super) fn blend_name(blend: BlendMode) -> String {
+    match blend {
+        BlendMode::Normal => tr("Normal"),
+        BlendMode::Multiply => tr("Multiply"),
+        BlendMode::Screen => tr("Screen"),
+        BlendMode::Overlay => tr("Overlay"),
+        BlendMode::SoftLight => tr("Soft light"),
+        BlendMode::HardLight => tr("Hard light"),
+        BlendMode::Darken => tr("Darken"),
+        BlendMode::Lighten => tr("Lighten"),
+        BlendMode::Dodge => tr("Dodge"),
+        BlendMode::Burn => tr("Burn"),
+        BlendMode::Add => tr("Add"),
+        BlendMode::Difference => tr("Difference"),
+        BlendMode::Exclusion => tr("Exclusion"),
+        BlendMode::Hue => tr("Hue"),
+        BlendMode::Color => tr("Color"),
+        BlendMode::Luminosity => tr("Luminosity"),
+    }
+}
+
+/// An effect's name from its id ("vivid" is "Vivid").
+pub(super) fn effect_name(id: &str) -> String {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(first) => first
+            .to_uppercase()
+            .chain(chars)
+            .collect::<String>()
+            .replace(['-', '_'], " "),
+        None => String::new(),
+    }
+}
+
+fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        items
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+impl EditorVm {
+    /// The selected clip, with its layer's place (0 = L1).
+    pub(super) fn selected_clip(&self) -> Option<(usize, Clip)> {
+        let id = self.selected()?;
+        self.project()
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| l.clips.iter().find(|c| c.id == id).map(|c| (i, c.clone())))
+    }
+
+    /// Fills the inspector and the handles from the project, at the playhead.
+    pub(super) fn refresh_inspector(&mut self, ui: &Rc<Ui>) {
+        let project = self.project();
+        let state = ui.window.global::<InspectorState>();
+        let current = self.selected_clip();
+        let id = current.as_ref().map(|(_, c)| c.id.clone());
+        if self.inspector.shown != id {
+            self.inspector.shown = id;
+            self.inspector.cropping = false;
+            self.inspector.slider = None;
+            self.inspector.gesture = None;
+            self.clear_live();
+        }
+        self.inspector.revision = self.inspector.revision.wrapping_add(1);
+        self.inspector.filled_at = Some((self.playhead(), self.player.is_playing()));
+        state.set_revision(self.inspector.revision);
+        state.set_has_selection(current.is_some());
+        if let Some((lane, clip)) = current {
+            let tabs = tabs_for(&project, &clip);
+            let shown = if tabs.contains(&self.inspector.chosen) {
+                self.inspector.chosen
+            } else {
+                tabs[0]
+            };
+            state.set_tabs(ModelRc::new(VecModel::from(
+                tabs.iter()
+                    .map(|&t| SegmentItem {
+                        label: tab_label(t).into(),
+                        detail: SharedString::new(),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            state.set_tab(shown);
+            state.set_tab_index(tabs.iter().position(|&t| t == shown).unwrap_or(0) as i32);
+            state.set_blends(strings(BlendMode::ALL.map(blend_name)));
+            state.set_clip(self.clip_view(&project, lane, &clip));
+            match shown {
+                InspectorTab::Clip => {}
+                InspectorTab::Color => state.set_color(self.color_view(&project, &clip)),
+                InspectorTab::Audio => state.set_audio(self.audio_view(&clip)),
+                InspectorTab::Speed => state.set_speed(self.speed_view(&clip)),
+                InspectorTab::Animate => state.set_animate(self.animate_view(&clip)),
+            }
+        }
+        self.refresh_overlay(ui);
+    }
+
+    /// Follows the playhead: while paused, the inspector and the handles show the values where
+    /// it is; while playing, the handles hide. Called every tick.
+    pub(in crate::editor) fn inspector_tick(&mut self, ui: &Rc<Ui>) {
+        let now = (self.playhead(), self.player.is_playing());
+        if self.inspector.filled_at == Some(now) {
+            return;
+        }
+        let was_playing = self.inspector.filled_at.is_some_and(|(_, p)| p);
+        self.inspector.filled_at = Some(now);
+        if now.1 {
+            if !was_playing {
+                self.refresh_overlay(ui);
+            }
+            return;
+        }
+        if self.inspector.gesture.is_none() && self.inspector.slider.is_none() {
+            self.refresh_inspector(ui);
+        }
+    }
+
+    /// Whether no gesture or slider is going: the inspector can be filled from the project.
+    pub(in crate::editor) fn inspector_idle(&self) -> bool {
+        self.inspector.gesture.is_none() && self.inspector.slider.is_none()
+    }
+
+    /// Shows `tab`, as when it is picked (the toolbar's Speed opens the Speed tab).
+    pub(in crate::editor) fn show_tab(&mut self, ui: &Rc<Ui>, tab: InspectorTab) {
+        self.inspector.chosen = tab;
+        self.refresh_inspector(ui);
+    }
+
+    fn tab_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        let tabs = tabs_for(&self.project(), &clip);
+        if let Some(&tab) = usize::try_from(index).ok().and_then(|i| tabs.get(i)) {
+            self.show_tab(ui, tab);
+        }
+    }
+
+    // Live edits.
+
+    /// Draws `edit`'s values instead of the clips' own until the gesture lands.
+    pub(crate) fn set_live(&mut self, edit: impl FnOnce(&mut LiveEdits)) {
+        let mut live = self.inspector.live.take().unwrap_or_default();
+        edit(&mut live);
+        self.player.set_live_edits(Some(Arc::new(live.clone())));
+        self.inspector.live = Some(live);
+        self.settle();
+    }
+
+    /// The gesture landed or was given up: the clips draw their own values again.
+    pub(crate) fn clear_live(&mut self) {
+        if self.inspector.live.take().is_some() {
+            self.player.set_live_edits(None);
+            self.settle();
+        }
+    }
+
+    // Sliders.
+
+    fn slider_moved(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
+        self.inspector.slider = Some((slider, value));
+        match slider {
+            InspectorSlider::Opacity => self.opacity_moved(ui, value),
+            InspectorSlider::Exposure
+            | InspectorSlider::Contrast
+            | InspectorSlider::Saturation
+            | InspectorSlider::Temperature
+            | InspectorSlider::LutStrength => self.grade_moved(ui),
+            InspectorSlider::Volume
+            | InspectorSlider::CleanupStrength
+            | InspectorSlider::NoiseStrength
+            | InspectorSlider::DuckDepth => self.audio_slider_moved(ui),
+            InspectorSlider::RampStart | InspectorSlider::RampMiddle | InspectorSlider::RampEnd => {
+                self.ramp_moved(ui)
+            }
+        }
+    }
+
+    fn slider_released(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
+        self.inspector.slider = None;
+        self.clear_live();
+        self.commit_slider(ui, slider, value);
+    }
+
+    fn slider_typed(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, text: &str) {
+        self.inspector.slider = None;
+        self.clear_live();
+        let Some(number) = format::parse_number(text) else {
+            self.refresh_inspector(ui);
+            return;
+        };
+        let value = match slider {
+            // Typed in percent.
+            InspectorSlider::Opacity
+            | InspectorSlider::LutStrength
+            | InspectorSlider::CleanupStrength
+            | InspectorSlider::NoiseStrength => number / 100.0,
+            // Typed in dB.
+            InspectorSlider::Volume => format::volume_of_decibels(number),
+            // Shown as "-12 dB": typed with or without the sign.
+            InspectorSlider::DuckDepth => number.abs(),
+            _ => number,
+        };
+        self.commit_slider(ui, slider, value);
+    }
+
+    fn commit_slider(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
+        match slider {
+            InspectorSlider::Opacity => self.commit_opacity(ui, value),
+            InspectorSlider::Exposure
+            | InspectorSlider::Contrast
+            | InspectorSlider::Saturation
+            | InspectorSlider::Temperature
+            | InspectorSlider::LutStrength => self.commit_grade(ui, slider, value),
+            InspectorSlider::Volume
+            | InspectorSlider::CleanupStrength
+            | InspectorSlider::NoiseStrength
+            | InspectorSlider::DuckDepth => self.commit_audio_slider(ui, slider, value),
+            InspectorSlider::RampStart | InspectorSlider::RampMiddle | InspectorSlider::RampEnd => {
+                self.commit_ramp(ui, slider, value)
+            }
+        }
+        // A refused or unchanged edit leaves the project as it was: show it again.
+        self.refresh_inspector(ui);
+    }
+
+    /// The value a slider shows: the one being dragged, else the project's.
+    pub(super) fn slider_value(&self, slider: InspectorSlider, project_value: f32) -> f32 {
+        match self.inspector.slider {
+            Some((s, v)) if s == slider => v,
+            _ => project_value,
+        }
+    }
+}
+
+/// The clip's effects open in Effects (mobile: the Effects tool).
+fn open_effects() {
+    with_ui(|ui| {
+        ui.window
+            .global::<EditorState>()
+            .set_tool(EditorTool::Effects)
+    });
+}
+
+/// Connects the inspector's and the handles' callbacks.
+pub(super) fn bind(ui: &Rc<Ui>) {
+    let state = ui.window.global::<InspectorState>();
+    state.on_tab_picked(|i| with_editor(|e, ui| e.tab_picked(ui, i)));
+    state.on_slider_moved(|s, v| with_editor(|e, ui| e.slider_moved(ui, s, v)));
+    state.on_slider_released(|s, v| with_editor(|e, ui| e.slider_released(ui, s, v)));
+    state.on_slider_typed(|s, t| with_editor(|e, ui| e.slider_typed(ui, s, &t)));
+
+    // Clip.
+    state.on_transform_edited(|f, t| with_editor(|e, ui| e.transform_edited(ui, f, &t)));
+    state.on_blend_picked(|i| with_editor(|e, ui| e.blend_picked(ui, i)));
+    state.on_crop(|| with_editor(|e, ui| e.crop_toggled(ui)));
+    state.on_flip(|| with_editor(|e, ui| e.flip(ui)));
+    state.on_fit_to_frame(|| with_editor(|e, ui| e.fit_to_frame(ui)));
+    state.on_reset_transform(|| with_editor(|e, ui| e.reset_transform(ui)));
+    state.on_toggle_keyframe(|| with_editor(|e, ui| e.toggle_keyframe(ui)));
+    state.on_previous_keyframe(|| with_editor(|e, ui| e.jump_to_keyframe(ui, false)));
+    state.on_next_keyframe(|| with_editor(|e, ui| e.jump_to_keyframe(ui, true)));
+    state.on_keyframe_clicked(|i| with_editor(|e, ui| e.keyframe_clicked(ui, i)));
+    state.on_keyframe_moved(|i, at| with_editor(|e, ui| e.keyframe_moved(ui, i, at)));
+    state.on_easing_picked(|i| with_editor(|e, ui| e.easing_picked(ui, i)));
+    state.on_effect_clicked(|_| open_effects());
+    state.on_add_effect(open_effects);
+
+    // Color.
+    state.on_auto_color(|| with_editor(|e, ui| e.auto_color(ui)));
+    state.on_reset_color(|| with_editor(|e, ui| e.reset_color(ui)));
+    state.on_lut_picked(|i| with_editor(|e, ui| e.lut_picked(ui, i)));
+    state.on_import_lut(|| with_editor(|e, ui| e.import_lut(ui)));
+    state.on_paste_color(|| with_editor(|e, ui| e.paste_color(ui)));
+
+    // Audio.
+    state.on_mute_toggled(|| with_editor(|e, ui| e.mute_toggled(ui)));
+    state.on_fade_edited(|out, t| with_editor(|e, ui| e.fade_edited(ui, out, &t)));
+    state.on_normalize_toggled(|on| with_editor(|e, ui| e.normalize_toggled(ui, on)));
+    state.on_cleanup_toggled(|on| with_editor(|e, ui| e.cleanup_toggled(ui, on)));
+    state.on_noise_toggled(|on| with_editor(|e, ui| e.noise_toggled(ui, on)));
+    state.on_ducking_toggled(|on| with_editor(|e, ui| e.ducking_toggled(ui, on)));
+    state.on_beats_toggled(|on| with_editor(|e, ui| e.beats_toggled(ui, on)));
+    state.on_engine_picked(|i| with_editor(|e, ui| e.engine_picked(ui, i)));
+    state.on_cleanup_to_all(|| with_editor(|e, ui| e.cleanup_to_all(ui)));
+    state.on_detach_audio(|| with_editor(|e, ui| e.detach_audio(ui)));
+
+    // Speed.
+    state.on_constant_picked(|i| with_editor(|e, ui| e.constant_picked(ui, i)));
+    state.on_ramp_picked(|i| with_editor(|e, ui| e.ramp_picked(ui, i)));
+    state.on_reverse_toggled(|on| with_editor(|e, ui| e.reverse_toggled(ui, on)));
+
+    // Animate.
+    state.on_animation_picked(|row, i| with_editor(|e, ui| e.animation_picked(ui, row, i)));
+    state.on_animation_length_edited(|row, text| {
+        with_editor(|e, ui| e.animation_length_edited(ui, row, &text))
+    });
+
+    // The handles.
+    state.on_overlay_resized(
+        |width, height, frame_x, frame_y, frame_width, frame_height| {
+            let viewport = Viewport {
+                width,
+                height,
+                frame_x,
+                frame_y,
+                frame_width,
+                frame_height,
+            };
+            with_editor(|e, ui| e.overlay_resized(ui, viewport));
+        },
+    );
+    state.on_overlay_pressed(|x, y| with_editor(|e, ui| e.overlay_pressed(ui, Point::new(x, y))));
+    state.on_overlay_moved(|x, y| with_editor(|e, ui| e.overlay_moved(ui, Point::new(x, y))));
+    state.on_overlay_released(|x, y| with_editor(|e, ui| e.overlay_released(ui, Point::new(x, y))));
+    state.on_overlay_hovered(|x, y| with_editor(|e, ui| e.overlay_hovered(ui, Point::new(x, y))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clipra_model::{Layer, MediaAsset, MediaKind, MediaRef, TextSpec};
+
+    /// The tablet test's Lisbon weekend (mobile `TabletEditorScreenTest`), cut down.
+    fn lisbon() -> Project {
+        let mut project = Project::new("lisbon", "Lisbon weekend");
+        let media = |id: &str, kind: MediaKind| {
+            let mut m = MediaAsset::new(id, format!("file:///{id}"), kind);
+            m.has_audio = kind != MediaKind::Photo;
+            m
+        };
+        let mut silent = media("silent", MediaKind::Video);
+        silent.has_audio = false;
+        project.media = vec![
+            media("sunset", MediaKind::Video),
+            media("stamp", MediaKind::Photo),
+            media("guitar", MediaKind::Audio),
+            silent,
+        ];
+        let clip = |id: &str, r#type: ClipType, media: Option<&str>| {
+            let mut c = Clip::new(id, r#type, 0, 1_000_000);
+            c.source = media.map(|m| MediaRef::new(m, 0, 1_000_000));
+            c
+        };
+        let mut layer = Layer::new("L1");
+        layer.clips = vec![
+            clip("sunset", ClipType::Video, Some("sunset")),
+            clip("stamp", ClipType::Photo, Some("stamp")),
+            clip("guitar", ClipType::Audio, Some("guitar")),
+            clip("silent", ClipType::Video, Some("silent")),
+            {
+                let mut c = clip("day-one", ClipType::Text, None);
+                c.text = Some(TextSpec::new("Day one"));
+                c
+            },
+            clip("cap", ClipType::Caption, None),
+            clip("warm", ClipType::Adjustment, None),
+        ];
+        project.layers = vec![layer];
+        project
+    }
+
+    fn tabs(id: &str) -> Vec<InspectorTab> {
+        let project = lisbon();
+        let (_, clip) = project.find_clip(id).unwrap();
+        tabs_for(&project, clip)
+    }
+
+    #[test]
+    fn each_clip_has_the_tabs_it_has_something_for() {
+        use InspectorTab::*;
+        assert_eq!(tabs("sunset"), [Clip, Color, Audio, Speed, Animate]);
+        assert_eq!(tabs("silent"), [Clip, Color, Speed, Animate]);
+        assert_eq!(tabs("stamp"), [Clip, Color, Animate]);
+        assert_eq!(tabs("guitar"), [Audio, Speed]);
+        assert_eq!(tabs("day-one"), [Clip, Animate]);
+        assert_eq!(tabs("cap"), [Clip]);
+        assert_eq!(tabs("warm"), [Clip, Color, Animate]);
+    }
+
+    #[test]
+    fn names_and_degrees() {
+        assert_eq!(effect_name("vivid"), "Vivid");
+        assert_eq!(effect_name("rgb_split"), "Rgb split");
+        assert_eq!(blend_name(BlendMode::SoftLight), "Soft light");
+        assert_eq!(normalize_degrees(190.0), -170.0);
+        assert_eq!(normalize_degrees(-180.0), 180.0);
+        assert_eq!(normalize_degrees(45.0), 45.0);
+    }
+
+    #[test]
+    fn imported_luts_are_listed_by_name() {
+        let dir = std::env::temp_dir().join(format!("clipra-luts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b1.cube"), "LUT_3D_SIZE 2").unwrap();
+        std::fs::write(dir.join("b1.name"), "Teal punch").unwrap();
+        std::fs::write(dir.join("a2.cube"), "LUT_3D_SIZE 2").unwrap();
+        std::fs::write(dir.join("a2.name"), "amber").unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        let luts = imported_luts(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            luts,
+            [
+                ("imported:a2".to_string(), "amber".to_string()),
+                ("imported:b1".to_string(), "Teal punch".to_string()),
+            ]
+        );
+        assert!(imported_luts(Path::new("/nonexistent/clipra")).is_empty());
+    }
+}

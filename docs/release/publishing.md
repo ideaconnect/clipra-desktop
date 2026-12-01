@@ -1,0 +1,117 @@
+# Publishing a release
+
+How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006, roadmap M11). Two channels: **GitHub Releases** (`.tar.gz`, `.rpm`, `.deb`, the FFmpeg source, the SBOM, `SHA256SUMS`) built by `.github/workflows/release.yml` on a tag, and **Flathub** (`tech.idct.Clipra`), built by Flathub from `packaging/flatpak/tech.idct.Clipra.yml`.
+
+## What is where
+
+| Path | What it is |
+|---|---|
+| `xtask/src/ffmpeg.rs` | `cargo xtask ffmpeg`: the pinned FFmpeg (version, URL, SHA-256), the configure options, the license checks |
+| `packaging/ffmpeg/patches/` | Our FFmpeg patches, applied in order with `patch -p1` (and by the Flatpak manifest) |
+| `xtask/src/package.rs`, `xtask/src/sbom.rs` | `cargo xtask package`: the binary, the packages, the license texts, the SBOM |
+| `packaging/linux/` | The desktop file, the AppStream metainfo and the PNG icons (drawn from `design/logo/clipra-icon-1024.png`; the SVG is `design/logo/clipra-icon.svg`) |
+| `packaging/flatpak/` | The Flathub manifest and `cargo-sources.json` (`cargo xtask flatpak-sources`) |
+| `.github/workflows/release.yml` | On a `v*` tag: the packages in a Fedora 45 container, attached to a draft release |
+
+`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, and that the metainfo has a release entry for the workspace version.
+
+## The build, locally
+
+On Fedora 45 with the packages of `CLAUDE.md`, plus:
+
+```sh
+sudo dnf install nasm patch glslang libdav1d-devel svt-av1-devel opus-devel libdrm-devel \
+  zlib-ng-compat-devel bzip2-devel xz-devel rpm-build dpkg flatpak-builder
+sudo dnf install --enablerepo=fedora-cisco-openh264 openh264-devel
+```
+
+- `cargo xtask ffmpeg` builds FFmpeg into `target/ffmpeg-9.1` (the tarball is cached in `~/.cache/clipra-dev/ffmpeg`). It refuses to configure with `--enable-gpl`, `--enable-version3` or `--enable-nonfree`, checks `config.h` after configure and the configuration embedded in the installed libraries, and writes `configure-line.txt`, `ffmpeg-9.1.tar.xz.sha256`, `patches/` and `licenses/` into the prefix. `--prefix DIR` installs elsewhere; `--check` only checks a prefix.
+- `cargo xtask ffmpeg --programs` also builds `ffmpeg` and `ffprobe` (with libavfilter, which `ffmpeg` needs) into `target/ffmpeg-9.1-programs`, for testing exports by hand. It is never shipped; `ffmpeg -L` and `-buildconf` are checked too.
+- To run the app against our FFmpeg: `FFMPEG_DIR=$PWD/target/ffmpeg-9.1 cargo build -p clipra`, then `LD_LIBRARY_PATH=$PWD/target/ffmpeg-9.1/lib target/debug/clipra video.mp4`. The tests run the same way (`cargo test --workspace` with both variables).
+- `cargo xtask package [--version 1.2.3]` builds FFmpeg when needed, the release binary (with `RPATH=$ORIGIN/../lib`) and writes `dist/`. `--skip-build` reuses `target/release/clipra`; `--ffmpeg DIR` uses another prefix.
+
+The packages:
+
+| File | Contents |
+|---|---|
+| `clipra-<version>-x86_64.tar.gz` | `clipra-<version>/`: the `clipra` launcher, `bin/clipra`, `lib/` (FFmpeg, dav1d, SVT-AV1, Opus), `share/` (desktop file, metainfo, icons, `doc/clipra` with every license) and a README |
+| `clipra-<version>-x86_64.rpm` | `/usr/lib/clipra/{bin,lib}` (FFmpeg only: dav1d, SVT-AV1 and Opus come from Fedora), the `/usr/bin/clipra` launcher, `/usr/share/{applications,metainfo,icons,doc/clipra}`. Built with `rpmbuild` |
+| `clipra-<version>-x86_64.deb` | The same tree with dav1d, SVT-AV1 and Opus in `/usr/lib/clipra/lib`. Built with `dpkg-deb`; `Depends` comes from the sonames the binaries need (`SYSTEM_LIBS` in `xtask/src/package.rs`) and the newest glibc symbol they use |
+| `clipra-<version>-ffmpeg-source.tar` | The FFmpeg release tarball, our patches, `configure-line.txt` and how to build it: the corresponding source of the shipped FFmpeg |
+| `clipra-<version>.spdx.json` | SPDX 2.3: Clipra, every crate compiled into the binary (from `cargo tree` and `cargo metadata`, with the license it is used under), FFmpeg and the bundled C libraries |
+| `SHA256SUMS` | `sha256sum -c SHA256SUMS` |
+
+The binary finds `lib/` through its RPATH, so the launchers do not set `LD_LIBRARY_PATH`: a library path would leak into the programs Clipra starts, and a browser opened from "Check for updates" would load our FFmpeg. OpenH264 is never shipped or linked (Cisco's patent license covers only Cisco's own binaries, downloaded separately): our FFmpeg loads it at run time (patch 0002), from Cisco's binary that the app downloads when the user asks, or from the system's `libopenh264.so.8`. No package depends on it; the `.rpm` suggests Fedora's `openh264` (Cisco's build, from the Cisco repository). `cargo xtask ffmpeg` and `cargo xtask package` refuse a library that needs `libopenh264`.
+
+A new shared library (for example whisper.cpp or ONNX Runtime from `clipra-ml`) stops `cargo xtask package` until it is put in a table of `xtask/src/package.rs`: `EXTRA_PRIVATE_LIBS` (shipped in `lib/` by every package, with its license for the SBOM), `BUNDLED_SYSTEM_LIBS` (taken from Fedora and shipped in the `.tar.gz` and `.deb`) or `SYSTEM_LIBS` (a dependency, with its Debian package). Add it to `docs/third-party.md` too.
+
+## Cutting a release
+
+1. Bump `version` in `[workspace.package]` of `Cargo.toml`.
+2. Add a `<release version="1.2.3" date="YYYY-MM-DD">` entry with English and Polish notes at the top of `<releases>` in `packaging/linux/tech.idct.Clipra.metainfo.xml` (`cargo xtask package` refuses a version without one).
+3. `cargo xtask flatpak-sources` if `Cargo.lock` changed.
+4. Run the checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo test -p xtask`, `appstreamcli validate --no-net packaging/linux/tech.idct.Clipra.metainfo.xml`, `desktop-file-validate packaging/linux/tech.idct.Clipra.desktop`.
+5. Run `cargo xtask package` and install the packages on the reference machine (Fedora) and on the minimum machine (Ubuntu): `sudo dnf install ./dist/clipra-1.2.3-x86_64.rpm`, `sudo apt install ./dist/clipra-1.2.3-x86_64.deb`. Run the real-GPU tests and the budgets of ADR 0006 on both.
+6. Merge to `main`, then tag and push: `git tag -s v1.2.3 -m "Clipra 1.2.3" && git push origin v1.2.3`.
+7. The release workflow builds everything in `fedora:45` and attaches it to a **draft** release named "Clipra 1.2.3". Download the files, check `sha256sum -c SHA256SUMS`, install them once more, edit the notes (the metainfo notes), then publish. Drafts and pre-releases are invisible to "Check for updates", which reads the latest published release.
+8. Update Flathub (below).
+
+Keep `clipra-<version>-ffmpeg-source.tar` on the release page for as long as its packages are: it is how we meet the LGPL for FFmpeg (offering the source from the same place as the binaries, LGPL-2.1 section 6(d)).
+
+## Updating FFmpeg
+
+1. Download the new release and its signature from <https://ffmpeg.org/releases/>, and check the signature: `gpg --verify ffmpeg-X.Y.tar.xz.asc` against the FFmpeg release signing key (`FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`, <https://ffmpeg.org/ffmpeg-devel.asc>).
+2. Update `VERSION`, `TARBALL`, `URL`, `SHA256` and the library majors in `LIBS` in `xtask/src/ffmpeg.rs`, and the archive source of the `ffmpeg` module in the manifest.
+3. Drop the patches that upstream has merged; check that the others still apply (`cargo xtask ffmpeg` stops if one does not).
+4. Build, then build and test the app against it (above). `cargo test -p xtask` checks that the manifest matches.
+
+The patch `0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch` is in mail format for upstream (code.ffmpeg.org or ffmpeg-devel). FFmpeg 9.0.2 and 9.1 both need it: `vulkan_encode_av1.c` writes the aligned surface size as the render size, so a 1080p AV1 export says it is 1088 lines tall.
+
+## Flathub
+
+### Build and lint the Flatpak locally
+
+```sh
+flatpak install --user flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 \
+  org.freedesktop.Sdk.Extension.rust-stable//26.08 org.freedesktop.Sdk.Extension.llvm22//26.08
+flatpak-builder --user --force-clean --install --state-dir=target/flatpak/state \
+  target/flatpak/build packaging/flatpak/tech.idct.Clipra.yml
+flatpak run tech.idct.Clipra
+flatpak install --user flathub org.flatpak.Builder
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/tech.idct.Clipra.yml
+```
+
+Check on stock Fedora Mesa that H.264 and HEVC decode and encode on the GPU inside the Flatpak (roadmap `M11-flatpak`): that needs the runtime's Mesa Extra (`flatpak list --runtime` shows `org.freedesktop.Platform.GL.default` `26.08-extra`).
+
+What to expect:
+
+- The manifest lint warns `finish-args-only-wayland`: intended (ADR 0006), say so in the submission.
+- `flatpak-builder-lint repo` on a local build reports `appstream-external-screenshot-url` and `appstream-screenshots-not-mirrored-in-ostree`: Flathub's builder mirrors the screenshots; add `--mirror-screenshots-url=https://dl.flathub.org/media` to a local build to reproduce it.
+- The SDK carries FFmpeg 8 in `/usr/lib/x86_64-linux-gnu`, which the ALSA and fontconfig crates put on the linker's search path. The manifest sets `RUSTFLAGS=-L native=/app/lib` so that our FFmpeg comes first, and a build step stops the build if `clipra` would load any FFmpeg library from outside `/app/lib`.
+- The SDK's Rust (the `rust-stable` extension) can be older than `rust-toolchain.toml`: the Flatpak builds with it, so keep the code buildable with the extension's version (1.98 for 26.08 in November 2026) or add a newer Rust as a module.
+
+### First submission
+
+1. Fork `flathub/flathub` and branch from `new-pr`.
+2. Add `tech.idct.Clipra.yml`, `cargo-sources.json`, the FFmpeg patch and a `flathub.json` with `{"only-arches": ["x86_64"]}`. In the manifest, replace the app's `dir` source with the tagged source and fix the patch path:
+
+   ```yaml
+   - type: git
+     url: https://github.com/ideaconnect/clipra-desktop.git
+     tag: v1.2.3
+     commit: <the tag's commit>
+   ```
+
+   ```yaml
+   - type: patch
+     path: 0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
+   ```
+3. Open the pull request against `new-pr`, ask for a test build (`bot, build`) and answer the review. Flathub then creates `flathub/tech.idct.Clipra`; later releases are pull requests there (new tag and commit, new `cargo-sources.json`).
+4. Verify the app id: the `tech.idct` domain must serve the token Flathub gives at `https://idct.tech/.well-known/org.flathub.VerifiedApps.txt`.
+
+### Decisions to take before the first submission
+
+- **Screenshots.** The metainfo points at the tablet design boards in `design/screens/tablet/` on `main`. Flathub wants screenshots of the real app: replace them with desktop screenshots (and pin the URLs to the release tag) once the editor UI exists.
+- **The license line (decided).** `project_license` names every license of what the Flatpak ships: Apache-2.0 (Clipra), LGPL-2.1-or-later (our FFmpeg), the licenses of the crates and of the native code, fonts and models built into the binary, and Slint as `LicenseRef-proprietary=https://slint.dev/terms-and-conditions#royalty-free`, because its royalty-free license is not an open-source license. The owner chose accuracy on 2026-11-30, knowing that Flathub will show the app as proprietary. The line is computed by `sbom::appstream_license` (`xtask/src/sbom.rs`), and a test fails, printing the line to use, when a dependency change makes the metainfo wrong. The `.rpm` and `.deb` License fields come from the same lists.
+- **OpenH264 in the Flatpak (decided).** Hardware first; software H.264 uses Cisco's binary, downloaded by the app only when the user asks, never bundled and not `extra-data`: Settings and, when the GPU cannot encode H.264, Export offer the download from `ciscobinary.openh264.org` (OpenH264 2.7.0, pinned, both the archive and the library SHA-256 checked), into the app's data folder. Our FFmpeg loads it at run time (patch 0002), so the Flatpak ships no OpenH264: noopenh264 only provides the headers to build FFmpeg, and its module's cleanup removes every file it installed. The user turns it on and off in Settings, next to "OpenH264 Video Codec provided by Cisco Systems, Inc.", and the Open source licenses screen shows Cisco's license. Reviewers may ask about the download: it uses `--share=network`, which the models need already, and only on request.
+- **Permissions.** `--filesystem=home:ro` will need a justification for the reviewers: Clipra reads media where it is and relinks moved media by fingerprint (ADR 0006).

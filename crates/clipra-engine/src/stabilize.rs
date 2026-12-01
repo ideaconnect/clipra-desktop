@@ -1,0 +1,862 @@
+//! Video stabilization's analysis on the machine (#54), ported from the mobile `Stabilizer.kt`:
+//! the media (its proxy when there is one) is read in order, each frame made grey at 320 px wide
+//! and upright, and the camera's motion from each frame to the next estimated: on the GPU when
+//! there is one (`crate::motion_gpu`; frames decoded and made grey there too where the GPU can
+//! decode them), otherwise on the CPU (`crate::motion`, up to six threads). The steps are kept
+//! in the [`MediaCache`] in the mobile `.motion` format, in fractions of the picture, keyed by
+//! media time, so they fit the proxy and the original, and trims, speed and reverse. Nothing
+//! leaves the machine.
+//!
+//! The `.motion` file is text: `aspect <width / height>`, then one line per frame,
+//! `<time µs> <dx> <dy> <angle> <scale>` (dx and dy in fractions of the width), with numbers as
+//! Kotlin writes them.
+//!
+//! Deliberate differences from mobile:
+//! - frames come from FFmpeg in presentation order with their own times (mobile asks
+//!   `MediaMetadataRetriever` for frame indices and looks their times up in the container,
+//!   `FrameTimes`);
+//! - the grey picture is the mean of each analysed pixel's footprint (GPU) or swscale's bicubic
+//!   (CPU), where mobile scales the bitmap bilinearly;
+//! - every step's RANSAC starts from the same seed, so the result does not depend on how frames
+//!   are shared between threads (mobile keeps one estimator per thread);
+//! - a failed GPU analysis is run again on the CPU.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use clipra_gpu::SharedDevice;
+use clipra_media::{Demuxer, Frame, HwDevice, MediaError, StreamKind, VideoDecoder, to_rgba};
+use clipra_model::kotlin::is_blank;
+use clipra_model::stabilizing::CameraStep;
+use clipra_model::{MediaAsset, MediaKind, Project};
+
+use crate::cache::MediaCache;
+use crate::import::uri_path;
+use crate::jobs::{Jobs, Priority};
+use crate::motion::{Gray, Motion, MotionEstimator, Prepared};
+use crate::motion_gpu::GpuMotionEstimator;
+use crate::render::media::CameraMotion;
+use crate::video_import::FrameImporter;
+
+/// The width frames are analysed at.
+pub const ANALYSIS_WIDTH: usize = 320;
+
+/// Frames decoded at a time (and run together on the GPU).
+pub const BATCH: usize = 12;
+
+/// Threads that prepare frames and estimate steps on the CPU.
+pub const MAX_THREADS: usize = 6;
+
+/// Where the analysis runs.
+#[derive(Clone, Copy)]
+pub enum Device<'a> {
+    /// Motion estimated on the GPU; frames decoded there too with `hw`, when it can decode the
+    /// stream.
+    Gpu {
+        gpu: &'a Arc<SharedDevice>,
+        hw: Option<&'a HwDevice>,
+    },
+    /// Software decoding, swscale and the CPU estimator.
+    Cpu,
+}
+
+/// A finished analysis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Analysis {
+    pub motion: CameraMotion,
+    /// Whether the motion was estimated on the GPU.
+    pub on_gpu: bool,
+    /// Frames decoded on the GPU.
+    pub gpu_decoded: usize,
+}
+
+/// The analysed picture's size for an upright `width` x `height` picture: 320 wide (mobile
+/// `Stabilizer.gray`).
+pub fn analysis_size(width: usize, height: usize) -> (usize, usize) {
+    let h = (height * ANALYSIS_WIDTH)
+        .checked_div(width)
+        .map_or(2, |h| h.max(2));
+    (ANALYSIS_WIDTH, h)
+}
+
+/// `rotation` (clockwise degrees to show the picture upright) as 0, 90, 180 or 270.
+fn quarter_turns(rotation: i32) -> i32 {
+    match rotation.rem_euclid(360) {
+        r @ (90 | 180 | 270) => r,
+        _ => 0,
+    }
+}
+
+/// The picture of `frame` (in memory) as grey at `width` x `height` upright: scaled by swscale
+/// in its stored orientation, then turned by `rotation`.
+fn gray_of(frame: &Frame, width: usize, height: usize, rotation: i32) -> Result<Gray, MediaError> {
+    let sideways = rotation == 90 || rotation == 270;
+    let (sw, sh) = if sideways {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let rgba = to_rgba(frame, sw as u32, sh as u32)?;
+    Ok(turn(Gray::from_rgba(&rgba.pixels, sw, sh), rotation))
+}
+
+/// `picture` turned clockwise by `rotation` (0, 90, 180 or 270).
+fn turn(picture: Gray, rotation: i32) -> Gray {
+    let (w, h) = (picture.width, picture.height);
+    let v = &picture.values;
+    match rotation {
+        90 => Gray::new(
+            h,
+            w,
+            (0..w * h)
+                .map(|i| {
+                    let (u, r) = (i % h, i / h);
+                    v[(h - 1 - u) * w + r]
+                })
+                .collect(),
+        ),
+        180 => Gray::new(w, h, v.iter().rev().copied().collect()),
+        270 => Gray::new(
+            h,
+            w,
+            (0..w * h)
+                .map(|i| {
+                    let (u, r) = (i % h, i / h);
+                    v[u * w + (w - 1 - r)]
+                })
+                .collect(),
+        ),
+        _ => picture,
+    }
+}
+
+/// The frames of a video stream in presentation order.
+struct Frames {
+    demuxer: Demuxer,
+    decoder: VideoDecoder,
+    stream: usize,
+    eof: bool,
+}
+
+impl Frames {
+    fn next(&mut self) -> Result<Option<Frame>, MediaError> {
+        loop {
+            match self.decoder.receive() {
+                Ok(Some(frame)) => return Ok(Some(frame)),
+                Ok(None) if self.eof => return Ok(None),
+                Ok(None) => {}
+                Err(MediaError::Eof) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            match self.demuxer.read()? {
+                Some(p) if p.stream_index() == self.stream => self.decoder.send(Some(&p))?,
+                Some(_) => {}
+                None => {
+                    self.decoder.send(None)?;
+                    self.eof = true;
+                }
+            }
+        }
+    }
+}
+
+/// Runs `work` on each of `items` on up to `threads` threads; the results in order.
+fn parallel<T: Send, R: Send>(
+    items: Vec<T>,
+    threads: usize,
+    work: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let n = items.len();
+    let threads = threads.clamp(1, n.max(1));
+    let mut groups: Vec<Vec<(usize, T)>> = (0..threads).map(|_| Vec::new()).collect();
+    for (i, item) in items.into_iter().enumerate() {
+        groups[i % threads].push((i, item));
+    }
+    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    let work = &work;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = groups
+            .into_iter()
+            .map(|group| {
+                scope.spawn(move || {
+                    group
+                        .into_iter()
+                        .map(|(i, item)| (i, work(item)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for handle in handles {
+            for (i, r) in handle.join().expect("an analysis thread") {
+                out[i] = Some(r);
+            }
+        }
+    });
+    out.into_iter().map(|r| r.expect("a result")).collect()
+}
+
+/// The step into the frame at `time_us`: `motion` in fractions of the picture's `width`, or
+/// none.
+fn step(time_us: i64, motion: Option<Motion>, width: usize) -> CameraStep {
+    match motion {
+        Some(m) => CameraStep::new(
+            time_us,
+            m.dx / width as f32,
+            m.dy / width as f32,
+            m.angle,
+            m.scale,
+        ),
+        None => CameraStep::new(time_us, 0.0, 0.0, 0.0, 1.0),
+    }
+}
+
+fn unsupported(e: impl std::fmt::Display) -> MediaError {
+    MediaError::Unsupported(e.to_string())
+}
+
+/// What the analysis loops share.
+struct Run<'a> {
+    width: usize,
+    height: usize,
+    rotation: i32,
+    frame_us: i64,
+    duration_us: i64,
+    next_us: i64,
+    progress: &'a mut dyn FnMut(f32),
+    stopped: &'a dyn Fn() -> bool,
+}
+
+impl Run<'_> {
+    /// The time of `frame`: its own, or one frame after the one before.
+    fn time(&mut self, frame: &Frame) -> i64 {
+        let t = frame.pts_us().unwrap_or(self.next_us);
+        self.next_us = t + self.frame_us;
+        t
+    }
+
+    fn report(&mut self, last_us: i64) {
+        if self.duration_us > 0 {
+            (self.progress)((last_us as f32 / self.duration_us as f32).clamp(0.0, 1.0));
+        }
+    }
+}
+
+/// Analyses the video at `path` on `device`: the camera's step into each frame. `progress`
+/// hears how far along it is (0 to 1) after each batch; `stopped` is asked before each batch,
+/// and `Ok(None)` comes back when it said so. An error when the video can't be read or has
+/// fewer than two frames.
+pub fn analyse(
+    path: &Path,
+    device: Device<'_>,
+    progress: &mut dyn FnMut(f32),
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<Analysis>, MediaError> {
+    let demuxer = Demuxer::open(path)?;
+    let stream = demuxer
+        .best_stream(StreamKind::Video)
+        .ok_or_else(|| unsupported("no picture"))?;
+    let info = demuxer.stream_info(stream);
+    let rotation = quarter_turns(info.rotation);
+    let (stored_w, stored_h) = (info.width.max(0) as usize, info.height.max(0) as usize);
+    let (upright_w, upright_h) = if rotation == 90 || rotation == 270 {
+        (stored_h, stored_w)
+    } else {
+        (stored_w, stored_h)
+    };
+    let (width, height) = analysis_size(upright_w, upright_h);
+    let frame_us = if info.frame_rate.0 > 0 && info.frame_rate.1 > 0 {
+        1_000_000 * i64::from(info.frame_rate.1) / i64::from(info.frame_rate.0)
+    } else {
+        33_333
+    };
+    let duration_us = if info.duration_us > 0 {
+        info.duration_us
+    } else {
+        demuxer.duration_us()
+    };
+    let hw = match device {
+        Device::Gpu { hw, .. } => hw,
+        Device::Cpu => None,
+    };
+    let decoder = VideoDecoder::new(&demuxer, stream, hw)?;
+    let mut frames = Frames {
+        demuxer,
+        decoder,
+        stream,
+        eof: false,
+    };
+    let mut run = Run {
+        width,
+        height,
+        rotation,
+        frame_us,
+        duration_us,
+        next_us: 0,
+        progress,
+        stopped,
+    };
+    let result = match device {
+        Device::Gpu { gpu, .. } => on_gpu(&mut frames, gpu, &mut run)?,
+        Device::Cpu => on_cpu(&mut frames, &mut run)?.map(|steps| (steps, false, 0)),
+    };
+    let Some((steps, on_gpu, gpu_decoded)) = result else {
+        return Ok(None);
+    };
+    if steps.len() < 2 {
+        return Err(unsupported("too few frames to stabilize"));
+    }
+    Ok(Some(Analysis {
+        motion: CameraMotion {
+            aspect: width as f32 / height as f32,
+            steps,
+        },
+        on_gpu,
+        gpu_decoded,
+    }))
+}
+
+/// The CPU analysis: each batch prepared and its steps estimated on every core (up to
+/// [`MAX_THREADS`]), as mobile does it.
+fn on_cpu(frames: &mut Frames, run: &mut Run<'_>) -> Result<Option<Vec<CameraStep>>, MediaError> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, MAX_THREADS);
+    let (width, height, rotation) = (run.width, run.height, run.rotation);
+    let mut steps = Vec::new();
+    let mut previous: Option<Prepared> = None;
+    loop {
+        if (run.stopped)() {
+            return Ok(None);
+        }
+        let mut batch = Vec::with_capacity(BATCH);
+        while batch.len() < BATCH {
+            let Some(frame) = frames.next()? else { break };
+            let time = run.time(&frame);
+            batch.push((frame, time));
+        }
+        let Some(&(_, last_us)) = batch.last() else {
+            break;
+        };
+        let times: Vec<i64> = batch.iter().map(|(_, t)| *t).collect();
+        let prepared = parallel(batch, threads, |(frame, _)| {
+            gray_of(&frame, width, height, rotation).map(|g| MotionEstimator::new().prepare(g))
+        })
+        .into_iter()
+        .collect::<Result<Vec<Prepared>, MediaError>>()?;
+        let before = previous.take();
+        let motions = parallel((0..prepared.len()).collect(), threads, |i| {
+            let from = if i == 0 {
+                before.as_ref()
+            } else {
+                Some(&prepared[i - 1])
+            };
+            from.and_then(|from| MotionEstimator::new().estimate(from, &prepared[i]))
+        });
+        steps.extend(
+            motions
+                .into_iter()
+                .zip(&times)
+                .map(|(m, &t)| step(t, m, width)),
+        );
+        previous = prepared.into_iter().last();
+        run.report(last_us);
+    }
+    Ok(Some(steps))
+}
+
+/// Frames the GPU decoder is kept ahead of the analysis by, so decoding runs while the frame
+/// before is made grey (the decoder has room for 8 more than it holds itself).
+const DECODE_AHEAD: usize = 3;
+
+/// The GPU analysis: frames made grey and tracked on the GPU a batch at a time, the steps
+/// fitted on the CPU. Frames decoded on the GPU are made grey there; frames decoded in software
+/// are made grey by swscale on up to [`MAX_THREADS`] threads and uploaded at the analysis size.
+/// The steps, and how many frames were decoded on the GPU.
+#[allow(clippy::type_complexity)]
+fn on_gpu(
+    frames: &mut Frames,
+    gpu: &Arc<SharedDevice>,
+    run: &mut Run<'_>,
+) -> Result<Option<(Vec<CameraStep>, bool, usize)>, MediaError> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, MAX_THREADS);
+    let importer = FrameImporter::new(gpu.clone()).map_err(unsupported)?;
+    let (width, height, rotation) = (run.width, run.height, run.rotation);
+    let mut estimator =
+        GpuMotionEstimator::new(gpu.clone(), width, height, BATCH).map_err(unsupported)?;
+    let (cx, cy) = (width as f32 / 2.0, height as f32 / 2.0);
+    let mut steps = Vec::new();
+    let mut gpu_decoded = 0;
+    let mut ahead: VecDeque<(Frame, i64)> = VecDeque::new();
+    let mut decoded_all = false;
+    // Software frames waiting to be made grey, in order, ahead of any frame pushed after them.
+    let flush = |waiting: &mut Vec<Frame>, estimator: &mut GpuMotionEstimator| {
+        let greys = parallel(std::mem::take(waiting), threads, |frame| {
+            gray_of(&frame, width, height, rotation)
+        });
+        for grey in greys {
+            estimator.push_gray(&grey?).map_err(unsupported)?;
+        }
+        Ok::<(), MediaError>(())
+    };
+    loop {
+        if (run.stopped)() {
+            return Ok(None);
+        }
+        let mut times = Vec::with_capacity(estimator.batch());
+        let mut waiting = Vec::new();
+        while times.len() < estimator.batch() {
+            while ahead.len() < DECODE_AHEAD && !decoded_all {
+                match frames.next()? {
+                    Some(frame) => {
+                        let time = run.time(&frame);
+                        ahead.push_back((frame, time));
+                    }
+                    None => decoded_all = true,
+                }
+            }
+            let Some((frame, time)) = ahead.pop_front() else {
+                break;
+            };
+            times.push(time);
+            if frame.is_vulkan() {
+                flush(&mut waiting, &mut estimator)?;
+                gpu_decoded += 1;
+                let picture = importer.import(frame).map_err(unsupported)?;
+                estimator
+                    .push_frame(picture, Some(&importer), rotation)
+                    .map_err(unsupported)?;
+            } else {
+                waiting.push(frame);
+            }
+        }
+        flush(&mut waiting, &mut estimator)?;
+        let Some(&last) = times.last() else {
+            break;
+        };
+        let pairs = estimator.run().map_err(unsupported)?;
+        let motions = parallel(pairs, threads, |pairs| {
+            pairs.and_then(|p| MotionEstimator::new().fit(&p, cx, cy))
+        });
+        steps.extend(
+            motions
+                .into_iter()
+                .zip(&times)
+                .map(|(m, &t)| step(t, m, width)),
+        );
+        run.report(last);
+        if decoded_all && ahead.is_empty() {
+            break;
+        }
+    }
+    Ok(Some((steps, true, gpu_decoded)))
+}
+
+/// Kotlin's `Float.toString()` (Java's): plain from 10^-3 up to 10^7, computerized scientific
+/// notation outside, always with a decimal point, the fewest digits that read back the same.
+pub fn kotlin_float(value: f32) -> String {
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    let magnitude = value.abs();
+    if magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
+        let text = format!("{value}");
+        return if text.contains('.') {
+            text
+        } else {
+            format!("{text}.0")
+        };
+    }
+    let text = format!("{value:e}");
+    let (mantissa, exponent) = text.split_once('e').expect("an exponent");
+    if mantissa.contains('.') {
+        format!("{mantissa}E{exponent}")
+    } else {
+        format!("{mantissa}.0E{exponent}")
+    }
+}
+
+/// Java's `Float.parseFloat` for what Kotlin writes and reads: surrounding spaces and a type
+/// suffix allowed.
+fn parse_kotlin_float(text: &str) -> Option<f32> {
+    let text = text.trim_matches(|c: char| c <= ' ');
+    let text = text
+        .strip_suffix(['f', 'F', 'd', 'D'])
+        .filter(|t| !t.is_empty() && !t.ends_with(['e', 'E']))
+        .unwrap_or(text);
+    text.parse().ok()
+}
+
+/// Writes `motion` to `file` in the mobile format, through a temporary file.
+pub fn write(file: &Path, motion: &CameraMotion) -> std::io::Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut text = format!("aspect {}\n", kotlin_float(motion.aspect));
+    for s in &motion.steps {
+        text.push_str(&format!(
+            "{} {} {} {} {}\n",
+            s.time_us,
+            kotlin_float(s.dx),
+            kotlin_float(s.dy),
+            kotlin_float(s.angle),
+            kotlin_float(s.scale)
+        ));
+    }
+    let mut part = file.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::write(&part, text)?;
+    if std::fs::rename(&part, file).is_err() {
+        std::fs::remove_file(file).ok();
+        std::fs::rename(&part, file)?;
+    }
+    Ok(())
+}
+
+/// The camera motion in `file` (mobile `readFile`); `None` when there is none or it can't be
+/// read.
+pub fn read(file: &Path) -> Option<CameraMotion> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut lines = text.lines();
+    let first = lines.next()?;
+    let aspect = parse_kotlin_float(first.strip_prefix("aspect ").unwrap_or(first))?;
+    let steps = lines
+        .filter(|line| !is_blank(line))
+        .map(|line| {
+            let v: Vec<&str> = line.split(' ').collect();
+            if v.len() < 5 {
+                return None;
+            }
+            Some(CameraStep::new(
+                v[0].parse().ok()?,
+                parse_kotlin_float(v[1])?,
+                parse_kotlin_float(v[2])?,
+                parse_kotlin_float(v[3])?,
+                parse_kotlin_float(v[4])?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(CameraMotion { aspect, steps })
+}
+
+/// The camera motion in `file`, read once and shared; `None` while there is none (mobile
+/// `Stabilizer.cached`).
+pub fn cached(file: &Path) -> Option<Arc<CameraMotion>> {
+    static READ: LazyLock<Mutex<HashMap<PathBuf, Arc<CameraMotion>>>> =
+        LazyLock::new(Default::default);
+    if !file.exists() {
+        READ.lock().unwrap().remove(file);
+        return None;
+    }
+    if let Some(motion) = READ.lock().unwrap().get(file) {
+        return Some(motion.clone());
+    }
+    let motion = Arc::new(read(file)?);
+    READ.lock()
+        .unwrap()
+        .insert(file.to_path_buf(), motion.clone());
+    Some(motion)
+}
+
+#[derive(Default)]
+struct State {
+    working: HashMap<String, f32>,
+    failed: HashSet<String>,
+    locks: HashMap<String, Arc<Mutex<()>>>,
+    stops: HashMap<String, Arc<AtomicBool>>,
+}
+
+/// Video stabilization's analysis of the project's media (mobile `Stabilizer`): once per media,
+/// in the background, kept in the cache.
+pub struct Stabilizer {
+    cache: MediaCache,
+    gpu: Option<Arc<SharedDevice>>,
+    hw: Option<Arc<HwDevice>>,
+    state: Mutex<State>,
+}
+
+impl Stabilizer {
+    /// Analyses on `gpu` when given (decoding there with `hw`), on the CPU otherwise.
+    pub fn new(
+        cache: MediaCache,
+        gpu: Option<Arc<SharedDevice>>,
+        hw: Option<Arc<HwDevice>>,
+    ) -> Self {
+        Self {
+            cache,
+            gpu,
+            hw,
+            state: Mutex::default(),
+        }
+    }
+
+    /// The media being analysed, with how far along (0 to 1).
+    pub fn progress(&self) -> HashMap<String, f32> {
+        self.state.lock().unwrap().working.clone()
+    }
+
+    /// The media whose analysis failed since the app started.
+    pub fn failed(&self) -> HashSet<String> {
+        self.state.lock().unwrap().failed.clone()
+    }
+
+    /// The camera motion of `media_id`, once it is known.
+    pub fn motion(&self, media_id: &str) -> Option<Arc<CameraMotion>> {
+        cached(&self.cache.stabilize(media_id))
+    }
+
+    /// Analyses `asset` in the background on `jobs` unless that is done (once per media);
+    /// whether a job was added.
+    pub fn request(self: &Arc<Self>, jobs: &Jobs, asset: &MediaAsset) -> bool {
+        if asset.kind != MediaKind::Video || self.cache.stabilize(&asset.id).exists() {
+            return false;
+        }
+        let id = asset.id.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let earlier = {
+            let mut state = self.state.lock().unwrap();
+            state.failed.remove(&id);
+            state.stops.insert(id.clone(), stop.clone())
+        };
+        let this = self.clone();
+        let job_asset = asset.clone();
+        let added = jobs.add(format!("stabilize-{id}"), Priority::Background, move || {
+            this.prepare(&job_asset, &|| stop.load(Ordering::Relaxed));
+        });
+        if !added {
+            // Already queued or running: it keeps its own stop.
+            let mut state = self.state.lock().unwrap();
+            match earlier {
+                Some(stop) => state.stops.insert(id, stop),
+                None => state.stops.remove(&id),
+            };
+        }
+        added
+    }
+
+    /// Stops the analysis of `media_id`, if it is queued or running.
+    pub fn cancel(&self, media_id: &str) {
+        if let Some(stop) = self.state.lock().unwrap().stops.get(media_id) {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Requests the analysis of every stabilized clip's media, such as after the cache was
+    /// cleared.
+    pub fn request_all(self: &Arc<Self>, jobs: &Jobs, project: &Project) {
+        for clip in project.layers.iter().flat_map(|l| &l.clips) {
+            if clip.stabilize.is_none() {
+                continue;
+            }
+            if let Some(asset) = clip
+                .source
+                .as_ref()
+                .and_then(|s| project.asset(&s.media_id))
+            {
+                self.request(jobs, asset);
+            }
+        }
+    }
+
+    /// Analyses `asset` now unless that is done; false when it can't be read or `stopped` said
+    /// so. Safe to call from several threads: one analysis per media at a time.
+    pub fn prepare(&self, asset: &MediaAsset, stopped: &dyn Fn() -> bool) -> bool {
+        let lock = {
+            let mut state = self.state.lock().unwrap();
+            state.locks.entry(asset.id.clone()).or_default().clone()
+        };
+        let _one_at_a_time = lock.lock().unwrap();
+        let file = self.cache.stabilize(&asset.id);
+        if file.exists() {
+            return true;
+        }
+        self.set_progress(&asset.id, Some(0.0));
+        let done = self.analyse(asset, stopped);
+        self.set_progress(&asset.id, None);
+        let written = match done {
+            Ok(Some(analysis)) => write(&file, &analysis.motion).map_err(MediaError::from),
+            Ok(None) => return false,
+            Err(e) => Err(e),
+        };
+        match written {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("stabilize {}: {e}", asset.id);
+                if !stopped() {
+                    self.state.lock().unwrap().failed.insert(asset.id.clone());
+                }
+                false
+            }
+        }
+    }
+
+    fn set_progress(&self, media_id: &str, progress: Option<f32>) {
+        let mut state = self.state.lock().unwrap();
+        match progress {
+            Some(p) => state.working.insert(media_id.to_string(), p),
+            None => state.working.remove(media_id),
+        };
+    }
+
+    /// The analysis of `asset` from its proxy, or its original: on the GPU, or on the CPU when
+    /// there is none or the GPU failed.
+    fn analyse(
+        &self,
+        asset: &MediaAsset,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<Analysis>, MediaError> {
+        let proxy = self.cache.proxy(&asset.id);
+        let source = if proxy.exists() {
+            proxy
+        } else {
+            uri_path(&asset.uri)
+                .filter(|p| p.is_file())
+                .ok_or_else(|| unsupported("the media is missing"))?
+        };
+        let mut progress = |p: f32| self.set_progress(&asset.id, Some(p));
+        if let Some(gpu) = &self.gpu {
+            let device = Device::Gpu {
+                gpu,
+                hw: self.hw.as_deref(),
+            };
+            match analyse(&source, device, &mut progress, stopped) {
+                Ok(done) => return Ok(done),
+                Err(e) => log::warn!("stabilize {} on the GPU: {e}; on the CPU", asset.id),
+            }
+        }
+        analyse(&source, Device::Cpu, &mut progress, stopped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floats_are_written_as_kotlin_writes_them() {
+        // From the mobile code's own `Float.toString()` (Kotlin 2.4 on the JVM).
+        let cases: [(u32, &str); 16] = [
+            (0x3f10_0000, "0.5625"),
+            (0x3fe3_8e39, "1.7777778"),
+            (0x38d1_b717, "1.0E-4"),
+            (0xb80e_9b39, "-3.4E-5"),
+            (0x3f80_0000, "1.0"),
+            (0x0000_0000, "0.0"),
+            (0x8000_0000, "-0.0"),
+            (0x47f1_205a, "123456.7"),
+            (0x4b18_9680, "1.0E7"),
+            (0x3a83_126f, "0.001"),
+            (0x3a83_126e, "9.999999E-4"),
+            (0x3c2e_147b, "0.010625"),
+            (0xbc44_9ba6, "-0.012"),
+            (0x3f80_0347, "1.0001"),
+            (0x32d6_bf95, "2.5E-8"),
+            (0x3f10_0000, "0.5625"),
+        ];
+        for (bits, text) in cases {
+            let value = f32::from_bits(bits);
+            assert_eq!(kotlin_float(value), text);
+            assert_eq!(parse_kotlin_float(text).map(f32::to_bits), Some(bits));
+        }
+        assert_eq!(kotlin_float(f32::NAN), "NaN");
+        assert_eq!(kotlin_float(f32::NEG_INFINITY), "-Infinity");
+        assert_eq!(parse_kotlin_float(" 2.5f "), Some(2.5));
+        assert_eq!(parse_kotlin_float("x"), None);
+    }
+
+    #[test]
+    fn the_motion_file_round_trips_in_the_mobile_format() {
+        let root = std::env::temp_dir().join(format!("clipra-motion-{}", crate::library::new_id()));
+        let file = root.join("stabilize").join("m.motion");
+        let motion = CameraMotion {
+            aspect: 1080.0 / 1920.0,
+            steps: vec![
+                CameraStep::new(0, 0.0, 0.0, 0.0, 1.0),
+                CameraStep::new(33_333, 0.010625, -3.4e-5, 0.0026, 1.0001),
+                CameraStep::new(66_666, -0.0071, 0.0002, -1.0e-4, 0.99998),
+            ],
+        };
+        write(&file, &motion).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            text,
+            "aspect 0.5625\n\
+             0 0.0 0.0 0.0 1.0\n\
+             33333 0.010625 -3.4E-5 0.0026 1.0001\n\
+             66666 -0.0071 2.0E-4 -1.0E-4 0.99998\n"
+        );
+        assert_eq!(read(&file), Some(motion.clone()));
+        assert!(!file.with_extension("motion.part").exists());
+
+        // A file the mobile app wrote reads the same, blank lines and Windows line ends too.
+        std::fs::write(
+            &file,
+            "aspect 0.5625\r\n0 0.0 0.0 0.0 1.0\r\n\r\n33333 0.010625 -3.4E-5 0.0026 1.0001\n",
+        )
+        .unwrap();
+        assert_eq!(read(&file).unwrap().steps, motion.steps[..2]);
+
+        // Shared once read, forgotten when the file goes.
+        let a = cached(&file).unwrap();
+        assert!(Arc::ptr_eq(&a, &cached(&file).unwrap()));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(cached(&file), None);
+
+        // Broken files read as none.
+        for broken in [
+            "",
+            "aspect x\n",
+            "aspect 1.0\n0 1 2 3\n",
+            "aspect 1.0\nt 0 0 0 1\n",
+        ] {
+            std::fs::write(&file, broken).unwrap();
+            assert_eq!(read(&file), None, "{broken:?}");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn pictures_turn_upright() {
+        // 3 x 2: a b c / d e f.
+        let picture = Gray::new(3, 2, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(
+            turn(picture.clone(), 90).values,
+            [4.0, 1.0, 5.0, 2.0, 6.0, 3.0]
+        );
+        assert_eq!(
+            (
+                turn(picture.clone(), 90).width,
+                turn(picture.clone(), 90).height
+            ),
+            (2, 3)
+        );
+        assert_eq!(
+            turn(picture.clone(), 180).values,
+            [6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+        );
+        assert_eq!(
+            turn(picture.clone(), 270).values,
+            [3.0, 6.0, 2.0, 5.0, 1.0, 4.0]
+        );
+        assert_eq!(turn(picture.clone(), 0), picture);
+        assert_eq!(quarter_turns(-90), 270);
+        assert_eq!(quarter_turns(45), 0);
+        assert_eq!(analysis_size(1080, 1920), (320, 568));
+        assert_eq!(analysis_size(1920, 1080), (320, 180));
+        assert_eq!(analysis_size(4000, 10), (320, 2));
+    }
+
+    #[test]
+    fn work_is_shared_between_threads_in_order() {
+        let out = parallel((0..50).collect(), 6, |i: i32| i * 2);
+        assert_eq!(out, (0..50).map(|i| i * 2).collect::<Vec<_>>());
+        assert!(parallel(Vec::<i32>::new(), 6, |i| i).is_empty());
+    }
+}

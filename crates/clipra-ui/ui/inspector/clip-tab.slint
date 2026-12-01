@@ -1,0 +1,405 @@
+// The Clip tab (TabletEditor board; mobile `ClipTab` and the Layers board's keyframe row):
+// transform with keyframes, opacity, blend, crop, flip, fit, and the clip's effects.
+
+import { Theme } from "../theme.slint";
+import { FocusStart, Icons, Pressable } from "../components/base.slint";
+import { IconButton } from "../components/buttons.slint";
+import { AddChip, Chip, EffectChip } from "../components/chips.slint";
+import { DropdownField, NumericField, SectionLabel } from "../components/controls.slint";
+import { TabStrip } from "../components/segmented.slint";
+import { InspectorSlider, InspectorState, TransformField } from "state.slint";
+import { SliderRow, SmallButton, SquareButton } from "parts.slint";
+import { ClipKind } from "../timeline.slint";
+import { MaskState } from "../masks/state.slint";
+import { CutoutState } from "../cutout/state.slint";
+import { ToolIcons } from "../masks/parts.slint";
+
+// The clip from start to end, its keyframes as diamonds and the playhead: a click on a diamond
+// goes to it, a drag moves it.
+component KeyframeStrip inherits Rectangle {
+    private property <length> inset: 8px;
+    private property <length> span: root.width - 2 * root.inset;
+    // The diamond being dragged, and where to.
+    private property <int> dragging: -1;
+    private property <float> drag-at;
+
+    height: 28px;
+    border-radius: Theme.radius-thumb;
+    background: Theme.surface;
+    accessible-role: groupbox;
+    accessible-label: @tr("Keyframes");
+
+    pure function at-x(x: length) -> float {
+        max(0, min(1, (x - root.inset) / max(1px, root.span)))
+    }
+
+    Rectangle {
+        x: root.inset;
+        width: root.span;
+        y: (parent.height - self.height) / 2;
+        height: 2px;
+        background: Theme.border-strong;
+    }
+
+    if InspectorState.clip.playhead >= 0 && InspectorState.clip.playhead <= 1: Rectangle {
+        x: root.inset + InspectorState.clip.playhead * root.span - 1px;
+        width: 2px;
+        y: 3px;
+        height: parent.height - 6px;
+        background: Theme.text-primary;
+    }
+
+    for mark[i] in InspectorState.clip.keyframes: Pressable {
+        private property <float> shown-at: root.dragging == i ? root.drag-at : mark.at;
+        x: root.inset + self.shown-at * root.span - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        // 24 x 24 around the 10 px diamond: the smallest target a pointer should get (WCAG
+        // 2.5.8).
+        width: 24px;
+        height: 24px;
+        accessible-label: @tr("Keyframe");
+        accessible-item-selected: mark.current;
+        clicked => {
+            InspectorState.keyframe-clicked(i);
+        }
+
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            transform-rotation: 45deg;
+            background: mark.current ? Theme.accent : Theme.text-secondary-alt;
+            border-width: 1.5px;
+            border-color: Theme.on-accent;
+        }
+
+        TouchArea {
+            mouse-cursor: MouseCursor.ew-resize;
+            moved => {
+                if self.pressed && abs(self.mouse-x - self.pressed-x) > 3px {
+                    root.dragging = i;
+                    root.drag-at = root.at-x(parent.x + self.mouse-x);
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                    if root.dragging == i {
+                        root.dragging = -1;
+                        InspectorState.keyframe-moved(i, root.drag-at);
+                    } else {
+                        InspectorState.keyframe-clicked(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ClipTab inherits VerticalLayout {
+    spacing: Theme.space-4;
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        spacing: Theme.space-1;
+        height: 28px;
+        SectionLabel {
+            text: @tr("Transform");
+            small: true;
+            horizontal-stretch: 1;
+        }
+        SmallButton {
+            text: @tr("Reset");
+            accessible-label: @tr("Reset transform");
+            clicked => {
+                InspectorState.reset-transform();
+            }
+        }
+        IconButton {
+            width: 32px;
+            height: 28px;
+            icon: Icons.keyframe;
+            icon-size: 16px;
+            icon-color: InspectorState.clip.keyed ? Theme.accent : Theme.text-secondary;
+            label: InspectorState.clip.keyed ? @tr("Delete keyframe") : @tr("Add keyframe");
+            enabled: InspectorState.clip.can-key;
+            clicked => {
+                InspectorState.toggle-keyframe();
+            }
+        }
+    }
+
+    if InspectorState.clip.keyframes.length > 0: HorizontalLayout {
+        spacing: Theme.space-1;
+        cross-axis-alignment: center;
+        IconButton {
+            width: 28px;
+            height: 28px;
+            icon: @image-url("../icons/chevron-left.svg");
+            icon-size: 16px;
+            label: @tr("Previous keyframe");
+            enabled: InspectorState.clip.has-previous-keyframe;
+            clicked => {
+                InspectorState.previous-keyframe();
+            }
+        }
+        KeyframeStrip {
+            horizontal-stretch: 1;
+        }
+        IconButton {
+            width: 28px;
+            height: 28px;
+            icon: @image-url("../icons/chevron-right.svg");
+            icon-size: 16px;
+            label: @tr("Next keyframe");
+            enabled: InspectorState.clip.has-next-keyframe;
+            clicked => {
+                InspectorState.next-keyframe();
+            }
+        }
+    }
+
+    // How the move from the keyframe at the playhead goes on.
+    if InspectorState.clip.keyed: TabStrip {
+        // The model's choice; a click asks for another.
+        property <int> chosen: InspectorState.clip.easing;
+        property <int> revision: InspectorState.revision;
+        items: [{ label: @tr("Ease in-out") }, { label: @tr("Linear") }];
+        current: self.chosen;
+        segment-height: 28px;
+        inset: 3px;
+        container-radius: Theme.radius-segment;
+        label: @tr("Easing");
+        changed chosen => {
+            self.current = self.chosen;
+        }
+        changed revision => {
+            self.current = self.chosen;
+        }
+        changed(i) => {
+            InspectorState.easing-picked(i);
+            self.current = self.chosen;
+        }
+    }
+
+    GridLayout {
+        spacing: Theme.space-2;
+        Row {
+            NumericField {
+                // Two equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                label: "X";
+                value: InspectorState.clip.x;
+                unit: "px";
+                edited(text) => {
+                    InspectorState.transform-edited(TransformField.x, text);
+                }
+            }
+            NumericField {
+                // Two equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                label: "Y";
+                value: InspectorState.clip.y;
+                unit: "px";
+                edited(text) => {
+                    InspectorState.transform-edited(TransformField.y, text);
+                }
+            }
+        }
+        Row {
+            NumericField {
+                // Two equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                label: @tr("Scale");
+                value: InspectorState.clip.scale;
+                unit: "%";
+                edited(text) => {
+                    InspectorState.transform-edited(TransformField.scale, text);
+                }
+            }
+            NumericField {
+                // Two equal columns.
+                horizontal-stretch: 1;
+                min-width: 0;
+                preferred-width: 0;
+                label: @tr("Rotate");
+                value: InspectorState.clip.rotation;
+                unit: "°";
+                edited(text) => {
+                    InspectorState.transform-edited(TransformField.rotation, text);
+                }
+            }
+        }
+    }
+
+    SliderRow {
+        height: 36px;
+        label: @tr("Opacity");
+        value: InspectorState.clip.opacity;
+        text: InspectorState.clip.opacity-text;
+        revision: InspectorState.revision;
+        label-width: 52px;
+        value-width: 44px;
+        moved(v) => {
+            InspectorState.slider-moved(InspectorSlider.opacity, v);
+        }
+        released(v) => {
+            InspectorState.slider-released(InspectorSlider.opacity, v);
+        }
+        typed(t) => {
+            InspectorState.slider-typed(InspectorSlider.opacity, t);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-2;
+        blend := DropdownField {
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            label: @tr("Blend");
+            value: InspectorState.clip.blend;
+            clicked => {
+                menu.show();
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            spacing: Theme.space-1;
+            SquareButton {
+                horizontal-stretch: 1;
+                icon: Icons.crop;
+                label: @tr("Crop");
+                selected: InspectorState.clip.cropping;
+                clicked => {
+                    InspectorState.crop();
+                }
+            }
+            SquareButton {
+                horizontal-stretch: 1;
+                icon: Icons.flip;
+                label: @tr("Flip horizontally");
+                selected: InspectorState.clip.flipped;
+                clicked => {
+                    InspectorState.flip();
+                }
+            }
+            SquareButton {
+                horizontal-stretch: 1;
+                icon: Icons.fit;
+                // A toggle keeps its name; pressed says the clip is fitted.
+                label: @tr("Fit to frame");
+                selected: InspectorState.clip.fitted;
+                clicked => {
+                    InspectorState.fit-to-frame();
+                }
+            }
+        }
+    }
+
+    if InspectorState.clip.cropping: Text {
+        text: @tr("Drag the corners to crop");
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+    }
+
+    if InspectorState.clip.takes-effects: VerticalLayout {
+        spacing: Theme.space-2;
+        SectionLabel {
+            text: @tr("Effects on this clip");
+            small: true;
+        }
+        FlexboxLayout {
+            spacing: Theme.space-2;
+            for effect[i] in InspectorState.clip.effects: EffectChip {
+                text: effect;
+                clicked => {
+                    InspectorState.effect-clicked(i);
+                }
+            }
+            AddChip {
+                label: @tr("Add effect");
+                clicked => {
+                    InspectorState.add-effect();
+                }
+            }
+            // The Mask and Cutout panels (src/masks/, src/cutout/).
+            Chip {
+                height: 32px;
+                text: @tr("Mask");
+                icon: ToolIcons.mask;
+                accessible-role: button;
+                accessible-checkable: false;
+                clicked => {
+                    MaskState.open-requested(-1);
+                }
+            }
+            if InspectorState.clip.kind == ClipKind.video || InspectorState.clip.kind == ClipKind.photo: Chip {
+                height: 32px;
+                text: @tr("Cutout");
+                icon: ToolIcons.cutout;
+                accessible-role: button;
+                accessible-checkable: false;
+                clicked => {
+                    CutoutState.open-requested();
+                }
+            }
+        }
+    }
+
+    // The blend modes, in two columns under the field.
+    menu := PopupWindow {
+        private property <length> pad: Theme.space-1;
+        private property <length> row-height: 30px;
+        private property <length> column-width: (self.width - 2 * self.pad) / 2;
+        x: blend.absolute-position.x - root.absolute-position.x;
+        y: blend.absolute-position.y - root.absolute-position.y + blend.height + Theme.space-1;
+        width: 2 * blend.width + Theme.space-2;
+        height: 2 * self.pad + ceil(InspectorState.blends.length / 2) * self.row-height;
+
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
+        Rectangle {
+            background: Theme.surface-raised;
+            border-radius: Theme.radius-segment;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            accessible-role: list;
+            accessible-label: @tr("Blend");
+        }
+        for mode[i] in InspectorState.blends: Pressable {
+            x: menu.pad + mod(i, 2) * menu.column-width;
+            y: menu.pad + floor(i / 2) * menu.row-height;
+            width: menu.column-width;
+            height: menu.row-height;
+            border-radius: Theme.radius-thumb;
+            background: self.hovered ? Theme.border : transparent;
+            accessible-role: list-item;
+            accessible-label: mode;
+            accessible-item-selected: i == InspectorState.clip.blend-index;
+            clicked => {
+                InspectorState.blend-picked(i);
+                menu.close();
+            }
+            Text {
+                x: Theme.space-3;
+                width: parent.width - 2 * Theme.space-3;
+                text: mode;
+                color: i == InspectorState.clip.blend-index ? Theme.accent : Theme.text-primary;
+                font-size: Theme.caption-size;
+                font-weight: Theme.chip-weight;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

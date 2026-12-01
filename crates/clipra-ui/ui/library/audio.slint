@@ -1,0 +1,376 @@
+// The Audio library and the voiceover panel (TabletAudio board, design/canvas/TabletAudio.dc.html;
+// spec section 11; mobile `AudioLibrary` and `VoiceoverPanel`): the project's sounds, top layer
+// first, Import and Record voiceover; recording takes the library column, with the input device,
+// the time, a level meter, Stop and Discard.
+
+import { Theme } from "../theme.slint";
+import { FocusStart, Icons, Pressable } from "../components/base.slint";
+import { DropdownField } from "../components/controls.slint";
+import { IconButton, SecondaryButton } from "../components/buttons.slint";
+import { ClipKind } from "../timeline.slint";
+import { LibraryState, VoiceoverStage } from "state.slint";
+import { LibraryIcons, PanelButton } from "parts.slint";
+
+// One sound: what it is, its length, and "AI clean" when its voice is cleaned up.
+component SoundRow inherits Pressable {
+    in property <string> name;
+    in property <string> details;
+    in property <ClipKind> kind;
+    in property <bool> selected;
+    in property <bool> cleaned;
+    private property <color> tint: root.kind == ClipKind.voice ? Theme.clip-voice-wave : root.kind == ClipKind.audio ? Theme.clip-music-wave : Theme.text-secondary;
+
+    height: 60px;
+    border-radius: Theme.radius-button;
+    background: root.selected ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: root.selected ? 1.5px : 0;
+    border-color: Theme.accent;
+    accessible-label: root.name + ", " + root.details;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+
+    HorizontalLayout {
+        padding: Theme.space-5;
+        spacing: Theme.space-5;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            border-radius: Theme.radius-segment;
+            background: root.tint.with-alpha(0.18);
+            Image {
+                width: 18px;
+                height: 18px;
+                source: root.kind == ClipKind.voice ? LibraryIcons.microphone : root.kind == ClipKind.audio ? Icons.music : LibraryIcons.video;
+                colorize: root.tint;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.name;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                font-weight: Theme.button-weight;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: root.details;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        if root.cleaned: Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: clean.preferred-width + 12px;
+            height: clean.preferred-height + 6px;
+            border-radius: 6px;
+            background: Theme.on-device-background;
+            clean := Text {
+                text: @tr("AI clean");
+                color: Theme.on-device-text;
+                font-size: Theme.clip-title-size;
+                font-weight: Theme.clip-title-weight;
+            }
+        }
+    }
+}
+
+// The red button of the TabletAudio board: a dot to record, a square to stop.
+component RecordButton inherits Pressable {
+    in property <string> text;
+    in property <bool> stop;
+
+    height: 52px;
+    border-radius: Theme.radius-button;
+    background: root.hovered ? Theme.record-background.brighter(0.2) : Theme.record-background;
+    border-width: 1.5px;
+    border-color: Theme.record-border;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: Theme.space-4;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            border-radius: root.stop ? 2px : 6px;
+            background: Theme.record-dot;
+        }
+        Text {
+            text: root.text;
+            color: Theme.record-text;
+            font-size: Theme.button-size;
+            font-weight: Theme.button-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component AudioLibrary inherits Rectangle {
+    Flickable {
+        mouse-drag-pan-enabled: false;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Theme.space-5;
+            padding-bottom: Theme.space-5;
+            padding-left: Theme.space-6;
+            padding-right: Theme.space-6;
+            spacing: Theme.space-4;
+
+            HorizontalLayout {
+                height: Theme.size-chip-height;
+                spacing: Theme.space-3;
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Audio");
+                    color: Theme.text-primary;
+                    font-size: Theme.header-title-size;
+                    font-weight: Theme.button-weight;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                PanelButton {
+                    text: @tr("Import");
+                    icon: Icons.add;
+                    accessible-label: @tr("Import sound");
+                    clicked => {
+                        LibraryState.import-sound();
+                    }
+                }
+            }
+
+            if LibraryState.sounds.length == 0: Text {
+                text: @tr("No sound yet. Import music, or record a voiceover.");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+            for sound[i] in LibraryState.sounds: SoundRow {
+                name: sound.name;
+                details: sound.details;
+                kind: sound.kind;
+                selected: sound.selected;
+                cleaned: sound.cleaned;
+                clicked => {
+                    LibraryState.sound-clicked(i);
+                }
+            }
+
+            RecordButton {
+                text: @tr("Record voiceover");
+                clicked => {
+                    LibraryState.record-voiceover();
+                }
+            }
+            Text {
+                text: @tr("Recording lands on the first free layer at the playhead. Cleanup runs offline while you keep editing.");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// The last levels as bars, newest on the right, from silence (-60 dBFS) to full scale.
+component LevelMeter inherits Rectangle {
+    private property <length> bar: 3px;
+    private property <length> gap: 2px;
+    private property <int> shown: min(LibraryState.levels.length, floor(self.width / (self.bar + self.gap)));
+
+    height: 36px;
+    border-radius: Theme.radius-thumb;
+    background: Theme.surface;
+    clip: true;
+    accessible-role: AccessibleRole.text;
+    accessible-label: @tr("Level {} dB", LibraryState.level);
+
+    for db[i] in LibraryState.levels: Rectangle {
+        private property <int> from-right: LibraryState.levels.length - i;
+        private property <float> share: max(0, min(1, (db + 60) / 60));
+        visible: self.from-right <= root.shown;
+        x: root.width - self.from-right * (root.bar + root.gap);
+        width: root.bar;
+        height: (root.height - 8px) * self.share + 2px;
+        y: (root.height - self.height) / 2;
+        border-radius: root.bar / 2;
+        background: Theme.clip-voice-wave;
+    }
+}
+
+// The input device to record from (desktop: the system's default or one picked).
+component DeviceField inherits DropdownField {
+    label: @tr("Microphone");
+    value: LibraryState.input-devices.length > 0 ? LibraryState.input-devices[LibraryState.input-device] : @tr("No microphone found");
+    enabled: LibraryState.input-devices.length > 1;
+    clicked => {
+        menu.show();
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + Theme.space-1;
+        width: root.width;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
+        Rectangle {
+            background: Theme.surface-raised;
+            border-radius: Theme.radius-button;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: Theme.space-2;
+                for device[i] in LibraryState.input-devices: Pressable {
+                    height: 36px;
+                    border-radius: Theme.radius-segment;
+                    background: self.hovered ? Theme.border : transparent;
+                    accessible-label: device;
+                    clicked => {
+                        menu.close();
+                        LibraryState.input-device = i;
+                        LibraryState.input-device-changed(i);
+                    }
+                    Text {
+                        x: Theme.space-4;
+                        width: parent.width - 2 * Theme.space-4;
+                        text: device;
+                        color: i == LibraryState.input-device ? Theme.accent : Theme.text-primary;
+                        font-size: Theme.chip-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component VoiceoverPanel inherits Rectangle {
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-6;
+        spacing: Theme.space-4;
+
+        // Ready: the title, Close, the input device, Record and where the recording goes.
+        if LibraryState.voiceover == VoiceoverStage.ready: VerticalLayout {
+            spacing: Theme.space-4;
+            HorizontalLayout {
+                height: Theme.size-touch-target - 4px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Voiceover");
+                    color: Theme.text-primary;
+                    font-size: Theme.header-title-size;
+                    font-weight: Theme.button-weight;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    label: @tr("Close voiceover");
+                    clicked => {
+                        LibraryState.voiceover-close();
+                    }
+                }
+            }
+            DeviceField { }
+            RecordButton {
+                text: @tr("Record voiceover");
+                clicked => {
+                    LibraryState.voiceover-record();
+                }
+            }
+            Text {
+                text: @tr("Recording lands on the first free layer at the playhead. Cleanup runs offline while you keep editing.");
+                color: Theme.text-tertiary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+        }
+
+        // Recording: the time, the meter, Discard and Stop.
+        if LibraryState.voiceover == VoiceoverStage.recording: VerticalLayout {
+            spacing: Theme.space-4;
+            HorizontalLayout {
+                height: Theme.size-touch-target - 4px;
+                spacing: Theme.space-3;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: Theme.record-dot;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Recording");
+                    color: Theme.record-text;
+                    font-size: Theme.section-label-size;
+                    font-weight: Theme.section-label-weight;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: LibraryState.recording-time;
+                    color: Theme.text-primary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.section-label-size;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    accessible-label: @tr("Recorded {}", LibraryState.recording-time);
+                }
+            }
+            LevelMeter { }
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                SecondaryButton {
+                    horizontal-stretch: 1;
+                    height: 52px;
+                    text: @tr("Discard");
+                    icon: Icons.delete;
+                    clicked => {
+                        LibraryState.voiceover-discard();
+                    }
+                }
+                RecordButton {
+                    horizontal-stretch: 1;
+                    text: @tr("Stop");
+                    stop: true;
+                    clicked => {
+                        LibraryState.voiceover-stop();
+                    }
+                }
+            }
+        }
+
+        // Saving: placing what was recorded.
+        if LibraryState.voiceover == VoiceoverStage.saving: HorizontalLayout {
+            height: Theme.size-touch-target;
+            Text {
+                text: @tr("Placing the voiceover");
+                color: Theme.text-primary;
+                font-size: Theme.section-label-size;
+                font-weight: Theme.section-label-weight;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+    }
+}

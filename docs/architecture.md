@@ -22,6 +22,7 @@ crates/
   clipra-platform  directories, portals, notifications, network state
   clipra-ui        Slint UI and view models
   clipra           the binary
+  clipra-bench     the performance budgets' runs (cargo xtask budgets), not shipped
 xtask/             developer tasks
 ```
 
@@ -29,11 +30,12 @@ Dependency direction (an arrow means "may depend on"):
 
 ```
 clipra -> clipra-ui -> clipra-engine -> clipra-gpu, clipra-media, clipra-audio, clipra-text, clipra-ml -> clipra-model
-                \-> clipra-platform
+                \-> clipra-platform                                          clipra-ml -> clipra-audio
 ```
 
 Rules:
 
+- `clipra-ml` uses `clipra-audio` for the libDF signal processing around DeepFilterNet 3 (`DeepFilterModel`); `clipra-audio` knows nothing of the AI runtimes.
 - `clipra-model` has no I/O, no threads and no GPU. Everything in it is a pure function of its inputs and is unit tested; it is the port of the mobile `core:model`.
 - Only `clipra-ui` depends on Slint. Only `clipra-platform` contains `cfg(target_os)` code. `clipra-engine` never depends on the UI.
 - GPU features (video queues, codecs, formats, limits) are queried at run time and described by a `GpuCaps` value; no code checks a vendor name to decide behaviour.
@@ -56,7 +58,8 @@ Rules:
 
 - `SharedDevice::create()` picks the adapter, creates the Vulkan device through `wgpu-hal` with the graphics, compute, transfer, video decode and video encode queues and the needed extensions, and wraps it as a `wgpu::Device` and `wgpu::Queue`. The same device is handed to FFmpeg (filling `AVVulkanDeviceContext`, with queue locking) and to Slint (`WGPUConfiguration::Manual`).
 - `import_vk_frame(&AVVkFrame)` wraps the decoded `VkImage` planes as wgpu textures with their current layout and registers the frame's timeline semaphore as a wait on the next submission.
-- Passes (WGSL, ported from the mobile `Shaders.kt`): `yuv_to_rgb` (NV12, P010, BT.601/709, full or limited range), `clip` (draw a transformed, cropped quad), `blend` (16 modes), `grade` (adjust, HSL, LUT as a 3D texture), `filter` (24 filters), `blur` (separable Gaussian, compute), `transition` (24), `cutout` (mask and chroma key), `mask` (rectangle and oval with feather), `copy`, `tone_map` (HDR to SDR).
+- Passes (WGSL, ported from the mobile `Shaders.kt`, `crates/clipra-gpu/src/shaders/`): `yuv_to_rgb` (NV12, P010, BT.601/709, full or limited range), `clip` (draw a transformed, cropped quad), `blend` (16 modes), `grade` (adjust, HSL, LUT as a 3D half-float texture), `filter` (24 filters; the rectangle or oval mask with feather and invert is applied inside it, as on mobile), `blur` (25-tap Gaussian, a fragment pass as on mobile), `transition` (24), `cutout` (person mask and chroma key), `copy`. `tone_map` (HDR to SDR) is still to come (ADR 0004).
+- Textures between passes keep straight alpha, as on mobile (premultiplied only inside the transition and gradient maths), in `Rgba16Float`, clamped to 0..1 after each pass.
 - Render targets are `Rgba16Float`. The final frame is converted to the output format (`Rgba8Unorm` for the preview, NV12 for the encoder) in a last pass.
 
 ## 6. Engine (`clipra-engine`)
@@ -81,12 +84,17 @@ Audio mixer thread --ring buffer--> cpal callback (audio clock = master clock)
 ```
 
 - The audio clock decides which video frame is due; video frames are dropped, never audio.
-- Seeks cancel pending decodes and decode from the previous key frame; a frame cache keeps recently shown frames per clip for scrubbing.
+- Seeks cancel pending decodes and decode from the previous key frame, leaving undecoded the frames before the target that no other frame refers to; a seek just ahead of the frames decoded (a frame step, a short scrub forward) decodes on from them instead. A frame cache keeps recently shown frames per clip for scrubbing.
 - The preview renders at the preview panel's size (device pixels), never above the project resolution.
+- Reversed clips (#22, `frame_builder::clip_read`): a source reads the media back to front (`backwards`, mobile `ReversedFrameSource`): it decodes from the key frame before the time up to it once, keeps the last frames as planes of their own within a memory budget, hands them out last first and decodes the stretch before them meanwhile. Once the clip's copy laid out back to front is made (`reversed::ReversedVideos`, at most proxy size, on a job of its own, one at a time), the preview plays that forwards instead, its frames given the media's times (`Playback::Mirrored`). The export always reads the original back to front. A reversed clip's sound plays from a WAV made back to front (`reversed::ReversedSounds`) once that is made; the export makes it first.
 
 ### Jobs
 
 A background job queue with priorities runs proxies, thumbnails, filmstrips, waveforms, beat and speech analysis, stabilization analysis, cutout masks, transcription and voice cleanup. Results are cached by media id under `$XDG_CACHE_HOME/clipra` (layout as in mobile `MediaCache`).
+
+`Cutouts` (mobile `Cutouts`) runs the selfie segmenter over every frame of a media (its proxy when there is one) on a job, steadies each mask with `CutoutMath::smooth`, and writes the mobile CLPM mask file; `DesktopResolver::cutout` opens it for the compositor.
+
+`FaceTracks` (mobile `FaceTracks`) finds the face along a clip ten times a second for Follow face, on a job with progress and cancel: BlazeFace on each sampled frame (in tiles too, around the mask, for small faces), then `FaceTracking::follow`; `FaceTracking::track` smooths the path and the `FollowFace` command writes it as mask keyframes. What the detector finds in whole frames is kept per media and range in `faces/<media id>.<short|full>.faces` (desktop only), so following again decodes only new frames. `Reframer` (mobile `Reframer`) tracks every shot of a project for Auto-reframe: faces with the full-range detector, or people by the middle of the cutout masks (made first where missing); `Reframe::apply` turns the paths into a copy with crop keyframes.
 
 ### Export
 
@@ -97,6 +105,7 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 - Decoded audio is resampled to 48 kHz stereo `f32`.
 - Per clip: `ClipGain` (volume, fades, normalization gain, limiter, ducking envelope), time stretch (Sonic port) for speed with pitch kept, spectral gate and voice cleanup results (cached).
 - Per layer mute; layers summed; master limiter.
+- Voice cleanup and noise reduction (`clipra-engine` `VoiceCleaner`, ported from mobile): a media's sound is decoded once to mono 48 kHz WAV in the media cache, cleaned once per engine, mixed back with the recording per strength and gated per noise reduction strength, on background jobs. The resolver hands the result to the preview and the export once it is ready, the clip plays as recorded until then, and the export makes what is missing before it starts and measures normalized clips on what they play. Speech and beats (`SoundAnalyzer`) are found on jobs and cached the same way, for ducking and beat markers.
 - Ported from mobile `core:audio`: BS.1770-4 loudness meter, spectral gate, FFT, speech detector, beat detector.
 - I/O through `cpal`: output for playback, input for voiceover recording (saved as AAC `.m4a`, mono 48 kHz).
 
@@ -109,7 +118,9 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 ## 9. AI (`clipra-ml`)
 
 - `Whisper`: our FFI to whisper.cpp built with the Vulkan backend; greedy decoding with token timestamps; word timing and language choice ported from mobile.
-- `OnnxModel`: `ort` with the WebGPU execution provider, falling back to CPU; used by DeepFilterNet 3 (with the libDF signal processing ported from mobile) and the converted MediaPipe models.
+- `onnx`: ONNX Runtime 1.31 through `ort` (`load-dynamic`): the shared library `cargo xtask onnxruntime` builds from source (WebGPU execution provider with Dawn on Vulkan, CPU provider, no telemetry) is loaded at run time, so the workspace builds without it and the tests skip without it (`CLIPRA_NO_ONNX=1` turns it off). `OnnxModel` is one session on a `Device` (GPU through WebGPU, or CPU); asking for the GPU falls back to the CPU when the GPU path is not available, and the model says where it runs. Each model's default device is the one ADR 0005 measured.
+- `deep_filter_net`: DeepFilterNet 3's three ONNX stages behind `clipra-audio`'s `DeepFilterModel`, so `DeepFilterNet` (the libDF signal processing ported from mobile) cleans a voice with them.
+- `vision`: the MediaPipe selfie segmenter and BlazeFace short and full range, converted to ONNX by `cargo xtask models` and built into the app (`assets/models/`, with `PROVENANCE.md`), with mobile's pre- and post-processing (squeeze, letterbox, anchors, weighted non-maximum suppression).
 - `Marian`: FFI to the browsermt Marian fork, CPU, int8 (intgemm).
 - `RnNoise`: the C library, vendored.
 - `ModelCatalog`, `ModelDownloader` (resumable range downloads, SHA-256 check, tar reader), `ModelStore` under `$XDG_DATA_HOME/clipra/models`; ported from mobile `core:models`.
@@ -119,25 +130,32 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 - Directories: data (`projects/`, `models/`, `luts/`, `recordings/`, `templates.json`, `settings.json`), cache, default export folder (`~/Videos/Clipra`).
 - File chooser, notifications and network status (metered) through XDG desktop portals (`ashpd`) on Linux; Windows implementations come with the port.
 - "Show in file manager" and "Open" through the OpenURI portal.
+- The app id `tech.idct.Clipra` (`APP_ID`), the name of the desktop file in `packaging/linux`. The window sets it before it shows (`slint::set_xdg_app_id`): Wayland has no window icon of its own, so the desktop finds the window's name and icon through that desktop file. The window also carries the logo as its icon for X11 and Windows. A build run from the tree has no installed desktop file; `cargo xtask desktop` adds one, with the icons, to `~/.local/share` (`--remove` takes them out).
 
 ## 11. UI (`clipra-ui`)
 
 - Slint files under `crates/clipra-ui/ui/`: a theme module from `design/tokens.json` (colours, type, radii, spacing, sizes), shared components (buttons, chips, segmented controls, sliders, switches, cards, tool rail, inspector), screens (Home, New project, Editor and its panels, Export, AI models, Settings, Onboarding).
 - The timeline is a custom component: lanes, clips, trim handles, transitions, beat markers, cut bands, waveforms and filmstrips, virtualized to the visible range.
 - View models in Rust translate between the Session and Slint properties and callbacks; they hold no project state of their own.
-- Strings use `@tr()`; translations are gettext `.po` files bundled at build time (English, Polish).
+  - `app.rs` holds the window, the `AppContext` (GPU, library, cache, jobs, settings, the background services) and `post`/`with_ui`, which bring work from job threads back to the UI thread.
+  - `home.rs`, `editor.rs` and one module per screen (`export_vm`, `models_vm`, `settings_vm`, `onboarding`, `licenses`, `reframe`), `support` (Buy me a coffee and Sponsor on GitHub on Home, in About and at the end of the first run), and `panes` (the editor's dragged pane sizes, kept in the settings). The editor's parts are modules of their own: `editor/` (inspector tabs, proxies, missing media, stabilize, sound), `library/` (Text, Effects, Transitions, Audio), `captions/`, `cutout/`, `masks/`.
+  - The editor keeps its list models (clips, layers, media) and updates rows in place, so a gesture on a clip survives the refresh it causes. Gestures in progress show through the player's live edits and land as one undo step.
+- Strings use `@tr()` in Slint and `tr`/`trf`/`tr_n` (`src/tr.rs`) in the view models, both from the same gettext `.po` files bundled at build time (English, Polish); `tests/translations.rs` checks that every string has a Polish translation and none is stale.
 
 ## 12. Testing
 
 - Unit tests next to the code; `clipra-model` carries the ported mobile tests.
 - Compatibility fixtures: project files produced by the mobile app under `crates/clipra-model/tests/fixtures/`.
 - Golden-image tests of every GPU pass and of text rendering, against the mobile reference images (`tests/golden/`) with the mobile tolerances, comparing noise-based effects by colour distribution. They run on lavapipe in CI and on real GPUs locally.
-- Slint screenshot tests against the design boards with a tolerance.
+- Slint screenshot tests against the design boards with a tolerance, and gesture tests that send pointer events to the timeline through Slint's software renderer (`crates/clipra-ui/tests/`).
+- Keyboard and screen reader tests (`crates/clipra-ui/tests/accessibility.rs`) on Slint's headless testing backend: every control on every screen and dialog has a role and a name, Tab reaches the controls in reading order with a focus ring, dialogs keep the keyboard (they open in a popup with `DialogKeys`), and text fields keep their keys from the editor shortcuts. They need the UI's element names, which builds with debug assertions keep.
+- The screen reader pass (`scripts/a11y/orca-pass.sh <screen> [language]`): Orca and the app in a virtual KWin session, Tab pressed through a screen, and what Orca said for each control printed (OK or MUTE). It is not in CI (it needs KWin, Xwayland and Orca); run it on the screens a change touches before a release.
+- Editing in the real app (`scripts/drive/session.sh start`, then `app`, and `drive.py` for the accessibility tree, the pointer, the keys and screenshots): the release build in a virtual KWin session on its own data, with its file dialogs on the same display, for walking a feature end to end on real media. The sample videos of 2026-11-30 (Big Buck Bunny, Tears of Steel and the Sintel trailer cut, titled, captioned, translated, reframed and exported) were made this way. Not in CI.
 - Hardware tests (Vulkan Video decode and encode, budgets) run with `cargo xtask hw` on the reference and minimum machines.
 
 ## 13. Performance budgets
 
-See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł, Radeon 760M). `cargo xtask budgets` measures them.
+See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł, Radeon 760M). `cargo xtask budgets` measures them with `clipra-bench`, here or on another machine over ssh (`--remote HOST`); the method and the results are in `docs/benchmarks.md`.
 
 ## 14. Licensing
 

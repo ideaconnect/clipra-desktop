@@ -1,0 +1,652 @@
+// The Text library and the Text inspector (TabletText board, design/canvas/TabletText.dc.html;
+// spec section 10; mobile `TextLibrary` and `TextInspector`): Add text, the templates and the
+// text effects on the left; the selected text clip's words, font, alignment, colours, size,
+// weight and animations on the right.
+
+import { Theme } from "../theme.slint";
+import { FocusRing, FocusStart, Icons, Pressable, TextKeys } from "../components/base.slint";
+import { Chip, ChipLook } from "../components/chips.slint";
+import { NumericField, SectionLabel } from "../components/controls.slint";
+import { PrimaryButton, SecondaryButton } from "../components/buttons.slint";
+import { LibraryState } from "state.slint";
+import { ChoiceRow, LabelledSlider, LibraryIcons, LookTile, PanelButton, Swatch } from "parts.slint";
+
+export component TextLibrary inherits Rectangle {
+    private property <length> gap: Theme.space-3;
+
+    Flickable {
+        mouse-drag-pan-enabled: false;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Theme.space-5;
+            padding-bottom: Theme.space-5;
+            padding-left: Theme.space-6;
+            padding-right: Theme.space-6;
+            spacing: Theme.space-5;
+
+            HorizontalLayout {
+                height: Theme.size-chip-height;
+                spacing: Theme.space-3;
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Text");
+                    color: Theme.text-primary;
+                    font-size: Theme.header-title-size;
+                    font-weight: Theme.button-weight;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                PanelButton {
+                    text: @tr("Add text");
+                    icon: Icons.add;
+                    clicked => {
+                        LibraryState.add-text();
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: Theme.space-3;
+                SectionLabel {
+                    text: @tr("Templates");
+                }
+                // Three across; with a text clip selected, Save as template comes last.
+                templates := Rectangle {
+                    private property <int> count: LibraryState.templates.length + (LibraryState.has-text ? 1 : 0);
+                    private property <length> tile-width: (self.width - 2 * root.gap) / 3;
+                    private property <length> tile-height: 46px + 22px;
+                    height: ceil(self.count / 3) * (self.tile-height + root.gap) - root.gap;
+                    for template[i] in LibraryState.templates: LookTile {
+                        x: mod(i, 3) * (templates.tile-width + root.gap);
+                        y: floor(i / 3) * (templates.tile-height + root.gap);
+                        width: templates.tile-width;
+                        height: templates.tile-height;
+                        name: template.name;
+                        tile: template.tile;
+                        selected: template.selected;
+                        // A saved template can be deleted (mobile: a long press).
+                        deletable: template.saved;
+                        clicked => {
+                            LibraryState.template-clicked(i);
+                        }
+                        delete => {
+                            LibraryState.delete-template(i);
+                        }
+                    }
+                    if LibraryState.has-text: LookTile {
+                        x: mod(LibraryState.templates.length, 3) * (templates.tile-width + root.gap);
+                        y: floor(LibraryState.templates.length / 3) * (templates.tile-height + root.gap);
+                        width: templates.tile-width;
+                        height: templates.tile-height;
+                        name: @tr("Save as template");
+                        adds: true;
+                        clicked => {
+                            LibraryState.save-template();
+                        }
+                    }
+                }
+            }
+
+            if LibraryState.has-text: VerticalLayout {
+                spacing: Theme.space-3;
+                SectionLabel {
+                    text: @tr("Text effect");
+                }
+                effects := Rectangle {
+                    private property <length> tile-width: (self.width - 3 * root.gap) / 4;
+                    private property <length> tile-height: 42px + 22px;
+                    height: ceil(LibraryState.text-effects.length / 4) * (self.tile-height + root.gap) - root.gap;
+                    for effect[i] in LibraryState.text-effects: LookTile {
+                        x: mod(i, 4) * (effects.tile-width + root.gap);
+                        y: floor(i / 4) * (effects.tile-height + root.gap);
+                        width: effects.tile-width;
+                        height: effects.tile-height;
+                        tile-height: 42px;
+                        name: effect.name;
+                        tile: effect.tile;
+                        selected: effect.selected;
+                        clicked => {
+                            LibraryState.text-effect-clicked(i);
+                        }
+                    }
+                }
+            }
+            if !LibraryState.has-text: Text {
+                text: @tr("Select a text clip to change its look, or click a template to add text in it.");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// The words of the text clip. Typing is committed a moment after it stops (view model).
+component WordsField inherits Rectangle {
+    in property <string> words;
+    // Changes when the words change from outside (another clip, undo): the field takes them.
+    in property <int> revision;
+
+    height: max(48px, input.preferred-height + 2 * Theme.space-4);
+    border-radius: Theme.radius-button;
+    background: Theme.surface;
+    border-width: 1.5px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    forward-focus: input;
+
+    // Words changed from outside (undo, another clip) replace what the field shows, unless it
+    // is being typed in.
+    changed revision => {
+        input.text = root.words;
+    }
+
+    TextKeys {
+        HorizontalLayout {
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            padding-top: Theme.space-4;
+            padding-bottom: Theme.space-4;
+            spacing: Theme.space-4;
+            Text {
+                text: @tr("Text");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            input := TextInput {
+                horizontal-stretch: 1;
+                text: root.words;
+                color: Theme.text-primary;
+                selection-background-color: Theme.accent-selected-border;
+                selection-foreground-color: Theme.text-primary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                single-line: false;
+                wrap: word-wrap;
+                accessible-label: @tr("Text");
+                edited => {
+                    LibraryState.words-edited(self.text);
+                }
+            }
+        }
+    }
+}
+
+// "Aa" in the clip's font; a click lists the three bundled families, each in its own font.
+component FontButton inherits Pressable {
+    width: 48px;
+    height: 48px;
+    border-radius: Theme.radius-button;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: 1.5px;
+    border-color: Theme.border;
+    accessible-label: @tr("Font {}", LibraryState.fonts[LibraryState.text.font]);
+    clicked => {
+        menu.show();
+    }
+
+    Text {
+        text: "Aa";
+        color: Theme.text-primary;
+        font-family: LibraryState.fonts[LibraryState.text.font];
+        font-size: 18px;
+        font-weight: 800;
+        accessible-role: none;
+    }
+
+    menu := PopupWindow {
+        x: root.width - 200px;
+        y: root.height + Theme.space-1;
+        width: 200px;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
+        Rectangle {
+            background: Theme.surface-raised;
+            border-radius: Theme.radius-button;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: Theme.space-2;
+                for font[i] in LibraryState.fonts: Pressable {
+                    height: 40px;
+                    border-radius: Theme.radius-segment;
+                    background: self.hovered ? Theme.border : transparent;
+                    accessible-label: font;
+                    clicked => {
+                        menu.close();
+                        LibraryState.font-picked(i);
+                    }
+                    Text {
+                        x: Theme.space-4;
+                        width: parent.width - 2 * Theme.space-4;
+                        text: font;
+                        color: i == LibraryState.text.font ? Theme.accent : Theme.text-primary;
+                        font-family: font;
+                        font-size: Theme.body-size;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Cycles start, centre and end.
+component AlignButton inherits Pressable {
+    width: 48px;
+    height: 48px;
+    border-radius: Theme.radius-button;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: 1.5px;
+    border-color: Theme.border;
+    accessible-label: LibraryState.text.align == 0 ? @tr("Align to the start") : LibraryState.text.align == 1 ? @tr("Align to the centre") : @tr("Align to the end");
+    clicked => {
+        LibraryState.align-clicked();
+    }
+
+    Image {
+        width: 20px;
+        height: 20px;
+        source: LibraryState.text.align == 0 ? LibraryIcons.align-start : LibraryState.text.align == 1 ? LibraryIcons.align-center : LibraryIcons.align-end;
+        colorize: Theme.text-primary;
+        accessible-role: none;
+    }
+}
+
+// A row of colour swatches: "None" first for the card (text over the video), the palette, then
+// a custom colour.
+component Swatches inherits VerticalLayout {
+    in property <string> title;
+    in property <bool> card;
+    // -1 none, 0..5 the palette, 6 custom.
+    in property <int> selected;
+    in property <color> custom;
+    callback picked(index: int);
+    callback custom-clicked();
+
+    private property <[{ fill: color, name: string }]> palette: [
+        { fill: #000000, name: @tr("Black") },
+        { fill: #FFFFFF, name: @tr("White") },
+        { fill: #FFD23F, name: @tr("Yellow") },
+        { fill: #E5482E, name: @tr("Red") },
+        { fill: #2F4FE0, name: @tr("Blue") },
+        { fill: #17795A, name: @tr("Green") },
+    ];
+
+    spacing: Theme.space-2;
+    SectionLabel {
+        text: root.title;
+    }
+    HorizontalLayout {
+        spacing: Theme.space-1;
+        alignment: start;
+        if root.card: Swatch {
+            empty: true;
+            selected: root.selected == -1;
+            label: @tr("No card, text over the video");
+            clicked => {
+                root.picked(-1);
+            }
+        }
+        for swatch[i] in root.palette: Swatch {
+            fill: swatch.fill;
+            selected: root.selected == i;
+            label: swatch.name;
+            clicked => {
+                root.picked(i);
+            }
+        }
+        Swatch {
+            custom: true;
+            fill: root.custom;
+            selected: root.selected == 6;
+            label: @tr("Custom color");
+            clicked => {
+                root.custom-clicked();
+            }
+        }
+    }
+}
+
+// A custom colour: hue and shade (mobile `CustomColor`), shown in a popup over the inspector.
+component CustomColorCard inherits Rectangle {
+    in-out property <float> hue: 45;
+    in-out property <float> shade: 1;
+    callback use(hue: float, shade: float);
+    callback cancel();
+
+    background: Theme.surface-raised;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000099;
+    height: column.preferred-height;
+
+    column := VerticalLayout {
+        padding: Theme.space-7;
+        spacing: Theme.space-4;
+        Text {
+            text: @tr("Custom color");
+            color: Theme.text-primary;
+            font-size: Theme.header-title-size;
+            font-weight: Theme.button-weight;
+        }
+        Rectangle {
+            height: 40px;
+            border-radius: Theme.radius-button;
+            background: Colors.hsv(hue-slider.shown, 0.85, shade-slider.shown);
+        }
+        hue-slider := LabelledSlider {
+            label: @tr("Hue");
+            minimum: 0;
+            maximum: 359;
+            step: 1;
+            value: root.hue;
+            value-text: round(self.shown);
+            label-width: 56px;
+            released(v) => {
+                root.hue = v;
+            }
+        }
+        shade-slider := LabelledSlider {
+            label: @tr("Shade");
+            minimum: 0.2;
+            maximum: 1;
+            step: 0.01;
+            value: root.shade;
+            value-text: round(self.shown * 100);
+            label-width: 56px;
+            released(v) => {
+                root.shade = v;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            alignment: end;
+            SecondaryButton {
+                height: 40px;
+                text: @tr("Cancel");
+                clicked => {
+                    root.cancel();
+                }
+            }
+            PrimaryButton {
+                compact: true;
+                text: @tr("Use color");
+                clicked => {
+                    root.use(root.hue, root.shade);
+                }
+            }
+        }
+    }
+}
+
+// None, then the text animations, as chips; the picked one filled (light). Desktop: how long
+// the picked one lasts, in seconds, beside the title.
+component AnimationChips inherits VerticalLayout {
+    in property <string> title;
+    in property <[string]> choices;
+    in property <int> selected;
+    // "0.6"; empty for None.
+    in property <string> length;
+    callback picked(index: int);
+    callback length-edited(text: string);
+
+    spacing: Theme.space-3;
+    HorizontalLayout {
+        // As tall with the length as without, so the chips stay put when it shows.
+        min-height: 32px;
+        spacing: Theme.space-3;
+        SectionLabel {
+            horizontal-stretch: 1;
+            text: root.title;
+        }
+        if root.length != "": NumericField {
+            width: 128px;
+            height: 32px;
+            label: @tr("Length");
+            value: root.length;
+            unit: "s";
+            edited(text) => {
+                root.length-edited(text);
+            }
+        }
+    }
+    FlexboxLayout {
+        spacing: Theme.space-2;
+        for choice[i] in root.choices: Chip {
+            height: 32px;
+            text: choice;
+            look: ChipLook.light;
+            selected: i == root.selected;
+            clicked => {
+                root.picked(i);
+            }
+        }
+    }
+}
+
+export component TextInspector inherits Rectangle {
+    private property <length> pad: Theme.space-7;
+    // The custom colour being picked is the card's (or the text's), from this hue and shade.
+    private property <bool> custom-for-card;
+    private property <float> custom-hue;
+    private property <float> custom-shade;
+
+    accessible-role: groupbox;
+    accessible-label: LibraryState.text.card ? @tr("Text card") : @tr("Text");
+
+    Flickable {
+        mouse-drag-pan-enabled: false;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Theme.space-5;
+            padding-bottom: Theme.space-5;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            spacing: Theme.space-6;
+
+            HorizontalLayout {
+                spacing: Theme.space-4;
+                height: 24px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 3px;
+                    background: Theme.text-primary;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: LibraryState.text.card ? @tr("Text card") : @tr("Text");
+                    color: Theme.text-primary;
+                    font-size: Theme.header-title-size;
+                    font-weight: Theme.button-weight;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: LibraryState.text.place;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.meta-size;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                WordsField {
+                    horizontal-stretch: 1;
+                    words: LibraryState.text.words;
+                    revision: LibraryState.text.revision;
+                }
+                VerticalLayout {
+                    alignment: start;
+                    FontButton { }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    AlignButton { }
+                }
+            }
+
+            Swatches {
+                title: @tr("Card color");
+                card: true;
+                selected: LibraryState.text.card-color;
+                custom: LibraryState.text.custom-card;
+                picked(i) => {
+                    LibraryState.card-color-picked(i);
+                }
+                custom-clicked => {
+                    root.custom-for-card = true;
+                    root.custom-hue = LibraryState.text.card-hue;
+                    root.custom-shade = LibraryState.text.card-shade;
+                    custom.show();
+                }
+            }
+            Swatches {
+                title: @tr("Text color");
+                card: false;
+                selected: LibraryState.text.text-color;
+                custom: LibraryState.text.custom-text;
+                picked(i) => {
+                    LibraryState.text-color-picked(i);
+                }
+                custom-clicked => {
+                    root.custom-for-card = false;
+                    root.custom-hue = LibraryState.text.text-hue;
+                    root.custom-shade = LibraryState.text.text-shade;
+                    custom.show();
+                }
+            }
+
+            LabelledSlider {
+                label: @tr("Size");
+                minimum: 0.02;
+                maximum: 0.2;
+                step: 0.005;
+                value: LibraryState.text.size;
+                value-text: @tr("{} px", round(self.shown * LibraryState.output-height));
+                label-width: 56px;
+                released(v) => {
+                    LibraryState.size-changed(v);
+                }
+            }
+            ChoiceRow {
+                items: [@tr("Regular"), @tr("Medium"), @tr("Bold"), @tr("Heavy")];
+                selected: LibraryState.text.weight;
+                label: @tr("Weight");
+                picked(i) => {
+                    LibraryState.weight-picked(i);
+                }
+            }
+
+            AnimationChips {
+                title: @tr("Animation in");
+                choices: [
+                    @tr("None"),
+                    @tr("Typewriter"),
+                    @tr("Fade up"),
+                    @tr("Pop"),
+                    @tr("Slide"),
+                    @tr("Bounce"),
+                    @tr("Wave"),
+                    @tr("Glitch in"),
+                ];
+                selected: LibraryState.text.enter;
+                length: LibraryState.text.enter-length;
+                picked(i) => {
+                    LibraryState.enter-picked(i);
+                }
+                length-edited(text) => {
+                    LibraryState.animation-length-edited(false, text);
+                }
+            }
+            AnimationChips {
+                title: @tr("Animation out");
+                choices: [@tr("None"), @tr("Fade"), @tr("Pop"), @tr("Slide")];
+                selected: LibraryState.text.exit;
+                length: LibraryState.text.exit-length;
+                picked(i) => {
+                    LibraryState.exit-picked(i);
+                }
+                length-edited(text) => {
+                    LibraryState.animation-length-edited(true, text);
+                }
+            }
+        }
+    }
+
+    custom := PopupWindow {
+        x: Theme.space-7;
+        y: 120px;
+        width: root.width - 2 * Theme.space-7;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
+        CustomColorCard {
+            hue: root.custom-hue;
+            shade: root.custom-shade;
+            use(hue, shade) => {
+                custom.close();
+                LibraryState.custom-color-picked(root.custom-for-card, hue, shade);
+            }
+            cancel => {
+                custom.close();
+            }
+        }
+    }
+}
+
+// The title-safe area over the preview while the Text tool is open (mobile `SafeArea`): text
+// stays inside this dashed guide, 90% of the frame (clipra-text `SAFE_WIDTH`).
+export component SafeAreaGuide inherits Rectangle {
+    private property <length> left: self.width * 0.05;
+    private property <length> top: self.height * 0.05;
+    private property <length> across: self.width * 0.9;
+    private property <length> down: self.height * 0.9;
+    private property <length> dash: 4px;
+    private property <color> ink: Theme.text-tertiary;
+
+    for i in ceil(root.across / (2 * root.dash)): Rectangle {
+        x: root.left + i * 2 * root.dash;
+        y: root.top;
+        width: min(root.dash, root.left + root.across - self.x);
+        height: 1px;
+        background: root.ink;
+    }
+    for i in ceil(root.across / (2 * root.dash)): Rectangle {
+        x: root.left + i * 2 * root.dash;
+        y: root.top + root.down - 1px;
+        width: min(root.dash, root.left + root.across - self.x);
+        height: 1px;
+        background: root.ink;
+    }
+    for i in ceil(root.down / (2 * root.dash)): Rectangle {
+        x: root.left;
+        y: root.top + i * 2 * root.dash;
+        width: 1px;
+        height: min(root.dash, root.top + root.down - self.y);
+        background: root.ink;
+    }
+    for i in ceil(root.down / (2 * root.dash)): Rectangle {
+        x: root.left + root.across - 1px;
+        y: root.top + i * 2 * root.dash;
+        width: 1px;
+        height: min(root.dash, root.top + root.down - self.y);
+        background: root.ink;
+    }
+}

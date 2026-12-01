@@ -1,0 +1,149 @@
+# Flathub manifest for Clipra Desktop (ADR 0006, roadmap M11-flatpak).
+#
+# Build locally from this checkout:
+#   flatpak-builder --user --force-clean --install-deps-from=flathub \
+#     --state-dir=target/flatpak/state target/flatpak/build packaging/flatpak/tech.idct.Clipra.yml
+# Everything is built from source without network access: FFmpeg from the pinned release with
+# our patches (the same source, patches and options as `cargo xtask ffmpeg`, checked by
+# `cargo test -p xtask`), the app from the vendored crates of cargo-sources.json
+# (`cargo xtask flatpak-sources`). Hardware decode and encode come from the runtime's Mesa,
+# and from its "Mesa Extra" GL extension (org.freedesktop.Platform.GL.default//26.08-extra)
+# for H.264 and HEVC where the host's Mesa ships without those codecs. Software H.264 encoding
+# uses Cisco's OpenH264 binary, which the app downloads only when the user asks (ADR 0002):
+# FFmpeg loads it at run time, so nothing here ships or links OpenH264.
+id: tech.idct.Clipra
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm22
+command: clipra
+finish-args:
+  # Wayland only: X11 through XWayland is not a goal (ADR 0006).
+  - --socket=wayland
+  # The GPU: Vulkan, Vulkan Video and VA-API.
+  - --device=dri
+  # Playback and voiceover recording (PipeWire through its PulseAudio interface).
+  - --socket=pulseaudio
+  # Model downloads, the OpenH264 download and "Check for updates", all only on request.
+  - --share=network
+  # Media is read where it is; exports go to Videos. Anything else goes through the portal.
+  - --filesystem=home:ro
+  - --filesystem=/run/media:ro
+  - --filesystem=/media:ro
+  - --filesystem=xdg-videos
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/ffmpeg
+  - '*.a'
+  - /lib/*.so
+
+modules:
+  # Build-time stand-in for OpenH264 (BSD-2-Clause and LGPL-2.1-or-later), as in Fedora and
+  # the freedesktop SDK: its headers and pkg-config file let FFmpeg build its OpenH264 encoder,
+  # which loads the library at run time (patch 0002). Nothing of it is shipped: the cleanup
+  # removes every file it installed. OpenH264 itself is never built or shipped by us: Cisco's
+  # patent license covers only the binaries Cisco distributes, which the app downloads on
+  # request.
+  - name: noopenh264
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://codeberg.org/distro-openh264/noopenh264/archive/v2.6.0.tar.gz
+        sha256: eccc175a7a11b8f7d36cb90c9907e8b8aca380dfac73af554bed667116a69edf
+
+  # FFmpeg, LGPL-2.1-or-later: shared libraries, no GPL, version 3 or nonfree parts (ADR 0002).
+  - name: ffmpeg
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --disable-programs
+      - --disable-doc
+      - --disable-autodetect
+      - --disable-avdevice
+      - --disable-avfilter
+      - --disable-network
+      - --enable-zlib
+      - --enable-bzlib
+      - --enable-lzma
+      - --enable-iconv
+      - --enable-libdrm
+      - --enable-vaapi
+      - --enable-vulkan
+      - --enable-libdav1d
+      - --enable-libsvtav1
+      - --enable-libopenh264
+      - --disable-decoder=libopenh264
+      - --enable-libopus
+      - --extra-version=clipra
+    # FFmpeg's tree also has the GPL texts, which do not apply to this build.
+    license-files:
+      - COPYING.LGPLv2.1
+      - LICENSE.md
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+        sha256: 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+      - type: patch
+        path: ../ffmpeg/patches/0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
+      - type: patch
+        path: ../ffmpeg/patches/0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
+      # The patches again as files, to ship them with the configure line.
+      - type: file
+        path: ../ffmpeg/patches/0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
+      - type: file
+        path: ../ffmpeg/patches/0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
+    post-install:
+      # Refuse a build that is not LGPL version 2.1 or later.
+      - grep -qx '#define CONFIG_GPL 0' config.h
+      - grep -qx '#define CONFIG_VERSION3 0' config.h
+      - grep -qx '#define CONFIG_NONFREE 0' config.h
+      - grep -qx '#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h
+      # OpenH264 is loaded at run time (patch 0002), never linked.
+      - if readelf -d /app/lib/libavcodec.so.63 | grep -q 'NEEDED.*libopenh264'; then echo 'libavcodec must not link OpenH264'; exit 1; fi
+      - mkdir -p /app/share/licenses/tech.idct.Clipra/ffmpeg
+      - sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/.\/configure \1/p' config.h > /app/share/licenses/tech.idct.Clipra/ffmpeg/configure-line.txt
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/ffmpeg/patches 0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/ffmpeg/patches 0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
+
+  - name: clipra
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+      env:
+        CARGO_HOME: /run/build/clipra/cargo
+        CARGO_NET_OFFLINE: 'true'
+        # bindgen (crates/clipra-media-sys) needs libclang.
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+        # Link our FFmpeg from this manifest, not the runtime's.
+        FFMPEG_DIR: /app
+        # The SDK has FFmpeg 8 in /usr/lib/x86_64-linux-gnu, which the pkg-config of the ALSA
+        # and fontconfig crates puts on the linker's search path; /app/lib must come first.
+        # Cargo passes RUSTFLAGS before the search paths of build scripts.
+        RUSTFLAGS: -L native=/app/lib
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --locked -p clipra
+      # Refuse a binary that would load another FFmpeg than the one built above.
+      - if ldd target/release/clipra | grep -E 'lib(av|sw)[a-z]*\.so' | grep -v '=> /app/lib/'; then echo 'clipra must link the FFmpeg in /app/lib'; exit 1; fi
+      - install -Dm755 target/release/clipra /app/bin/clipra
+      - install -Dm644 packaging/linux/tech.idct.Clipra.desktop /app/share/applications/tech.idct.Clipra.desktop
+      - install -Dm644 packaging/linux/tech.idct.Clipra.metainfo.xml /app/share/metainfo/tech.idct.Clipra.metainfo.xml
+      - install -Dm644 design/logo/clipra-icon.svg /app/share/icons/hicolor/scalable/apps/tech.idct.Clipra.svg
+      - for size in 512 256 128 64 48 32; do install -Dm644 packaging/linux/icons/${size}x${size}/tech.idct.Clipra.png /app/share/icons/hicolor/${size}x${size}/apps/tech.idct.Clipra.png; done
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/clipra docs/third-party.md
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - .flatpak-builder
+          - .git
+      - cargo-sources.json

@@ -1,0 +1,239 @@
+// The Audio tab (TabletEditor--audio-tab; mobile `AudioTab`, with the TabletAudio board's
+// controls; spec section 11): volume in dB and mute, fades, normalize to -14 LUFS, noise
+// reduction, AI voice cleanup, ducking, beat markers, and detach to a free layer.
+
+import { Theme } from "../theme.slint";
+import { Icons } from "../components/base.slint";
+import { IconButton, SecondaryButton } from "../components/buttons.slint";
+import { NumericField } from "../components/controls.slint";
+import { SegmentedControl } from "../components/segmented.slint";
+import { InspectorSlider, InspectorState } from "state.slint";
+import { SliderRow, SwitchRow } from "parts.slint";
+
+export component AudioTab inherits VerticalLayout {
+    spacing: Theme.space-4;
+
+    HorizontalLayout {
+        height: 40px;
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        SliderRow {
+            horizontal-stretch: 1;
+            label: @tr("Volume");
+            value: InspectorState.audio.volume;
+            minimum: 0;
+            maximum: 2;
+            step: 0.01;
+            text: InspectorState.audio.volume-text;
+            revision: InspectorState.revision;
+            label-width: 52px;
+            value-width: 56px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.volume, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.volume, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.volume, t);
+            }
+        }
+        IconButton {
+            width: 32px;
+            height: 32px;
+            icon: InspectorState.audio.muted ? Icons.muted : Icons.volume;
+            icon-size: 18px;
+            label: InspectorState.audio.muted ? @tr("Unmute clip") : @tr("Mute clip");
+            checked: InspectorState.audio.muted;
+            clicked => {
+                InspectorState.mute-toggled();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-2;
+        NumericField {
+            // Two equal columns.
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            height: 44px;
+            label: @tr("Fade in");
+            value: InspectorState.audio.fade-in;
+            unit: "s";
+            edited(text) => {
+                InspectorState.fade-edited(false, text);
+            }
+        }
+        NumericField {
+            // Two equal columns.
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            height: 44px;
+            label: @tr("Fade out");
+            value: InspectorState.audio.fade-out;
+            unit: "s";
+            edited(text) => {
+                InspectorState.fade-edited(true, text);
+            }
+        }
+    }
+
+    SwitchRow {
+        title: @tr("Normalize this clip");
+        detail: InspectorState.audio.measuring ? @tr("Measuring…") : InspectorState.audio.target;
+        checked: InspectorState.audio.normalize;
+        enabled: !InspectorState.audio.measuring;
+        toggled(on) => {
+            InspectorState.normalize-toggled(on);
+        }
+    }
+
+    // Noise reduction (#38): the spectral gate, with its strength.
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: @tr("Noise reduction");
+            subtitle: InspectorState.audio.noise-working != "" ? InspectorState.audio.noise-working : @tr("Spectral gate for steady hum and hiss");
+            checked: InspectorState.audio.noise;
+            toggled(on) => {
+                InspectorState.noise-toggled(on);
+            }
+        }
+        if InspectorState.audio.noise: SliderRow {
+            height: 32px;
+            label: @tr("Strength");
+            value: InspectorState.audio.noise-strength;
+            text: InspectorState.audio.noise-strength-text;
+            revision: InspectorState.revision;
+            label-width: 78px;
+            value-width: 44px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.noise-strength, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.noise-strength, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.noise-strength, t);
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: @tr("AI voice cleanup");
+            subtitle: InspectorState.audio.cleaning != "" ? InspectorState.audio.cleaning : @tr("Cuts wind, traffic and room noise");
+            checked: InspectorState.audio.cleanup;
+            toggled(on) => {
+                InspectorState.cleanup-toggled(on);
+            }
+        }
+        if InspectorState.audio.cleanup: SegmentedControl {
+            // The model's choice; a click asks for another.
+            property <int> chosen: InspectorState.audio.engine;
+            property <int> revision: InspectorState.revision;
+            items: [{ label: "DeepFilterNet 3", detail: @tr("Best · 8 MB") }, { label: "RNNoise", detail: @tr("Lite, built in") }];
+            current: self.chosen;
+            segment-height: 44px;
+            inset: 3px;
+            container-radius: Theme.radius-segment;
+            label: @tr("Voice cleanup engine");
+            changed chosen => {
+                self.current = self.chosen;
+            }
+            changed revision => {
+                self.current = self.chosen;
+            }
+            changed(i) => {
+                InspectorState.engine-picked(i);
+                self.current = self.chosen;
+            }
+        }
+        if InspectorState.audio.cleanup: SliderRow {
+            height: 32px;
+            label: @tr("Strength");
+            value: InspectorState.audio.cleanup-strength;
+            text: InspectorState.audio.cleanup-strength-text;
+            revision: InspectorState.revision;
+            label-width: 78px;
+            value-width: 44px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.cleanup-strength, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.cleanup-strength, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.cleanup-strength, t);
+            }
+        }
+        if InspectorState.audio.cleanup: SecondaryButton {
+            height: 40px;
+            border-radius: Theme.radius-segment;
+            outline: true;
+            icon: @image-url("../icons/copy.svg");
+            icon-size: 16px;
+            text: @tr("Apply to all clips with speech");
+            clicked => {
+                InspectorState.cleanup-to-all();
+            }
+        }
+    }
+
+    // Ducking (#40): music lowers itself under all speech; a voice lowers the other clips.
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: InspectorState.audio.music ? @tr("Auto-duck under speech") : @tr("Duck music under this voice");
+            subtitle: InspectorState.audio.duck-detail;
+            checked: InspectorState.audio.ducking;
+            toggled(on) => {
+                InspectorState.ducking-toggled(on);
+            }
+        }
+        if InspectorState.audio.ducking: SliderRow {
+            height: 32px;
+            label: @tr("Lower by");
+            value: InspectorState.audio.duck-depth;
+            minimum: 3;
+            maximum: 24;
+            step: 1;
+            text: InspectorState.audio.duck-depth-text;
+            revision: InspectorState.revision;
+            label-width: 78px;
+            value-width: 56px;
+            moved(v) => {
+                InspectorState.slider-moved(InspectorSlider.duck-depth, v);
+            }
+            released(v) => {
+                InspectorState.slider-released(InspectorSlider.duck-depth, v);
+            }
+            typed(t) => {
+                InspectorState.slider-typed(InspectorSlider.duck-depth, t);
+            }
+        }
+    }
+
+    // Beat markers (#40): ticks on the clip that cuts snap to, and the tempo once found.
+    SwitchRow {
+        title: @tr("Beat markers");
+        subtitle: InspectorState.audio.beats-detail;
+        checked: InspectorState.audio.beats;
+        toggled(on) => {
+            InspectorState.beats-toggled(on);
+        }
+    }
+
+    if InspectorState.audio.can-detach: SecondaryButton {
+        height: 44px;
+        border-radius: Theme.radius-segment + 2px;
+        text: @tr("Detach audio to a free layer");
+        clicked => {
+            InspectorState.detach-audio();
+        }
+    }
+}

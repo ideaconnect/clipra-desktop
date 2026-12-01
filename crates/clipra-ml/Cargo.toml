@@ -1,0 +1,33 @@
+[package]
+name = "clipra-ml"
+description = "On-device AI: whisper.cpp, ONNX Runtime, Marian, model catalog and downloads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bzip2-rs.workspace = true
+clipra-audio.workspace = true
+clipra-model.workspace = true
+flate2.workspace = true
+log.workspace = true
+ort.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[build-dependencies]
+sha2.workspace = true
+
+[dev-dependencies]
+clipra-media.workspace = true
+env_logger.workspace = true
+image.workspace = true

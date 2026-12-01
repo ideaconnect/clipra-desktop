@@ -1,0 +1,378 @@
+// Small parts the captions screens share: a labelled text field, a text action, the On-device
+// badge, the language field and a Whisper model row.
+
+import { Theme } from "../theme.slint";
+import { FocusStart, Icons, Pressable, TextKeys } from "../components/base.slint";
+import { CaptionsState, WhisperModelState, WhisperModelView } from "captions.slint";
+
+export global CaptionIcons {
+    out property <image> edit-by-text: @image-url("../icons/edit-by-text.svg");
+    out property <image> translate: @image-url("../icons/translate.svg");
+    out property <image> download: @image-url("../icons/download.svg");
+    out property <image> merge: @image-url("../icons/merge.svg");
+    out property <image> globe: @image-url("../icons/globe.svg");
+}
+
+// A labelled one-line field, as on the Text board: the label on the left, the text after it.
+// `value` sets the text when it changes; `edited` reports typing, `accepted` Enter.
+export component CaptionField inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    out property <string> text: input.text;
+    callback edited(text: string);
+    callback accepted(text: string);
+
+    height: Theme.size-touch-target;
+    border-radius: Theme.radius-button;
+    background: Theme.surface-sunken;
+    border-width: 1.5px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    forward-focus: input;
+
+    changed value => {
+        input.text = root.value;
+    }
+
+    public function focus-and-select() {
+        input.focus();
+        input.select-all();
+    }
+
+    TextKeys {
+        HorizontalLayout {
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            spacing: Theme.space-4;
+            Text {
+                text: root.label;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            input := TextInput {
+                horizontal-stretch: 1;
+                text: root.value;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent-selected-border;
+                accessible-label: root.label;
+                edited => {
+                    root.edited(self.text);
+                }
+                accepted => {
+                    root.accepted(self.text);
+                }
+            }
+        }
+    }
+}
+
+// A text-only action ("Split caption here", "Cancel").
+export component TextAction inherits Pressable {
+    in property <string> text;
+    in property <color> text-color: Theme.accent;
+    in property <bool> underline;
+
+    height: Theme.size-chip-height;
+    width: label.preferred-width + 2 * Theme.space-3;
+    border-radius: Theme.radius-thumb;
+    background: root.hovered ? Theme.surface-raised : transparent;
+    accessible-label: root.text;
+
+    label := Text {
+        text: root.text;
+        color: root.enabled ? root.text-color : Theme.text-disabled;
+        font-size: Theme.chip-size;
+        font-weight: Theme.chip-weight;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+    if root.underline: Rectangle {
+        x: (parent.width - label.preferred-width) / 2;
+        y: (parent.height + label.preferred-height) / 2 - 1px;
+        width: label.preferred-width;
+        height: 1px;
+        background: root.text-color;
+    }
+}
+
+// "On-device": the green badge of things that run on this machine.
+export component OnDeviceBadge inherits Rectangle {
+    height: 24px;
+    width: label.preferred-width + 2 * Theme.space-3;
+    border-radius: Theme.radius-thumb;
+    background: Theme.on-device-background;
+
+    label := Text {
+        text: @tr("On-device");
+        color: Theme.on-device-text;
+        font-size: Theme.caption-size;
+        font-weight: Theme.chip-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A section title over its content (mobile `Section`).
+export component CaptionSection inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.section-label-size;
+    font-weight: Theme.section-label-weight;
+}
+
+// The spoken language: Auto-detect or one of Whisper's languages, picked from a list.
+export component LanguageField inherits Pressable {
+    in property <string> title: @tr("Spoken language");
+
+    height: Theme.size-touch-target + 6px;
+    border-radius: Theme.radius-button;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    accessible-role: combobox;
+    accessible-label: root.title;
+    accessible-value: CaptionsState.language;
+    clicked => {
+        popup.show();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-4;
+        spacing: Theme.space-4;
+        cross-axis-alignment: center;
+        Image {
+            width: 20px;
+            height: 20px;
+            source: CaptionIcons.translate;
+            colorize: Theme.text-primary;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.title;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                accessible-role: none;
+            }
+            Text {
+                text: CaptionsState.language;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                font-weight: Theme.chip-weight;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        Image {
+            width: 18px;
+            height: 18px;
+            source: Icons.chevron-down;
+            colorize: Theme.text-secondary;
+            accessible-role: none;
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + Theme.space-1;
+        width: root.width;
+        height: min(320px, CaptionsState.language-names.length * 36px + 2 * Theme.space-2);
+        // When it opens, the keyboard goes to its first entry; Esc closes it.
+        FocusStart { }
+        Rectangle {
+            border-radius: Theme.radius-button;
+            background: Theme.surface-raised;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            Flickable {
+                x: Theme.space-1;
+                y: Theme.space-2;
+                width: parent.width - 2 * Theme.space-1;
+                height: parent.height - 2 * Theme.space-2;
+                content-height: CaptionsState.language-names.length * 36px;
+                for name[i] in CaptionsState.language-names: Pressable {
+                    y: i * 36px;
+                    height: 36px;
+                    border-radius: Theme.radius-thumb;
+                    background: self.hovered ? Theme.surface : transparent;
+                    accessible-label: name;
+                    clicked => {
+                        CaptionsState.language-picked(i);
+                    }
+                    Text {
+                        x: Theme.space-4;
+                        text: name;
+                        color: Theme.text-primary;
+                        font-size: Theme.body-size;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Translate to English (Whisper's translate task), as a switch row.
+export component TranslateToggle inherits Pressable {
+    height: Theme.size-touch-target;
+    accessible-role: switch;
+    accessible-label: @tr("Translate to English");
+    accessible-checkable: true;
+    accessible-checked: CaptionsState.translate-to-english;
+    clicked => {
+        CaptionsState.translate-to-english-changed(!CaptionsState.translate-to-english);
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-3;
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Translate to English");
+            color: Theme.text-primary;
+            font-size: Theme.chip-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Rectangle {
+            width: 44px;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 26px;
+                border-radius: 13px;
+                background: CaptionsState.translate-to-english ? Theme.accent : Theme.border;
+                Rectangle {
+                    x: CaptionsState.translate-to-english ? parent.width - self.width - 3px : 3px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: CaptionsState.translate-to-english ? Theme.on-accent : Theme.text-secondary-alt;
+                    animate x { duration: 120ms; }
+                }
+            }
+        }
+    }
+}
+
+// A Whisper model: radio, name, real size, what it is good for unless `compact`, and its state.
+export component ModelOption inherits Pressable {
+    in property <WhisperModelView> item;
+    in property <bool> selected;
+    in property <bool> compact;
+    callback get();
+
+    height: root.compact ? 52px : 60px;
+    border-radius: Theme.radius-button;
+    background: root.selected ? Theme.accent-selected-background : Theme.surface;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : root.hovered ? Theme.border-strong : Theme.border;
+    accessible-role: radio-button;
+    accessible-label: root.item.name + ", " + root.item.size;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-3;
+        spacing: Theme.space-5;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            border-width: 2px;
+            border-color: root.selected ? Theme.accent : Theme.text-disabled;
+            if root.selected: Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: Theme.accent;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                alignment: start;
+                cross-axis-alignment: center;
+                Text {
+                    text: root.item.name;
+                    color: Theme.text-primary;
+                    font-size: Theme.body-size;
+                    font-weight: Theme.button-weight;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.item.size;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.meta-size;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if root.item.recommended && !root.compact: Rectangle {
+                    width: recommended.preferred-width + 2 * Theme.space-2;
+                    height: 18px;
+                    border-radius: Theme.radius-thumb;
+                    background: Theme.accent-chip-background;
+                    recommended := Text {
+                        text: @tr("Whisper model" => "Recommended");
+                        color: Theme.accent;
+                        font-size: Theme.clip-label-size;
+                        font-weight: Theme.chip-weight;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if !root.compact: Text {
+                text: root.item.note;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        if root.item.state == WhisperModelState.installed: Text {
+            text: @tr("Installed");
+            color: Theme.on-device-text;
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+        }
+        if root.item.state == WhisperModelState.downloading: Text {
+            text: root.item.percent + "%";
+            color: Theme.text-primary;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            vertical-alignment: center;
+        }
+        if root.item.state == WhisperModelState.waiting: Text {
+            text: @tr("Waiting");
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+        }
+        if root.item.state == WhisperModelState.missing: TextAction {
+            text: @tr("Get");
+            accessible-label: @tr("Get {}", root.item.name);
+            clicked => {
+                root.get();
+            }
+        }
+    }
+}

@@ -8,7 +8,7 @@ Screens referenced below live in `design/screens/` (see `design/README.md`). The
 
 ## 1. Principles
 
-1. **On-device only.** Media, transcripts and edits never leave the machine. There is no telemetry and no crash upload. The network is used for two things only: downloading models from their official sources (the app asks first on a metered connection), and the "Check for updates" button, which runs only when clicked (section 22).
+1. **On-device only.** Media, transcripts and edits never leave the machine. There is no telemetry and no crash upload. The network is used for three things only: downloading models from their official sources (the app asks first on a metered connection), downloading Cisco's OpenH264 codec from Cisco when the user asks (section 16), and the "Check for updates" button, which runs only when clicked (section 22).
 2. **Generic layers.** A project is a stack of layers L1 (bottom) to Ln (top). Any content (video, photo, text, caption, audio, adjustment) can go on any layer. A higher layer covers lower ones; every layer contributes sound. Layers only have hide, mute and lock; all other settings belong to clips.
 3. **Edit fast, export from originals.** Desktop: preview decodes originals on the GPU and uses proxies only where needed (Proxies: Auto, Always, Off; section 3). Export always renders the original media.
 4. **Everything is free.** There are no ads, no Clipra Pro and no purchase. (Mobile's Pro only removes ads, so there is nothing to sell on an ad-free desktop.)
@@ -18,7 +18,7 @@ Screens referenced below live in `design/screens/` (see `design/README.md`). The
 
 Screens: `TabletHome`, `NewProject`, `Main`.
 
-- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media.
+- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media. Under the library, the support bar (section 17).
 - Auto captions on Home starts a new project: after Create the file dialog opens, and once the picked media brings sound, Auto captions (section 12) opens over the editor. Without sound the editor says to add a clip with sound first.
 - Aspect ratios: 9:16 (Reels), 16:9 (YouTube), 1:1 (Square), 4:5 (Feed), 4:3 (Classic), 21:9 (Cinema).
 - Layouts ("mosaic" = split screen): Single, Split 2, Split 3, 2×2, 3×3. Each cell is a region clips can be dropped into.
@@ -71,8 +71,13 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Ctrl+E | Export |
 | Ctrl+I | Import media |
 | Ctrl+, | Settings |
+| Menu, Shift+F10 | The right-click menu of the focused clip or project |
+
+- Focus: Tab and Shift+Tab move through the controls in reading order (on the timeline: the layers' toggles, then the clips); Space or Enter presses the focused control. Esc on a control, or a click on the preview or the timeline, gives the keyboard back to the shortcuts, so Space plays again. A text field keeps its keys: typing never reaches the shortcuts, except Ctrl+E, Ctrl+I and Ctrl+,.
+- Dialogs keep the keyboard while they are open: their first control takes the focus, Tab goes round their controls only, Esc closes them, and the focus goes back where it was. A dropdown opens onto its first entry.
 
 - Files open with native dialogs (the file chooser portal on Linux). Touchscreens are not a v1 target.
+- Videos, photos and sounds open in Clipra from the file manager ("Open with", `clipra <files>`): a new project with them. Dragging files in from the file manager waits for drop support in winit's Wayland backend, which Slint uses; media already in the library drags onto any layer.
 
 ## 4. Layers, transform and blending
 
@@ -90,6 +95,7 @@ Screens: `TabletEditor--speed-tab`, `TabletEditor--animate-tab`.
 - Constant speed 0.25×, 0.5×, 1×, 1.5×, 2×, 4×. Pitch is kept.
 - Speed ramps: Montage, Hero, Bullet, Flash in, Flash out, Custom.
 - Clip animations: In (Fade, Zoom in, Slide up, Spin), Out (None, Fade, Zoom out, Slide down), Loop (Ken Burns, Shake, Pulse).
+- In and Out last 0.6 s, or half a shorter clip. Desktop: each has a Length, typed in seconds (at least 0.1 s; at most half the clip when it animates both ways, the whole clip when it animates one way). It is saved as the optional `enterUs` and `exitUs` of the animation; the mobile app ignores them and uses 0.6 s.
 - Freeze frame, reverse.
 
 ## 6. Filters
@@ -137,7 +143,7 @@ Screens: `TabletText`, `Text`.
 - Text card: a full-frame clip with a background colour (Black, White, Yellow, Red, Blue, Green, custom) and text.
 - Text on any layer over video. Font, weight, alignment, size. Fonts are the three bundled families (Bricolage Grotesque, Geist, Geist Mono).
 - Effects: None, Outline, Shadow, Glow, Neon, Box, Gradient, Extrude, Glitch, Hollow, Retro, Marker.
-- Animation in: None, Typewriter, Fade up, Pop, Slide, Bounce, Wave, Glitch in. Animation out.
+- Animation in: None, Typewriter, Fade up, Pop, Slide, Bounce, Wave, Glitch in. Animation out. Desktop: each has a Length, as clip animations do (section 5).
 - Templates: Text card, Title, Lower third, Subtitle, Callout, End credits. Save as template.
 - Safe area guides.
 
@@ -159,7 +165,7 @@ Screens: `TabletAudio`, `TabletAudio--music-selected`, `Audio`, `Audio--before`.
 Screens: `TabletCaptions`, `TabletCaptions--transcribe-tab`, `CaptionsSetup`, `CaptionsSetup--small-model`, `CaptionsEdit`, `CaptionsEdit--karaoke`.
 
 - Whisper runs on the machine (whisper.cpp, on the GPU). Models: Tiny 78 MB, Base 148 MB (recommended, default), Small 488 MB, Large v3 Turbo (quantized) 574 MB. Choosing a model that is not installed offers "Download N MB and generate".
-- Listen to: Main clips, Voiceover, All tracks. Spoken language: auto-detect or pick. Optional translate to English (Whisper translate task).
+- Listen to: Main clips, Voiceover, All layers. Spoken language: auto-detect or pick. Optional translate to English (Whisper translate task).
 - Options: highlight each word as it is spoken, remove filler words, put captions on a new top layer.
 - Captions are clips on a layer, linked to the source clip they came from.
 - Styles: Clean, Bold pop, Boxed, Karaoke, Minimal. Position Top, Middle, Bottom; size; max 2 lines per caption.
@@ -193,13 +199,16 @@ Screens: `Reframe`, `Reframe--square-face`.
 - Creates a copy of a project in a new ratio (9:16, 1:1, 4:5) with a crop window that follows the subject.
 - Follow: Subject, Face, Fixed. Camera motion from smooth to quick. Keep titles and captions inside the frame.
 - The crop path can be adjusted later with keyframes.
+- Desktop: the same, a copy opened in the editor; the open project stays as it was (the owner kept the copy on 2026-11-30).
 
 ## 16. Export
 
 Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, `ExportProgress--paused`, `ExportProgress--finished`, `ExportDone`.
 
 - Resolution 720p, 1080p, 2K, 4K. Frame rate 24 to 60. Codec H.264 (plays everywhere), HEVC (smaller), AV1 (smallest). A codec the machine cannot encode is shown disabled with the reason (desktop: "Not on this GPU"); HEVC needs a hardware encoder, H.264 and AV1 fall back to slower software encoders with a notice.
+- Desktop: H.264 is encoded on the GPU first. Its software encoder is Cisco's OpenH264 binary, which Clipra never ships (ADR 0002): when the GPU cannot encode H.264 and no OpenH264 that the user allows works, the H.264 option says "Needs OpenH264" and offers to download it from Cisco, with its size ("Download · 629 kB"), the metered-connection prompt (section 18), progress and Cancel; once it is installed, H.264 encodes in software with the notice. When OpenH264 is downloaded but turned off, the offer turns it back on. The offer is never shown when the GPU encodes H.264. The download comes from Cisco's server, pinned to OpenH264 2.7.0 and checked (the archive and the unpacked library, SHA-256), into the data folder's `codecs`. Without a download, a system OpenH264 (Fedora's Cisco-built `openh264`) is used when the user allows it. Wherever the user controls it, the app shows "OpenH264 Video Codec provided by Cisco Systems, Inc."
 - Quality: Smaller, Recommended, High. Captions: Burn in, Separate `.srt`, Off.
+- Desktop: Quality also has Custom, a video bitrate typed in Mbps (0.5 to 200). It starts from the bitrate shown when it is picked and stays whatever the resolution, frame rate and codec. It is saved as the optional `customMbps`; the mobile app ignores it and exports at the preset under it.
 - Also save: captions `.srt`, audio-only `.m4a`, thumbnail `.jpg`, project `.otio`.
 - Estimated size. Base H.264 bitrates at 30 fps: 720p 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps. Multipliers: frame rate above 30 ×1.5; quality ×0.6 / ×1 / ×1.6; HEVC ×0.6; AV1 ×0.5. Size = bitrate × duration / 8 + about 1.3 MB of audio.
 - Desktop: the output file is chosen with a Save dialog; the default folder is `~/Videos/Clipra`.
@@ -209,6 +218,8 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 ## 17. Ads and Clipra Pro
 
 Not on desktop. There are no ads, no consent form, no purchase and no Pro entry points.
+
+Support links, as in the mobile app's About: "Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development." Buy me a coffee (Buy Me a Coffee's yellow, the coffee icon) opens `https://buymeacoffee.com/idct`; Sponsor on GitHub (GitHub's dark button, the pink heart) opens `https://github.com/sponsors/ideaconnect`. Both open the page in the browser and unlock nothing. They are on Home (the support bar under the library), in Settings, About (Support Clipra) and in the question that ends the first run (section 19).
 
 ## 18. AI models
 
@@ -229,12 +240,14 @@ Screen: `Onboarding`.
 - Three on-device highlights: captions and editing by text offline, voice cleanup, face blur and reframing.
 - Choose what to download now (Whisper Base and DeepFilterNet 3 preselected, Whisper Small optional) with the total size; skip is allowed.
 - Desktop: if the GPU or its driver misses something the app needs (Vulkan 1.3, a hardware decoder for H.264 or HEVC), the first run says so once and explains how to fix it.
+- Desktop: when the first run ends (Start editing or Skip downloads for now), "Free software runs on coffee" asks once over Home, after any metered-connection question: why Clipra asks, Buy me a coffee, Sponsor on GitHub and Not now (section 17). A button opens its page and closes it; Not now, Esc or a click outside close it. Once answered it is not shown again; until then it asks whenever the app starts on Home, so it also reaches those whose first run came before the question.
 
 ## 20. Desktop layout
 
 Screens: all `Tablet*` boards.
 
 - Landscape layout: tool rail (Media, Audio, Text, Effects, Transitions, Captions), a library panel, the preview, an inspector, and a full-width timeline with layer headers.
+- Desktop: the borders between the panes can be dragged: the timeline's top (the timeline keeps at least 200 px and the row above at least 348 px), the library's right edge and the inspector's left edge (from the boards' 300 and 320 px up to 640 px, leaving the preview at least 400 px). A double-click puts a border back. The sizes are kept between sessions. By default the timeline takes 40% of the height under the header, at least the board's 320 px, so the boards' 1280 × 800 shows the board's sizes and a larger window gives the preview the room.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
 - Home combines the project grid with an inline New project panel.
 - Dark theme only, as on mobile.
@@ -244,17 +257,20 @@ Screens: all `Tablet*` boards.
 - Language: System (default), English, Polski.
 - Proxies: Auto, Always, Off. Storage: cache size with "Clear cache"; models (section 18).
 - AI models: metered-connection prompt, Use the GPU.
-- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, and Slint's attribution), privacy notes.
+- Desktop: H.264 encoding: the switch "OpenH264 Video Codec provided by Cisco Systems, Inc." (default on; downloading turns it on; off, Clipra never loads OpenH264, downloaded or not), Download with its size or Remove, and what Clipra uses (section 16). Turning it off keeps the file; Remove deletes it.
+- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, Slint's attribution, and Cisco's OpenH264 binary license in full, always shown), privacy notes.
 
 ## 22. Check for updates
 
 - Settings, About shows the running version and a "Check for updates" button. Nothing is checked automatically or in the background.
+- About also has Open-source licenses, Releases on GitHub and Support Clipra (section 17).
 - A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page. Development builds show their build instead of comparing.
 - In the Flatpak build the result adds "Update from your software centre".
 
 ## 23. Languages and accessibility
 
 - English and Polish, as on mobile: the same strings, sentence case, fixed feature names, regular hyphens. The language follows the system, with an override in Settings.
+- Pointer targets at least 24 × 24 px (WCAG 2.5.8): where a mark is drawn smaller (a keyframe diamond, a trim handle), the area that takes the pointer is 24 px around it. The accessibility tests check every control on every screen.
 - Text contrast at least 4.5:1. Icon-only controls have accessible names; timeline clips announce type, name, duration, layer, and linked or selected state; disabled options stay visible and say why.
 - Screen readers are supported through Slint's accessibility (AccessKit / AT-SPI).
 

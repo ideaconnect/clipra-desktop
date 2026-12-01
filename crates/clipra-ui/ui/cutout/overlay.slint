@@ -1,0 +1,134 @@
+// The Cutout panel's marks on the preview (Cutout board; mobile `SearchChip`, `OriginalInset`
+// and `PickOverlay`): how the search for people stands in the top corner, the clip's own
+// picture small in the bottom corner for a chroma key, and, while the eyedropper is out, that
+// picture over the whole frame to click the colour to key out.
+
+import { Theme } from "../theme.slint";
+import { Pressable } from "../components/base.slint";
+import { CutoutState } from "state.slint";
+
+export component CutoutOverlay inherits Rectangle {
+    // Where the frame is in the overlay.
+    in property <length> frame-x;
+    in property <length> frame-y;
+    in property <length> frame-width;
+    in property <length> frame-height;
+    private property <float> aspect: CutoutState.original.width / max(1, CutoutState.original.height);
+    // The board's 48 px for an upright clip; a wide one gets the same height or so.
+    private property <length> inset-width: root.aspect >= 1 ? 80px : 48px;
+
+    // "Person found", "Finding people 40%", "Keyed".
+    chip := Rectangle {
+        x: root.frame-x + root.frame-width - self.width - Theme.space-3;
+        y: root.frame-y + Theme.space-3;
+        width: search.preferred-width + 2 * Theme.space-3;
+        height: search.preferred-height + 6px;
+        border-radius: Theme.radius-thumb;
+        background: Theme.background.with-alpha(0.8);
+        search := Text {
+            text: CutoutState.panel.search;
+            color: CutoutState.panel.search-dim ? Theme.text-secondary : Theme.accent;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            accessible-role: text;
+        }
+    }
+
+    // The Original: click it to pick the key colour.
+    if CutoutState.panel.chroma && CutoutState.has-original && !CutoutState.picking: VerticalLayout {
+        x: root.frame-x + Theme.space-3;
+        y: root.frame-y + root.frame-height - self.preferred-height - Theme.space-3;
+        width: max(root.inset-width, label.preferred-width + 2 * Theme.space-2);
+        height: self.preferred-height;
+        spacing: Theme.space-1;
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: label.preferred-width + 2 * Theme.space-2;
+                height: label.preferred-height + 4px;
+                border-radius: Theme.radius-thumb;
+                background: Theme.background.with-alpha(0.8);
+                label := Text {
+                    text: @tr("Original");
+                    color: Theme.text-primary;
+                    font-size: Theme.meta-size;
+                    font-weight: Theme.chip-weight;
+                    accessible-role: none;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Pressable {
+                width: root.inset-width;
+                height: self.width / max(0.1, root.aspect);
+                border-radius: Theme.radius-thumb;
+                border-width: 2px;
+                border-color: Theme.text-primary;
+                clip: true;
+                accessible-label: @tr("Pick key color from the preview");
+                clicked => {
+                    CutoutState.picking = true;
+                }
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: CutoutState.original;
+                    image-fit: cover;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    // Picking: the Original over the frame; a click on it picks, a click beside it gives up.
+    if CutoutState.picking && CutoutState.has-original: Rectangle {
+        x: root.frame-x;
+        y: root.frame-y;
+        width: root.frame-width;
+        height: root.frame-height;
+        background: Theme.background;
+        clip: true;
+
+        TouchArea {
+            clicked => {
+                CutoutState.picking = false;
+            }
+        }
+
+        Rectangle {
+            width: min(parent.width, parent.height * root.aspect);
+            height: self.width / max(0.1, root.aspect);
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: CutoutState.original;
+                image-fit: fill;
+                accessible-role: image;
+                accessible-label: @tr("Click the color to key out");
+            }
+            TouchArea {
+                mouse-cursor: MouseCursor.crosshair;
+                clicked => {
+                    CutoutState.picking = false;
+                    CutoutState.picked(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+        }
+
+        Rectangle {
+            y: Theme.space-3;
+            width: hint.preferred-width + 2 * Theme.space-3;
+            height: hint.preferred-height + 6px;
+            border-radius: Theme.radius-thumb;
+            background: Theme.background.with-alpha(0.8);
+            hint := Text {
+                text: @tr("Click the color to key out");
+                color: Theme.accent;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                accessible-role: none;
+            }
+        }
+    }
+}

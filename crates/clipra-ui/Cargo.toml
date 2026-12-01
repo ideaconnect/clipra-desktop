@@ -1,0 +1,40 @@
+[package]
+name = "clipra-ui"
+description = "The Slint UI and view models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The winit window, to know whether it has the focus (a finished export notifies only when it
+# has not). The feature only exposes the backend Slint already runs on.
+slint = { workspace = true, features = ["unstable-winit-030"] }
+
+clipra-gpu.workspace = true
+clipra-engine.workspace = true
+clipra-model.workspace = true
+clipra-media.workspace = true
+clipra-ml.workspace = true
+clipra-platform.workspace = true
+image.workspace = true
+log.workspace = true
+jiff.workspace = true
+sys-locale.workspace = true
+# Export file names: "Żółta łódź" becomes "zolta-lodz.mp4" (the build has it through parley).
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+
+[build-dependencies]
+slint-build.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+i-slint-backend-testing.workspace = true
+i-slint-core.workspace = true
+png = "0.18"

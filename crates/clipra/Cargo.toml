@@ -1,0 +1,23 @@
+[package]
+name = "clipra"
+description = "Clipra Desktop, the video editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clipra-gpu.workspace = true
+clipra-media.workspace = true
+clipra-engine.workspace = true
+clipra-ui.workspace = true
+clipra-platform.workspace = true
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true

@@ -1,0 +1,735 @@
+// The Captions place of the editor (TabletCaptions, TabletCaptions--transcribe-tab): the
+// transcript in the library column, the captions inspector (Style and Transcribe) and the
+// captions toolbar over the timeline.
+
+import { Theme } from "../theme.slint";
+import { Divider, Icons, Metrics, Pressable } from "../components/base.slint";
+import { GhostButton, IconButton, PrimaryButton, SecondaryButton } from "../components/buttons.slint";
+import { Chip, ChipLook } from "../components/chips.slint";
+import { TabStrip } from "../components/segmented.slint";
+import { Slider, Switch } from "../components/controls.slint";
+import { CaptionRowView, CaptionsPositionKind, CaptionsState, CaptionsStyleKind, CaptionsTab, CaptionWordView } from "captions.slint";
+import { CaptionField, CaptionIcons, CaptionSection, LanguageField, ModelOption, OnDeviceBadge, TextAction, TranslateToggle } from "parts.slint";
+
+// A word of a caption: click to edit it. Words to check are underlined, search matches and the
+// picked word marked.
+component CaptionWord inherits Pressable {
+    in property <CaptionWordView> word;
+    callback picked();
+
+    width: label.preferred-width + 6px;
+    height: label.preferred-height + 8px;
+    border-radius: Theme.radius-thumb;
+    background: root.word.picked ? Theme.accent-selected-border : root.word.found ? Theme.accent-chip-background : root.hovered ? Theme.surface-raised : transparent;
+    accessible-label: root.word.text;
+    accessible-description: @tr("Edit word");
+    clicked => {
+        root.picked();
+    }
+
+    label := Text {
+        text: root.word.text;
+        color: root.word.picked || root.word.found ? Theme.accent : root.word.unsure ? Theme.low-confidence-underline : Theme.text-primary;
+        font-size: Theme.body-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    if root.word.unsure: Rectangle {
+        x: 3px;
+        y: parent.height - 4px;
+        width: parent.width - 6px;
+        height: 1.5px;
+        background: Theme.low-confidence-underline;
+    }
+}
+
+// A caption: its time, and its words. Click it to move the playhead there.
+component CaptionRow inherits Pressable {
+    in property <CaptionRowView> item;
+    callback word-picked(index: int);
+
+    border-radius: Theme.radius-button;
+    background: root.item.active ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-label: root.item.time;
+
+    VerticalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        padding-top: Theme.space-4;
+        padding-bottom: Theme.space-4;
+        spacing: Theme.space-1;
+        Text {
+            text: root.item.time;
+            color: root.item.active ? Theme.accent : Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            accessible-role: none;
+        }
+        FlexboxLayout {
+            spacing-horizontal: 2px;
+            spacing-vertical: 0;
+            for word[i] in root.item.words: CaptionWord {
+                word: word;
+                picked => {
+                    root.word-picked(i);
+                }
+            }
+        }
+    }
+}
+
+// Editing a word, in place of the .srt buttons: retype it (empty takes it out), split the
+// caption there, or merge it with the next caption.
+component WordBar inherits Rectangle {
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+
+    VerticalLayout {
+        padding: Theme.space-4;
+        padding-left: Theme.space-5;
+        spacing: Theme.space-2;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Edit word");
+                color: Theme.text-primary;
+                font-size: Theme.section-label-size;
+                font-weight: Theme.section-label-weight;
+                vertical-alignment: center;
+            }
+            IconButton {
+                width: 32px;
+                height: 32px;
+                icon: Icons.close;
+                icon-size: 16px;
+                label: @tr("Cancel");
+                clicked => {
+                    CaptionsState.close-word();
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            field := CaptionField {
+                horizontal-stretch: 1;
+                label: @tr("Word");
+                value: CaptionsState.picked-word;
+                accepted(text) => {
+                    CaptionsState.save-word(text);
+                }
+                init => {
+                    self.focus-and-select();
+                }
+            }
+            PrimaryButton {
+                compact: true;
+                text: @tr("Save");
+                clicked => {
+                    CaptionsState.save-word(field.text);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            if CaptionsState.can-split: TextAction {
+                text: @tr("Split caption here");
+                clicked => {
+                    CaptionsState.split-word();
+                }
+            }
+            if CaptionsState.can-merge: TextAction {
+                text: @tr("Merge with next");
+                clicked => {
+                    CaptionsState.merge-word();
+                }
+            }
+        }
+    }
+}
+
+// Search and replace in every caption, with how many places it finds.
+component SearchBar inherits Rectangle {
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+
+    VerticalLayout {
+        padding: Theme.space-4;
+        padding-left: Theme.space-5;
+        spacing: Theme.space-3;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: CaptionsState.matches;
+                color: Theme.text-secondary;
+                font-size: Theme.section-label-size;
+                font-weight: Theme.section-label-weight;
+                vertical-alignment: center;
+            }
+            IconButton {
+                width: 32px;
+                height: 32px;
+                icon: Icons.close;
+                icon-size: 16px;
+                label: @tr("Close search");
+                clicked => {
+                    CaptionsState.toggle-search();
+                }
+            }
+        }
+        find := CaptionField {
+            label: @tr("Find");
+            edited(text) => {
+                CaptionsState.find-changed(text);
+            }
+            init => {
+                self.focus-and-select();
+            }
+        }
+        replacement := CaptionField {
+            label: @tr("Replace with");
+        }
+        HorizontalLayout {
+            alignment: start;
+            PrimaryButton {
+                compact: true;
+                text: @tr("Replace all");
+                enabled: CaptionsState.has-matches;
+                clicked => {
+                    CaptionsState.replace-all(replacement.text);
+                }
+            }
+        }
+    }
+}
+
+// The captions' languages: "EN · original", each translation, and Translate.
+component LanguageChips inherits HorizontalLayout {
+    spacing: Theme.space-3;
+    alignment: start;
+    for language[i] in CaptionsState.languages: Chip {
+        height: 34px;
+        text: language.label;
+        selected: language.selected;
+        look: ChipLook.tinted;
+        clicked => {
+            CaptionsState.show-language(i);
+        }
+    }
+    Pressable {
+        height: 34px;
+        width: translate.preferred-width + 2 * Theme.space-5;
+        border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: self.hovered ? Theme.surface-raised : transparent;
+        accessible-label: @tr("Translate");
+        clicked => {
+            CaptionsState.open-translate();
+        }
+        translate := HorizontalLayout {
+            spacing: Theme.space-2;
+            alignment: center;
+            cross-axis-alignment: center;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: CaptionIcons.globe;
+                colorize: Theme.text-primary;
+                accessible-role: none;
+            }
+            Text {
+                text: @tr("Translate");
+                color: Theme.text-primary;
+                font-size: Theme.caption-size;
+                font-weight: Theme.chip-weight;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// The transcript in the library column: every caption in time order with its words, the ones
+// to check underlined. Click a caption to move the playhead there; click a word to retype it,
+// split or merge. Search and replace, Edit by text, and .srt in and out. With no captions yet,
+// Auto captions.
+export component CaptionsLibrary inherits Rectangle {
+    width: Metrics.library-width;
+    accessible-role: groupbox;
+    accessible-label: @tr("Transcript");
+
+    VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-6 + Metrics.divider;
+        spacing: Theme.space-4;
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            height: Theme.size-chip-height + 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Transcript");
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.button-weight;
+                vertical-alignment: center;
+            }
+            SecondaryButton {
+                border-radius: Theme.radius-segment;
+                fill: Theme.accent-chip-background;
+                text: @tr("Edit by text");
+                text-color: Theme.accent;
+                icon: CaptionIcons.edit-by-text;
+                icon-color: Theme.accent;
+                icon-size: 16px;
+                padding-x: Theme.space-4;
+                clicked => {
+                    CaptionsState.open-edit-by-text();
+                }
+            }
+            IconButton {
+                width: Theme.size-chip-height + 4px;
+                fill: Theme.surface;
+                icon: Icons.search;
+                icon-size: 18px;
+                checked: CaptionsState.searching;
+                label: @tr("Search and replace");
+                clicked => {
+                    CaptionsState.toggle-search();
+                }
+            }
+        }
+
+        if CaptionsState.captions.length == 0: VerticalLayout {
+            spacing: Theme.space-4;
+            Text {
+                text: @tr("No captions yet. Auto captions writes them from the speech, on this computer.");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+            SecondaryButton {
+                text: @tr("Auto captions");
+                icon: Icons.captions;
+                clicked => {
+                    CaptionsState.auto-captions();
+                }
+            }
+            SecondaryButton {
+                text: @tr("Import .srt");
+                outline: true;
+                fill: transparent;
+                clicked => {
+                    CaptionsState.import-srt();
+                }
+            }
+            if CaptionsState.message != "": Text {
+                text: CaptionsState.message;
+                color: Theme.accent;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+        }
+        if CaptionsState.captions.length == 0: Rectangle {
+            vertical-stretch: 1;
+        }
+
+        if CaptionsState.captions.length > 0: HorizontalLayout {
+            spacing: Theme.space-3;
+            alignment: start;
+            OnDeviceBadge { }
+            Text {
+                text: CaptionsState.count + (CaptionsState.to-check != "" ? " ·" : "");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+            }
+            if CaptionsState.to-check != "": TextAction {
+                text: CaptionsState.to-check;
+                text-color: Theme.text-primary;
+                underline: true;
+                height: 24px;
+                clicked => {
+                    CaptionsState.first-to-check();
+                }
+            }
+        }
+        if CaptionsState.captions.length > 0: LanguageChips { }
+        if CaptionsState.captions.length > 0 && CaptionsState.message != "": Text {
+            text: CaptionsState.message;
+            color: Theme.accent;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+        if CaptionsState.captions.length > 0 && CaptionsState.searching: SearchBar { }
+        if CaptionsState.captions.length > 0: Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                spacing: Theme.space-3;
+                for row[i] in CaptionsState.captions: CaptionRow {
+                    item: row;
+                    clicked => {
+                        CaptionsState.caption-clicked(i);
+                    }
+                    word-picked(index) => {
+                        CaptionsState.word-clicked(i, index);
+                    }
+                }
+            }
+        }
+        if CaptionsState.captions.length > 0 && CaptionsState.picking: WordBar { }
+        if CaptionsState.captions.length > 0 && !CaptionsState.picking: HorizontalLayout {
+            spacing: Theme.space-3;
+            SecondaryButton {
+                horizontal-stretch: 1;
+                text: @tr("Save .srt");
+                icon: CaptionIcons.download;
+                icon-size: 16px;
+                padding-x: Theme.space-3;
+                clicked => {
+                    CaptionsState.save-srt();
+                }
+            }
+            SecondaryButton {
+                horizontal-stretch: 1;
+                text: @tr("Import .srt");
+                padding-x: Theme.space-3;
+                clicked => {
+                    CaptionsState.import-srt();
+                }
+            }
+        }
+    }
+
+    Divider {
+        x: parent.width - self.width;
+        width: Metrics.divider;
+    }
+}
+
+// The look every caption shares: the five styles, the position, the size and two lines at most.
+component StyleTab inherits VerticalLayout {
+    spacing: Theme.space-5;
+
+    if !CaptionsState.has-look: Text {
+        text: @tr("No captions yet. Auto captions writes them from the speech, on this computer.");
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+    }
+    if CaptionsState.has-look: VerticalLayout {
+        spacing: Theme.space-3;
+        CaptionSection {
+            text: @tr("Style");
+        }
+        FlexboxLayout {
+            spacing-horizontal: Theme.space-3;
+            spacing-vertical: Theme.space-3;
+            for item in [
+                { style: CaptionsStyleKind.clean, text: @tr("Clean") },
+                { style: CaptionsStyleKind.bold-pop, text: @tr("Bold pop") },
+                { style: CaptionsStyleKind.boxed, text: @tr("Boxed") },
+                { style: CaptionsStyleKind.karaoke, text: @tr("Karaoke") },
+                { style: CaptionsStyleKind.minimal, text: @tr("Minimal") },
+            ]: Chip {
+                height: 44px;
+                text: item.text;
+                selected: CaptionsState.style == item.style;
+                look: ChipLook.tinted;
+                clicked => {
+                    CaptionsState.style-changed(item.style);
+                }
+            }
+        }
+    }
+    if CaptionsState.has-look: VerticalLayout {
+        spacing: Theme.space-3;
+        CaptionSection {
+            text: @tr("Position");
+        }
+        TabStrip {
+            items: [{ label: @tr("Top") }, { label: @tr("Middle") }, { label: @tr("Bottom") }];
+            current: CaptionsState.position == CaptionsPositionKind.top ? 0 : CaptionsState.position == CaptionsPositionKind.middle ? 1 : 2;
+            segment-height: 44px;
+            inset: 4px;
+            label: @tr("Position");
+            changed(i) => {
+                CaptionsState.position-changed(i == 0 ? CaptionsPositionKind.top : i == 1 ? CaptionsPositionKind.middle : CaptionsPositionKind.bottom);
+            }
+        }
+    }
+    if CaptionsState.has-look: HorizontalLayout {
+        height: 44px;
+        spacing: Theme.space-5;
+        Text {
+            width: 52px;
+            text: @tr("Size");
+            color: Theme.text-secondary;
+            font-size: Theme.body-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Slider {
+            horizontal-stretch: 1;
+            minimum: 0.5;
+            maximum: 2;
+            step: 0.05;
+            value: CaptionsState.scale;
+            label: @tr("Size");
+            changed(v) => {
+                CaptionsState.scale = v;
+                CaptionsState.scale-changed(v);
+            }
+        }
+        Text {
+            width: 48px;
+            text: CaptionsState.points;
+            color: Theme.text-primary;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    if CaptionsState.has-look: HorizontalLayout {
+        height: 44px;
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Max 2 lines per caption");
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            vertical-alignment: center;
+        }
+        Switch {
+            checked: CaptionsState.max-two-lines;
+            label: @tr("Max 2 lines per caption");
+            toggled(on) => {
+                CaptionsState.max-two-lines-changed(on);
+            }
+        }
+    }
+    if CaptionsState.has-look: Rectangle {
+        height: 48px;
+        border-radius: Theme.radius-button;
+        background: Theme.surface;
+        HorizontalLayout {
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            spacing: Theme.space-3;
+            Text {
+                text: @tr("On layer");
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: CaptionsState.layer-line;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                font-weight: Theme.chip-weight;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// The Whisper models with their sizes and states, and the hint for Polish.
+export component ModelList inherits VerticalLayout {
+    in property <string> title: @tr("Whisper model (on this computer)");
+    in property <bool> compact: true;
+    spacing: Theme.space-3;
+
+    CaptionSection {
+        text: root.title;
+    }
+    for item[i] in CaptionsState.models: ModelOption {
+        item: item;
+        compact: root.compact;
+        selected: i == CaptionsState.model;
+        clicked => {
+            CaptionsState.model-picked(i);
+        }
+        get => {
+            CaptionsState.model-get(i);
+        }
+    }
+    if CaptionsState.polish-hint: Text {
+        text: @tr("Small or larger is noticeably more accurate for Polish.");
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+    }
+}
+
+// Generate, with the line over it (what went wrong, or what generating replaces) and Cancel while
+// it runs.
+export component GenerateSection inherits VerticalLayout {
+    spacing: Theme.space-3;
+
+    if CaptionsState.note != "": Text {
+        text: CaptionsState.note;
+        color: CaptionsState.note-warning ? Theme.danger : Theme.text-secondary;
+        font-size: Theme.caption-size;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    PrimaryButton {
+        text: CaptionsState.generate-text;
+        icon: Icons.captions;
+        enabled: CaptionsState.generate-enabled;
+        clicked => {
+            CaptionsState.generate();
+        }
+    }
+    if CaptionsState.running: HorizontalLayout {
+        alignment: center;
+        TextAction {
+            text: @tr("Cancel");
+            text-color: Theme.text-secondary;
+            clicked => {
+                CaptionsState.cancel();
+            }
+        }
+    }
+}
+
+// The Whisper models on this machine, the spoken language, and Generate, which replaces the
+// captions there are (TabletCaptions--transcribe-tab).
+component TranscribeTab inherits VerticalLayout {
+    spacing: Theme.space-4;
+
+    ModelList { }
+    LanguageField { }
+    TranslateToggle { }
+    GenerateSection { }
+}
+
+// The captions inspector: Style holds the look every caption shares; Transcribe makes the
+// captions again.
+export component CaptionsInspector inherits Rectangle {
+    width: Metrics.inspector-width;
+    accessible-role: groupbox;
+    accessible-label: @tr("Captions");
+
+    Divider {
+        x: 0;
+        width: Metrics.divider;
+    }
+
+    Flickable {
+        x: Metrics.divider;
+        width: parent.width - Metrics.divider;
+        content-height: body.preferred-height;
+        mouse-drag-pan-enabled: false;
+        body := VerticalLayout {
+            width: root.width - Metrics.divider;
+            height: self.preferred-height;
+            padding-top: Theme.space-4;
+            padding-left: Theme.space-7;
+            padding-right: Theme.space-7;
+            padding-bottom: Theme.space-5;
+            spacing: Theme.space-5;
+
+            TabStrip {
+                items: [{ label: @tr("Style") }, { label: @tr("Transcribe") }];
+                current: CaptionsState.tab == CaptionsTab.style ? 0 : 1;
+                segment-height: 40px;
+                inset: 4px;
+                container-radius: Theme.radius-segment-container;
+                label: @tr("Captions");
+                changed(i) => {
+                    CaptionsState.tab = i == 0 ? CaptionsTab.style : CaptionsTab.transcribe;
+                    CaptionsState.tab-changed(CaptionsState.tab);
+                }
+            }
+            if CaptionsState.tab == CaptionsTab.style: StyleTab { }
+            if CaptionsState.tab == CaptionsTab.transcribe: TranscribeTab { }
+        }
+    }
+}
+
+// The captions toolbar over the timeline: split and merge the caption at the playhead (or the
+// picked word), Save .srt, and the zoom.
+export component CaptionsToolbar inherits Rectangle {
+    in property <float> zoom;
+    callback zoom-changed(zoom: float);
+    callback zoom-in();
+    callback zoom-out();
+
+    height: Metrics.timeline-toolbar-height;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-0;
+        cross-axis-alignment: center;
+
+        GhostButton {
+            text: @tr("Split caption");
+            icon: Icons.split;
+            clicked => {
+                CaptionsState.split-caption();
+            }
+        }
+        GhostButton {
+            text: @tr("Merge with next");
+            icon: CaptionIcons.merge;
+            clicked => {
+                CaptionsState.merge-caption();
+            }
+        }
+        GhostButton {
+            text: @tr("Save .srt");
+            icon: CaptionIcons.download;
+            clicked => {
+                CaptionsState.save-srt();
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        IconButton {
+            width: 36px;
+            icon: Icons.zoom-out;
+            icon-size: 18px;
+            icon-color: Theme.text-secondary-alt;
+            label: @tr("Zoom out timeline");
+            clicked => {
+                root.zoom-out();
+            }
+        }
+        Slider {
+            width: 120px;
+            height: 24px;
+            value: root.zoom;
+            label: @tr("Timeline zoom");
+            changed(v) => {
+                root.zoom-changed(v);
+            }
+        }
+        IconButton {
+            width: 36px;
+            icon: Icons.zoom-in;
+            icon-size: 18px;
+            icon-color: Theme.text-secondary-alt;
+            label: @tr("Zoom in timeline");
+            clicked => {
+                root.zoom-in();
+            }
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}

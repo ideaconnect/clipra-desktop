@@ -1,0 +1,1450 @@
+// Export (TabletExport, ExportProgress and ExportDone boards, design/canvas; spec section 16):
+// the export settings, the running export and the saved video; the export's status in the
+// editor header; and the dialogs that ask before an export leaves clips out or is cut short.
+// Desktop: the file is chosen with a Save dialog, there are no ads, and Open, Show in folder and
+// Copy path replace Share and Open Gallery.
+//
+// The Rust view model (src/export_vm.rs) fills `ExportState` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { DialogKeys, Divider, FocusRing, Icons, Pressable } from "components/base.slint";
+import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
+import { SegmentedControl, SegmentItem } from "components/segmented.slint";
+import { ChoiceCard } from "components/cards.slint";
+import { MonoBadge } from "components/chips.slint";
+import { OpenH264Offer } from "openh264.slint";
+import { NumericField } from "components/controls.slint";
+
+export enum ExportPage { settings, progress, saved }
+
+// What the editor header shows of the export.
+export enum ExportStatus { none, running, paused, saved, failed }
+
+// What the confirm dialog asks before an export is cut short.
+export enum ExportQuestion { none, quit, close-project }
+
+export struct ExportCodecView {
+    // "H.264"
+    name: string,
+    // What it is good for ("Plays everywhere"), or that this machine can't encode it.
+    note: string,
+    available: bool,
+}
+
+// An Also save check chip.
+export struct ExportExtraView {
+    label: string,
+    checked: bool,
+    // Checked and fixed: the captions while they are a separate .srt anyway.
+    fixed: bool,
+}
+
+// A clip the export would leave out: "Video · L1 · 0:19-0:23" and its file's name.
+export struct LeftOutView {
+    title: string,
+    file: string,
+}
+
+export global ExportState {
+    in property <ExportPage> page;
+
+    // The header: the project's name and "0:42 · 16:9 · 6 layers".
+    in property <string> project-name;
+    in property <string> project-line;
+    callback back();
+
+    // The settings.
+    in property <[SegmentItem]> resolutions;
+    in property <int> resolution;
+    in property <int> frame-rate;
+    in property <[ExportCodecView]> codecs;
+    in property <int> codec;
+    // That the codec encodes in software here, slower; empty with a hardware encoder.
+    in property <string> codec-notice;
+    // The codec is H.264, which the GPU can't encode and no OpenH264 is there to: the offer to
+    // download it (or turn it back on) shows under the codecs.
+    in property <bool> codec-needs-openh264;
+    // Smaller, Recommended, High, or Custom (3).
+    in property <int> quality;
+    // Custom's bitrate in Mbps, "30.0".
+    in property <string> custom-mbps;
+    in property <int> captions;
+    in property <[ExportExtraView]> extras;
+    callback resolution-changed(index: int);
+    callback frame-rate-changed(index: int);
+    callback codec-changed(index: int);
+    callback quality-changed(index: int);
+    callback custom-mbps-edited(text: string);
+    callback captions-changed(index: int);
+    callback extra-toggled(index: int);
+
+    // The cover frame, and the frames along the project to pick it from.
+    in property <image> cover;
+    in property <float> cover-aspect: 16 / 9;
+    // "3840 × 2160 · 30 fps"
+    in property <string> cover-label;
+    in property <[image]> strip;
+    // Where the cover is along the project, 0..1, and in seconds of how long it is (for screen
+    // readers).
+    in property <float> cover-position;
+    in property <float> cover-seconds;
+    in property <float> duration-seconds;
+    in property <string> start-time;
+    in property <string> cover-time;
+    in property <string> end-time;
+    callback cover-picked(position: float);
+
+    // The video's file, and its folder.
+    in property <string> file-name;
+    in property <string> folder;
+    callback choose-location();
+
+    // "~143 MB" and "27.0 Mbps · HEVC".
+    in property <string> estimate;
+    in property <string> rate;
+    in property <bool> can-export;
+    callback start();
+
+    // The clips the export would leave out (#212); while there are some, a dialog asks.
+    in property <[LeftOutView]> left-out;
+    callback export-anyway();
+    callback keep-left-out();
+
+    // The running export.
+    in property <bool> paused;
+    in property <bool> failed;
+    // 0..1
+    in property <float> progress;
+    // "62%", "Frame 781 of 1260", "About 40 s left"
+    in property <string> percent;
+    in property <string> frames-line;
+    in property <string> left-line;
+    // "H.264 · 1080×1920 · 30 fps · from originals"
+    in property <string> settings-line;
+    // Why the export didn't finish.
+    in property <string> failure;
+    callback keep-editing();
+    callback pause();
+    callback resume();
+    callback cancel();
+
+    // The saved video: "0:42 · 64.3 MB", "1080×1920 · 30 fps", "H.264 · captions burned in".
+    in property <[string]> saved-lines;
+    // "2 clips were left out: their files are missing"
+    in property <string> left-out-line;
+    // "lisbon-weekend.jpg · cover"
+    in property <[string]> saved-extras;
+    in property <string> saved-path;
+    in-out property <bool> path-copied;
+    callback open-video();
+    callback show-in-folder();
+
+    // The editor header: "Exporting · 42%", "Video saved".
+    in property <ExportStatus> status;
+    in property <string> status-label;
+    callback status-clicked();
+
+    // Asked before the window or the project closes during an export.
+    in property <ExportQuestion> question;
+    callback keep-exporting();
+    callback stop-export();
+}
+
+// The screen header: back (or close), the title, and the project on the right.
+component ExportHeader inherits Rectangle {
+    in property <string> title;
+    in property <bool> close;
+    in property <string> back-label;
+    in property <bool> show-project;
+    callback back();
+
+    height: 52px;
+
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-8;
+        spacing: Theme.space-3;
+        cross-axis-alignment: center;
+
+        IconButton {
+            icon: root.close ? Icons.close : @image-url("icons/back.svg");
+            icon-size: 22px;
+            label: root.back-label;
+            clicked => {
+                root.back();
+            }
+        }
+        // The screen's title, read out by screen readers.
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-family: Theme.screen-title-family;
+            font-size: Theme.screen-title-size;
+            font-weight: Theme.screen-title-weight;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        if root.show-project: Text {
+            text: ExportState.project-name;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.header-title-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.show-project: Text {
+            text: ExportState.project-line;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: 1px;
+    }
+}
+
+// A section label the control after it already says: screen readers skip it.
+component Label {
+    in property <string> text;
+    in property <TextVerticalAlignment> vertical-alignment: top;
+
+    // The role goes on the Text: Slint exposes a component whose root sets `accessible-role: none`
+    // as an unnamed node, and skips an inner element that does.
+    VerticalLayout {
+        Text {
+            text: root.text;
+            vertical-alignment: root.vertical-alignment;
+            color: Theme.text-secondary;
+            font-size: Theme.section-label-size;
+            font-weight: Theme.section-label-weight;
+            accessible-role: none;
+        }
+    }
+}
+
+// A label screen readers read, for the rows that have no group of their own (Also save, Save to).
+component SpokenLabel inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.section-label-size;
+    font-weight: Theme.section-label-weight;
+}
+
+// One row of a stacked choice (Quality, Captions).
+component StackRow inherits Pressable {
+    in property <string> text;
+    in property <bool> on;
+
+    height: 40px;
+    border-radius: Theme.radius-segment;
+    background: root.on ? Theme.accent : root.hovered ? Theme.surface-raised : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    Text {
+        text: root.text;
+        color: root.on ? Theme.on-accent : Theme.text-primary;
+        font-size: Theme.chip-size;
+        font-weight: Theme.chip-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A choice of one, stacked (the board's Quality and Captions).
+component ChoiceStack inherits Rectangle {
+    in property <[string]> items;
+    in property <int> current;
+    in property <string> label;
+    callback changed(index: int);
+
+    border-radius: Theme.radius-segment-container;
+    background: Theme.surface;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    VerticalLayout {
+        padding: Theme.space-1;
+        spacing: Theme.space-1;
+        for item[i] in root.items: StackRow {
+            text: item;
+            on: i == root.current;
+            clicked => {
+                if i != root.current {
+                    root.changed(i);
+                }
+            }
+        }
+    }
+}
+
+// A codec: its name and what it is good for; one this machine can't encode stays, disabled.
+component CodecCard inherits ChoiceCard {
+    in property <ExportCodecView> codec;
+
+    height: 56px;
+    border-radius: Theme.radius-button;
+    enabled: root.codec.available;
+    label: root.codec.name + ", " + root.codec.note;
+
+    VerticalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.codec.name;
+            color: !root.enabled ? Theme.text-disabled : root.selected ? Theme.accent : Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.button-weight;
+            accessible-role: none;
+        }
+        Text {
+            text: root.codec.note;
+            color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+            font-size: Theme.meta-size;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+// An Also save chip with its check box.
+component CheckChip inherits Pressable {
+    in property <ExportExtraView> extra;
+    private property <bool> on: root.extra.checked;
+    private property <color> box: root.enabled ? Theme.accent : Theme.text-disabled;
+
+    enabled: !root.extra.fixed;
+    width: row.preferred-width;
+    height: 40px;
+    border-radius: 20px;
+    border-width: 1.5px;
+    border-color: root.on ? root.box : root.hovered ? Theme.border-strong : Theme.border;
+    background: root.on ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-role: checkbox;
+    accessible-label: root.extra.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    row := HorizontalLayout {
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-6;
+        spacing: Theme.space-3;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 5px;
+            border-width: 1.5px;
+            border-color: root.on ? root.box : Theme.text-disabled;
+            background: root.on ? root.box : transparent;
+            if root.on: Image {
+                width: 14px;
+                height: 14px;
+                source: Icons.check;
+                colorize: Theme.on-accent;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.extra.label;
+            color: !root.on ? Theme.text-primary : root.enabled ? Theme.accent : Theme.text-secondary;
+            font-size: Theme.chip-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// A picture at the project's ratio, as large as fits its box, horizontally centred.
+component Frame inherits Rectangle {
+    in property <image> source;
+    in property <float> aspect: 16 / 9;
+    in property <length> radius: 6px;
+    out property <length> frame-width: min(root.width, root.height * root.aspect);
+
+    frame := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: root.frame-width;
+        height: root.frame-width / root.aspect;
+        border-radius: root.radius;
+        clip: true;
+        background: Theme.surface;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.source;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        @children
+    }
+}
+
+// The project's frames, where the cover is, and a click or drag to move it. With the keyboard,
+// the arrows move the cover one frame of the strip, Home and End to the ends.
+component Filmstrip inherits Rectangle {
+    private property <float> step: 1 / max(1, ExportState.strip.length);
+
+    height: 40px;
+    border-radius: 8px;
+    clip: true;
+    background: Theme.background;
+    accessible-role: slider;
+    accessible-label: @tr("The project's frames: click one to make it the cover");
+    // Seconds, as numbers are what screen readers read of a slider.
+    accessible-value: (round(ExportState.cover-seconds * 10) / 10).to-string-unlocalized();
+    accessible-value-minimum: 0;
+    accessible-value-maximum: ExportState.duration-seconds;
+    accessible-value-step: root.step * ExportState.duration-seconds;
+    accessible-action-increment => { root.pick(ExportState.cover-position + root.step); }
+    accessible-action-decrement => { root.pick(ExportState.cover-position - root.step); }
+    forward-focus: focus;
+
+    function pick(position: float) {
+        ExportState.cover-picked(max(0, min(1, position)));
+    }
+
+    for frame[i] in ExportState.strip: Image {
+        x: i * (root.width + 2px) / ExportState.strip.length;
+        y: 0;
+        width: (root.width + 2px) / ExportState.strip.length - 2px;
+        height: root.height;
+        source: frame;
+        image-fit: cover;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: max(0, min(root.width - self.width, ExportState.cover-position * root.width - 1px));
+        width: 2px;
+        background: Theme.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.pick(self.mouse-x / root.width);
+        }
+        moved => {
+            if self.pressed {
+                root.pick(self.mouse-x / root.width);
+            }
+        }
+    }
+
+    // Zero-sized, like the other controls': a click leaves the keyboard where it was.
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.pick(ExportState.cover-position + root.step);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.pick(ExportState.cover-position - root.step);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.pick(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.pick(1);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Inside the strip, which clips what is past its edge.
+    if focus.has-focus: FocusRing {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        radius: root.border-radius - 3px;
+    }
+}
+
+// Export (TabletExport board): the cover, the filmstrip, Also save and where the video goes on
+// the left; the options, the estimate and Export on the right.
+component SettingsPage inherits Rectangle {
+    background: Theme.background;
+
+    VerticalLayout {
+        ExportHeader {
+            title: @tr("Screen" => "Export");
+            back-label: @tr("Back to editor");
+            show-project: true;
+            back => {
+                ExportState.back();
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // The final picture.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-top: Theme.space-9;
+                padding-bottom: Theme.space-9;
+                padding-left: Theme.space-10;
+                padding-right: Theme.space-10;
+                spacing: Theme.space-6;
+
+                cover := Frame {
+                    min-height: 120px;
+                    preferred-height: self.width / ExportState.cover-aspect;
+                    max-height: min(self.width / ExportState.cover-aspect, 518px);
+                    source: ExportState.cover;
+                    aspect: ExportState.cover-aspect;
+                    accessible-role: image;
+                    accessible-label: @tr("Cover at {}", ExportState.cover-time);
+
+                    MonoBadge {
+                        x: 12px;
+                        y: parent.height - self.height - 12px;
+                        text: ExportState.cover-label;
+                        font-size: Theme.caption-size;
+                    }
+                }
+                VerticalLayout {
+                    spacing: Theme.space-2;
+                    Filmstrip { }
+                    HorizontalLayout {
+                        for time[i] in [ExportState.start-time, ExportState.cover-time, ExportState.end-time]: Text {
+                            horizontal-stretch: 1;
+                            text: time;
+                            color: Theme.text-tertiary;
+                            font-family: Theme.meta-family;
+                            font-size: Theme.meta-size;
+                            horizontal-alignment: i == 0 ? TextHorizontalAlignment.left : i == 1 ? TextHorizontalAlignment.center : TextHorizontalAlignment.right;
+                            accessible-role: none;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    SpokenLabel {
+                        text: @tr("Also save");
+                        vertical-alignment: center;
+                    }
+                    for extra[i] in ExportState.extras: CheckChip {
+                        extra: extra;
+                        clicked => {
+                            ExportState.extra-toggled(i);
+                        }
+                    }
+                }
+                // Where the video goes (desktop: a Save dialog chooses it).
+                Rectangle {
+                    height: 56px;
+                    border-radius: Theme.radius-button;
+                    background: Theme.surface;
+                    HorizontalLayout {
+                        padding-left: Theme.space-6;
+                        padding-right: Theme.space-3;
+                        spacing: Theme.space-5;
+                        cross-axis-alignment: center;
+                        SpokenLabel {
+                            text: @tr("Save to");
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: ExportState.file-name;
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.header-title-weight;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: ExportState.folder;
+                                color: Theme.text-secondary;
+                                font-family: Theme.meta-family;
+                                font-size: Theme.meta-size;
+                                overflow: elide;
+                            }
+                        }
+                        SecondaryButton {
+                            height: 40px;
+                            text: @tr("Change");
+                            icon: @image-url("icons/projects.svg");
+                            accessible-label: @tr("Choose where to save the video");
+                            clicked => {
+                                ExportState.choose-location();
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+
+            Divider {
+                width: 1px;
+            }
+
+            // The options.
+            VerticalLayout {
+                width: 480px;
+                padding-top: Theme.space-8;
+                padding-bottom: Theme.space-9;
+                padding-left: Theme.space-9;
+                padding-right: Theme.space-9;
+                spacing: Theme.space-7;
+
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    Label {
+                        text: @tr("Resolution");
+                    }
+                    SegmentedControl {
+                        items: ExportState.resolutions;
+                        current: ExportState.resolution;
+                        segment-height: 52px;
+                        gap: Theme.space-1;
+                        container-radius: Theme.radius-card;
+                        font-size: Theme.button-size;
+                        font-weight: Theme.button-weight;
+                        label: @tr("Resolution");
+                        changed(i) => {
+                            ExportState.resolution-changed(i);
+                        }
+                    }
+                }
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    Label {
+                        text: @tr("Frame rate");
+                    }
+                    SegmentedControl {
+                        items: [{ label: "24" }, { label: "25" }, { label: "30" }, { label: "50" }, { label: "60" }];
+                        current: ExportState.frame-rate;
+                        mono: true;
+                        gap: Theme.space-1;
+                        font-size: Theme.body-size;
+                        label: @tr("Frame rate");
+                        changed(i) => {
+                            ExportState.frame-rate-changed(i);
+                        }
+                    }
+                }
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    Label {
+                        text: @tr("Codec");
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-3;
+                        accessible-role: radio-group;
+                        accessible-label: @tr("Codec");
+                        for codec[i] in ExportState.codecs: CodecCard {
+                            horizontal-stretch: 1;
+                            codec: codec;
+                            selected: i == ExportState.codec;
+                            clicked => {
+                                ExportState.codec-changed(i);
+                            }
+                        }
+                    }
+                    if ExportState.codec-notice != "": Text {
+                        text: ExportState.codec-notice;
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        wrap: word-wrap;
+                    }
+                    if ExportState.codec-needs-openh264: OpenH264Offer { }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-5;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Theme.space-2;
+                        // Quality has a row more than Captions (and the bitrate under Custom):
+                        // each stays its own height, from the top.
+                        alignment: start;
+                        Label {
+                            text: @tr("Quality");
+                        }
+                        ChoiceStack {
+                            items: [@tr("Smaller"), @tr("Recommended"), @tr("High"), @tr("Custom")];
+                            current: ExportState.quality;
+                            label: @tr("Quality");
+                            changed(i) => {
+                                ExportState.quality-changed(i);
+                            }
+                        }
+                        // Custom: the video bitrate, typed.
+                        if ExportState.quality == 3: NumericField {
+                            label: @tr("Bitrate");
+                            value: ExportState.custom-mbps;
+                            unit: "Mbps";
+                            edited(text) => {
+                                ExportState.custom-mbps-edited(text);
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Theme.space-2;
+                        alignment: start;
+                        Label {
+                            text: @tr("Captions");
+                        }
+                        ChoiceStack {
+                            items: [@tr("Burn in"), @tr("Separate .srt"), @tr("Off")];
+                            current: ExportState.captions;
+                            label: @tr("Captions");
+                            changed(i) => {
+                                ExportState.captions-changed(i);
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    Text {
+                        text: @tr("Estimated size");
+                        color: Theme.text-secondary;
+                        font-size: Theme.section-label-size;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: ExportState.estimate;
+                        color: Theme.text-primary;
+                        font-family: Theme.meta-family;
+                        font-size: Theme.screen-title-size;
+                        font-weight: Theme.header-title-weight;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: ExportState.rate;
+                        color: Theme.text-secondary;
+                        font-family: Theme.meta-family;
+                        font-size: Theme.caption-size;
+                        vertical-alignment: center;
+                    }
+                }
+                PrimaryButton {
+                    text: @tr("Export");
+                    icon: Icons.export;
+                    enabled: ExportState.can-export;
+                    clicked => {
+                        ExportState.start();
+                    }
+                }
+                Text {
+                    text: @tr("Renders from original media, not proxies. Keeps going in the background.");
+                    color: Theme.text-tertiary;
+                    font-size: Theme.caption-size;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// The progress bar: accent while it runs, grey while paused.
+component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    in property <brush> fill: Theme.accent;
+
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.surface-raised;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: round(root.progress * 100);
+    accessible-label: @tr("Export progress");
+
+    Rectangle {
+        x: 0;
+        width: parent.width * max(0, min(1, root.progress));
+        border-radius: 4px;
+        background: root.fill;
+    }
+}
+
+// The column the progress and saved pages keep their content in.
+component Column inherits HorizontalLayout {
+    alignment: center;
+    padding-top: Theme.space-9;
+    padding-bottom: Theme.space-9;
+}
+
+// Exporting (ExportProgress board, and ExportProgress--paused): the frame, percent, frames and
+// time left, the bar, the files being saved, Keep editing, Pause or Resume and Cancel export.
+// A failed export says why here.
+component ProgressPage inherits Rectangle {
+    background: Theme.background;
+
+    VerticalLayout {
+        ExportHeader {
+            title: ExportState.paused && !ExportState.failed ? @tr("Export paused") : @tr("Exporting");
+            close: true;
+            back-label: @tr("Back to editor, the export continues");
+            back => {
+                ExportState.keep-editing();
+            }
+        }
+        Column {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: min(760px, root.width - 2 * Theme.space-10);
+                spacing: Theme.space-7;
+
+                if !ExportState.failed: HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-9;
+                    alignment: start;
+                    Frame {
+                        width: min(427px, 240px * ExportState.cover-aspect);
+                        height: self.width / ExportState.cover-aspect;
+                        source: ExportState.cover;
+                        aspect: ExportState.cover-aspect;
+                        accessible-role: image;
+                        accessible-label: @tr("Cover frame");
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        spacing: Theme.space-2;
+                        Text {
+                            text: ExportState.percent;
+                            color: Theme.text-primary;
+                            font-family: Theme.hero-title-family;
+                            font-size: 56px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: ExportState.frames-line;
+                            color: Theme.text-secondary;
+                            font-family: Theme.meta-family;
+                            font-size: Theme.caption-size;
+                        }
+                        Text {
+                            text: ExportState.left-line;
+                            color: Theme.text-secondary;
+                            font-family: Theme.meta-family;
+                            font-size: Theme.caption-size;
+                        }
+                    }
+                }
+                if !ExportState.failed: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-3;
+                    ProgressBar {
+                        progress: ExportState.progress;
+                        fill: ExportState.paused ? Theme.text-tertiary : Theme.accent;
+                    }
+                    Text {
+                        text: ExportState.settings-line;
+                        color: Theme.text-secondary;
+                        font-family: Theme.meta-family;
+                        font-size: Theme.meta-size;
+                    }
+                }
+                // Desktop: the export goes on while editing (mobile: "You can leave Clipra").
+                if !ExportState.failed: Rectangle {
+                    vertical-stretch: 0;
+                    border-radius: Theme.radius-card;
+                    background: Theme.on-device-card-background;
+                    border-width: 1px;
+                    border-color: Theme.on-device-card-border;
+                    HorizontalLayout {
+                        padding: Theme.space-5;
+                        spacing: Theme.space-5;
+                        VerticalLayout {
+                            alignment: start;
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 9px;
+                                background: Theme.on-device-background;
+                                Image {
+                                    width: 18px;
+                                    height: 18px;
+                                    source: @image-url("icons/notification.svg");
+                                    colorize: Theme.on-device-text;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: @tr("You can keep editing");
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.header-title-weight;
+                            }
+                            Text {
+                                text: @tr("The export keeps going in the background. A notification says when the video is saved.");
+                                color: Theme.on-device-card-text;
+                                font-size: Theme.caption-size;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                if !ExportState.failed: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-1;
+                    Label {
+                        text: @tr("Saving");
+                    }
+                    Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius-segment;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: Theme.space-5;
+                            padding-right: Theme.space-5;
+                            spacing: Theme.space-4;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ExportState.file-name;
+                                color: Theme.text-primary;
+                                font-size: Theme.chip-size;
+                                font-weight: Theme.body-weight;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: ExportState.paused ? @tr("Paused") : ExportState.percent;
+                                color: ExportState.paused ? Theme.text-secondary : Theme.accent;
+                                font-size: Theme.caption-size;
+                                font-weight: Theme.chip-weight;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if ExportState.failed: VerticalLayout {
+                    vertical-stretch: 0;
+                    padding-top: Theme.space-3;
+                    spacing: Theme.space-5;
+                    Text {
+                        text: @tr("The export didn't finish");
+                        color: Theme.danger;
+                        font-family: Theme.screen-title-family;
+                        font-size: Theme.screen-title-size;
+                        font-weight: Theme.screen-title-weight;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: ExportState.failure;
+                        color: Theme.text-secondary;
+                        font-size: Theme.body-size;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                if !ExportState.failed: HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-4;
+                    PrimaryButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Keep editing");
+                        clicked => {
+                            ExportState.keep-editing();
+                        }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        height: Theme.size-primary-button-height;
+                        text: ExportState.paused ? @tr("Resume") : @tr("Pause");
+                        icon: ExportState.paused ? Icons.play : Icons.pause;
+                        font-size: Theme.button-size;
+                        font-weight: Theme.button-weight;
+                        clicked => {
+                            if ExportState.paused {
+                                ExportState.resume();
+                            } else {
+                                ExportState.pause();
+                            }
+                        }
+                    }
+                }
+                if !ExportState.failed: HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: center;
+                    Pressable {
+                        width: cancel-text.preferred-width + 2 * Theme.space-7;
+                        height: 44px;
+                        border-radius: Theme.radius-segment;
+                        background: self.hovered ? Theme.surface : transparent;
+                        accessible-label: cancel-text.text;
+                        clicked => {
+                            ExportState.cancel();
+                        }
+                        cancel-text := Text {
+                            text: @tr("Cancel export");
+                            color: Theme.danger;
+                            font-size: Theme.button-size;
+                            font-weight: Theme.chip-weight;
+                            accessible-role: none;
+                        }
+                    }
+                }
+                if ExportState.failed: PrimaryButton {
+                    vertical-stretch: 0;
+                    text: @tr("Back to editing");
+                    clicked => {
+                        ExportState.keep-editing();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The saved video (ExportDone board): the video with play, its details, the files saved next
+// to it, Open, Show in folder, Copy path and Back to editing.
+component SavedPage inherits Rectangle {
+    background: Theme.background;
+
+    VerticalLayout {
+        ExportHeader {
+            title: @tr("Video saved");
+            close: true;
+            back-label: @tr("Back to editor");
+            back => {
+                ExportState.keep-editing();
+            }
+        }
+        Column {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: min(760px, root.width - 2 * Theme.space-10);
+                spacing: Theme.space-7;
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-9;
+                    alignment: start;
+                    Frame {
+                        width: ExportState.cover-aspect < 1 ? 266px * ExportState.cover-aspect : 320px;
+                        height: self.width / ExportState.cover-aspect;
+                        radius: Theme.radius-button;
+                        source: ExportState.cover;
+                        aspect: ExportState.cover-aspect;
+
+                        play := Pressable {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 52px;
+                            height: 52px;
+                            border-radius: 26px;
+                            background: Theme.background.with-alpha(self.hovered ? 0.85 : 0.7);
+                            accessible-label: @tr("Play");
+                            clicked => {
+                                ExportState.open-video();
+                            }
+                            Image {
+                                width: 24px;
+                                height: 24px;
+                                source: Icons.play;
+                                colorize: Theme.text-primary;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: Theme.space-2;
+                        HorizontalLayout {
+                            alignment: start;
+                            Rectangle {
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                background: Theme.on-device-background;
+                                Image {
+                                    width: 22px;
+                                    height: 22px;
+                                    source: Icons.check;
+                                    colorize: Theme.on-device-text;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                        Text {
+                            text: ExportState.file-name;
+                            color: Theme.text-primary;
+                            font-size: 17px;
+                            font-weight: Theme.button-weight;
+                            wrap: word-wrap;
+                        }
+                        for line in ExportState.saved-lines: Text {
+                            text: line;
+                            color: Theme.text-secondary;
+                            font-family: Theme.meta-family;
+                            font-size: Theme.caption-size;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if ExportState.left-out-line != "": Text {
+                    vertical-stretch: 0;
+                    text: ExportState.left-out-line;
+                    color: Theme.danger;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                if ExportState.saved-extras.length > 0: HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    alignment: start;
+                    for extra in ExportState.saved-extras: Rectangle {
+                        width: extra-text.preferred-width + 2 * Theme.space-4;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: Theme.surface;
+                        extra-text := Text {
+                            text: extra;
+                            color: Theme.text-secondary-alt;
+                            font-size: Theme.caption-size;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-4;
+                    PrimaryButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Open");
+                        icon: Icons.play;
+                        clicked => {
+                            ExportState.open-video();
+                        }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        height: Theme.size-primary-button-height;
+                        text: @tr("Show in folder");
+                        icon: @image-url("icons/projects.svg");
+                        font-size: Theme.button-size;
+                        font-weight: Theme.button-weight;
+                        clicked => {
+                            ExportState.show-in-folder();
+                        }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        height: Theme.size-primary-button-height;
+                        text: ExportState.path-copied ? @tr("Path copied") : @tr("Copy path");
+                        icon: ExportState.path-copied ? Icons.check : @image-url("icons/copy.svg");
+                        font-size: Theme.button-size;
+                        font-weight: Theme.button-weight;
+                        clicked => {
+                            path.select-all();
+                            path.copy();
+                            path.clear-selection();
+                            ExportState.path-copied = true;
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+                SecondaryButton {
+                    vertical-stretch: 0;
+                    height: Theme.size-primary-button-height;
+                    outline: true;
+                    text: @tr("Back to editing");
+                    font-size: Theme.button-size;
+                    font-weight: Theme.button-weight;
+                    clicked => {
+                        ExportState.keep-editing();
+                    }
+                }
+            }
+        }
+    }
+
+    // Copy path goes through a text input: Slint copies selected text to the clipboard.
+    path := TextInput {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        text: ExportState.saved-path;
+        read-only: true;
+        enabled: false;
+        opacity: 0;
+        accessible-role: none;
+    }
+}
+
+// A modal card over the window. Each dialog opens it in a popup with `DialogKeys`, which keeps
+// the keyboard in the dialog (Tab goes round its buttons, Esc dismisses it, nothing reaches the
+// editor's shortcuts).
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width: 460px;
+
+    background: #000000a0;
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(root.card-width, root.width - 2 * Theme.space-10);
+        height: card.preferred-height;
+        border-radius: Theme.radius-card-large;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000099;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        TouchArea { }
+
+        card := VerticalLayout {
+            padding: Theme.space-9;
+            spacing: Theme.space-5;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-family: Theme.screen-title-family;
+                font-size: Theme.screen-title-size;
+                font-weight: Theme.screen-title-weight;
+                wrap: word-wrap;
+            }
+            @children
+        }
+    }
+}
+
+// Asks before an export would leave out clips whose media can't be read (#212).
+component LeftOutDialog inherits Rectangle {
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            // The answers are explicit: a click outside does nothing.
+            click-outside-dismisses: false;
+            dismissed => {
+                ExportState.keep-left-out();
+            }
+
+            Dialog {
+                title: @tr("Some media is missing");
+                card-width: 520px;
+
+                Text {
+                    text: @tr("Clipra can't open the files of these clips any more. The video would be made without them.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                Flickable {
+                    height: min(clips.preferred-height, 300px);
+                    content-height: clips.preferred-height;
+                    clips := VerticalLayout {
+                        spacing: Theme.space-4;
+                        for clip in ExportState.left-out: VerticalLayout {
+                            Text {
+                                text: clip.title;
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.header-title-weight;
+                            }
+                            if clip.file != "": Text {
+                                text: clip.file;
+                                color: Theme.text-secondary;
+                                font-family: Theme.meta-family;
+                                font-size: Theme.meta-size;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.space-4;
+                    padding-top: Theme.space-3;
+                    SecondaryButton {
+                        text: @tr("Cancel");
+                        clicked => {
+                            ExportState.keep-left-out();
+                        }
+                    }
+                    SecondaryButton {
+                        text: @tr("Export anyway");
+                        text-color: Theme.accent;
+                        clicked => {
+                            ExportState.export-anyway();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Asks before the window or the project closes during an export (spec section 16).
+export component ExportQuestionDialog inherits Rectangle {
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            // The answers are explicit: a click outside does nothing.
+            click-outside-dismisses: false;
+            dismissed => {
+                ExportState.keep-exporting();
+            }
+
+            Dialog {
+                title: ExportState.question == ExportQuestion.quit ? @tr("Quit and cancel export?") : @tr("Close project and cancel export?");
+
+                Text {
+                    text: @tr("The export stops and the video is not saved.");
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.space-4;
+                    padding-top: Theme.space-3;
+                    SecondaryButton {
+                        text: @tr("Keep exporting");
+                        clicked => {
+                            ExportState.keep-exporting();
+                        }
+                    }
+                    SecondaryButton {
+                        text: ExportState.question == ExportQuestion.quit ? @tr("Quit") : @tr("Close project");
+                        text-color: Theme.danger;
+                        clicked => {
+                            ExportState.stop-export();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The export screens (Screen.export in the app window).
+export component ExportScreen inherits Rectangle {
+    background: Theme.background;
+
+    if ExportState.page == ExportPage.settings: SettingsPage {
+        width: parent.width;
+        height: parent.height;
+    }
+    if ExportState.page == ExportPage.progress: ProgressPage {
+        width: parent.width;
+        height: parent.height;
+    }
+    if ExportState.page == ExportPage.saved: SavedPage {
+        width: parent.width;
+        height: parent.height;
+    }
+    if ExportState.page == ExportPage.settings && ExportState.left-out.length > 0: LeftOutDialog {
+        width: parent.width;
+        height: parent.height;
+    }
+}
+
+// The export in the editor header: its progress while it runs, and the result once it ended,
+// until it is seen. A click opens the export.
+export component ExportStatusPill inherits Pressable {
+    private property <bool> running: ExportState.status == ExportStatus.running || ExportState.status == ExportStatus.paused;
+    private property <color> foreground: ExportState.status == ExportStatus.saved ? Theme.on-device-text : ExportState.status == ExportStatus.failed ? Theme.danger : ExportState.status == ExportStatus.paused ? Theme.text-secondary-alt : Theme.accent;
+
+    width: row.preferred-width;
+    height: 36px;
+    border-radius: 18px;
+    clip: true;
+    background: ExportState.status == ExportStatus.saved ? Theme.on-device-background : self.hovered ? Theme.border : Theme.surface-raised;
+    accessible-label: ExportState.status-label;
+
+    row := HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-6;
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        if ExportState.status == ExportStatus.saved: Image {
+            width: 16px;
+            height: 16px;
+            source: Icons.check;
+            colorize: root.foreground;
+            accessible-role: none;
+        }
+        Text {
+            text: ExportState.status-label;
+            color: root.foreground;
+            font-family: root.running ? Theme.meta-family : Theme.body-family;
+            font-size: root.running ? Theme.caption-size : Theme.chip-size;
+            font-weight: Theme.chip-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    if root.running: Rectangle {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width * max(0, min(1, ExportState.progress));
+        height: 3px;
+        background: root.foreground;
+    }
+    clicked => {
+        ExportState.status-clicked();
+    }
+}

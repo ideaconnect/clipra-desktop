@@ -1,0 +1,2752 @@
+# Polish strings of the Clipra Desktop UI: the Slint files (crates/clipra-ui/ui, @tr) and the
+# view models (crates/clipra-ui/src, tr.rs). Bundled at build time (build.rs); the language
+# follows the system, English is the source.
+# One English string has one Polish translation everywhere, except where Polish needs two words
+# for it: those carry a context (msgctxt), as `@tr("Transition" => "Split")` and `trc` do.
+msgid ""
+msgstr ""
+"Project-Id-Version: clipra-ui\n"
+"Language: pl\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+# Editor header
+msgid "Close project"
+msgstr "Zamknij projekt"
+
+msgid "Undo"
+msgstr "Cofnij"
+
+msgid "Redo"
+msgstr "Ponów"
+
+msgid "Format {}"
+msgstr "Format {}"
+
+msgid "Export"
+msgstr "Eksportuj"
+
+msgctxt "Screen"
+msgid "Export"
+msgstr "Eksport"
+
+# Tool rail and library
+msgid "Tools"
+msgstr "Narzędzia"
+
+msgid "Media"
+msgstr "Multimedia"
+
+msgid "Audio"
+msgstr "Dźwięk"
+
+msgid "Text"
+msgstr "Tekst"
+
+msgid "Effects"
+msgstr "Efekty"
+
+msgid "Transitions"
+msgstr "Przejścia"
+
+msgid "Captions"
+msgstr "Napisy"
+
+msgid "Media library"
+msgstr "Biblioteka multimediów"
+
+msgid "Import"
+msgstr "Importuj"
+
+msgid "Import media"
+msgstr "Importuj multimedia"
+
+msgid "Media source"
+msgstr "Źródło multimediów"
+
+msgid "This project"
+msgstr "Ten projekt"
+
+msgid "Files"
+msgstr "Pliki"
+
+msgid "IMG"
+msgstr "ZDJ"
+
+msgid "photo"
+msgstr "zdjęcie"
+
+msgid "used in project"
+msgstr "użyte w projekcie"
+
+msgid "Drag onto any layer, or click to add at the playhead. Drop above L{} to start a new layer."
+msgstr "Przeciągnij na dowolną warstwę albo kliknij, aby dodać w miejscu głowicy. Upuść nad L{}, aby utworzyć nową warstwę."
+
+# Preview
+msgid "Preview"
+msgstr "Podgląd"
+
+msgid "Preview at {}"
+msgstr "Podgląd w chwili {}"
+
+msgid "of {}"
+msgstr "z {}"
+
+msgid "Previous frame"
+msgstr "Poprzednia klatka"
+
+msgid "Next frame"
+msgstr "Następna klatka"
+
+msgid "Play"
+msgstr "Odtwórz"
+
+msgid "Pause"
+msgstr "Wstrzymaj"
+
+msgid "Preview zoom {}"
+msgstr "Powiększenie podglądu {}"
+
+msgid "Full screen preview"
+msgstr "Podgląd na pełnym ekranie"
+
+# Inspector
+msgid "Inspector"
+msgstr "Inspektor"
+
+msgid "Select a clip on the timeline to change it here."
+msgstr "Zaznacz klip na osi czasu, aby go tu zmienić."
+
+msgid "Layer L{}, {}"
+msgstr "Warstwa L{}, {}"
+
+msgid "Clip settings"
+msgstr "Ustawienia klipu"
+
+msgid "Clip"
+msgstr "Klip"
+
+msgid "Color"
+msgstr "Kolor"
+
+msgid "Speed"
+msgstr "Tempo"
+
+msgctxt "Tool"
+msgid "Speed"
+msgstr "Prędkość"
+
+msgid "Animate"
+msgstr "Animacja"
+
+msgid "Transform"
+msgstr "Przekształcenie"
+
+msgid "Add keyframe"
+msgstr "Dodaj klatkę kluczową"
+
+msgid "Scale"
+msgstr "Skala"
+
+msgid "Rotate"
+msgstr "Obrót"
+
+msgid "Opacity"
+msgstr "Krycie"
+
+msgid "Blend"
+msgstr "Tryb"
+
+msgid "Crop"
+msgstr "Kadruj"
+
+msgctxt "Stabilize"
+msgid "Crop"
+msgstr "Przycięcie"
+
+msgid "Flip horizontally"
+msgstr "Odbij w poziomie"
+
+msgid "Fit to frame"
+msgstr "Dopasuj do kadru"
+
+msgid "Effects on this clip"
+msgstr "Efekty tego klipu"
+
+msgid "Effect {}"
+msgstr "Efekt {}"
+
+msgid "Add effect"
+msgstr "Dodaj efekt"
+
+# Timeline toolbar
+msgid "Split"
+msgstr "Podziel"
+
+msgctxt "Transition"
+msgid "Split"
+msgstr "Rozsunięcie"
+
+msgid "Delete"
+msgstr "Usuń"
+
+msgid "Duplicate"
+msgstr "Duplikuj"
+
+msgid "Freeze"
+msgstr "Stopklatka"
+
+msgid "Stabilize"
+msgstr "Stabilizacja"
+
+msgid "Detach audio"
+msgstr "Odłącz dźwięk"
+
+msgid "Linked"
+msgstr "Połączone"
+
+msgid "Add layer"
+msgstr "Dodaj warstwę"
+
+msgid "Snap"
+msgstr "Przyciąganie"
+
+msgid "Ripple"
+msgstr "Zamykanie luk"
+
+msgid "Zoom out timeline"
+msgstr "Pomniejsz oś czasu"
+
+msgid "Zoom in timeline"
+msgstr "Powiększ oś czasu"
+
+msgid "Timeline zoom"
+msgstr "Powiększenie osi czasu"
+
+# Timeline
+msgid "Timeline"
+msgstr "Oś czasu"
+
+msgid "Layers"
+msgstr "Warstwy"
+
+msgid "Video"
+msgstr "Wideo"
+
+msgid "Photo"
+msgstr "Zdjęcie"
+
+msgid "Text card"
+msgstr "Plansza tekstowa"
+
+msgid "Caption"
+msgstr "Napis"
+
+msgid "Adjustment clip"
+msgstr "Klip korekcji"
+
+msgid "layer L{}"
+msgstr "warstwa L{}"
+
+msgid "linked"
+msgstr "połączony"
+
+msgid "selected"
+msgstr "zaznaczony"
+
+msgid "Transition {}"
+msgstr "Przejście {}"
+
+msgid "Hide layer {}"
+msgstr "Ukryj warstwę {}"
+
+msgid "Show layer {}"
+msgstr "Pokaż warstwę {}"
+
+msgid "Mute layer {}"
+msgstr "Wycisz warstwę {}"
+
+msgid "Unmute layer {}"
+msgstr "Włącz dźwięk warstwy {}"
+
+msgid "Lock layer {}"
+msgstr "Zablokuj warstwę {}"
+
+msgid "Unlock layer {}"
+msgstr "Odblokuj warstwę {}"
+
+# Home
+msgid "Search projects"
+msgstr "Szukaj projektów"
+
+msgid "AI models"
+msgstr "Modele AI"
+
+msgid "Settings"
+msgstr "Ustawienia"
+
+msgid "Projects"
+msgstr "Projekty"
+
+msgid "Auto captions"
+msgstr "Automatyczne napisy"
+
+msgid "Mosaic layout"
+msgstr "Układ mozaiki"
+
+msgid "On-device AI ready"
+msgstr "AI na urządzeniu gotowe"
+
+msgid "On-device AI"
+msgstr "AI na urządzeniu"
+
+msgid "{} · works offline"
+msgstr "{} · działa offline"
+
+msgid "Download a model to use Auto captions and AI voice cleanup"
+msgstr "Pobierz model, aby używać Automatycznych napisów i Czyszczenia głosu AI"
+
+msgid "Manage models"
+msgstr "Zarządzaj modelami"
+
+msgid "Manage AI models"
+msgstr "Zarządzaj modelami AI"
+
+msgid "Recent"
+msgstr "Ostatnie"
+
+msgid "{n} project"
+msgid_plural "{n} projects"
+msgstr[0] "{n} projekt"
+msgstr[1] "{n} projekty"
+msgstr[2] "{n} projektów"
+
+msgid "Import project"
+msgstr "Importuj projekt"
+
+msgid "Sort by {}"
+msgstr "Sortuj: {}"
+
+msgid "No projects yet. Start one on the right, or import a project."
+msgstr "Nie ma jeszcze projektów. Utwórz nowy po prawej albo zaimportuj projekt."
+
+msgid "Open"
+msgstr "Otwórz"
+
+msgid "Show in file manager"
+msgstr "Pokaż w menedżerze plików"
+
+# New project
+msgid "New project"
+msgstr "Nowy projekt"
+
+msgid "Aspect ratio"
+msgstr "Proporcje"
+
+msgid "Reels"
+msgstr "Rolki"
+
+msgid "YouTube"
+msgstr "YouTube"
+
+msgid "Square"
+msgstr "Kwadrat"
+
+msgid "Feed"
+msgstr "Post"
+
+msgid "Classic"
+msgstr "Klasyczny"
+
+msgid "Cinema"
+msgstr "Kino"
+
+msgid "Layout"
+msgstr "Układ"
+
+msgid "mosaic splits the frame into cells"
+msgstr "mozaika dzieli kadr na pola"
+
+msgid "Single"
+msgstr "Pojedynczy"
+
+msgid "Split 2"
+msgstr "Podział 2"
+
+msgid "Split 3"
+msgstr "Podział 3"
+
+msgid "Resolution"
+msgstr "Rozdzielczość"
+
+msgid "Frame rate"
+msgstr "Liczba klatek"
+
+msgid "Background"
+msgstr "Tło"
+
+msgid "Black background"
+msgstr "Czarne tło"
+
+msgid "White background"
+msgstr "Białe tło"
+
+msgid "Yellow background"
+msgstr "Żółte tło"
+
+msgid "Blurred fill"
+msgstr "Rozmyte wypełnienie"
+
+msgid "{} fps"
+msgstr "{} kl./s"
+
+msgid "Create project"
+msgstr "Utwórz projekt"
+
+# View models (crates/clipra-ui/src): Home
+msgid "Untitled project"
+msgstr "Projekt bez nazwy"
+
+msgid "Day one"
+msgstr "Dzień pierwszy"
+
+msgid "Last edited"
+msgstr "Ostatnio edytowane"
+
+msgid "Name"
+msgstr "Nazwa"
+
+msgid "Mosaic {} · {}"
+msgstr "Mozaika {} · {}"
+
+msgid "Edited just now"
+msgstr "Edytowano przed chwilą"
+
+msgid "Edited {} min ago"
+msgstr "Edytowano {} min temu"
+
+msgid "Edited {} h ago"
+msgstr "Edytowano {} godz. temu"
+
+msgid "Edited yesterday"
+msgstr "Edytowano wczoraj"
+
+msgid "Edited {n} day ago"
+msgid_plural "Edited {n} days ago"
+msgstr[0] "Edytowano {n} dzień temu"
+msgstr[1] "Edytowano {n} dni temu"
+msgstr[2] "Edytowano {n} dni temu"
+
+msgid "Edited last week"
+msgstr "Edytowano w zeszłym tygodniu"
+
+msgid "Edited {}"
+msgstr "Edytowano {}"
+
+# A medium date: "Nov 30, 2026"; Polish "30 lis 2026".
+msgid "{month} {day}, {year}"
+msgstr "{day} {month} {year}"
+
+msgid "Jan"
+msgstr "sty"
+
+msgid "Feb"
+msgstr "lut"
+
+msgid "Mar"
+msgstr "mar"
+
+msgid "Apr"
+msgstr "kwi"
+
+msgid "May"
+msgstr "maj"
+
+msgid "Jun"
+msgstr "cze"
+
+msgid "Jul"
+msgstr "lip"
+
+msgid "Aug"
+msgstr "sie"
+
+msgid "Sep"
+msgstr "wrz"
+
+msgid "Oct"
+msgstr "paź"
+
+msgid "Nov"
+msgstr "lis"
+
+msgid "Dec"
+msgstr "gru"
+
+# View models: the editor
+msgid "{} · {}×{} · {} fps · {} · auto-saved"
+msgstr "{} · {}×{} · {} kl./s · {} · zapis automatyczny"
+
+msgid "{} · {}×{} · {} fps · auto-saved"
+msgstr "{} · {}×{} · {} kl./s · zapis automatyczny"
+
+msgid "proxies"
+msgstr "proxy"
+
+msgid "Exporting · {}%"
+msgstr "Eksport · {}%"
+
+msgid "Fit · {}%"
+msgstr "Dopasuj · {}%"
+
+msgid "{} s"
+msgstr "{} s"
+
+msgid "{n} second"
+msgid_plural "{n} seconds"
+msgstr[0] "{n} sekunda"
+msgstr[1] "{n} sekundy"
+msgstr[2] "{n} sekund"
+
+msgid "{} seconds"
+msgstr "{} sekundy"
+
+msgid "Normal"
+msgstr "Normalny"
+
+msgid "Multiply"
+msgstr "Mnożenie"
+
+msgid "Screen"
+msgstr "Ekran"
+
+msgid "Overlay"
+msgstr "Nakładka"
+
+msgid "Soft light"
+msgstr "Łagodne światło"
+
+msgid "Hard light"
+msgstr "Ostre światło"
+
+msgid "Darken"
+msgstr "Ciemniej"
+
+msgid "Lighten"
+msgstr "Jaśniej"
+
+msgid "Dodge"
+msgstr "Rozjaśnianie"
+
+msgid "Burn"
+msgstr "Ściemnianie"
+
+msgid "Add"
+msgstr "Dodawanie"
+
+msgid "Difference"
+msgstr "Różnica"
+
+msgid "Exclusion"
+msgstr "Wykluczenie"
+
+msgid "Hue"
+msgstr "Barwa"
+
+msgid "Luminosity"
+msgstr "Jasność"
+
+# Editor messages (editor.slint, Toast)
+msgid "That layer is locked"
+msgstr "Ta warstwa jest zablokowana"
+
+msgid "There's another clip in the way"
+msgstr "Na drodze jest inny klip"
+
+msgid "Can't do that here"
+msgstr "Nie można tego zrobić w tym miejscu"
+
+msgid "That didn't work"
+msgstr "To się nie udało"
+
+msgid "Couldn't read that file"
+msgstr "Nie udało się odczytać pliku"
+
+msgid "Add a video or photo first"
+msgstr "Najpierw dodaj wideo lub zdjęcie"
+
+msgid "Put two clips side by side to add a transition"
+msgstr "Ustaw dwa klipy obok siebie, aby dodać przejście"
+
+msgid "Add a clip with sound first"
+msgstr "Najpierw dodaj klip z dźwiękiem"
+
+msgid "Allow the microphone to record a voiceover"
+msgstr "Zezwól na dostęp do mikrofonu, aby nagrać lektora"
+
+msgid "Couldn't open the microphone"
+msgstr "Nie udało się włączyć mikrofonu"
+
+msgid "Click the clip to link it with"
+msgstr "Kliknij klip, z którym go połączyć"
+
+msgid "Unlinked: the clip moves on its own now"
+msgstr "Rozłączono: klip przesuwa się teraz osobno"
+
+msgid "Couldn't save your edits. Free up disk space and they'll be saved."
+msgstr "Nie udało się zapisać zmian. Zwolnij miejsce na dysku, a zostaną zapisane."
+
+msgid "Original missing: the export leaves this clip out. Click its label to find the file."
+msgstr "Brak oryginału: eksport pominie ten klip. Kliknij jego etykietę, aby wskazać plik."
+
+msgid "Found: its clips play again"
+msgstr "Znaleziono: jego klipy znów grają"
+
+msgid "That's another kind of file. Pick one like the missing one."
+msgstr "To inny rodzaj pliku. Wybierz taki jak brakujący."
+
+# Timeline: the clip menu (timeline.slint)
+msgid "Cut"
+msgstr "Wytnij"
+
+msgctxt "Word"
+msgid "Cut"
+msgstr "Wycięte"
+
+msgid "Copy"
+msgstr "Kopiuj"
+
+msgid "Paste"
+msgstr "Wklej"
+
+# The editor header: proxies being made
+msgid "making proxies"
+msgstr "tworzenie proxy"
+
+# AI models (ui/models.slint, src/models_vm.rs; M8-models). Mobile feature/models strings,
+# "phone" read as "computer"; the metered-connection strings are the desktop's own.
+msgid "Back"
+msgstr "Wstecz"
+
+msgid "{} speech and voice models on this computer"
+msgstr "{} modeli mowy i głosu na tym komputerze"
+
+msgid "speech and voice models on this computer"
+msgstr "modeli mowy i głosu na tym komputerze"
+
+msgid "Face and subject tracking is built in. Everything runs offline and nothing you edit is sent anywhere."
+msgstr "Śledzenie twarzy i obiektów jest wbudowane. Wszystko działa offline i nic, co edytujesz, nie jest nigdzie wysyłane."
+
+msgid "Ask before downloading on a metered connection"
+msgstr "Pytaj przed pobieraniem przez połączenie taryfowe"
+
+msgid "Use the GPU"
+msgstr "Używaj GPU"
+
+msgid "Captions · Whisper"
+msgstr "Napisy · Whisper"
+
+msgid "Voice cleanup"
+msgstr "Czyszczenie głosu"
+
+msgid "Caption translation · offline, per language pair"
+msgstr "Tłumaczenie napisów · offline, osobno dla pary języków"
+
+msgid "Default"
+msgstr "Domyślny"
+
+msgid "lite"
+msgstr "lekki"
+
+msgid "Get"
+msgstr "Pobierz"
+
+msgid "Retry"
+msgstr "Ponów"
+
+msgid "Installed"
+msgstr "Zainstalowany"
+
+msgid "Built in"
+msgstr "Wbudowany"
+
+# ---------------------------------------------------------------------------------------------
+# Auto captions, caption editing and styles, offline translation and Edit by text
+# (ui/captions/, ui/transcript.slint, src/captions/; M8-captions, M8-translate, M8-edit-by-text).
+# The words and plurals follow the mobile feature/captions values-pl; "phone" becomes "computer".
+# ---------------------------------------------------------------------------------------------
+
+msgid "All layers"
+msgstr "Wszystkie warstwy"
+
+msgid "Auto-detect"
+msgstr "Wykryj"
+
+msgid "Bold pop"
+msgstr "Wyrazisty"
+
+msgid "Bottom"
+msgstr "Dół"
+
+msgid "Boxed"
+msgstr "W ramce"
+
+# Library panels: Text (ui/library/text.slint, src/library/text.rs)
+msgid "Add text"
+msgstr "Dodaj tekst"
+
+msgid "Templates"
+msgstr "Szablony"
+
+msgid "Save as template"
+msgstr "Zapisz szablon"
+
+msgid "Delete template"
+msgstr "Usuń szablon"
+
+msgid "Text effect"
+msgstr "Efekt tekstu"
+
+msgid "Select a text clip to change its look, or click a template to add text in it."
+msgstr "Zaznacz tekst, aby zmienić jego wygląd, albo kliknij szablon, aby dodać nowy."
+
+msgid "Font {}"
+msgstr "Czcionka {}"
+
+msgid "Align to the start"
+msgstr "Wyrównaj do początku"
+
+msgid "Align to the centre"
+msgstr "Wyśrodkuj"
+
+msgid "Align to the end"
+msgstr "Wyrównaj do końca"
+
+msgid "Card color"
+msgstr "Kolor planszy"
+
+msgid "Text color"
+msgstr "Kolor tekstu"
+
+msgid "Black"
+msgstr "Czarny"
+
+msgid "White"
+msgstr "Biały"
+
+msgid "Yellow"
+msgstr "Żółty"
+
+msgid "Red"
+msgstr "Czerwony"
+
+msgid "Blue"
+msgstr "Niebieski"
+
+msgid "Green"
+msgstr "Zielony"
+
+msgid "No card, text over the video"
+msgstr "Bez planszy, tekst na wideo"
+
+msgid "Custom color"
+msgstr "Własny kolor"
+
+msgid "Shade"
+msgstr "Jasność"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "{}% of {}"
+msgstr "{}% z {}"
+
+msgid "Queued"
+msgstr "W kolejce"
+
+msgid "Waiting for a connection"
+msgstr "Czeka na połączenie"
+
+msgid "Waiting for an unmetered connection"
+msgstr "Czeka na połączenie nietaryfowe"
+
+msgid "Download failed its check"
+msgstr "Pobrany plik nie przeszedł kontroli"
+
+msgid "Source not available"
+msgstr "Źródło niedostępne"
+
+msgid "Caption styles"
+msgstr "Style napisów"
+
+msgid "Captions in {} added"
+msgstr "Dodano napisy: {}"
+
+msgid "Captions saved"
+msgstr "Napisy zapisane"
+
+msgid "Clean"
+msgstr "Czysty"
+
+msgid "Close search"
+msgstr "Zamknij wyszukiwanie"
+
+msgid "Couldn't read captions from that file"
+msgstr "Nie udało się odczytać napisów z tego pliku"
+
+msgid "Couldn't save the captions there"
+msgstr "Nie udało się tam zapisać napisów"
+
+msgid "Couldn't translate the captions. Try again."
+msgstr "Nie udało się przetłumaczyć napisów. Spróbuj ponownie."
+
+msgid "Cut filler words"
+msgstr "Wytnij wtrącenia"
+
+msgid "Cut pauses"
+msgstr "Wytnij pauzy"
+
+msgid "Cuts ripple through every layer"
+msgstr "Cięcia przesuwają każdą warstwę"
+
+msgid "Download {}"
+msgstr "Pobierz {}"
+
+msgid "Remove {}"
+msgstr "Usuń {}"
+
+msgid "Remove {}?"
+msgstr "Usunąć {}?"
+
+msgid "Its files are deleted from this computer. You can download it again at any time."
+msgstr "Jego pliki zostaną usunięte z tego komputera. Możesz pobrać go ponownie w każdej chwili."
+
+msgid "Remove"
+msgstr "Usuń"
+
+msgid "Download on a metered connection?"
+msgstr "Pobrać przez połączenie taryfowe?"
+
+msgid "This connection is metered, so downloading {} may cost you data."
+msgstr "To połączenie jest taryfowe, więc pobranie {} może zużyć płatny transfer danych."
+
+msgid "Not now"
+msgstr "Nie teraz"
+
+msgid "Download"
+msgstr "Pobierz"
+
+# Home's AI card: a captions model ("Whisper Base").
+msgid "Whisper {}"
+msgstr "Whisper {}"
+
+# Missing media (editor.slint, timeline.slint, src/editor/missing.rs)
+msgid "Missing media"
+msgstr "Brakujące pliki"
+
+msgctxt "Clip"
+msgid "Missing media"
+msgstr "Brak pliku"
+
+msgid "Clipra can't open these files. Find each one again and all its clips come back with their cuts, speed and effects."
+msgstr "Clipra nie może otworzyć tych plików. Wskaż każdy z nich ponownie, a wszystkie jego klipy wrócą z cięciami, prędkością i efektami."
+
+msgid "Find file"
+msgstr "Znajdź plik"
+
+msgid "Taken {}"
+msgstr "Z dnia {}"
+
+msgid "Not on the timeline"
+msgstr "Nie ma go na osi czasu"
+
+msgid "{n} clip"
+msgid_plural "{n} clips"
+msgstr[0] "{n} klip"
+msgstr[1] "{n} klipy"
+msgstr[2] "{n} klipów"
+
+msgid "Sound"
+msgstr "Dźwięk"
+
+msgid "Not the same file"
+msgstr "To nie ten sam plik"
+
+msgid "This file"
+msgstr "Ten plik"
+
+msgid "{} isn't the file the project used. Use it anyway?"
+msgstr "{} to nie plik, którego używał projekt. Użyć go mimo to?"
+
+msgid "Its clip doesn't fit in it and will play another part of it."
+msgstr "Jego klip się w nim nie mieści i zagra inną jego część."
+
+msgid "Clips that don't fit in it will play another part of it: {} of {}."
+msgstr "Klipy, które się w nim nie mieszczą, zagrają inną jego część: {} z {}."
+
+msgid "Use it"
+msgstr "Użyj"
+
+msgid "Close"
+msgstr "Zamknij"
+
+# Settings, the open-source licenses and onboarding (settings.slint, licenses.slint,
+# onboarding.slint, components/rows.slint; src/settings_vm.rs, src/licenses.rs,
+# src/onboarding.rs). From the mobile feature/settings and feature/models strings.
+
+msgid "Language"
+msgstr "Język"
+
+msgid "System"
+msgstr "Systemowy"
+
+msgid "Proxies"
+msgstr "Proxy"
+
+# Inspector tabs and the preview's handles (ui/inspector, src/editor/inspector)
+msgid "Keyframes"
+msgstr "Klatki kluczowe"
+
+msgid "Keyframe"
+msgstr "Klatka kluczowa"
+
+msgid "Reset"
+msgstr "Resetuj"
+
+msgid "Reset transform"
+msgstr "Resetuj przekształcenie"
+
+msgid "Delete keyframe"
+msgstr "Usuń klatkę kluczową"
+
+msgid "Previous keyframe"
+msgstr "Poprzednia klatka kluczowa"
+
+msgid "Next keyframe"
+msgstr "Następna klatka kluczowa"
+
+msgid "Ease in-out"
+msgstr "Łagodnie"
+
+msgid "Linear"
+msgstr "Liniowo"
+
+msgid "Easing"
+msgstr "Wygładzanie ruchu"
+
+msgid "Drag the corners to crop"
+msgstr "Przeciągnij narożniki, aby wykadrować"
+
+msgid "Grade this clip"
+msgstr "Kolor tego klipu"
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "Always"
+msgstr "Zawsze"
+
+# Export screens (export.slint, src/export_vm.rs; mobile feature/export values-pl). Desktop strings say GPU where mobile says phone.
+msgid "Back to editor"
+msgstr "Wróć do edytora"
+
+msgid "Back to editor, the export continues"
+msgstr "Wróć do edytora, eksport trwa dalej"
+
+msgid "Back to editing"
+msgstr "Wróć do edycji"
+
+msgid "Codec"
+msgstr "Kodek"
+
+msgid "Plays everywhere"
+msgstr "Działa wszędzie"
+
+msgid "Smaller files"
+msgstr "Mniejsze pliki"
+
+msgid "Smallest files"
+msgstr "Najmniejsze pliki"
+
+msgid "Not on this GPU"
+msgstr "Niedostępny"
+
+msgid "This GPU can't encode {}: Clipra uses a slower software encoder."
+msgstr "Ta karta graficzna nie koduje {}: Clipra użyje wolniejszego kodera programowego."
+
+# OpenH264 (openh264.slint, openh264_vm.rs): Cisco's sentence stays as it is, as Cisco's license
+# asks.
+msgid "Needs OpenH264"
+msgstr "Wymaga OpenH264"
+
+msgid "H.264 needs OpenH264"
+msgstr "H.264 wymaga OpenH264"
+
+msgid "OpenH264 Video Codec provided by Cisco Systems, Inc."
+msgstr "OpenH264 Video Codec provided by Cisco Systems, Inc."
+
+msgid "This GPU can't encode H.264. OpenH264 from Cisco can, in software."
+msgstr "Ta karta graficzna nie koduje H.264. OpenH264 od Cisco zrobi to programowo."
+
+msgid "This GPU can't encode H.264, and there is no OpenH264 download for this computer."
+msgstr "Ta karta graficzna nie koduje H.264, a dla tego komputera nie ma OpenH264 do pobrania."
+
+msgid "OpenH264 is off. Turn it on to encode H.264 in software."
+msgstr "OpenH264 jest wyłączony. Włącz go, by kodować H.264 programowo."
+
+msgid "OpenH264 doesn't work on this computer, so H.264 can't be encoded."
+msgstr "OpenH264 nie działa na tym komputerze, więc nie można zakodować H.264."
+
+msgid "Download · {}"
+msgstr "Pobierz · {}"
+
+msgid "Download OpenH264, {}"
+msgstr "Pobierz OpenH264, {}"
+
+msgid "Cancel the OpenH264 download"
+msgstr "Anuluj pobieranie OpenH264"
+
+msgid "Turn on OpenH264"
+msgstr "Włącz OpenH264"
+
+msgid "OpenH264 download"
+msgstr "Pobieranie OpenH264"
+
+msgid "Off: Clipra doesn't use OpenH264."
+msgstr "Wyłączony: Clipra nie używa OpenH264."
+
+msgid "Clipra uses it for H.264 when the GPU can't."
+msgstr "Clipra używa go do H.264, gdy karta graficzna tego nie potrafi."
+
+msgid "Clipra uses the OpenH264 installed on this computer."
+msgstr "Clipra używa OpenH264 zainstalowanego na tym komputerze."
+
+msgid "This GPU encodes H.264, so exports don't need it."
+msgstr "Ta karta graficzna koduje H.264, więc eksport go nie potrzebuje."
+
+msgid "H.264 exports need it on this computer."
+msgstr "Na tym komputerze eksport do H.264 go potrzebuje."
+
+msgid "It doesn't open on this computer."
+msgstr "Nie da się go uruchomić na tym komputerze."
+
+msgid "Quality"
+msgstr "Jakość"
+
+msgid "Smaller"
+msgstr "Mniejsza"
+
+msgid "Recommended"
+msgstr "Zalecana"
+
+msgctxt "Whisper model"
+msgid "Recommended"
+msgstr "Polecany"
+
+msgid "High"
+msgstr "Wysoka"
+
+msgid "Bitrate"
+msgstr "Przepływność"
+
+msgid "Burn in"
+msgstr "Wtopione"
+
+msgid "Separate .srt"
+msgstr "Osobny .srt"
+
+msgid "Off"
+msgstr "Wyłączone"
+
+msgid "Clipra makes proxies only for videos this computer can't play smoothly. Export always uses the originals."
+msgstr "Clipra tworzy proxy tylko dla filmów, których ten komputer nie odtworzy płynnie. Eksport zawsze korzysta z oryginałów."
+
+msgid "Clipra makes a proxy of every video. Export always uses the originals."
+msgstr "Clipra tworzy proxy każdego filmu. Eksport zawsze korzysta z oryginałów."
+
+msgid "Clipra plays the originals, even where that is slow."
+msgstr "Clipra odtwarza oryginały, nawet jeśli działa to wolno."
+
+msgid "Storage"
+msgstr "Pamięć"
+
+msgid "Proxies and caches"
+msgstr "Proxy i pamięć podręczna"
+
+msgid "Clear"
+msgstr "Wyczyść"
+
+msgid "An export is running and reads these files. Clear them when it has finished."
+msgstr "Trwa eksport, który korzysta z tych plików. Wyczyść je po jego zakończeniu."
+
+msgid "The open project reads these files. Close it to clear them."
+msgstr "Otwarty projekt korzysta z tych plików. Zamknij go, aby je wyczyścić."
+
+msgid "Clearing never touches your projects or exported videos. Clipra makes previews again when it needs them."
+msgstr "Czyszczenie nigdy nie usuwa projektów ani wyeksportowanych filmów. Clipra odtworzy podglądy, gdy będą potrzebne."
+
+msgid "Clear proxies and caches?"
+msgstr "Wyczyścić proxy i pamięć podręczną?"
+
+msgid "Your projects and exported videos stay. Previews, waveforms and cleaned voices are made again when a project needs them."
+msgstr "Projekty i wyeksportowane filmy zostają. Podglądy, przebiegi dźwięku i oczyszczone głosy powstaną ponownie, gdy projekt będzie ich potrzebował."
+
+msgid "Folders"
+msgstr "Foldery"
+
+msgid "Exports"
+msgstr "Eksporty"
+
+msgid "Show {} in the file manager"
+msgstr "Pokaż folder „{}” w menedżerze plików"
+
+msgid "Models are large. Clipra asks first on a mobile hotspot or a capped plan."
+msgstr "Modele są duże. Przy hotspocie w telefonie lub pakiecie z limitem Clipra najpierw zapyta."
+
+msgid "Runs AI models on the graphics card where that is faster."
+msgstr "Uruchamia modele AI na karcie graficznej, gdy tak jest szybciej."
+
+msgid "H.264 encoding"
+msgstr "Kodowanie H.264"
+
+msgid "Encodes H.264 in software when the GPU can't. When this is off, Clipra never uses it."
+msgstr "Koduje H.264 programowo, gdy karta graficzna tego nie potrafi. Gdy jest wyłączony, Clipra nigdy go nie używa."
+
+msgid "Downloaded from Cisco"
+msgstr "Pobrany z serwera Cisco"
+
+msgid "Downloading from Cisco"
+msgstr "Pobieranie z serwera Cisco"
+
+msgid "Download failed"
+msgstr "Pobieranie nie powiodło się"
+
+msgid "No download for this computer"
+msgstr "Brak wersji do pobrania dla tego komputera"
+
+msgid "Not downloaded"
+msgstr "Nie pobrano"
+
+msgid "Remove OpenH264"
+msgstr "Usuń OpenH264"
+
+msgid "Clipra downloads OpenH264 from Cisco only when you ask, and keeps it on this computer. Turning it off keeps the file; Remove deletes it."
+msgstr "Clipra pobiera OpenH264 z serwera Cisco tylko na Twoją prośbę i przechowuje go na tym komputerze. Wyłączenie zostawia plik, a Usuń go kasuje."
+
+msgid "Privacy"
+msgstr "Prywatność"
+
+msgid "On this computer"
+msgstr "Na tym komputerze"
+
+msgid "Your media, transcripts and edits never leave this computer."
+msgstr "Twoje nagrania, transkrypcje i zmiany nigdy nie opuszczają tego komputera."
+
+msgid "No account and no telemetry. Clipra goes online only to download AI models and OpenH264 when you ask, and when you click Check for updates."
+msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by na Twoją prośbę pobrać modele AI i OpenH264, i wtedy, gdy klikniesz Sprawdź aktualizacje."
+
+msgid "About"
+msgstr "O aplikacji"
+
+msgid "Version"
+msgstr "Wersja"
+
+msgid "Check for updates"
+msgstr "Sprawdź aktualizacje"
+
+msgid "Checking…"
+msgstr "Sprawdzanie…"
+
+msgid "Update from your software centre."
+msgstr "Zaktualizuj w centrum oprogramowania."
+
+msgid "Open the release page"
+msgstr "Otwórz stronę wydania"
+
+msgid "Open-source licenses"
+msgstr "Licencje open source"
+
+msgid "FFmpeg, Slint, fonts, models and every Rust crate, with the FFmpeg source offer"
+msgstr "FFmpeg, Slint, czcionki, modele i wszystkie biblioteki Rust, z ofertą kodu źródłowego FFmpeg"
+
+msgid "Releases on GitHub"
+msgstr "Wydania na GitHubie"
+
+# Support Clipra (Home, Settings' About, the end of the first run; mobile About)
+msgid "Support Clipra"
+msgstr "Wesprzyj Cliprę"
+
+msgid "Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development."
+msgstr "Clipra to darmowe i otwarte oprogramowanie, tworzone po godzinach i napędzane dobrą wolą i kawą. Jeśli oszczędza Ci czas, wesprzyj jego rozwój."
+
+msgid "Buy me a coffee"
+msgstr "Postaw mi kawę"
+
+msgid "Sponsor on GitHub"
+msgstr "Wesprzyj na GitHubie"
+
+msgid "Free software runs on coffee"
+msgstr "Wolne oprogramowanie napędza kawa"
+
+msgid "Get the source"
+msgstr "Pobierz kod źródłowy"
+
+msgid "Welcome to Clipra"
+msgstr "Witaj w Clipra"
+
+msgid "No account.\nNo upload."
+msgstr "Bez konta.\nBez wysyłania."
+
+msgid "No watermark."
+msgstr "Bez znaku wodnego."
+
+msgid "Clipra edits and runs its AI right on this computer. Your footage stays with you."
+msgstr "Clipra edytuje i uruchamia AI na tym komputerze. Twoje nagrania zostają u ciebie."
+
+msgid "Captions and editing by text, even offline"
+msgstr "Napisy i edycja przez tekst, nawet offline"
+
+msgid "Voice cleanup that removes wind and traffic"
+msgstr "Czyszczenie głosu, które usuwa wiatr i hałas ulicy"
+
+msgid "Face blur and reframing that follow people"
+msgstr "Rozmycie twarzy i kadrowanie, które podążają za ludźmi"
+
+msgid "Download now"
+msgstr "Pobierz teraz"
+
+msgid "Start editing"
+msgstr "Zacznij edytować"
+
+msgid "Skip downloads for now"
+msgstr "Pomiń pobieranie"
+
+# View models: Settings, Check for updates, the licenses and onboarding
+msgid "Clipra is up to date"
+msgstr "Clipra jest aktualna"
+
+msgid "Clipra {} is available"
+msgstr "Dostępna jest Clipra {}"
+
+msgid "This is a development build ({}). The latest release is {}."
+msgstr "To wersja deweloperska ({}). Najnowsze wydanie to {}."
+
+msgid "No release has been published yet."
+msgstr "Nie opublikowano jeszcze żadnego wydania."
+
+msgid "Couldn't check for updates. Check your connection and try again."
+msgstr "Nie udało się sprawdzić aktualizacji. Sprawdź połączenie i spróbuj ponownie."
+
+msgid "Libraries, models and fonts"
+msgstr "Biblioteki, modele i czcionki"
+
+msgid "Rust crates ({})"
+msgstr "Biblioteki Rust ({})"
+
+msgid "Clipra uses FFmpeg under the LGPL, built without its GPL parts and linked dynamically. The FFmpeg source code and the configure line of this build are published with each release."
+msgstr "Clipra używa FFmpeg na licencji LGPL, w wersji zbudowanej bez części GPL i linkowanej dynamicznie. Kod źródłowy FFmpeg i opcje konfiguracji tej wersji są publikowane z każdym wydaniem."
+
+msgid "Their license texts come with the FFmpeg source of each release."
+msgstr "Ich teksty licencji są dołączone do kodu źródłowego FFmpeg każdego wydania."
+
+msgid "Not part of Clipra: Clipra downloads Cisco's binary from Cisco only when you ask, to encode H.264 when the GPU can't. Cisco's license follows."
+msgstr "Nie jest częścią Clipry: Clipra pobiera plik binarny Cisco z serwera Cisco tylko na Twoją prośbę, by kodować H.264, gdy karta graficzna tego nie potrafi. Poniżej licencja Cisco."
+
+msgid "Used under {}"
+msgstr "Używana na licencji {}"
+
+# Open-source licenses: what each component is
+msgid "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linked dynamically"
+msgstr "FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale), linkowany dynamicznie"
+
+msgid "dav1d, SVT-AV1 and libopus, inside our FFmpeg build"
+msgstr "dav1d, SVT-AV1 i libopus, w naszej kompilacji FFmpeg"
+
+msgid "BSD-2-Clause, BSD-3-Clause with the AOM patent license"
+msgstr "BSD-2-Clause, BSD-3-Clause z licencją patentową AOM"
+
+msgid "BSD-2-Clause, with Cisco's AVC/H.264 patent license"
+msgstr "BSD-2-Clause, z licencją patentową AVC/H.264 firmy Cisco"
+
+msgid "whisper.cpp and ggml"
+msgstr "whisper.cpp i ggml"
+
+msgid "Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in"
+msgstr "Marian NMT z SentencePiece, ruy, intgemm i kodem, który wbudowuje"
+
+msgid "DeepFilterNet (libDF, ported to Rust) and the DeepFilterNet 3 model"
+msgstr "DeepFilterNet (libDF, przeniesiony do Rusta) i model DeepFilterNet 3"
+
+msgid "Sonic, as in AndroidX Media3, ported to Rust"
+msgstr "Sonic, jak w AndroidX Media3, przeniesiony do Rusta"
+
+msgid "OpenAI Whisper models (ggml conversions), downloaded"
+msgstr "Modele OpenAI Whisper (konwersje ggml), pobierane"
+
+msgid "MediaPipe selfie segmenter and face detectors"
+msgstr "Segmentator selfie i detektory twarzy MediaPipe"
+
+msgid "Firefox Translations models (Mozilla), downloaded unmodified"
+msgstr "Modele Firefox Translations (Mozilla), pobierane bez zmian"
+
+msgid "Nothing to download now. Get models any time in AI models."
+msgstr "Na razie nic do pobrania. Modele pobierzesz w każdej chwili w Modelach AI."
+
+msgid "Downloads {}, asking first on a metered connection. Change this any time in AI models."
+msgstr "Pobierze {}, a przy połączeniu taryfowym najpierw zapyta. Zmienisz to w każdej chwili w Modelach AI."
+
+msgid "Downloads {}. Change this any time in AI models."
+msgstr "Pobierze {}. Zmienisz to w każdej chwili w Modelach AI."
+
+msgid "Whisper Base · good on most computers"
+msgstr "Whisper Base · dobry na większości komputerów"
+
+msgid "More accurate captions"
+msgstr "Dokładniejsze napisy"
+
+msgid "Whisper Small · slower"
+msgstr "Whisper Small · wolniejszy"
+
+msgid "Update your graphics driver"
+msgstr "Zaktualizuj sterownik grafiki"
+
+msgid "Clipra needs Vulkan 1.3, and this driver offers Vulkan {}.{}. Install the latest driver for your GPU."
+msgstr "Clipra potrzebuje Vulkana 1.3, a ten sterownik obsługuje Vulkana {}.{}. Zainstaluj najnowszy sterownik swojej karty graficznej."
+
+msgid "{} and {}"
+msgstr "{} i {}"
+
+msgid "No hardware decoding for {}"
+msgstr "Brak sprzętowego dekodowania {}"
+
+msgid "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or use the Flathub build, which includes them."
+msgstr "Takie filmy dekoduje procesor, co jest wolniejsze, a Clipra tworzy dla nich proxy. Aby to naprawić, zainstaluj kodeki wideo sterownika grafiki (w Fedorze sterowniki Mesa freeworld z RPM Fusion) albo użyj wersji z Flathuba, która je zawiera."
+
+msgid "Reset grade"
+msgstr "Resetuj kolor"
+
+msgid "Exposure"
+msgstr "Ekspozycja"
+
+msgid "Contrast"
+msgstr "Kontrast"
+
+msgid "Saturation"
+msgstr "Nasycenie"
+
+msgid "Temperature"
+msgstr "Temperatura"
+
+msgid "LUT"
+msgstr "LUT"
+
+msgid "Import a .cube LUT"
+msgstr "Importuj tabelę LUT .cube"
+
+msgid "Strength"
+msgstr "Siła"
+
+msgid "Use color"
+msgstr "Użyj koloru"
+
+msgid "Size"
+msgstr "Rozmiar"
+
+msgid "{} px"
+msgstr "{} px"
+
+msgid "Weight"
+msgstr "Grubość"
+
+msgid "Regular"
+msgstr "Zwykły"
+
+msgid "Medium"
+msgstr "Średni"
+
+msgid "Bold"
+msgstr "Gruby"
+
+msgid "Heavy"
+msgstr "Ciężki"
+
+msgid "Animation in"
+msgstr "Animacja wejścia"
+
+msgid "Animation out"
+msgstr "Animacja wyjścia"
+
+msgid "None"
+msgstr "Brak"
+
+msgid "Teal and orange"
+msgstr "Morski i pomarańcz"
+
+msgid "Warm film"
+msgstr "Ciepły film"
+
+msgid "Cool night"
+msgstr "Chłodna noc"
+
+msgid "Silver mono"
+msgstr "Srebrny mono"
+
+msgid "Faded"
+msgstr "Wyblakły"
+
+msgid "Paste grade to {n} clip"
+msgid_plural "Paste grade to {n} clips"
+msgstr[0] "Wklej kolor do {n} klipu"
+msgstr[1] "Wklej kolor do {n} klipów"
+msgstr[2] "Wklej kolor do {n} klipów"
+
+msgid "Volume"
+msgstr "Głośność"
+
+msgid "Mute clip"
+msgstr "Wycisz klip"
+
+msgid "Unmute clip"
+msgstr "Włącz dźwięk klipu"
+
+msgid "Fade in"
+msgstr "Wejście"
+
+msgid "Fade out"
+msgstr "Wyjście"
+
+msgid "Normalize this clip"
+msgstr "Normalizuj ten klip"
+
+msgid "Measuring…"
+msgstr "Mierzenie…"
+
+msgid "AI voice cleanup"
+msgstr "Czyszczenie głosu AI"
+
+msgid "Cuts wind, traffic and room noise"
+msgstr "Usuwa szum wiatru, ulicy i pomieszczenia"
+
+msgid "Best · 8 MB"
+msgstr "Najlepszy · 8 MB"
+
+msgid "Lite, built in"
+msgstr "Lekki, wbudowany"
+
+msgid "Voice cleanup engine"
+msgstr "Silnik czyszczenia głosu"
+
+msgid "Apply to all clips with speech"
+msgstr "Zastosuj do wszystkich klipów z mową"
+
+msgid "Detach audio to a free layer"
+msgstr "Odłącz dźwięk na wolną warstwę"
+
+msgid "Constant"
+msgstr "Stała"
+
+msgid "Speed ramp"
+msgstr "Rampa prędkości"
+
+msgid "Montage"
+msgstr "Montaż"
+
+msgid "Hero"
+msgstr "Bohater"
+
+msgid "Bullet"
+msgstr "Pocisk"
+
+msgid "Flash in"
+msgstr "Szybkie wejście"
+
+msgid "Flash out"
+msgstr "Szybkie wyjście"
+
+msgid "Custom"
+msgstr "Własna"
+
+msgid "Start"
+msgstr "Początek"
+
+msgid "Download {} and generate"
+msgstr "Pobierz {} i utwórz"
+
+msgid "Downloading…"
+msgstr "Pobieranie…"
+
+msgid "Edit by text"
+msgstr "Edycja przez tekst"
+
+msgid "Edit word"
+msgstr "Edytuj słowo"
+
+msgid "Fastest, rough on accents and noise"
+msgstr "Najszybszy, słabszy przy akcentach i szumie"
+
+msgid "Find"
+msgstr "Znajdź"
+
+msgid "From {} into"
+msgstr "Z języka: {} na"
+
+msgid "Generate captions"
+msgstr "Utwórz napisy"
+
+msgid "Generate with {}"
+msgstr "Utwórz modelem {}"
+
+msgid "Get {}"
+msgstr "Pobierz {}"
+
+msgid "Good balance for most computers"
+msgstr "Dobry kompromis dla większości komputerów"
+
+msgid "Highlight each word as it is spoken"
+msgstr "Podświetlaj słowo, które właśnie pada"
+
+msgid "Import .srt"
+msgstr "Importuj .srt"
+
+msgid "Import .srt instead"
+msgstr "Zamiast tego importuj .srt"
+
+msgid "Karaoke"
+msgstr "Karaoke"
+
+msgid "Length"
+msgstr "Długość"
+
+msgid "Listen to"
+msgstr "Słuchaj"
+
+msgid "L{} · top of the stack"
+msgstr "L{} · na samej górze"
+
+msgid "Main clips"
+msgstr "Główne klipy"
+
+msgid "Max 2 lines per caption"
+msgstr "Maks. 2 wiersze na napis"
+
+msgid "Merge with next"
+msgstr "Połącz z następnym"
+
+msgid "Middle"
+msgstr "Środek"
+
+msgid "End"
+msgstr "Koniec"
+
+msgid "Reverse"
+msgstr "Odwróć"
+
+msgid "Plays the clip backwards, its sound too."
+msgstr "Odtwarza klip od końca, razem z dźwiękiem."
+
+msgid "Pitch is kept when speed changes."
+msgstr "Wysokość dźwięku nie zmienia się przy zmianie prędkości."
+
+msgid "In"
+msgstr "Wejście"
+
+msgid "Out"
+msgstr "Wyjście"
+
+msgid "Loop"
+msgstr "Pętla"
+
+msgid "Fade"
+msgstr "Przenikanie"
+
+msgid "Zoom in"
+msgstr "Przybliżenie"
+
+msgid "Slide up"
+msgstr "Wsuń w górę"
+
+msgid "Spin"
+msgstr "Wirowanie"
+
+msgid "Zoom out"
+msgstr "Oddalenie"
+
+msgid "Slide down"
+msgstr "Wysuń w dół"
+
+msgid "Ken Burns"
+msgstr "Ken Burns"
+
+msgid "Shake"
+msgstr "Drżenie"
+
+msgctxt "Transition"
+msgid "Shake"
+msgstr "Wstrząs"
+
+msgid "Pulse"
+msgstr "Puls"
+
+
+msgid "Typewriter"
+msgstr "Maszyna do pisania"
+
+msgid "Fade up"
+msgstr "Uniesienie"
+
+msgid "Pop"
+msgstr "Wyskok"
+
+msgid "Slide"
+msgstr "Wsunięcie"
+
+msgid "Bounce"
+msgstr "Odbicie"
+
+msgid "Wave"
+msgstr "Fala"
+
+msgid "Glitch in"
+msgstr "Glitch"
+
+msgid "Also save"
+msgstr "Zapisz też"
+
+msgid "Captions .srt"
+msgstr "Napisy .srt"
+
+msgid "Audio-only .m4a"
+msgstr "Sam dźwięk .m4a"
+
+msgid "Cover .jpg"
+msgstr "Okładka .jpg"
+
+msgid "Project .otio"
+msgstr "Projekt .otio"
+
+msgid "The project's frames: click one to make it the cover"
+msgstr "Klatki projektu: kliknij jedną, aby była okładką"
+
+msgid "Cover at {}"
+msgstr "Okładka w chwili {}"
+
+msgid "Cover frame"
+msgstr "Klatka okładki"
+
+msgid "Save to"
+msgstr "Zapisz w"
+
+msgid "Change"
+msgstr "Zmień"
+
+msgid "Choose where to save the video"
+msgstr "Wybierz, gdzie zapisać film"
+
+msgid "Estimated size"
+msgstr "Szacowany rozmiar"
+
+msgid "{} MB"
+msgstr "{} MB"
+
+msgid "{} Mbps · {}"
+msgstr "{} Mb/s · {}"
+
+msgid "Renders from original media, not proxies. Keeps going in the background."
+msgstr "Renderuje z oryginałów, nie z proxy. Działa dalej w tle."
+
+msgid "{n} layer"
+msgid_plural "{n} layers"
+msgstr[0] "{n} warstwa"
+msgstr[1] "{n} warstwy"
+msgstr[2] "{n} warstw"
+
+msgid "Some media is missing"
+msgstr "Brakuje plików"
+
+msgid "Clipra can't open the files of these clips any more. The video would be made without them."
+msgstr "Clipra nie może już otworzyć plików tych klipów. Film powstanie bez nich."
+
+msgid "Export anyway"
+msgstr "Eksportuj mimo to"
+
+msgid "Exporting"
+msgstr "Eksportowanie"
+
+msgid "Export paused"
+msgstr "Eksport wstrzymany"
+
+msgid "Export paused · {}%"
+msgstr "Eksport wstrzymany · {}%"
+
+msgid "Export progress"
+msgstr "Postęp eksportu"
+
+msgid "Frame {} of {}"
+msgstr "Klatka {} z {}"
+
+msgid "About {} s left"
+msgstr "Zostało około {} s"
+
+msgid "Paused"
+msgstr "Wstrzymano"
+
+msgid "Starting"
+msgstr "Rozpoczynanie"
+
+msgid "{} · {}×{} · {} fps · from originals"
+msgstr "{} · {}×{} · {} kl./s · z oryginałów"
+
+msgid "You can keep editing"
+msgstr "Możesz edytować dalej"
+
+msgid "The export keeps going in the background. A notification says when the video is saved."
+msgstr "Eksport trwa w tle. Powiadomienie da znać, gdy film zostanie zapisany."
+
+msgid "Saving"
+msgstr "Zapisywanie"
+
+msgid "Keep editing"
+msgstr "Edytuj dalej"
+
+msgid "Resume"
+msgstr "Wznów"
+
+msgid "Cancel export"
+msgstr "Anuluj eksport"
+
+msgid "The export didn't finish"
+msgstr "Eksport się nie zakończył"
+
+msgid "This GPU can't encode that format. Try H.264 or a lower resolution."
+msgstr "Ta karta graficzna nie koduje tego formatu. Wybierz H.264 lub niższą rozdzielczość."
+
+msgid "A clip's photo or video can't be read any more. Check the clips marked as missing."
+msgstr "Nie da się już odczytać zdjęcia lub filmu z klipu. Sprawdź klipy oznaczone jako brakujące."
+
+msgid "There is not enough space to save the video. Free some space and try again."
+msgstr "Brakuje miejsca na film. Zwolnij trochę miejsca i spróbuj ponownie."
+
+msgid "Something went wrong while exporting. Try again."
+msgstr "Coś poszło nie tak podczas eksportu. Spróbuj ponownie."
+
+msgid "Video saved"
+msgstr "Film zapisany"
+
+msgid "captions burned in"
+msgstr "napisy wtopione"
+
+msgid "{n} clip was left out: its file is missing"
+msgid_plural "{n} clips were left out: their files are missing"
+msgstr[0] "Pominięto {n} klip: brak jego pliku"
+msgstr[1] "Pominięto {n} klipy: brak ich plików"
+msgstr[2] "Pominięto {n} klipów: brak ich plików"
+
+msgid "captions"
+msgstr "napisy"
+
+msgid "audio"
+msgstr "dźwięk"
+
+msgid "cover"
+msgstr "okładka"
+
+msgid "project"
+msgstr "projekt"
+
+msgid "Show in folder"
+msgstr "Pokaż w folderze"
+
+msgid "Copy path"
+msgstr "Kopiuj ścieżkę"
+
+msgid "Path copied"
+msgstr "Skopiowano ścieżkę"
+
+msgid "Export failed"
+msgstr "Eksport nieudany"
+
+msgid "Quit and cancel export?"
+msgstr "Zakończyć i anulować eksport?"
+
+msgid "Close project and cancel export?"
+msgstr "Zamknąć projekt i anulować eksport?"
+
+msgid "The export stops and the video is not saved."
+msgstr "Eksport się zatrzyma, a film nie zostanie zapisany."
+
+msgid "Keep exporting"
+msgstr "Eksportuj dalej"
+
+msgid "Quit"
+msgstr "Zakończ"
+
+msgid "Minimal"
+msgstr "Minimalny"
+
+msgid "More accurate, a few times slower"
+msgstr "Dokładniejszy, wolniejszy"
+
+msgid "No captions yet. Auto captions writes them from the speech, on this computer."
+msgstr "Nie ma jeszcze napisów. Automatyczne napisy zapiszą je z mowy, na tym komputerze."
+
+msgid "No clips with sound to listen to"
+msgstr "Brak klipów z dźwiękiem do odsłuchania"
+
+msgid "No cuts yet"
+msgstr "Brak cięć"
+
+msgid "On layer"
+msgstr "Na warstwie"
+
+msgid "On-device"
+msgstr "Na urządzeniu"
+
+msgid "Original"
+msgstr "Oryginał"
+
+msgid "Pauses longer than"
+msgstr "Pauzy dłuższe niż"
+
+msgid "Position"
+msgstr "Pozycja"
+
+msgid "Put captions on a new top layer"
+msgstr "Umieść napisy na nowej górnej warstwie"
+
+msgid "Quantized. Most accurate, needs a fast GPU"
+msgstr "Skwantyzowany. Najdokładniejszy, wymaga szybkiego GPU"
+
+msgid "Regenerate with {}"
+msgstr "Utwórz ponownie modelem {}"
+
+msgid "Remove filler words (um, uh)"
+msgstr "Usuń wtrącenia (yyy, eee)"
+
+msgid "Removed by the transcript, closes the gap on every layer"
+msgstr "Usunięte przez transkrypcję, luka zamyka się na każdej warstwie"
+
+msgid "Replace all"
+msgstr "Zamień wszystkie"
+
+msgid "Replace the captions?"
+msgstr "Zastąpić napisy?"
+
+msgid "Replace with"
+msgstr "Zamień na"
+
+msgid "Restore all"
+msgstr "Przywróć wszystko"
+
+msgid "Runs on this computer"
+msgstr "Działa na tym komputerze"
+
+msgid "Runs on this computer. The captions never leave it."
+msgstr "Działa na tym komputerze. Napisy nigdy go nie opuszczają."
+
+msgid "Save"
+msgstr "Zapisz"
+
+msgid "Save .srt"
+msgstr "Zapisz .srt"
+
+msgid "Search and replace"
+msgstr "Szukaj i zamień"
+
+msgid "Small or larger is noticeably more accurate for Polish."
+msgstr "Small lub większy jest wyraźnie dokładniejszy dla polskiego."
+
+msgid "Split caption"
+msgstr "Podziel napis"
+
+msgid "Split caption here"
+msgstr "Podziel napis tutaj"
+
+msgid "Spoken language"
+msgstr "Język mowy"
+
+msgid "Style"
+msgstr "Styl"
+
+msgid "The captions are in"
+msgstr "Napisy są w języku"
+
+msgid "Top"
+msgstr "Góra"
+
+msgid "Transcribe"
+msgstr "Transkrybuj"
+
+msgid "Transcribe the speech first, then cut it by its words."
+msgstr "Najpierw utwórz transkrypcję mowy, potem tnij po słowach."
+
+msgid "Transcribing… {}%"
+msgstr "Transkrypcja… {}%"
+
+msgid "Transcript"
+msgstr "Transkrypcja"
+
+msgid "Transcription failed. Try again."
+msgstr "Transkrypcja nie powiodła się. Spróbuj ponownie."
+
+msgid "Translate"
+msgstr "Przetłumacz"
+
+msgid "Translate captions"
+msgstr "Przetłumacz napisy"
+
+msgid "Translate to English"
+msgstr "Tłumacz na angielski"
+
+msgid "Translating…"
+msgstr "Tłumaczenie…"
+
+msgid "L{} · {} s"
+msgstr "L{} · {} s"
+
+msgid "Title"
+msgstr "Tytuł"
+
+msgid "Lower third"
+msgstr "Belka"
+
+msgid "Subtitle"
+msgstr "Podtytuł"
+
+msgid "Callout"
+msgstr "Dymek"
+
+msgid "End credits"
+msgstr "Napisy końcowe"
+
+# The words the template tiles show, and new text from a template says.
+msgid "DAY TWO"
+msgstr "DZIEŃ DRUGI"
+
+msgid "TITLE"
+msgstr "TYTUŁ"
+
+msgid "Lisbon, PT"
+msgstr "Lizbona, PT"
+
+msgid "Hello there"
+msgstr "Cześć"
+
+msgid "Look!"
+msgstr "Patrz!"
+
+msgid "The end"
+msgstr "Koniec"
+
+msgid "Your text"
+msgstr "Twój tekst"
+
+msgid "Outline"
+msgstr "Kontur"
+
+msgid "Shadow"
+msgstr "Cień"
+
+msgid "Glow"
+msgstr "Poświata"
+
+msgid "Neon"
+msgstr "Neon"
+
+msgid "Box"
+msgstr "Pole"
+
+msgid "Gradient"
+msgstr "Gradient"
+
+msgid "Extrude"
+msgstr "Głębia"
+
+msgid "Glitch"
+msgstr "Glitch"
+
+msgid "Hollow"
+msgstr "Obrys"
+
+msgid "Retro"
+msgstr "Retro"
+
+msgid "Marker"
+msgstr "Zakreślacz"
+
+# Library panels: Effects (ui/library/effects.slint, src/library/effects.rs)
+msgid "Filters"
+msgstr "Filtry"
+
+msgid "Click to apply"
+msgstr "Kliknij, aby nałożyć"
+
+msgid "All"
+msgstr "Wszystkie"
+
+msgid "Looks"
+msgstr "Wygląd"
+
+msgid "Stylized"
+msgstr "Styl"
+
+msgid "Select a video or photo to give it a filter."
+msgstr "Zaznacz wideo lub zdjęcie, aby nałożyć filtr."
+
+msgid "Apply to all"
+msgstr "Do wszystkich"
+
+msgid "Vivid"
+msgstr "Żywy"
+
+msgid "Warm"
+msgstr "Ciepły"
+
+msgid "Cool"
+msgstr "Chłodny"
+
+msgid "Cinematic"
+msgstr "Kinowy"
+
+msgid "Matte"
+msgstr "Matowy"
+
+msgid "Mono"
+msgstr "Mono"
+
+msgid "Noir"
+msgstr "Noir"
+
+msgid "Sepia"
+msgstr "Sepia"
+
+msgid "Vintage"
+msgstr "Vintage"
+
+msgid "Film"
+msgstr "Film"
+
+msgid "Night"
+msgstr "Noc"
+
+msgid "Pastel"
+msgstr "Pastel"
+
+msgid "Mosaic"
+msgstr "Mozaika"
+
+msgid "Blur"
+msgstr "Rozmycie"
+
+msgid "VHS"
+msgstr "VHS"
+
+msgid "Grain"
+msgstr "Ziarno"
+
+msgid "Vignette"
+msgstr "Winieta"
+
+msgid "RGB split"
+msgstr "Rozbicie RGB"
+
+msgid "Light leak"
+msgstr "Prześwit"
+
+msgid "Halftone"
+msgstr "Raster"
+
+msgid "Duotone"
+msgstr "Duotone"
+
+msgid "Soft glow"
+msgstr "Miękka poświata"
+
+msgid "Effect stack"
+msgstr "Stos efektów"
+
+msgid "Look: {}"
+msgstr "Wygląd: {}"
+
+msgid "masked"
+msgstr "z maską"
+
+msgid "Block"
+msgstr "Blok"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Move up"
+msgstr "Przesuń w górę"
+
+msgid "Move down"
+msgstr "Przesuń w dół"
+
+msgid "No effects yet. Add one, and add more to stack them: each applies on top of the ones before."
+msgstr "Brak efektów. Dodaj jeden, a potem kolejne: każdy działa na tych przed nim."
+
+# Library panels: Transitions (ui/library/transitions.slint, src/library/transitions.rs)
+msgid "Transition"
+msgstr "Przejście"
+
+msgid "Basic"
+msgstr "Podstawowe"
+
+msgid "Motion"
+msgstr "Ruch"
+
+msgid "Duration"
+msgstr "Czas trwania"
+
+msgid "Ease out"
+msgstr "Wyhamowanie"
+
+msgid "Remove transition"
+msgstr "Usuń przejście"
+
+msgid "Apply to all {n} cut"
+msgid_plural "Apply to all {n} cuts"
+msgstr[0] "Zastosuj do {n} cięcia"
+msgstr[1] "Zastosuj do wszystkich {n} cięć"
+msgstr[2] "Zastosuj do wszystkich {n} cięć"
+
+msgid "Tip: click a transition on the timeline to change that cut."
+msgstr "Wskazówka: kliknij przejście na osi czasu, aby zmienić to cięcie."
+
+msgid "{} → {} · {}"
+msgstr "{} → {} · {}"
+
+msgid "Dissolve"
+msgstr "Przenikanie"
+
+msgid "Fade black"
+msgstr "Do czerni"
+
+msgid "Fade white"
+msgstr "Do bieli"
+
+msgid "Wipe left"
+msgstr "Zasłona w lewo"
+
+msgid "Wipe down"
+msgstr "Zasłona w dół"
+
+msgid "Clock"
+msgstr "Zegar"
+
+msgid "Iris"
+msgstr "Przesłona"
+
+msgid "Slide left"
+msgstr "Wsuń w lewo"
+
+msgid "Push"
+msgstr "Wypchnięcie"
+
+msgid "Whip pan"
+msgstr "Panorama"
+
+msgid "Cube"
+msgstr "Sześcian"
+
+msgid "Flash"
+msgstr "Błysk"
+
+msgid "Pixelate"
+msgstr "Pikselizacja"
+
+msgid "Film burn"
+msgstr "Spalona taśma"
+
+msgid "Ink"
+msgstr "Atrament"
+
+# Library panels: Audio and the voiceover (ui/library/audio.slint, src/library/audio.rs)
+msgid "Import sound"
+msgstr "Importuj dźwięk"
+
+msgid "No sound yet. Import music, or record a voiceover."
+msgstr "Nie ma jeszcze dźwięku. Zaimportuj muzykę albo nagraj lektora."
+
+msgid "Record voiceover"
+msgstr "Nagraj lektora"
+
+msgid "Recording lands on the first free layer at the playhead. Cleanup runs offline while you keep editing."
+msgstr "Nagranie trafia na pierwszą wolną warstwę przy głowicy. Czyszczenie działa offline, a ty edytujesz dalej."
+
+msgid "AI clean"
+msgstr "AI czysty"
+
+msgid "Voice"
+msgstr "Głos"
+
+msgid "Music"
+msgstr "Muzyka"
+
+msgid "Clip audio"
+msgstr "Dźwięk klipu"
+
+msgid "{} audio"
+msgstr "Dźwięk {}"
+
+msgid "recorded"
+msgstr "nagrany"
+
+msgid "Voiceover"
+msgstr "Lektor"
+
+msgid "Waiting"
+msgstr "Czeka"
+
+msgid "Waiting for the model…"
+msgstr "Czeka na model…"
+
+msgid "Whisper model"
+msgstr "Model Whisper"
+
+msgid "Whisper model (on this computer)"
+msgstr "Model Whisper (na tym komputerze)"
+
+msgid "Whisper transcribes on this computer. Your audio never leaves it, and it works offline."
+msgstr "Whisper transkrybuje na tym komputerze. Twój dźwięk nigdy go nie opuszcza, a Whisper działa offline."
+
+msgid "Word"
+msgstr "Słowo"
+
+msgid "pause {} s"
+msgstr "pauza {} s"
+
+msgid "{count} longer than {seconds} s"
+msgstr "Dłuższe niż {seconds} s: {count}"
+
+msgid "{} found"
+msgstr "Wykryto {}"
+
+msgid "{} pt"
+msgstr "{} pt"
+
+msgid "{} · original"
+msgstr "{} · oryginał"
+
+# Spoken and caption languages, by their names (src/captions/languages.rs)
+
+msgid "English"
+msgstr "Angielski"
+
+msgid "Polish"
+msgstr "Polski"
+
+msgid "German"
+msgstr "Niemiecki"
+
+msgid "Spanish"
+msgstr "Hiszpański"
+
+msgid "French"
+msgstr "Francuski"
+
+msgid "Italian"
+msgstr "Włoski"
+
+msgid "Portuguese"
+msgstr "Portugalski"
+
+msgid "Dutch"
+msgstr "Niderlandzki"
+
+msgid "Ukrainian"
+msgstr "Ukraiński"
+
+msgid "Czech"
+msgstr "Czeski"
+
+msgid "Slovak"
+msgstr "Słowacki"
+
+msgid "Swedish"
+msgstr "Szwedzki"
+
+msgid "Danish"
+msgstr "Duński"
+
+msgid "Norwegian"
+msgstr "Norweski"
+
+msgid "Finnish"
+msgstr "Fiński"
+
+msgid "Hungarian"
+msgstr "Węgierski"
+
+msgid "Romanian"
+msgstr "Rumuński"
+
+msgid "Greek"
+msgstr "Grecki"
+
+msgid "Turkish"
+msgstr "Turecki"
+
+msgid "Russian"
+msgstr "Rosyjski"
+
+msgid "Arabic"
+msgstr "Arabski"
+
+msgid "Hindi"
+msgstr "Hindi"
+
+msgid "Japanese"
+msgstr "Japoński"
+
+msgid "Korean"
+msgstr "Koreański"
+
+msgid "Chinese"
+msgstr "Chiński"
+
+# Plurals
+
+msgid "Imported {n} caption"
+msgid_plural "Imported {n} captions"
+msgstr[0] "Zaimportowano {n} napis"
+msgstr[1] "Zaimportowano {n} napisy"
+msgstr[2] "Zaimportowano {n} napisów"
+
+msgid "Replaces the caption and its translations, edits included."
+msgid_plural "Replaces the {n} captions and their translations, edits included."
+msgstr[0] "Zastąpi napis i jego tłumaczenia, razem z poprawkami."
+msgstr[1] "Zastąpi {n} napisy i ich tłumaczenia, razem z poprawkami."
+msgstr[2] "Zastąpi {n} napisów i ich tłumaczenia, razem z poprawkami."
+
+msgid "Replaces the caption made from these clips, edits included"
+msgid_plural "Replaces the {n} captions made from these clips, edits included"
+msgstr[0] "Zastąpi napis zrobiony z tych klipów, razem z poprawkami"
+msgstr[1] "Zastąpi {n} napisy zrobione z tych klipów, razem z poprawkami"
+msgstr[2] "Zastąpi {n} napisów zrobionych z tych klipów, razem z poprawkami"
+
+msgid "Replaces the caption, edits included."
+msgid_plural "Replaces the {n} captions, edits included."
+msgstr[0] "Zastąpi napis, razem z poprawkami."
+msgstr[1] "Zastąpi {n} napisy, razem z poprawkami."
+msgstr[2] "Zastąpi {n} napisów, razem z poprawkami."
+
+msgid "{n} caption"
+msgid_plural "{n} captions"
+msgstr[0] "Napisy: {n}"
+msgstr[1] "Napisy: {n}"
+msgstr[2] "Napisy: {n}"
+
+msgid "{n} cut · {} s shorter"
+msgid_plural "{n} cuts · {} s shorter"
+msgstr[0] "{n} cięcie · krócej o {} s"
+msgstr[1] "{n} cięcia · krócej o {} s"
+msgstr[2] "{n} cięć · krócej o {} s"
+
+msgid "{n} match"
+msgid_plural "{n} matches"
+msgstr[0] "{n} wystąpienie"
+msgstr[1] "{n} wystąpienia"
+msgstr[2] "{n} wystąpień"
+
+msgid "{n} word to check"
+msgid_plural "{n} words to check"
+msgstr[0] "Słowa do sprawdzenia: {n}"
+msgstr[1] "Słowa do sprawdzenia: {n}"
+msgstr[2] "Słowa do sprawdzenia: {n}"
+
+msgid "Close voiceover"
+msgstr "Zamknij nagrywanie lektora"
+
+msgid "Microphone"
+msgstr "Mikrofon"
+
+msgid "No microphone found"
+msgstr "Nie znaleziono mikrofonu"
+
+msgid "Recording"
+msgstr "Nagrywanie"
+
+msgid "Recorded {}"
+msgstr "Nagrano {}"
+
+msgid "Level {} dB"
+msgstr "Poziom {} dB"
+
+msgid "Discard"
+msgstr "Odrzuć"
+
+msgid "Stop"
+msgstr "Zatrzymaj"
+
+msgid "Placing the voiceover"
+msgstr "Dodawanie nagrania"
+
+# The voiceover's name in the project; the file keeps its own.
+msgid "voiceover.m4a"
+msgstr "lektor.m4a"
+
+msgid "voiceover {}.m4a"
+msgstr "lektor {}.m4a"
+
+# Home: a project's menu (home.slint, src/home.rs)
+msgid "Rename"
+msgstr "Zmień nazwę"
+
+msgid "Rename project"
+msgstr "Zmień nazwę projektu"
+
+msgid "Delete \"{}\"?"
+msgstr "Usunąć „{}”?"
+
+msgid "This can't be undone. Your photos and videos stay where they are."
+msgstr "Tego nie można cofnąć. Twoje zdjęcia i filmy zostaną na miejscu."
+
+msgid "{} copy"
+msgstr "{} - kopia"
+
+# Timeline: keyframe markers (timeline.slint)
+msgid "Keyframe {}"
+msgstr "Klatka kluczowa {}"
+
+# Stabilize (stabilize.slint)
+msgid "Smooths out handheld shake, on this computer."
+msgstr "Wygładza drgania z ręki, na tym komputerze."
+
+msgid "Analysing the camera's motion · {}%"
+msgstr "Analiza ruchu kamery · {}%"
+
+msgid "This clip couldn't be analysed."
+msgstr "Nie udało się przeanalizować tego klipu."
+
+msgid "More strength is smoother and crops more: the clip zooms in just enough that no edge shows. Until the analysis is done, the clip plays as it was shot."
+msgstr "Większa siła to płynniejszy obraz i większe przycięcie: klip jest powiększany tylko tyle, by nie było widać krawędzi. Do końca analizy klip odtwarza się tak, jak został nagrany."
+
+msgid "Try again"
+msgstr "Spróbuj ponownie"
+
+# ---------------------------------------------------------------------------------------------
+# Mask and Cutout panels (src/masks/, src/cutout/, ui/masks/, ui/cutout/). The words follow the
+# mobile feature/effects values-pl; "phone" becomes "computer", "tap" becomes "click". Clear
+# (see-through) behind a cut-out subject is "Transparent" here, as "Clear" is a verb in Settings.
+# ---------------------------------------------------------------------------------------------
+
+msgid "Mask"
+msgstr "Maska"
+
+msgid "Cutout"
+msgstr "Wycinanie tła"
+
+msgid "Done"
+msgstr "Gotowe"
+
+# ---------------------------------------------------------------------------------------------
+# Audio tools: noise reduction, AI voice cleanup progress, ducking and beat markers in the Audio
+# tab (ui/inspector/audio-tab.slint, src/editor/inspector/audio_tab.rs; M7-noise,
+# M7-ducking-beats). The words follow the mobile feature/audio values-pl.
+# ---------------------------------------------------------------------------------------------
+
+msgid "Noise reduction"
+msgstr "Redukcja szumów"
+
+msgid "Spectral gate for steady hum and hiss"
+msgstr "Bramka widmowa na stały przydźwięk i syk"
+
+msgid "Reducing noise · {}%"
+msgstr "Redukcja szumów · {}%"
+
+msgid "Cleaning up the voice… {}%"
+msgstr "Czyszczenie głosu… {}%"
+
+msgid "Duck music under this voice"
+msgstr "Ścisz muzykę pod tym głosem"
+
+msgid "Other clips drop {} dB while it speaks"
+msgstr "Inne klipy cichną o {} dB, gdy mówi"
+
+msgid "Auto-duck under speech"
+msgstr "Ściszaj pod mową"
+
+msgid "Drops {} dB while anyone speaks"
+msgstr "Cichnie o {} dB, gdy ktoś mówi"
+
+msgid "Lower by"
+msgstr "Ścisz o"
+
+msgid "Beat markers"
+msgstr "Znaczniki rytmu"
+
+msgid "Marks the beat; cuts snap to it"
+msgstr "Zaznacza uderzenia; cięcia się do nich przyciągają"
+
+msgid "{} BPM · cuts snap"
+msgstr "{} BPM · cięcia się przyciągają"
+
+# ---------------------------------------------------------------------------------------------
+# Follow face and the mask in the effect stack, and Auto-reframe (ui/library/mask.slint,
+# ui/reframe.slint, src/reframe/; M9-face-reframe). The words follow the mobile feature/effects
+# values-pl; "phone" becomes "computer". The ONNX Runtime, export and failure lines are the
+# desktop's own.
+# ---------------------------------------------------------------------------------------------
+
+msgid "Mask shape"
+msgstr "Kształt maski"
+
+msgid "Rectangle"
+msgstr "Prostokąt"
+
+msgid "Oval"
+msgstr "Owal"
+
+msgid "Applies to"
+msgstr "Dotyczy"
+
+msgid "{} effect"
+msgstr "Efekt {}"
+
+msgid "{} · {}"
+msgstr "{} · {}"
+
+msgid "Invert"
+msgstr "Odwróć"
+
+msgid "Block size"
+msgstr "Wielkość bloku"
+
+msgid "Feather"
+msgstr "Wtapianie"
+
+msgid "Invert mask"
+msgstr "Odwróć maskę"
+
+msgid "Corner radius"
+msgstr "Zaokrąglenie"
+
+msgid "Inside oval"
+msgstr "Wewnątrz owalu"
+
+msgid "Outside oval"
+msgstr "Poza owalem"
+
+msgid "Inside rectangle"
+msgstr "Wewnątrz prostokąta"
+
+msgid "Outside rectangle"
+msgstr "Poza prostokątem"
+
+msgid "{} · feather {}"
+msgstr "{} · wtapianie {}"
+
+msgid "Add mask keyframe at {}"
+msgstr "Dodaj klatkę kluczową maski w {}"
+
+msgid "Delete mask keyframe at {}"
+msgstr "Usuń klatkę kluczową maski w {}"
+
+msgid "Follow face"
+msgstr "Śledź twarz"
+
+msgid "Tracked on this computer, frame by frame"
+msgstr "Śledzona na tym komputerze, klatka po klatce"
+
+msgid "Tracking face {}%"
+msgstr "Śledzenie twarzy {}%"
+
+msgid "No face found in this clip"
+msgstr "W tym klipie nie znaleziono twarzy"
+
+msgid "Couldn't track the face in this clip"
+msgstr "Nie udało się śledzić twarzy w tym klipie"
+
+msgid "Not available: ONNX Runtime is missing"
+msgstr "Niedostępne: brak ONNX Runtime"
+
+msgid "Auto-reframe"
+msgstr "Automatyczne kadrowanie"
+
+# "Lisbon weekend · 16:9 → 9:16"
+msgid "{} · {} → {}"
+msgstr "{} · {} → {}"
+
+msgid "Source {} · {}"
+msgstr "Źródło {} · {}"
+
+msgid "Source frame with a {} crop window"
+msgstr "Kadr źródłowy z oknem {}"
+
+msgid "Result · {}"
+msgstr "Wynik · {}"
+
+msgid "Reframed {} result"
+msgstr "Wynik w formacie {}"
+
+msgid "Every shot is tracked on this computer. The crop follows the subject, and you can adjust the path later with keyframes."
+msgstr "Każde ujęcie jest śledzone na tym komputerze. Kadr podąża za obiektem, a jego ścieżkę możesz później poprawić klatkami kluczowymi."
+
+msgid "Every shot is tracked on this computer. The crop follows the face, and you can adjust the path later with keyframes."
+msgstr "Każde ujęcie jest śledzone na tym komputerze. Kadr podąża za twarzą, a jego ścieżkę możesz później poprawić klatkami kluczowymi."
+
+msgid "The crop stays in the middle of every shot. You can move it later with keyframes."
+msgstr "Kadr zostaje na środku każdego ujęcia. Możesz go później przesunąć klatkami kluczowymi."
+
+msgid "New format"
+msgstr "Nowy format"
+
+msgid "Follow"
+msgstr "Śledź"
+
+msgid "Subject"
+msgstr "Obiekt"
+
+msgid "Face"
+msgstr "Twarz"
+
+msgid "Fixed"
+msgstr "Stały"
+
+msgid "Camera motion"
+msgstr "Ruch kamery"
+
+msgid "Smooth"
+msgstr "Płynny"
+
+msgid "Quick"
+msgstr "Szybki"
+
+msgid "Keep titles and captions inside the frame"
+msgstr "Trzymaj tytuły i napisy w kadrze"
+
+msgid "Create {} copy"
+msgstr "Utwórz kopię {}"
+
+msgid "Tracking every shot · {}"
+msgstr "Śledzenie ujęć · {}"
+
+msgid "Tracking progress"
+msgstr "Postęp śledzenia"
+
+# The copy's name: "Lisbon weekend · Shorts".
+
+msgid "Shorts"
+msgstr "Shorts"
+
+msgid "Portrait"
+msgstr "Pion"
+
+msgid "Wide"
+msgstr "Poziom"
+
+msgid "Subject and Face need ONNX Runtime, which is missing here. Fixed works without it."
+msgstr "Obiekt i Twarz wymagają ONNX Runtime, którego tu brakuje. Stały działa bez niego."
+
+msgid "An export is running. Create the copy once it is done."
+msgstr "Trwa eksport. Utwórz kopię, gdy się zakończy."
+
+msgid "Couldn't track the shots. The project is as it was."
+msgstr "Nie udało się prześledzić ujęć. Projekt pozostał bez zmian."
+
+msgid "Couldn't save the copy. The project is as it was."
+msgstr "Nie udało się zapisać kopii. Projekt pozostał bez zmian."
+
+msgid "Tracking face"
+msgstr "Śledzi twarz"
+
+msgid "Pick a shape to limit the clip's effect to part of the picture, or to everything outside it."
+msgstr "Wybierz kształt, by ograniczyć efekt klipu do części obrazu albo do wszystkiego poza nią."
+
+msgid "{} · L{} · AI person cutout"
+msgstr "{} · L{} · AI wycina osoby"
+
+msgid "{} · L{} · chroma key"
+msgstr "{} · L{} · kluczowanie"
+
+msgid "Finding people {}%"
+msgstr "Szukanie osób {}%"
+
+msgid "Person found"
+msgstr "Znaleziono osobę"
+
+msgid "No person found"
+msgstr "Nie znaleziono osoby"
+
+msgid "AI cutout unavailable"
+msgstr "Wycinanie AI niedostępne"
+
+msgid "Couldn't find people"
+msgstr "Nie udało się znaleźć osób"
+
+msgid "Finds people on this computer, frame by frame. No green screen needed."
+msgstr "Znajduje osoby na tym komputerze, klatka po klatce. Bez zielonego tła."
+
+msgid "Finding people needs ONNX Runtime, which this copy of Clipra doesn't have. Chroma key works without it."
+msgstr "Szukanie osób wymaga ONNX Runtime, którego ta kopia Clipry nie ma. Kluczowanie koloru działa bez niego."
+
+msgid "Couldn't read this clip to find people in it."
+msgstr "Nie udało się odczytać tego klipu, by znaleźć w nim osoby."
+
+msgid "Show behind the subject"
+msgstr "Za postacią pokaż"
+
+msgid "Layer below"
+msgstr "Warstwa poniżej"
+
+msgid "Transparent"
+msgstr "Przezroczyste"
+
+msgid "Edge refine"
+msgstr "Krawędź"
+
+msgid "Hair detail"
+msgstr "Detale włosów"
+
+msgid "Remove background (AI)"
+msgstr "Usuń tło (AI)"
+
+msgid "Chroma key"
+msgstr "Kluczowanie koloru"
+
+msgid "Keyed"
+msgstr "Kluczowane"
+
+msgid "Key color"
+msgstr "Kolor klucza"
+
+msgid "Key color {}"
+msgstr "Kolor klucza {}"
+
+msgid "Pick key color from the preview"
+msgstr "Wybierz kolor klucza z podglądu"
+
+msgid "Click the color to key out"
+msgstr "Kliknij kolor do usunięcia"
+
+msgid "Similarity"
+msgstr "Podobieństwo"
+
+msgid "Smoothness"
+msgstr "Miękkość"
+
+msgid "Spill removal"
+msgstr "Odbarwienie"
+
+msgid "Remove cutout"
+msgstr "Usuń wycięcie"
+
+# Menus on layers and media (timeline.slint, editor.slint)
+msgid "Move layer up"
+msgstr "Przesuń warstwę w górę"
+
+msgid "Move layer down"
+msgstr "Przesuń warstwę w dół"
+
+msgid "Add at the playhead"
+msgstr "Dodaj w miejscu głowicy"
+
+# Full-screen preview (editor.slint)
+msgid "Full-screen preview"
+msgstr "Podgląd na pełnym ekranie"
+
+msgid "Leave full screen"
+msgstr "Zamknij pełny ekran"

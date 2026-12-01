@@ -1,0 +1,479 @@
+//! Decoded frames into the compositor without a copy (ADR 0004).
+//!
+//! A frame decoded by Vulkan Video is an `AVVkFrame` on the shared device. [`import_frame`]
+//! waits on the CPU until FFmpeg's decode of it is done, wraps its `VkImage` as a wgpu NV12
+//! (8-bit) or P010 (10-bit) texture, and [`GpuFrame::transition`] gives the command buffer that
+//! moves the image to the layout for sampling.
+//!
+//! The [`GpuFrame`] keeps FFmpeg's frame (and so its image) alive until the GPU work that
+//! samples it is done ([`GpuFrame::release_after`]), so FFmpeg doesn't decode into it again. It
+//! may still read it as a reference picture meanwhile (when the decoder's output images are its
+//! references), so every submission that samples the frame follows FFmpeg's `AVVkFrame`
+//! contract ([`GpuFrame::transition`]): under the frame's lock it waits for FFmpeg's last use
+//! (on the host, and in the submission, which makes the decoder's writes visible to our queue),
+//! records the layout it moves the image to, and signals the frame's semaphore at the next value
+//! with the submission, which FFmpeg's next use waits for.
+
+use std::sync::Arc;
+
+use ash::vk;
+use ash::vk::Handle;
+use clipra_gpu::SharedDevice;
+use clipra_media::{ColorInfo, Frame, sys};
+use wgpu_hal::vulkan as hal_vk;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("the frame is not on the GPU")]
+    NotOnGpu,
+    #[error("unsupported picture format {0}")]
+    Format(i32),
+    #[error("waiting for the decoder: {0}")]
+    Wait(vk::Result),
+    #[error("the GPU device is not Vulkan")]
+    NotVulkan,
+}
+
+/// A decoded picture on the GPU, ready to sample plane by plane.
+pub struct GpuFrame {
+    pub texture: wgpu::Texture,
+    /// The luma plane (`R8Unorm`, or `R16Unorm` for 10 bits).
+    pub y: wgpu::TextureView,
+    /// The chroma plane (`Rg8Unorm`, or `Rg16Unorm`).
+    pub uv: wgpu::TextureView,
+    pub ten_bit: bool,
+    pub color: ColorInfo,
+    pub width: u32,
+    pub height: u32,
+    pub pts_us: Option<i64>,
+    /// Clockwise rotation (0, 90, 180, 270) that shows the picture upright, from its stream.
+    pub rotation: i32,
+    image: vk::Image,
+    /// FFmpeg's timeline semaphore for the image.
+    semaphore: vk::Semaphore,
+    frame: Option<Frame>,
+}
+
+impl GpuFrame {
+    /// Call right before each submission that samples the frame (on the same thread, so it is
+    /// that submission): waits for FFmpeg's last use of the image, tells FFmpeg the image is
+    /// sampled until the semaphore's next value, which the next submission signals, and gives
+    /// the command buffer that moves the image to the sampling layout when it isn't there,
+    /// to submit ahead of the work that samples it. wgpu does not allow raw commands and its
+    /// own in one encoder, so the move has an encoder of its own.
+    ///
+    /// The signal attaches to the queue's next submission; another thread submitting in the
+    /// instant between would carry it a little early.
+    pub fn transition(&mut self, importer: &FrameImporter) -> Option<wgpu::CommandBuffer> {
+        let vk_frame = self.frame.as_ref()?.vk()?;
+        let raw = &importer.raw;
+        let semaphore = self.semaphore;
+        let queue = &importer.gpu.queue;
+        let current = vk_frame.with_locked(|vkf| {
+            let value = vkf.sem_value[0];
+            let semaphores = [semaphore];
+            let values = [value];
+            let wait = vk::SemaphoreWaitInfo::default()
+                .semaphores(&semaphores)
+                .values(&values);
+            if let Err(e) = unsafe { raw.wait_semaphores(&wait, 5_000_000_000) } {
+                log::warn!("waiting for the decoder's use of a frame: {e}");
+            }
+            let current = vk::ImageLayout::from_raw(
+                i32::try_from(sys::enum_value(vkf.layout[0].0)).unwrap_or(0),
+            );
+            vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw(),
+            )));
+            vkf.access[0] = vk::AccessFlags2::SHADER_SAMPLED_READ.as_raw();
+            vkf.sem_value[0] = value + 1;
+            if let Some(hal) = unsafe { queue.as_hal::<hal_vk::Api>() } {
+                // The wait makes the decoder's writes visible to this queue (a wait on the host
+                // only orders the work), and the signal tells FFmpeg when we are done with it.
+                hal.add_wait_semaphore(
+                    semaphore,
+                    Some(value),
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                );
+                hal.add_signal_semaphore(semaphore, Some(value + 1));
+            }
+            current
+        });
+        if current == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
+            return None;
+        }
+        let image = self.image;
+        let device = &importer.raw;
+        let mut encoder =
+            importer
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("frame layout"),
+                });
+        // SAFETY: the image is alive (we hold its frame); the barrier is recorded into wgpu's
+        // open command buffer ahead of the passes that sample it, and wgpu was told the
+        // texture starts in the sampling state.
+        unsafe {
+            encoder.as_hal_mut::<hal_vk::Api, _, _>(|hal| {
+                let Some(hal) = hal else { return };
+                let barrier = vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                    .dst_stage_mask(
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER
+                            | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    )
+                    .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                    .old_layout(current)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    });
+                let barriers = [barrier];
+                let info = vk::DependencyInfo::default().image_memory_barriers(&barriers);
+                device.cmd_pipeline_barrier2(hal.raw_handle(), &info);
+            });
+        }
+        Some(encoder.finish())
+    }
+
+    /// A frame of planes of its own, as an upload has them: `y` and `uv` (half its size) in
+    /// any sampleable formats. A copy of a decoded frame that a reader keeps (`backwards`).
+    pub(crate) fn of_planes(
+        y: wgpu::Texture,
+        uv: &wgpu::Texture,
+        ten_bit: bool,
+        color: ColorInfo,
+        pts_us: Option<i64>,
+        rotation: i32,
+    ) -> Self {
+        Self {
+            y: y.create_view(&Default::default()),
+            uv: uv.create_view(&Default::default()),
+            width: y.width(),
+            height: y.height(),
+            texture: y,
+            ten_bit,
+            color,
+            pts_us,
+            rotation,
+            image: vk::Image::null(),
+            semaphore: vk::Semaphore::null(),
+            frame: None,
+        }
+    }
+
+    /// Whether the frame is FFmpeg's picture, which its decoder needs back (not an upload or a
+    /// copy of its own).
+    pub(crate) fn is_decoders(&self) -> bool {
+        self.frame.is_some()
+    }
+
+    /// Hands the frame back to FFmpeg once the GPU has finished the work submitted so far.
+    pub fn release_after(self, queue: &wgpu::Queue) {
+        queue.on_submitted_work_done(move || drop(self));
+    }
+}
+
+/// Imports frames decoded on the shared device.
+pub struct FrameImporter {
+    gpu: Arc<SharedDevice>,
+    raw: ash::Device,
+}
+
+impl FrameImporter {
+    pub fn new(gpu: Arc<SharedDevice>) -> Result<Self, ImportError> {
+        let raw = unsafe { gpu.device.as_hal::<hal_vk::Api>() }
+            .ok_or(ImportError::NotVulkan)?
+            .raw_device()
+            .clone();
+        Ok(Self { gpu, raw })
+    }
+
+    /// Wraps a frame decoded on the shared device as a wgpu texture. Blocks until the decode
+    /// is done.
+    pub fn import(&self, frame: Frame) -> Result<GpuFrame, ImportError> {
+        import_frame(&self.gpu, &self.raw, frame)
+    }
+}
+
+fn import_frame(
+    gpu: &Arc<SharedDevice>,
+    raw: &ash::Device,
+    frame: Frame,
+) -> Result<GpuFrame, ImportError> {
+    let vk_frame = frame.vk().ok_or(ImportError::NotOnGpu)?;
+    let picture = frame.picture_format();
+    let (format, ten_bit) = match picture {
+        sys::AVPixelFormat::AV_PIX_FMT_NV12 => (wgpu::TextureFormat::NV12, false),
+        sys::AVPixelFormat::AV_PIX_FMT_P010LE => (wgpu::TextureFormat::P010, true),
+        other => return Err(ImportError::Format(other.0)),
+    };
+    let (image, semaphore, value) =
+        vk_frame.with_locked(|vkf| (vkf.img[0] as u64, vkf.sem[0] as u64, vkf.sem_value[0]));
+    let (image, semaphore) = (
+        vk::Image::from_raw(image),
+        vk::Semaphore::from_raw(semaphore),
+    );
+
+    let hal_device = unsafe { gpu.device.as_hal::<hal_vk::Api>() }.ok_or(ImportError::NotVulkan)?;
+
+    // Wait until the decoder has written the picture.
+    let semaphores = [semaphore];
+    let values = [value];
+    let wait = vk::SemaphoreWaitInfo::default()
+        .semaphores(&semaphores)
+        .values(&values);
+    unsafe { raw.wait_semaphores(&wait, 5_000_000_000) }.map_err(ImportError::Wait)?;
+
+    let (width, height) = (frame.width() as u32, frame.height() as u32);
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let hal_desc = wgpu_hal::TextureDescriptor {
+        label: Some("decoded frame"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUses::RESOURCE,
+        memory_flags: wgpu_hal::MemoryFlags::empty(),
+        view_formats: Vec::new(),
+    };
+    // SAFETY: FFmpeg owns the image and its memory; the drop callback leaves both alone, and
+    // the frame that keeps them alive is held by the returned GpuFrame.
+    let hal_texture = unsafe {
+        hal_device.texture_from_raw(
+            image,
+            &hal_desc,
+            Some(Box::new(|| {})),
+            hal_vk::TextureMemory::External,
+        )
+    };
+    drop(hal_device);
+    let texture = unsafe {
+        gpu.device.create_texture_from_hal::<hal_vk::Api>(
+            hal_texture,
+            &wgpu::TextureDescriptor {
+                label: Some("decoded frame"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::TextureUses::RESOURCE,
+        )
+    };
+    let (y_format, uv_format) = if ten_bit {
+        (
+            wgpu::TextureFormat::R16Unorm,
+            wgpu::TextureFormat::Rg16Unorm,
+        )
+    } else {
+        (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+    };
+    let y = texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("luma"),
+        format: Some(y_format),
+        aspect: wgpu::TextureAspect::Plane0,
+        ..Default::default()
+    });
+    let uv = texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("chroma"),
+        format: Some(uv_format),
+        aspect: wgpu::TextureAspect::Plane1,
+        ..Default::default()
+    });
+    Ok(GpuFrame {
+        texture,
+        y,
+        uv,
+        ten_bit,
+        color: frame.color(),
+        width,
+        height,
+        pts_us: frame.pts_us(),
+        rotation: 0,
+        image,
+        semaphore,
+        frame: Some(frame),
+    })
+}
+
+/// Uploads a frame decoded in software (the fallback path, and CI without video queues) as the
+/// same two planes a GPU frame has: 8-bit pictures as `R8`/`Rg8`, 10-bit ones as `R16`/`Rg16`.
+pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, ImportError> {
+    use sys::AVPixelFormat as F;
+    let format = frame.picture_format();
+    let ten_bit = match format {
+        F::AV_PIX_FMT_YUV420P | F::AV_PIX_FMT_YUVJ420P | F::AV_PIX_FMT_NV12 => false,
+        F::AV_PIX_FMT_YUV420P10LE | F::AV_PIX_FMT_P010LE => true,
+        // Any other layout (4:2:2, 4:4:4, RGB) is converted to NV12 or P010 first.
+        other => {
+            let converted =
+                clipra_media::to_nv12(frame).map_err(|_| ImportError::Format(other.0))?;
+            return upload_frame(gpu, &converted);
+        }
+    };
+    let (width, height) = (frame.width() as u32, frame.height() as u32);
+    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+    let bpc = if ten_bit { 2usize } else { 1 };
+
+    // Luma rows, without padding, and interleaved chroma (as NV12 / P010 hold it).
+    let (y_data, y_stride) = frame.plane(0).ok_or(ImportError::Format(format.0))?;
+    let mut luma = Vec::with_capacity(width as usize * height as usize * bpc);
+    for row in 0..height as usize {
+        let line = &y_data[row * y_stride..row * y_stride + width as usize * bpc];
+        if format == F::AV_PIX_FMT_YUV420P10LE {
+            // 10 bits in the low bits: move them up as P010 has them.
+            for px in line.as_chunks::<2>().0 {
+                luma.extend_from_slice(&(u16::from_le_bytes(*px) << 6).to_le_bytes());
+            }
+        } else {
+            luma.extend_from_slice(line);
+        }
+    }
+    let mut chroma = Vec::with_capacity(cw as usize * ch as usize * 2 * bpc);
+    match format {
+        F::AV_PIX_FMT_NV12 | F::AV_PIX_FMT_P010LE => {
+            let (uv, stride) = frame.plane(1).ok_or(ImportError::Format(format.0))?;
+            for row in 0..ch as usize {
+                chroma.extend_from_slice(&uv[row * stride..row * stride + cw as usize * 2 * bpc]);
+            }
+        }
+        _ => {
+            let (u, us) = frame.plane(1).ok_or(ImportError::Format(format.0))?;
+            let (v, vs) = frame.plane(2).ok_or(ImportError::Format(format.0))?;
+            for row in 0..ch as usize {
+                for col in 0..cw as usize {
+                    if ten_bit {
+                        let at = |p: &[u8], s: usize| {
+                            (u16::from_le_bytes([p[row * s + col * 2], p[row * s + col * 2 + 1]])
+                                << 6)
+                                .to_le_bytes()
+                        };
+                        chroma.extend_from_slice(&at(u, us));
+                        chroma.extend_from_slice(&at(v, vs));
+                    } else {
+                        chroma.push(u[row * us + col]);
+                        chroma.push(v[row * vs + col]);
+                    }
+                }
+            }
+        }
+    }
+
+    let plane = |label, w: u32, h: u32, format, data: &[u8], bytes_per_texel: u32| {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * bytes_per_texel),
+                rows_per_image: Some(h),
+            },
+            texture.size(),
+        );
+        texture
+    };
+    let (yf, uvf) = if ten_bit {
+        (
+            wgpu::TextureFormat::R16Unorm,
+            wgpu::TextureFormat::Rg16Unorm,
+        )
+    } else {
+        (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+    };
+    let y_tex = plane("luma", width, height, yf, &luma, bpc as u32);
+    let uv_tex = plane("chroma", cw, ch, uvf, &chroma, 2 * bpc as u32);
+    Ok(GpuFrame {
+        y: y_tex.create_view(&Default::default()),
+        uv: uv_tex.create_view(&Default::default()),
+        texture: y_tex,
+        ten_bit,
+        color: frame.color(),
+        width,
+        height,
+        pts_us: frame.pts_us(),
+        rotation: 0,
+        image: vk::Image::null(),
+        semaphore: vk::Semaphore::null(),
+        frame: None,
+    })
+}
+
+/// Reads an `Rgba8Unorm` texture back to memory (tests and the M1 spike's checks).
+pub fn read_rgba(gpu: &SharedDevice, texture: &wgpu::Texture) -> Vec<u8> {
+    let (w, h) = (texture.width(), texture.height());
+    let padded = (w * 4).div_ceil(256) * 256;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: padded as u64 * h as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(h),
+            },
+        },
+        texture.size(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map the readback buffer"));
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("wait for the GPU");
+    let data = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("map the readback buffer");
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for row in 0..h as usize {
+        out.extend_from_slice(&data[row * padded as usize..row * padded as usize + w as usize * 4]);
+    }
+    out
+}
+
+impl Drop for GpuFrame {
+    fn drop(&mut self) {
+        // The texture view and texture go first (fields), then the frame returns to FFmpeg.
+        self.frame.take();
+    }
+}

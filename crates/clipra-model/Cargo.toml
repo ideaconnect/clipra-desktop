@@ -1,0 +1,18 @@
+[package]
+name = "clipra-model"
+description = "Clipra's project model: schema, edit commands, undo and the timeline maths"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

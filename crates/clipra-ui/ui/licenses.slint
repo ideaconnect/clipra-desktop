@@ -1,0 +1,191 @@
+// Open-source licenses (mobile `LicensesScreen` and `LicenseTextScreen`; spec section 21,
+// ADR 0002): every component Clipra ships with its license, and the license text. Desktop: the
+// list and the text side by side; the Rust crates come from the dependency tree
+// (`cargo xtask licenses`), and FFmpeg's row carries the source offer.
+//
+// The Rust view model (src/licenses.rs) fills `LicensesState` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { Divider, Pressable } from "components/base.slint";
+import { SecondaryButton } from "components/buttons.slint";
+import { ScreenHeader } from "components/rows.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+// A row of the list: a component and its license, or a group's heading.
+export struct LicenseRow {
+    title: string,
+    license: string,
+    heading: bool,
+}
+
+export global LicensesState {
+    in property <[LicenseRow]> rows;
+    in-out property <int> selected: -1;
+    callback select(index: int);
+    // The selected component: its name, the license it is used under, a note (FFmpeg's source
+    // offer) and the license text.
+    in property <string> title;
+    in property <string> license;
+    in property <string> note;
+    in property <bool> has-source-offer;
+    in property <string> text;
+    callback open-source-offer();
+    callback back();
+}
+
+component LicenseItem inherits Pressable {
+    in property <LicenseRow> item;
+    in property <bool> selected;
+
+    min-height: 56px;
+    border-radius: Theme.radius-button;
+    background: root.selected ? Theme.accent-selected-background : root.hovered ? Theme.surface-raised : Theme.surface;
+    border-width: root.selected ? 1.5px : 0;
+    border-color: Theme.accent;
+    accessible-label: root.item.title;
+    accessible-description: root.item.license;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+
+    VerticalLayout {
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-6;
+        padding-top: Theme.space-4;
+        padding-bottom: Theme.space-4;
+        alignment: center;
+        spacing: Theme.space-0;
+        Text {
+            text: root.item.title;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: Theme.chip-weight;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        Text {
+            text: root.item.license;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.meta-size;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+export component LicensesScreen inherits Rectangle {
+    background: Theme.background;
+    accessible-role: groupbox;
+    accessible-label: @tr("Open-source licenses");
+
+    VerticalLayout {
+        ScreenHeader {
+            title: @tr("Open-source licenses");
+            back => {
+                LicensesState.back();
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // The components.
+            ListView {
+                width: 400px;
+                for row[i] in LicensesState.rows: Rectangle {
+                    height: row.heading ? 44px : item.preferred-height + Theme.space-1;
+                    if row.heading: Text {
+                        x: Theme.space-9;
+                        y: parent.height - self.height - Theme.space-2;
+                        text: row.title;
+                        color: Theme.text-secondary;
+                        font-size: Theme.section-label-size;
+                        font-weight: Theme.section-label-weight;
+                    }
+                    item := LicenseItem {
+                        visible: !row.heading;
+                        enabled: !row.heading;
+                        x: Theme.space-7;
+                        width: parent.width - Theme.space-7 - Theme.space-5;
+                        height: parent.height - Theme.space-1;
+                        item: row;
+                        selected: i == LicensesState.selected;
+                        accessible-item-index: i;
+                        accessible-item-count: LicensesState.rows.length;
+                        clicked => {
+                            LicensesState.select(i);
+                        }
+                    }
+                }
+            }
+
+            Divider {
+                width: 1px;
+            }
+
+            // The selected one's license.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-left: Theme.space-9;
+                padding-right: Theme.space-5;
+                padding-top: Theme.space-8;
+                spacing: Theme.space-3;
+                Text {
+                    text: LicensesState.title;
+                    color: Theme.text-primary;
+                    font-family: Theme.screen-title-family;
+                    font-size: Theme.header-title-size + 3px;
+                    font-weight: Theme.screen-title-weight;
+                    wrap: word-wrap;
+                }
+                if LicensesState.license != "": Text {
+                    text: LicensesState.license;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.caption-size;
+                    wrap: word-wrap;
+                }
+                if LicensesState.note != "": Rectangle {
+                    border-radius: Theme.radius-card;
+                    background: Theme.surface;
+                    HorizontalLayout {
+                        padding: Theme.space-6;
+                        spacing: Theme.space-6;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: LicensesState.note;
+                            color: Theme.text-primary;
+                            font-size: Theme.section-label-size;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        if LicensesState.has-source-offer: VerticalLayout {
+                            alignment: center;
+                            SecondaryButton {
+                                text: @tr("Get the source");
+                                icon: @image-url("icons/globe.svg");
+                                clicked => {
+                                    LicensesState.open-source-offer();
+                                }
+                            }
+                        }
+                    }
+                }
+                text-view := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: license-text.preferred-height + Theme.space-9;
+                    license-text := Text {
+                        y: Theme.space-3;
+                        width: text-view.visible-width - Theme.space-5;
+                        text: LicensesState.text;
+                        color: Theme.text-secondary;
+                        font-size: Theme.section-label-size;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                }
+            }
+        }
+    }
+}

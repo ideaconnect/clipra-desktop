@@ -1,0 +1,198 @@
+//! The mobile project format (ADR 0003): documents written by the mobile `ProjectJson`
+//! (kotlinx.serialization, `encodeDefaults = true`, `explicitNulls = false`) read here, and
+//! documents written here are the same JSON trees.
+
+use clipra_model::*;
+use serde_json::Value;
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// The project of the mobile `ProjectJsonTest`.
+fn lisbon() -> Project {
+    let mut video = Clip::new("c1", ClipType::Video, 0, 9_200_000);
+    video.source = Some(MediaRef::new("sha256-abc", 500_000, 9_700_000));
+    video.opacity = Keyframed::with_keyframes(
+        1.0,
+        vec![
+            Keyframe::new(0, 0.0),
+            Keyframe::with_easing(400_000, 1.0, Easing::Linear),
+        ],
+    );
+    video.blend = BlendMode::Screen;
+    video.effects = vec![Effect::new("warm", 0.8)];
+    video.audio = AudioSettings {
+        volume: 1.2,
+        loudness_target: Some(-14),
+        ..Default::default()
+    };
+
+    let mut text = Clip::new("t1", ClipType::Text, 1_000_000, 3_000_000);
+    text.text = Some(TextSpec::new("Day one"));
+    text.transform = Keyframed::new(Transform {
+        y: -0.3,
+        scale: 0.8,
+        ..Default::default()
+    });
+
+    let mut asset = MediaAsset::new(
+        "sha256-abc",
+        "content://media/picker/0/video/42",
+        MediaKind::Video,
+    );
+    asset.display_name = "sunset.mp4".into();
+    asset.duration_us = 12_000_000;
+    asset.width = 1080;
+    asset.height = 1920;
+    asset.has_audio = true;
+
+    let mut l1 = Layer::new("L1");
+    l1.clips.push(video);
+    let mut l2 = Layer::new("L2");
+    l2.muted = true;
+    l2.clips.push(text);
+
+    Project {
+        format: Format {
+            ratio: AspectRatio::Portrait9x16,
+            resolution: Resolution::Fhd,
+            frame_rate: FrameRate::Fps30,
+            ..Default::default()
+        },
+        created_at_millis: 1_761_600_000_000,
+        media: vec![asset],
+        layers: vec![l1, l2],
+        transitions: vec![Transition::new("tr1", "L1", 9_200_000, "dissolve")],
+        links: vec![LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["c1".into(), "t1".into()],
+        }],
+        transcripts: vec![Transcript::new(
+            "c1",
+            "en",
+            vec![
+                Word::new("We", 0, 200_000),
+                Word::with("um", 200_000, 500_000, 0.6, WordKind::Filler),
+            ],
+        )],
+        ..Project::new("p1", "Lisbon weekend")
+    }
+}
+
+fn tree(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn reads_a_mobile_document() {
+    let project = ProjectJson::new()
+        .decode(&fixture("mobile-lisbon.json"))
+        .unwrap();
+    assert_eq!(project, lisbon());
+}
+
+#[test]
+fn writes_what_the_mobile_app_writes() {
+    let written = ProjectJson::new().encode(&lisbon());
+    assert_eq!(tree(&written), tree(&fixture("mobile-lisbon.json")));
+}
+
+#[test]
+fn every_field_round_trips() {
+    let json = ProjectJson::new();
+    let text = fixture("mobile-everything.json");
+    let project = json.decode(&text).unwrap();
+    assert_eq!(tree(&json.encode(&project)), tree(&text));
+
+    let v1 = &project.layers[0].clips[0];
+    assert_eq!(v1.speed.custom.as_deref(), Some(&[0.5, 1.0, 2.0][..]));
+    assert_eq!(v1.cell, Some(3));
+    assert_eq!(v1.audio.voice_cleanup.unwrap().engine, VoiceEngine::RnNoise);
+    assert_eq!(
+        v1.color.as_ref().unwrap().hsl[&HueRange::Reds].luminance,
+        -10.0
+    );
+    assert_eq!(v1.cutout.as_ref().unwrap().key.unwrap().similarity, 0.42);
+    let settings = project.export_settings.as_ref().unwrap();
+    assert_eq!(settings.codec, export::VideoCodec::Av1);
+    assert!(settings.extras.contains(&export::ExportExtra::Project));
+    assert_eq!(project.media[0].display_size(), Size::new(2160, 3840));
+}
+
+#[test]
+fn documents_carry_the_schema_version() {
+    let document = tree(&ProjectJson::new().encode(&lisbon()));
+    assert_eq!(document["version"], SCHEMA_VERSION);
+}
+
+#[test]
+fn times_are_microseconds_and_no_cache_paths() {
+    let text = ProjectJson::new().encode(&lisbon());
+    assert!(text.contains("\"durationUs\":9200000"));
+    assert!(!text.contains("/data/"));
+    assert!(!text.contains("cache"));
+}
+
+#[test]
+fn unknown_fields_from_a_newer_build_are_ignored() {
+    let mut document = tree(&ProjectJson::new().encode(&lisbon()));
+    document["futureField"] = Value::Bool(true);
+    document["layers"][0]["clips"][0]["desktopOnly"] = Value::from(3);
+    let project = ProjectJson::new().decode(&document.to_string()).unwrap();
+    assert_eq!(project, lisbon());
+}
+
+#[test]
+fn missing_fields_take_the_mobile_defaults() {
+    let project = ProjectJson::new()
+        .decode(r#"{"id":"p","name":"n","layers":[{"id":"L1","clips":[{"id":"c","type":"Photo","startUs":0,"durationUs":5}]}]}"#)
+        .unwrap();
+    let clip = &project.layers[0].clips[0];
+    assert_eq!(clip.speed.ramp_steps, 32);
+    assert_eq!(clip.opacity.value, 1.0);
+    assert_eq!(clip.transform.value.scale, 1.0);
+    assert!(project.caption_options.highlight_words);
+    assert_eq!(project.version, 1);
+    assert_eq!(Project::new("e", "Empty").layers[0].id, "L1");
+}
+
+#[test]
+fn migrations_run_in_order_up_to_the_current_version() {
+    // Version 1 named the project "title"; version 2 calls it "name" (a test-only schema).
+    fn rename_title(
+        mut document: serde_json::Map<String, Value>,
+    ) -> serde_json::Map<String, Value> {
+        let title = document.remove("title").unwrap();
+        document.insert("name".into(), title);
+        document
+    }
+    let migrating = ProjectJson::with_migrations(vec![rename_title]);
+    let v1 = r#"{"version":1,"id":"p1","title":"Old project","format":{"ratio":"Square1x1"}}"#;
+    let migrated = migrating.decode(v1).unwrap();
+    assert_eq!(migrated.name, "Old project");
+    assert_eq!(migrated.format.ratio, AspectRatio::Square1x1);
+    assert_eq!(migrated.version, 2);
+}
+
+#[test]
+fn a_document_from_a_newer_version_is_refused() {
+    let future = format!(
+        r#"{{"version":{},"id":"p1","name":"x"}}"#,
+        SCHEMA_VERSION + 1
+    );
+    assert!(matches!(
+        ProjectJson::new().decode(&future),
+        Err(ProjectJsonError::NewerVersion(2))
+    ));
+}
+
+#[test]
+fn duration_is_where_the_last_clip_ends() {
+    assert_eq!(lisbon().duration_us(), 9_200_000);
+    assert_eq!(Project::new("empty", "Empty").duration_us(), 0);
+}

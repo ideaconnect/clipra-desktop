@@ -18,8 +18,8 @@ The developer's machines are both AMD on Linux: the reference machine (Ryzen AI 
 
 ### Performance budgets
 
-6. **Reference machine (Strix Halo):** cold start under 1.5 s; a 4K30 project with 3 video layers and 2 effects each previews at 29 fps or more; a 1080p60 project with 6 layers previews in real time; a frame is on screen less than 150 ms after a seek, without proxies; a 42 s 3-layer 4K30 export to HEVC takes less than 42 s; Whisper base transcribes 42 s in under 3 s; Cutout runs in real time on a 1080p preview.
-7. **Minimum machine (Suseł):** cold start under 2 s; a 1080p30 project with 3 video layers and 2 effects each previews at 29 fps or more, with 4K sources decoded in hardware and drawn at 1080p; a frame on screen less than 250 ms after a seek; a 42 s 3-layer 1080p30 export to HEVC in under 42 s; Whisper base on 42 s in under 10 s; Cutout in real time on a 720p preview. 4K projects are allowed but have no budget.
+6. **Reference machine (Strix Halo):** cold start under 1.5 s; a 4K30 project with 3 video layers and 2 effects each previews at 29 fps or more; a 1080p60 project with 6 layers previews in real time; a frame of the new place is on screen less than 150 ms after a seek, without proxies (the frame due may follow; `docs/benchmarks.md`); a 42 s 3-layer 4K30 export to HEVC takes less than 42 s; Whisper base transcribes 42 s in under 3 s; Cutout runs in real time on a 1080p preview.
+7. **Minimum machine (Suseł):** cold start under 2 s; a 1080p30 project with 3 video layers and 2 effects each previews at 29 fps or more, with 4K sources decoded in hardware and drawn at 1080p; a frame of the new place on screen less than 250 ms after a seek; a 42 s 3-layer 1080p30 export to HEVC in under 42 s; Whisper base on 42 s in under 10 s; Cutout in real time on a 720p preview. 4K projects are allowed but have no budget.
 
 ### Packaging and updates
 

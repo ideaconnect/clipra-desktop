@@ -1509,7 +1509,8 @@
    "goal": "xtask ffmpeg builds FFmpeg 9.x as shared libraries without GPL parts, with Vulkan, VA-API, dav1d, SVT-AV1, openh264 and libopus.",
    "acceptance": [
     "configure shows no gpl, version3 or nonfree",
-    "The app runs against it"
+    "The app runs against it",
+    "It carries a patch (sent upstream) so av1_vulkan writes the real render size: FFmpeg 9.0.2 writes the 16-aligned surface size, so a 1080p AV1 export decodes as 1088 lines"
    ],
    "depends": [
     "M6-export"

@@ -1,0 +1,1387 @@
+// The editor (TabletEditor board, design/canvas/TabletEditor.dc.html; spec sections 3 and 20):
+// header, tool rail, library panel, preview, inspector and the timeline with its toolbar.
+//
+// The Rust view model fills `EditorState` and handles its callbacks; the screen holds no
+// project state of its own.
+
+import { Theme } from "theme.slint";
+import { DialogKeys, Divider, EditorPanes, Icons, KeyboardFocus, Metrics, Pressable } from "components/base.slint";
+import { Splitter } from "components/splitter.slint";
+import { GhostButton, IconButton, PrimaryButton, SecondaryButton, TogglePill } from "components/buttons.slint";
+import { MonoBadge } from "components/chips.slint";
+import { TabStrip } from "components/segmented.slint";
+import { Slider } from "components/controls.slint";
+import { ToolRailItem } from "components/cards.slint";
+import { ClipKind, ClipMenu, LayerMenu, LayerView, Timeline, TimelineClipView, TransitionView } from "timeline.slint";
+import { Inspector } from "inspector/inspector.slint";
+import { TransformOverlay } from "inspector/overlay.slint";
+import { ExportState, ExportStatus, ExportStatusPill } from "export.slint";
+import { CaptionsState } from "captions/captions.slint";
+import { CaptionsInspector, CaptionsLibrary, CaptionsToolbar } from "captions/panel.slint";
+import { AutoCaptionsDialog, ImportSrtDialog, TranslateDialog } from "captions/dialogs.slint";
+import { CutBands, EditByTextPanel, EditByTextToolbar } from "transcript.slint";
+import { LibraryInspector, LibraryState, VoiceoverStage } from "library/state.slint";
+import { SafeAreaGuide, TextInspector, TextLibrary } from "library/text.slint";
+import { EffectStack, FiltersLibrary } from "library/effects.slint";
+import { MaskState } from "masks/state.slint";
+import { MaskPanel } from "masks/panel.slint";
+import { MaskOverlay } from "masks/overlay.slint";
+import { CutoutState } from "cutout/state.slint";
+import { CutoutPanel } from "cutout/panel.slint";
+import { CutoutOverlay } from "cutout/overlay.slint";
+import { TransitionInspector, TransitionsLibrary } from "library/transitions.slint";
+import { AudioLibrary, VoiceoverPanel } from "library/audio.slint";
+import { StabilizePanel, StabilizeState } from "stabilize.slint";
+
+// The tool rail: which panel the library column shows.
+export enum EditorTool { media, audio, text, effects, transitions, captions }
+
+// The media library tabs. Desktop: "Files" instead of mobile's "Gallery" (native file dialogs).
+export enum MediaSource { project, files }
+
+export enum TimelineTool { split, delete, duplicate, speed, freeze, stabilize, detach-audio, linked, add-layer }
+
+// What the editor tells the user in a toast (mobile `EditorMessage`).
+export enum EditorMessage {
+    none,
+    layer-locked,
+    no-room,
+    cant-split-here,
+    not-available,
+    import-failed,
+    needs-picture,
+    needs-cut,
+    needs-sound,
+    needs-microphone,
+    microphone-unavailable,
+    pick-clip-to-link,
+    unlinked,
+    not-saved,
+    original-missing,
+    relinked,
+    relink-wrong-kind,
+}
+
+// A media asset in the library panel.
+export struct MediaItemView {
+    name: string,
+    // "0:09"; photos show "IMG" instead.
+    duration: string,
+    // video, photo, audio (music) or voice: the tile's look.
+    kind: ClipKind,
+    thumbnail: image,
+    // Used in the project: the check badge.
+    used: bool,
+}
+
+// A file in the Missing media sheet (#216).
+export struct MissingFileView {
+    name: string,
+    kind: ClipKind,
+    // "Video · 0:42 · 120 MB"
+    details: string,
+    // "Taken Nov 5, 2026 · 3 clips", or "Not on the timeline".
+    usage: string,
+}
+
+export global EditorState {
+    // Header.
+    in property <string> project-name;
+    // "16:9 · 3840×2160 · 30 fps · proxies · auto-saved"
+    in property <string> format-line;
+    // The format pill: "16:9 · 4K".
+    in property <string> format-label;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    callback close();
+    callback undo();
+    callback redo();
+    callback format-clicked();
+    callback export();
+
+    // Tool rail and library panel.
+    in-out property <EditorTool> tool: EditorTool.media;
+    callback tool-changed(tool: EditorTool);
+    in-out property <MediaSource> media-source: MediaSource.project;
+    callback media-source-changed(source: MediaSource);
+    // The library's items for the current source.
+    in property <[MediaItemView]> media;
+    callback import-media();
+    // A click adds the item at the playhead.
+    callback media-activated(index: int);
+    // A library item being dragged (-1: none) at a window position, the lane and time
+    // (timeline pixels) under it, and the drop.
+    in-out property <int> drag-media: -1;
+    in-out property <length> drag-x;
+    in-out property <length> drag-y;
+    in-out property <int> drop-lane: -1;
+    in-out property <length> drop-x;
+    callback media-dropped(index: int);
+
+    // Preview.
+    in property <image> frame;
+    // The project's width / height, which sizes the preview frame.
+    in property <float> frame-aspect: 16 / 9;
+    // "00:07.12" and "00:42.00"
+    in property <string> timecode;
+    in property <string> duration;
+    in property <bool> playing;
+    // "Fit · 14%"
+    in property <string> zoom-label;
+    callback play-pause();
+    callback previous-frame();
+    callback next-frame();
+    callback preview-zoom-clicked();
+    callback full-screen();
+    // The preview fills the screen (F; Esc leaves it).
+    in property <bool> full-screen-shown;
+
+    // Timeline toolbar.
+    // Clip tools (Split to Detach audio) need a selected clip.
+    in property <bool> clip-tools-enabled;
+    // The selected clip is in a link group.
+    in property <bool> linked;
+    in-out property <bool> snap: true;
+    in-out property <bool> ripple: true;
+    callback timeline-tool(tool: TimelineTool);
+    callback snap-changed(on: bool);
+    callback ripple-changed(on: bool);
+    // 0 (whole project) .. 1 (frames).
+    in-out property <float> timeline-zoom: 0.45;
+    callback timeline-zoom-changed(zoom: float);
+    callback zoom-in();
+    callback zoom-out();
+
+    // Timeline.
+    in property <[TimelineClipView]> clips;
+    in property <[LayerView]> layers;
+    in property <[TransitionView]> transitions;
+    // The layer of the selected clip (-1: none).
+    in property <int> current-layer: -1;
+    in property <length> timeline-scroll;
+    in property <length> playhead;
+    in property <float> pixels-per-second: Theme.timeline-pixels-per-second;
+    callback clip-clicked(index: int);
+    // Move the playhead to a timeline pixel.
+    callback seek(x: length);
+    callback transition-clicked(index: int);
+    callback layer-visibility-toggled(layer: int);
+    callback layer-mute-toggled(layer: int);
+    callback layer-lock-toggled(layer: int);
+    // Gestures on the timeline (see `Timeline`).
+    callback clip-moved(index: int, dx: length, lane: int);
+    callback clip-trimmed(index: int, start: bool, dx: length);
+    callback timeline-scrolled(dx: length);
+    callback timeline-zoomed(steps: float, at: length);
+    callback clip-menu(index: int, action: ClipMenu);
+    callback layer-menu(layer: int, action: LayerMenu);
+    // A media item's menu: add it at the playhead, or show its file.
+    callback media-show-file(index: int);
+    callback timeline-keyframe-clicked(index: int, keyframe: int);
+    callback timeline-keyframe-moved(index: int, keyframe: int, dx: length);
+    // The width of the timeline's lanes on screen.
+    in-out property <length> timeline-view-width;
+
+    // Missing media (#213, #216): the sheet with the files to find, and the question when a
+    // picked file isn't the one the project used.
+    in property <[MissingFileView]> missing-files;
+    in-out property <bool> missing-shown;
+    callback missing-clicked(index: int);
+    callback find-missing(index: int);
+    in property <bool> relink-shown;
+    in property <string> relink-body;
+    callback relink-use();
+    callback relink-cancel();
+
+    // The toast; `none` hides it.
+    in property <EditorMessage> message: EditorMessage.none;
+}
+
+component EditorHeader inherits Rectangle {
+    height: Metrics.editor-header-height;
+
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-7;
+        spacing: Theme.space-3;
+        cross-axis-alignment: center;
+
+        IconButton {
+            icon: Icons.close;
+            icon-size: 22px;
+            label: @tr("Close project");
+            clicked => {
+                EditorState.close();
+            }
+        }
+        Image {
+            source: Icons.logo;
+            width: 26px;
+            height: 26px;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            padding-left: Theme.space-1;
+            spacing: 1px;
+            alignment: center;
+            Text {
+                text: EditorState.project-name;
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.header-title-weight;
+                overflow: elide;
+            }
+            Text {
+                text: EditorState.format-line;
+                color: Theme.text-secondary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        IconButton {
+            icon: Icons.undo;
+            label: @tr("Undo");
+            enabled: EditorState.can-undo;
+            clicked => {
+                EditorState.undo();
+            }
+        }
+        IconButton {
+            icon: Icons.redo;
+            label: @tr("Redo");
+            enabled: EditorState.can-redo;
+            clicked => {
+                EditorState.redo();
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        SecondaryButton {
+            height: 40px;
+            text: EditorState.format-label;
+            icon: Icons.full-screen;
+            accessible-label: @tr("Format {}", EditorState.format-label);
+            clicked => {
+                EditorState.format-clicked();
+            }
+        }
+        // The export running in the background, or its result (spec section 16).
+        if ExportState.status != ExportStatus.none: ExportStatusPill { }
+        PrimaryButton {
+            compact: true;
+            text: @tr("Export");
+            icon: Icons.export;
+            clicked => {
+                EditorState.export();
+            }
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}
+
+component ToolRail inherits Rectangle {
+    width: Metrics.tool-rail-width;
+    accessible-role: tab-list;
+    accessible-label: @tr("Tools");
+
+    VerticalLayout {
+        padding-top: Theme.space-3;
+        padding-left: Theme.space-1;
+        spacing: Theme.space-1;
+        alignment: start;
+        for item in [
+            { tool: EditorTool.media, text: @tr("Media"), icon: Icons.image },
+            { tool: EditorTool.audio, text: @tr("Audio"), icon: Icons.music },
+            { tool: EditorTool.text, text: @tr("Text"), icon: Icons.text },
+            { tool: EditorTool.effects, text: @tr("Effects"), icon: Icons.filters },
+            { tool: EditorTool.transitions, text: @tr("Transitions"), icon: Icons.transition },
+            { tool: EditorTool.captions, text: @tr("Captions"), icon: Icons.captions },
+        ]: ToolRailItem {
+            text: item.text;
+            icon: item.icon;
+            active: EditorState.tool == item.tool;
+            clicked => {
+                if EditorState.tool != item.tool {
+                    EditorState.tool = item.tool;
+                    EditorState.tool-changed(item.tool);
+                }
+            }
+        }
+    }
+
+    Divider {
+        x: parent.width - self.width;
+        width: Metrics.divider;
+    }
+}
+
+// One media tile: thumbnail with duration and used badge, name below.
+component MediaTile inherits Pressable {
+    in property <MediaItemView> item;
+    private property <bool> audio: root.item.kind == ClipKind.audio || root.item.kind == ClipKind.voice;
+    private property <color> audio-color: root.item.kind == ClipKind.voice ? Theme.clip-voice-wave : Theme.clip-music-wave;
+
+    border-radius: Theme.radius-thumb;
+    accessible-label: root.item.name + ", " + (root.item.kind == ClipKind.photo ? @tr("photo") : root.item.duration) + (root.item.used ? ", " + @tr("used in project") : "");
+
+    thumb := Rectangle {
+        y: 0;
+        height: 50px;
+        border-radius: Theme.radius-thumb + 2px;
+        clip: true;
+        background: !root.audio ? Theme.surface-raised : root.item.kind == ClipKind.voice ? Theme.clip-voice.darker(1.1) : Theme.clip-music.darker(0.85);
+        if !root.audio: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.item.thumbnail;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if root.audio: Image {
+            width: 20px;
+            height: 20px;
+            source: Icons.music;
+            colorize: root.audio-color;
+            accessible-role: none;
+        }
+        MonoBadge {
+            x: parent.width - self.width - Theme.space-1;
+            y: parent.height - self.height - Theme.space-1;
+            text: root.item.kind == ClipKind.photo ? @tr("IMG") : root.item.duration;
+            font-size: Theme.clip-label-size;
+            padding-x: Theme.space-1;
+            padding-y: 1px;
+            border-radius: Theme.radius-thumb - 2px;
+        }
+        if root.item.used: Rectangle {
+            x: Theme.space-1;
+            y: Theme.space-1;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: Theme.accent;
+            Image {
+                width: 10px;
+                height: 10px;
+                source: Icons.check;
+                colorize: Theme.on-accent;
+                accessible-role: none;
+            }
+        }
+        if root.hovered: Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+        }
+    }
+    Text {
+        y: thumb.height + Theme.space-1;
+        width: parent.width;
+        text: root.item.name;
+        color: Theme.text-secondary-alt;
+        font-size: Theme.meta-size;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+component LibraryPanel inherits Rectangle {
+    width: Metrics.library-width;
+    private property <string> title: EditorState.tool == EditorTool.media ? @tr("Media") : EditorState.tool == EditorTool.audio ? @tr("Audio") : EditorState.tool == EditorTool.text ? @tr("Text") : EditorState.tool == EditorTool.effects ? @tr("Effects") : EditorState.tool == EditorTool.transitions ? @tr("Transitions") : @tr("Captions");
+    // The panels of Audio, Text, Effects and Transitions, and the voiceover, are in library/.
+    private property <bool> own: LibraryState.voiceover == VoiceoverStage.closed && (EditorState.tool == EditorTool.media || EditorState.tool == EditorTool.captions);
+    accessible-role: groupbox;
+    accessible-label: EditorState.tool == EditorTool.media ? @tr("Media library") : root.title;
+
+    if root.own: VerticalLayout {
+        padding-top: Theme.space-5;
+        padding-bottom: Theme.space-5;
+        padding-left: Theme.space-6;
+        padding-right: Theme.space-6 + Metrics.divider;
+        spacing: Theme.space-4;
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            cross-axis-alignment: center;
+            height: Theme.size-chip-height;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.header-title-size;
+                font-weight: Theme.button-weight;
+                horizontal-stretch: 1;
+                accessible-role: none;
+            }
+            if EditorState.tool == EditorTool.media: SecondaryButton {
+                height: Theme.size-chip-height;
+                border-radius: Theme.radius-segment;
+                text: @tr("Import");
+                icon: Icons.add;
+                icon-size: 16px;
+                accessible-label: @tr("Import media");
+                clicked => {
+                    EditorState.import-media();
+                }
+            }
+        }
+
+        if EditorState.tool == EditorTool.media: TabStrip {
+            items: [{ label: @tr("This project") }, { label: @tr("Files") }];
+            current: EditorState.media-source == MediaSource.project ? 0 : 1;
+            segment-height: 32px;
+            inset: 3px;
+            container-radius: Theme.radius-segment;
+            label: @tr("Media source");
+            changed(i) => {
+                EditorState.media-source = i == 0 ? MediaSource.project : MediaSource.files;
+                EditorState.media-source-changed(EditorState.media-source);
+            }
+        }
+
+        if EditorState.tool == EditorTool.media: Flickable {
+            mouse-drag-pan-enabled: false;
+            private property <length> gap: Theme.space-3;
+            private property <length> tile-width: (self.width - 2 * self.gap) / 3;
+            private property <length> tile-height: 68px;
+            vertical-stretch: 1;
+            content-height: ceil(EditorState.media.length / 3) * (self.tile-height + self.gap);
+            for item[i] in EditorState.media: MediaTile {
+                x: mod(i, 3) * (parent.tile-width + parent.gap);
+                y: floor(i / 3) * (parent.tile-height + parent.gap);
+                width: parent.tile-width;
+                height: parent.tile-height;
+                item: item;
+                draggable: true;
+                clicked => {
+                    EditorState.media-activated(i);
+                }
+                drag-moved(x, y) => {
+                    EditorState.drag-media = i;
+                    EditorState.drag-x = x;
+                    EditorState.drag-y = y;
+                }
+                drag-ended => {
+                    EditorState.media-dropped(i);
+                    EditorState.drag-media = -1;
+                }
+                ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: @tr("Add at the playhead");
+                            activated => { EditorState.media-activated(i); }
+                        }
+                        MenuItem {
+                            title: @tr("Show in file manager");
+                            activated => { EditorState.media-show-file(i); }
+                        }
+                    }
+                }
+            }
+        }
+        if EditorState.tool != EditorTool.media: Rectangle {
+            vertical-stretch: 1;
+        }
+
+        if EditorState.tool == EditorTool.media: Text {
+            text: @tr("Drag onto any layer, or click to add at the playhead. Drop above L{} to start a new layer.", max(6, EditorState.layers.length));
+            color: Theme.text-tertiary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+    }
+
+    if LibraryState.voiceover != VoiceoverStage.closed: VoiceoverPanel {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && LibraryState.voiceover == VoiceoverStage.closed && EditorState.tool == EditorTool.audio: AudioLibrary {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && EditorState.tool == EditorTool.text: TextLibrary {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && EditorState.tool == EditorTool.effects: FiltersLibrary {
+        width: parent.width - Metrics.divider;
+    }
+    if !root.own && EditorState.tool == EditorTool.transitions: TransitionsLibrary {
+        width: parent.width - Metrics.divider;
+    }
+
+    Divider {
+        x: parent.width - self.width;
+        width: Metrics.divider;
+    }
+}
+
+component PreviewPane inherits Rectangle {
+    private property <length> pad-top: Theme.space-5;
+    private property <length> transport-height: Theme.size-touch-target;
+    private property <length> avail-width: max(0px, root.width - 2 * Theme.space-9);
+    private property <length> avail-height: max(0px, root.height - root.pad-top - Theme.space-3 - root.transport-height);
+    private property <length> frame-width: min(root.avail-width, root.avail-height * EditorState.frame-aspect);
+    private property <length> frame-height: root.frame-width / max(0.01, EditorState.frame-aspect);
+    // The Mask and Cutout panels put their own marks on the preview instead of the handles.
+    private property <bool> masking: MaskState.open && EditorState.tool != EditorTool.captions;
+    private property <bool> cutting: CutoutState.open && EditorState.tool != EditorTool.captions;
+    accessible-role: groupbox;
+    accessible-label: @tr("Preview");
+
+    frame := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.pad-top;
+        width: root.frame-width;
+        height: root.frame-height;
+        background: Theme.surface-sunken;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: EditorState.frame;
+            image-fit: contain;
+            accessible-role: image;
+            accessible-label: @tr("Preview at {}", EditorState.timecode);
+        }
+        if EditorState.tool == EditorTool.text: SafeAreaGuide { }
+    }
+
+    // The selected clip's handles (src/editor/inspector/overlay.rs), over the preview above the
+    // transport.
+    if !root.masking && !root.cutting: TransformOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: transport.y;
+        frame-x: frame.x;
+        frame-y: frame.y;
+        frame-width: frame.width;
+        frame-height: frame.height;
+    }
+
+    // The mask's outline and handles (src/masks/), and the cutout's marks (src/cutout/).
+    if root.masking: MaskOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: transport.y;
+        frame-x: frame.x;
+        frame-y: frame.y;
+        frame-width: frame.width;
+        frame-height: frame.height;
+    }
+    if root.cutting: CutoutOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: transport.y;
+        frame-x: frame.x;
+        frame-y: frame.y;
+        frame-width: frame.width;
+        frame-height: frame.height;
+    }
+
+    // Transport: timecode, previous frame, play, next frame, zoom, full screen.
+    transport := Rectangle {
+        width: min(root.avail-width, max(frame.width, 480px));
+        x: (root.width - self.width) / 2;
+        y: frame.y + frame.height + Theme.space-3;
+        height: root.transport-height;
+
+        HorizontalLayout {
+            x: 0;
+            width: parent.width / 2 - 70px;
+            spacing: Theme.space-2;
+            alignment: start;
+            cross-axis-alignment: center;
+            Text {
+                text: EditorState.timecode;
+                color: Theme.text-primary;
+                font-family: Theme.meta-family;
+                font-size: Theme.section-label-size;
+            }
+            Text {
+                text: "/ " + EditorState.duration;
+                color: Theme.text-tertiary;
+                font-family: Theme.meta-family;
+                font-size: Theme.section-label-size;
+                accessible-label: @tr("of {}", EditorState.duration);
+            }
+        }
+
+        HorizontalLayout {
+            x: (parent.width - self.width) / 2;
+            width: self.preferred-width;
+            spacing: Theme.space-1;
+            cross-axis-alignment: center;
+            IconButton {
+                icon: Icons.previous-frame;
+                label: @tr("Previous frame");
+                clicked => {
+                    EditorState.previous-frame();
+                }
+            }
+            IconButton {
+                icon: EditorState.playing ? Icons.pause : Icons.play;
+                label: EditorState.playing ? @tr("Pause") : @tr("Play");
+                border-radius: self.height / 2;
+                fill: Theme.text-primary;
+                icon-color: Theme.background;
+                background: self.hovered ? Theme.text-secondary-alt : Theme.text-primary;
+                clicked => {
+                    EditorState.play-pause();
+                }
+            }
+            IconButton {
+                icon: Icons.next-frame;
+                label: @tr("Next frame");
+                clicked => {
+                    EditorState.next-frame();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            spacing: Theme.space-1;
+            cross-axis-alignment: center;
+            SecondaryButton {
+                height: Theme.size-chip-height;
+                border-radius: Theme.radius-segment;
+                fill: Theme.surface;
+                padding-x: Theme.space-4;
+                text: EditorState.zoom-label;
+                mono: true;
+                font-size: Theme.caption-size;
+                font-weight: Theme.caption-weight;
+                accessible-label: @tr("Preview zoom {}", EditorState.zoom-label);
+                clicked => {
+                    EditorState.preview-zoom-clicked();
+                }
+            }
+            IconButton {
+                height: Theme.size-chip-height;
+                icon: Icons.full-screen;
+                icon-size: 18px;
+                label: @tr("Full screen preview");
+                clicked => {
+                    EditorState.full-screen();
+                }
+            }
+        }
+    }
+}
+
+component TimelineToolbar inherits Rectangle {
+    private property <[{ tool: TimelineTool, text: string, icon: image }]> tools: [
+        { tool: TimelineTool.split, text: @tr("Split"), icon: Icons.split },
+        { tool: TimelineTool.delete, text: @tr("Delete"), icon: Icons.delete },
+        { tool: TimelineTool.duplicate, text: @tr("Duplicate"), icon: Icons.duplicate },
+        { tool: TimelineTool.speed, text: @tr("Tool" => "Speed"), icon: Icons.speed },
+        { tool: TimelineTool.freeze, text: @tr("Freeze"), icon: Icons.freeze },
+        { tool: TimelineTool.stabilize, text: @tr("Stabilize"), icon: Icons.stabilize },
+        { tool: TimelineTool.detach-audio, text: @tr("Detach audio"), icon: Icons.music },
+        { tool: TimelineTool.linked, text: @tr("Linked"), icon: Icons.link },
+        { tool: TimelineTool.add-layer, text: @tr("Add layer"), icon: Icons.layers },
+    ];
+    // The tool buttons drop their labels when the whole row would not fit (long translations,
+    // a narrow window). `labels` measures the labels alone; the rest of the row is fixed:
+    // 9 buttons × (padding, icon, gap and spacing), the divider, two pills, zoom, padding.
+    private property <length> fixed-width: 9 * 46px + 19px + 2 * 44px + 196px + 2 * Theme.space-5;
+    private property <bool> compact: root.width < labels.preferred-width + root.fixed-width;
+
+    height: Metrics.timeline-toolbar-height;
+
+    labels := HorizontalLayout {
+        visible: false;
+        height: 0;
+        for tool in root.tools: Text {
+            text: tool.text;
+            font-size: Theme.chip-size;
+            font-weight: Theme.body-weight;
+        }
+        Text {
+            text: @tr("Snap");
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+        }
+        Text {
+            text: @tr("Ripple");
+            font-size: Theme.caption-size;
+            font-weight: Theme.chip-weight;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        spacing: Theme.space-0;
+        cross-axis-alignment: center;
+
+        for tool in root.tools: GhostButton {
+            text: tool.text;
+            icon: tool.icon;
+            show-label: !root.compact;
+            checked: tool.tool == TimelineTool.linked && EditorState.linked;
+            enabled: tool.tool == TimelineTool.add-layer || EditorState.clip-tools-enabled;
+            clicked => {
+                EditorState.timeline-tool(tool.tool);
+            }
+        }
+        Rectangle {
+            width: 1px + 2 * Theme.space-3;
+            height: 24px;
+            Rectangle {
+                width: 1px;
+                background: Theme.border;
+            }
+        }
+        TogglePill {
+            text: @tr("Snap");
+            icon: Icons.snap;
+            checked: EditorState.snap;
+            toggled(on) => {
+                EditorState.snap = on;
+                EditorState.snap-changed(on);
+            }
+        }
+        TogglePill {
+            text: @tr("Ripple");
+            icon: Icons.ripple;
+            checked: EditorState.ripple;
+            toggled(on) => {
+                EditorState.ripple = on;
+                EditorState.ripple-changed(on);
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        IconButton {
+            width: 36px;
+            icon: Icons.zoom-out;
+            icon-size: 18px;
+            icon-color: Theme.text-secondary-alt;
+            label: @tr("Zoom out timeline");
+            clicked => {
+                EditorState.zoom-out();
+            }
+        }
+        Slider {
+            width: 120px;
+            height: 24px;
+            value: EditorState.timeline-zoom;
+            label: @tr("Timeline zoom");
+            changed(v) => {
+                EditorState.timeline-zoom = v;
+                EditorState.timeline-zoom-changed(v);
+            }
+        }
+        IconButton {
+            width: 36px;
+            icon: Icons.zoom-in;
+            icon-size: 18px;
+            icon-color: Theme.text-secondary-alt;
+            label: @tr("Zoom in timeline");
+            clicked => {
+                EditorState.zoom-in();
+            }
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}
+
+// The preview over the whole screen (F; Esc or the button leaves it): the frame, and play and
+// the timecode under it. A click on the picture plays or pauses.
+component FullScreenPreview inherits Rectangle {
+    background: #000000;
+    accessible-role: groupbox;
+    accessible-label: @tr("Full-screen preview");
+
+    TouchArea {
+        clicked => {
+            EditorState.play-pause();
+        }
+    }
+    Image {
+        width: parent.width;
+        height: parent.height - 64px;
+        y: 0;
+        source: EditorState.frame;
+        image-fit: contain;
+        accessible-role: image;
+        accessible-label: @tr("Preview at {}", EditorState.timecode);
+    }
+    HorizontalLayout {
+        y: parent.height - 56px;
+        height: 48px;
+        alignment: center;
+        spacing: Theme.space-5;
+        IconButton {
+            icon: EditorState.playing ? Icons.pause : Icons.play;
+            accessible-label: EditorState.playing ? @tr("Pause") : @tr("Play");
+            clicked => {
+                EditorState.play-pause();
+            }
+        }
+        Text {
+            text: EditorState.timecode + " / " + EditorState.duration;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            vertical-alignment: center;
+        }
+        IconButton {
+            icon: Icons.full-screen;
+            accessible-label: @tr("Leave full screen");
+            clicked => {
+                EditorState.full-screen();
+            }
+        }
+    }
+}
+
+// The Missing media sheet (#216), opened from a missing clip's label: one row per missing file
+// with what describes it, and Find file, which relinks the media and so every clip of it. It
+// opens in a popup that keeps the keyboard (`DialogKeys`); Esc or a click outside closes it.
+component MissingMediaSheet inherits Rectangle {
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            dismissed => {
+                EditorState.missing-shown = false;
+            }
+
+            Rectangle {
+                background: #000000a0;
+            }
+            Rectangle {
+                width: 520px;
+                height: min(parent.height - 120px, list.preferred-height + 2 * Theme.space-6);
+                background: Theme.surface-sunken;
+                border-radius: Theme.radius-card-large;
+                border-color: Theme.border;
+                border-width: 1px;
+                accessible-role: groupbox;
+                accessible-label: @tr("Missing media");
+                // Clicks inside the sheet stay in it.
+                TouchArea { }
+                Flickable {
+                    x: Theme.space-6;
+                    y: Theme.space-6;
+                    width: parent.width - 2 * Theme.space-6;
+                    height: parent.height - 2 * Theme.space-6;
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        spacing: Theme.space-3;
+                        HorizontalLayout {
+                            Text {
+                                text: @tr("Missing media");
+                                color: Theme.text-primary;
+                                font-family: Theme.screen-title-family;
+                                font-size: Theme.screen-title-size;
+                                font-weight: Theme.screen-title-weight;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                icon: Icons.close;
+                                accessible-label: @tr("Close");
+                                clicked => {
+                                    EditorState.missing-shown = false;
+                                }
+                            }
+                        }
+                        Text {
+                            text: @tr("Clipra can't open these files. Find each one again and all its clips come back with their cuts, speed and effects.");
+                            color: Theme.text-secondary;
+                            font-size: Theme.caption-size;
+                            wrap: word-wrap;
+                        }
+                        for f[i] in EditorState.missing-files: Rectangle {
+                            background: Theme.surface;
+                            border-radius: Theme.radius-button;
+                            HorizontalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-4;
+                                alignment: start;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: Theme.radius-thumb;
+                                    background: Theme.surface-raised;
+                                    Image {
+                                        width: 18px;
+                                        height: 18px;
+                                        source: f.kind == ClipKind.photo ? Icons.image : f.kind == ClipKind.video ? Icons.video : Icons.music;
+                                        colorize: Theme.danger;
+                                        accessible-role: none;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: f.name;
+                                        color: Theme.text-primary;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: f.details;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.meta-size;
+                                    }
+                                    Text {
+                                        text: f.usage;
+                                        color: Theme.text-tertiary;
+                                        font-size: Theme.meta-size;
+                                    }
+                                    HorizontalLayout {
+                                        padding-top: Theme.space-2;
+                                        alignment: start;
+                                        SecondaryButton {
+                                            text: @tr("Find file");
+                                            icon: Icons.search;
+                                            clicked => {
+                                                EditorState.find-missing(i);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Asks before another file takes the place of missing media (#216): it isn't the file the
+// project used, and a shorter one moves the clips that don't fit in it. Esc or a click outside
+// cancels.
+component RelinkDialog inherits Rectangle {
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            dismissed => {
+                EditorState.relink-cancel();
+            }
+
+            Rectangle {
+                background: #000000a0;
+            }
+            Rectangle {
+                width: 440px;
+                height: body.preferred-height + 2 * Theme.space-6;
+                background: Theme.surface-raised;
+                border-radius: Theme.radius-card-large;
+                accessible-role: groupbox;
+                accessible-label: @tr("Not the same file");
+                TouchArea { }
+                body := VerticalLayout {
+                    x: Theme.space-6;
+                    y: Theme.space-6;
+                    width: parent.width - 2 * Theme.space-6;
+                    spacing: Theme.space-4;
+                    Text {
+                        text: @tr("Not the same file");
+                        color: Theme.text-primary;
+                        font-family: Theme.screen-title-family;
+                        font-size: Theme.screen-title-size;
+                        font-weight: Theme.screen-title-weight;
+                    }
+                    Text {
+                        text: EditorState.relink-body;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: Theme.space-3;
+                        SecondaryButton {
+                            text: @tr("Cancel");
+                            clicked => {
+                                EditorState.relink-cancel();
+                            }
+                        }
+                        PrimaryButton {
+                            text: @tr("Use it");
+                            clicked => {
+                                EditorState.relink-use();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A short message over the bottom of the preview.
+component Toast inherits Rectangle {
+    in property <EditorMessage> message;
+
+    width: min(label.preferred-width + 2 * Theme.space-5, 560px);
+    height: label.preferred-height + 2 * Theme.space-3;
+    background: Theme.surface-raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-card;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000080;
+    accessible-role: AccessibleRole.text;
+    accessible-label: label.text;
+    // Screen readers say it when it appears.
+    accessible-live-region: polite;
+
+    label := Text {
+        x: Theme.space-5;
+        width: parent.width - 2 * Theme.space-5;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        color: Theme.text-primary;
+        text: root.text-of(root.message);
+    }
+
+    pure function text-of(m: EditorMessage) -> string {
+        if m == EditorMessage.layer-locked { return @tr("That layer is locked"); }
+        if m == EditorMessage.no-room { return @tr("There's another clip in the way"); }
+        if m == EditorMessage.cant-split-here { return @tr("Can't do that here"); }
+        if m == EditorMessage.not-available { return @tr("That didn't work"); }
+        if m == EditorMessage.import-failed { return @tr("Couldn't read that file"); }
+        if m == EditorMessage.needs-picture { return @tr("Add a video or photo first"); }
+        if m == EditorMessage.needs-cut { return @tr("Put two clips side by side to add a transition"); }
+        if m == EditorMessage.needs-sound { return @tr("Add a clip with sound first"); }
+        if m == EditorMessage.needs-microphone { return @tr("Allow the microphone to record a voiceover"); }
+        if m == EditorMessage.microphone-unavailable { return @tr("Couldn't open the microphone"); }
+        if m == EditorMessage.pick-clip-to-link { return @tr("Click the clip to link it with"); }
+        if m == EditorMessage.unlinked { return @tr("Unlinked: the clip moves on its own now"); }
+        if m == EditorMessage.not-saved { return @tr("Couldn't save your edits. Free up disk space and they'll be saved."); }
+        if m == EditorMessage.original-missing { return @tr("Original missing: the export leaves this clip out. Click its label to find the file."); }
+        if m == EditorMessage.relinked { return @tr("Found: its clips play again"); }
+        if m == EditorMessage.relink-wrong-kind { return @tr("That's another kind of file. Pick one like the missing one."); }
+        ""
+    }
+}
+
+export component EditorScreen inherits Rectangle {
+    // The height under the header, which the row of panes and the timeline share.
+    private property <length> below-header: root.height - Metrics.editor-header-height;
+    // The timeline as it was dragged, or by default 40% of the height under the header and at
+    // least the board's 320 px (so the boards' 1280 × 800 keeps the board's sizes). The row above
+    // keeps at least 348 px and the timeline at least 200 px. The preview takes the extra width.
+    private property <length> timeline-wanted: EditorPanes.timeline-height > 0 ? EditorPanes.timeline-height : max(Metrics.timeline-height, root.below-header * 0.4);
+    private property <length> main-height: max(Metrics.editor-main-min-height, min(root.below-header - EditorPanes.timeline-min-height, root.below-header - root.timeline-wanted));
+    // The side panes as they were dragged, never narrower than the boards' and leaving the
+    // preview at least 400 px.
+    private property <length> preview-min-width: 400px;
+    private property <length> inspector-width: max(Metrics.inspector-width, min(EditorPanes.inspector-width, EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - Metrics.library-width - root.preview-min-width));
+    private property <length> library-width: max(Metrics.library-width, min(EditorPanes.library-width, EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - root.inspector-width - root.preview-min-width));
+    // Captions has its own panels (ui/captions/, ui/transcript.slint).
+    private property <bool> captions: EditorState.tool == EditorTool.captions;
+    private property <bool> edit-by-text: root.captions && CaptionsState.edit-by-text;
+    // The Mask or Cutout panel takes the inspector's place (ui/masks/, ui/cutout/).
+    private property <bool> tool-panel: !root.captions && (MaskState.open || CutoutState.open);
+    // Stabilize takes the inspector's place too, so nothing under it can be reached with Tab.
+    private property <bool> stabilizing: StabilizeState.shown;
+
+    background: Theme.background;
+
+    VerticalLayout {
+        EditorHeader { }
+        HorizontalLayout {
+            height: root.main-height;
+            ToolRail { }
+            if !root.captions: LibraryPanel {
+                width: root.library-width;
+            }
+            if root.captions && !root.edit-by-text: CaptionsLibrary {
+                width: root.library-width;
+            }
+            // Wide beside the preview, a little wider than it (TabletTranscript).
+            if root.edit-by-text: EditByTextPanel {
+                horizontal-stretch: 1.1;
+                min-width: 0;
+                preferred-width: 0;
+            }
+            PreviewPane {
+                horizontal-stretch: 1;
+            }
+            if !root.stabilizing && !root.captions && !root.tool-panel && LibraryState.inspector == LibraryInspector.none: Inspector {
+                width: root.inspector-width;
+            }
+            if !root.stabilizing && root.captions && !root.edit-by-text: CaptionsInspector {
+                width: root.inspector-width;
+            }
+            if !root.stabilizing && root.tool-panel: Rectangle {
+                width: root.inspector-width;
+                Divider {
+                    x: 0;
+                    width: Metrics.divider;
+                }
+                if MaskState.open: MaskPanel {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+                if CutoutState.open: CutoutPanel {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+            }
+            if !root.stabilizing && !root.captions && !root.tool-panel && LibraryState.inspector != LibraryInspector.none: Rectangle {
+                width: root.inspector-width;
+                Divider {
+                    x: 0;
+                    width: Metrics.divider;
+                }
+                if LibraryState.inspector == LibraryInspector.text: TextInspector {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+                if LibraryState.inspector == LibraryInspector.effect-stack: EffectStack {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+                if LibraryState.inspector == LibraryInspector.transition: TransitionInspector {
+                    x: Metrics.divider;
+                    width: parent.width - Metrics.divider;
+                }
+            }
+            if root.stabilizing: StabilizePanel {
+                width: root.inspector-width;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.timeline-background;
+            Divider {
+                y: 0;
+                height: Metrics.divider;
+            }
+            VerticalLayout {
+                padding-top: Metrics.divider;
+                if !root.captions: TimelineToolbar { }
+                if root.captions && !root.edit-by-text: CaptionsToolbar {
+                    zoom: EditorState.timeline-zoom;
+                    zoom-changed(v) => {
+                        EditorState.timeline-zoom = v;
+                        EditorState.timeline-zoom-changed(v);
+                    }
+                    zoom-in => {
+                        EditorState.zoom-in();
+                    }
+                    zoom-out => {
+                        EditorState.zoom-out();
+                    }
+                }
+                if root.edit-by-text: EditByTextToolbar { }
+                Timeline {
+                    vertical-stretch: 1;
+                    clips: EditorState.clips;
+                    layers: EditorState.layers;
+                    transitions: EditorState.transitions;
+                    current-layer: EditorState.current-layer;
+                    scroll: EditorState.timeline-scroll;
+                    playhead: EditorState.playhead;
+                    pixels-per-second: EditorState.pixels-per-second;
+                    clicked(i) => {
+                        EditorState.clip-clicked(i);
+                    }
+                    seek(x) => {
+                        EditorState.seek(x);
+                    }
+                    transition-clicked(i) => {
+                        EditorState.transition-clicked(i);
+                    }
+                    layer-visibility-toggled(l) => {
+                        EditorState.layer-visibility-toggled(l);
+                    }
+                    layer-mute-toggled(l) => {
+                        EditorState.layer-mute-toggled(l);
+                    }
+                    layer-lock-toggled(l) => {
+                        EditorState.layer-lock-toggled(l);
+                    }
+                    clip-moved(i, dx, lane) => {
+                        EditorState.clip-moved(i, dx, lane);
+                    }
+                    clip-trimmed(i, start, dx) => {
+                        EditorState.clip-trimmed(i, start, dx);
+                    }
+                    scrolled(dx) => {
+                        EditorState.timeline-scrolled(dx);
+                    }
+                    zoomed(steps, at) => {
+                        EditorState.timeline-zoomed(steps, at);
+                    }
+                    clip-menu(i, action) => {
+                        EditorState.clip-menu(i, action);
+                    }
+                    layer-menu(l, action) => {
+                        EditorState.layer-menu(l, action);
+                    }
+                    missing-clicked(i) => {
+                        EditorState.missing-clicked(i);
+                    }
+                    keyframe-clicked(i, k) => {
+                        EditorState.timeline-keyframe-clicked(i, k);
+                    }
+                    keyframe-moved(i, k, dx) => {
+                        EditorState.timeline-keyframe-moved(i, k, dx);
+                    }
+                    changed view-width => {
+                        EditorState.timeline-view-width = self.view-width;
+                    }
+                    probe: EditorState.drag-media >= 0;
+                    probe-x: EditorState.drag-x;
+                    probe-y: EditorState.drag-y;
+                    changed drop-lane => {
+                        EditorState.drop-lane = self.drop-lane;
+                    }
+                    changed drop-x => {
+                        EditorState.drop-x = self.drop-x;
+                    }
+                    init => {
+                        EditorState.timeline-view-width = self.view-width;
+                    }
+                }
+            }
+            // What Edit by text will cut, across every layer.
+            if root.edit-by-text: CutBands {
+                y: Metrics.divider + Metrics.timeline-toolbar-height;
+                height: parent.height - self.y;
+                scroll: EditorState.timeline-scroll;
+            }
+        }
+    }
+
+    // The borders that can be dragged (desktop): the timeline's top, the library's right edge and
+    // the inspector's left edge. A double-click puts one back.
+    Splitter {
+        x: 0;
+        y: Metrics.editor-header-height + root.main-height - self.height / 2;
+        width: root.width;
+        height: 6px;
+        dragged(y) => {
+            EditorPanes.timeline-height = max(EditorPanes.timeline-min-height, min(root.below-header - Metrics.editor-main-min-height, root.height - (y - root.absolute-position.y)));
+        }
+        released => {
+            EditorPanes.changed();
+        }
+        reset => {
+            EditorPanes.timeline-height = 0;
+            EditorPanes.changed();
+        }
+    }
+    if !root.edit-by-text: Splitter {
+        vertical: true;
+        x: Metrics.tool-rail-width + root.library-width - self.width / 2;
+        y: Metrics.editor-header-height;
+        width: 6px;
+        height: root.main-height;
+        dragged(x) => {
+            EditorPanes.library-width = max(Metrics.library-width, min(EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - root.inspector-width - root.preview-min-width, x - root.absolute-position.x - Metrics.tool-rail-width));
+        }
+        released => {
+            EditorPanes.changed();
+        }
+        reset => {
+            EditorPanes.library-width = Metrics.library-width;
+            EditorPanes.changed();
+        }
+    }
+    if !root.edit-by-text: Splitter {
+        vertical: true;
+        x: root.width - root.inspector-width - self.width / 2;
+        y: Metrics.editor-header-height;
+        width: 6px;
+        height: root.main-height;
+        dragged(x) => {
+            EditorPanes.inspector-width = max(Metrics.inspector-width, min(EditorPanes.side-max-width, root.width - Metrics.tool-rail-width - root.library-width - root.preview-min-width, root.width - (x - root.absolute-position.x)));
+        }
+        released => {
+            EditorPanes.changed();
+        }
+        reset => {
+            EditorPanes.inspector-width = Metrics.inspector-width;
+            EditorPanes.changed();
+        }
+    }
+
+    // The dragged library item under the pointer.
+    if EditorState.drag-media >= 0 && EditorState.drag-media < EditorState.media.length: Rectangle {
+        x: EditorState.drag-x - root.absolute-position.x - self.width / 2;
+        y: EditorState.drag-y - root.absolute-position.y - self.height / 2;
+        width: 72px;
+        height: 44px;
+        border-radius: Theme.radius-thumb;
+        background: Theme.surface-raised;
+        border-color: Theme.accent;
+        border-width: 1px;
+        opacity: 0.9;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: EditorState.media[EditorState.drag-media].thumbnail;
+            image-fit: cover;
+            accessible-role: none;
+        }
+    }
+
+    if EditorState.full-screen-shown: FullScreenPreview {
+        width: root.width;
+        height: root.height;
+    }
+
+    if EditorState.missing-shown: MissingMediaSheet { }
+    if EditorState.relink-shown: RelinkDialog { }
+
+    if EditorState.message != EditorMessage.none: Toast {
+        x: (root.width - self.width) / 2;
+        y: Metrics.editor-header-height + root.main-height - self.height - Theme.space-4;
+        message: EditorState.message;
+    }
+
+    if CaptionsState.setup-open: AutoCaptionsDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if CaptionsState.translate-open: TranslateDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if CaptionsState.ask-import: ImportSrtDialog {
+        width: root.width;
+        height: root.height;
+    }
+}

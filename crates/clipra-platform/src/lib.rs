@@ -1,0 +1,38 @@
+//! OS integration: directories, file dialogs, opening files and folders, notifications
+//! (docs/architecture.md, section 10). Everything OS-specific lives here, behind portable
+//! functions, so the rest of the app builds and runs unchanged on Windows later (CLAUDE.md,
+//! coding rules).
+
+mod about;
+mod dialogs;
+mod dirs_;
+mod network;
+mod notify;
+mod uri;
+
+pub use about::{is_flatpak, open_url};
+pub use dialogs::{FileKind, pick_files, pick_save_path};
+pub use dirs_::AppDirs;
+pub use network::network_is_metered;
+pub use notify::notify;
+pub use uri::{file_uri, uri_path};
+
+/// The app id: the name of the desktop file (`packaging/linux`), which the desktop uses to find
+/// the app's name and icon for its window and its notifications.
+pub const APP_ID: &str = "tech.idct.Clipra";
+
+/// Opens a file with the system's default app (Saved screen: "Open").
+pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {
+    open::that_detached(path)
+}
+
+/// Shows a file or folder in the file manager ("Show in folder", "Show in file manager"). The
+/// folder opens; selecting the file in it is not portable, so the folder is enough.
+pub fn show_in_folder(path: &std::path::Path) -> std::io::Result<()> {
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    open::that_detached(folder)
+}

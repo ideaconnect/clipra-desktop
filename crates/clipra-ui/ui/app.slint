@@ -1,0 +1,276 @@
+import { Theme } from "theme.slint";
+import { Icons, KeyboardFocus } from "components/base.slint";
+import { Timeline, TimelineClipView, ClipKind, ClipMenu, LayerMenu, LayerView, TransitionView } from "timeline.slint";
+import { EditorScreen, EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView } from "editor.slint";
+import { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor } from "inspector/state.slint";
+import { SegmentItem } from "components/segmented.slint";
+import { StabilizeState, StabilizeAnalysis } from "stabilize.slint";
+import { HomeScreen, HomeState, HomeDialog, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView } from "home.slint";
+import { ModelsScreen, ModelsState, MeteredPrompt, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice } from "models.slint";
+import { SettingsScreen, SettingsState, UpdateCheck, FolderView } from "settings.slint";
+import { LicensesScreen, LicensesState, LicenseRow } from "licenses.slint";
+import { OnboardingScreen, OnboardingState, ModelChoice, FirstRunNotice } from "onboarding.slint";
+import { ExportScreen, ExportQuestionDialog, ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView } from "export.slint";
+import { OpenH264State, OpenH264Status } from "openh264.slint";
+import { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView } from "captions/captions.slint";
+import { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView, EffectView, SoundView, TextClipView, CutView } from "library/state.slint";
+import { StackMaskState } from "library/mask.slint";
+import { ReframeScreen, ReframeState, FrameBox } from "reframe.slint";
+import { MaskState, MaskSlider, MaskCursor, MaskPanelView, MaskOverlayView } from "masks/state.slint";
+import { CutoutState, CutoutSlider, CutoutPanelView } from "cutout/state.slint";
+
+export { TimelineClipView, ClipKind, ClipMenu, LayerMenu, LayerView, TransitionView }
+export { EditorState, EditorTool, MediaSource, TimelineTool, MediaItemView, EditorMessage, MissingFileView }
+export { InspectorState, InspectorTab, InspectorSlider, TransformField, ClipInspectorView, ColorTabView, AudioTabView, SpeedTabView, AnimateTabView, ChoiceView, KeyframeMarkView, TransformOverlayView, OverlayBox, OverlayPoint, OverlayCursor, SegmentItem }
+export { HomeState, HomeDialog, ProjectRatio, MosaicLayout, ProjectResolution, ProjectBackground, ProjectCardView }
+export { ModelsState, ModelAction, ModelColor, ModelRowView, ModelGroupView, StorageSlice }
+export { SettingsState, UpdateCheck, FolderView, LicensesState, LicenseRow, OnboardingState, ModelChoice, FirstRunNotice }
+export { ExportState, ExportPage, ExportStatus, ExportQuestion, ExportCodecView, ExportExtraView, LeftOutView }
+export { OpenH264State, OpenH264Status }
+export { CaptionsState, CaptionsTab, CaptionsListenTo, CaptionsStyleKind, CaptionsPositionKind, WhisperModelState, TranscriptTokenKind, CaptionsOption, CaptionWordView, CaptionRowView, CaptionLanguageView, WhisperModelView, TranslateTargetView, TranscriptTokenView, TranscriptSourceView, CutBandView }
+export { LibraryState, LibraryInspector, VoiceoverStage, TileView, TemplateView, EffectView, SoundView, TextClipView, CutView }
+export { StackMaskState, ReframeState, FrameBox }
+export { MaskState, MaskSlider, MaskCursor, MaskPanelView, MaskOverlayView, CutoutState, CutoutSlider, CutoutPanelView }
+
+// Settings and its open-source licenses open over Home or the editor, which stays open behind
+// them; onboarding is the first run; AI models opens from Home and Settings; Export from the
+// editor; Auto-reframe from the editor's format pill.
+export enum Screen { home, editor, models, settings, licenses, onboarding, export, reframe }
+
+export { StabilizeState, StabilizeAnalysis }
+import { SupportDialog, SupportState } from "components/support.slint";
+export { SupportState }
+import { EditorPanes } from "components/base.slint";
+export { EditorPanes }
+
+// The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
+// boards' 1280 × 800 is the reference size.
+export component AppWindow inherits Window {
+    in-out property <Screen> screen: Screen.home;
+
+    title: EditorState.project-name != "" && root.screen != Screen.home ? EditorState.project-name + " - Clipra" : "Clipra";
+    // Shown by X11 and Windows; Wayland takes the icon of the desktop file named by the app id.
+    icon: Icons.logo;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 1280px;
+    min-height: 720px;
+    background: Theme.background;
+    default-font-family: Theme.body-family;
+    default-font-size: Theme.body-size;
+
+    // Keyboard shortcuts (spec 3.1): keys no focused control takes come here.
+    callback key-pressed(text: string, control: bool, shift: bool, alt: bool) -> bool;
+
+    // A control asked to give the keyboard back to the shortcuts (`KeyboardFocus`).
+    private property <int> shortcuts-requests: KeyboardFocus.shortcuts-requests;
+    changed shortcuts-requests => {
+        keys.focus();
+    }
+    // Another screen: the control that had the keyboard is gone, so the shortcuts take it.
+    changed screen => {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            // Esc on a control (a text field, a button reached with Tab) gives the keyboard back
+            // to the shortcuts first; the next Esc goes back or cancels.
+            if event.text == Key.Escape && !self.has-focus {
+                self.focus();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                return reject;
+            }
+            if root.key-pressed(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
+                return accept;
+            }
+            reject
+        }
+        init => {
+            self.focus();
+        }
+
+        if root.screen == Screen.home: HomeScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.editor: EditorScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.settings: SettingsScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.licenses: LicensesScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.onboarding: OnboardingScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.models: ModelsScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.export: ExportScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.screen == Screen.reframe: ReframeScreen {
+            width: parent.width;
+            height: parent.height;
+        }
+        // Asked before the window or the project closes during an export.
+        if ExportState.question != ExportQuestion.none: ExportQuestionDialog {
+            width: parent.width;
+            height: parent.height;
+        }
+    }
+
+    // Asked before a model download on a metered connection, over any screen.
+    if ModelsState.metered-prompt: MeteredPrompt {
+        width: parent.width;
+        height: parent.height;
+        size: ModelsState.metered-size;
+        allow => {
+            ModelsState.metered-allow();
+        }
+        decline => {
+            ModelsState.metered-decline();
+        }
+    }
+    // The same for OpenH264's download, once no model download is asking.
+    if OpenH264State.metered-prompt && !ModelsState.metered-prompt: MeteredPrompt {
+        width: parent.width;
+        height: parent.height;
+        size: OpenH264State.metered-size;
+        allow => {
+            OpenH264State.metered-allow();
+        }
+        decline => {
+            OpenH264State.metered-decline();
+        }
+    }
+
+    // The end of the first run: "Free software runs on coffee", once the downloads' questions
+    // are answered.
+    if SupportState.asking && !ModelsState.metered-prompt && !OpenH264State.metered-prompt: SupportDialog {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    // Gives the keyboard back to the shortcuts (after a dialog, or a click on the preview).
+    public function focus-shortcuts() {
+        keys.focus();
+    }
+}
+
+// The M1 spike window: a decoded video shown from the shared GPU device.
+export component SpikeWindow inherits Window {
+    title: "Clipra";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 640px;
+    min-height: 360px;
+    background: Theme.background;
+    default-font-family: Theme.body-family;
+
+    in property <image> frame;
+    in property <string> info;
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.frame;
+        image-fit: contain;
+    }
+
+    Rectangle {
+        x: 16px;
+        y: 16px;
+        width: label.preferred-width + 24px;
+        height: 32px;
+        border-radius: Theme.radius-segment;
+        background: Theme.surface-sunken.with-alpha(0.88);
+        label := Text {
+            text: root.info;
+            color: Theme.text-primary;
+            font-size: Theme.section-label-size;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// M1 spike: the timeline with many clips, scrolled and zoomed by a timer.
+export component TimelineSpikeWindow inherits Window {
+    title: "Clipra timeline";
+    preferred-width: 1280px;
+    preferred-height: 320px;
+    background: Theme.background;
+    default-font-family: Theme.body-family;
+    in property <[TimelineClipView]> clips;
+    in property <length> scroll;
+    in property <length> playhead;
+    in property <string> info;
+
+    Timeline {
+        y: 0;
+        height: 320px;
+        clips: root.clips;
+        scroll: root.scroll;
+        playhead: root.playhead;
+    }
+    Text {
+        x: parent.width - self.width - 16px;
+        y: 8px;
+        text: root.info;
+        color: Theme.text-secondary;
+        font-size: Theme.meta-size;
+    }
+}
+
+// The timeline alone, for tests of its gestures: lanes at their board positions (the window is
+// the board's body height), the header column 120 px wide.
+export component TimelineTestWindow inherits Window {
+    width: 1000px;
+    height: 271px;
+    in property <[TimelineClipView]> clips;
+    in property <[LayerView]> layers;
+    in property <length> scroll;
+    callback clicked(index: int);
+    callback clip-moved(index: int, dx: length, lane: int);
+    callback clip-trimmed(index: int, start: bool, dx: length);
+    callback scrolled(dx: length);
+    callback zoomed(steps: float, at: length);
+    callback keyframe-clicked(index: int, keyframe: int);
+    callback keyframe-moved(index: int, keyframe: int, dx: length);
+    in property <bool> probe;
+    in property <length> probe-x;
+    in property <length> probe-y;
+    out property <int> drop-lane: timeline.drop-lane;
+    out property <length> drop-x: timeline.drop-x;
+
+    timeline := Timeline {
+        width: parent.width;
+        height: parent.height;
+        clips: root.clips;
+        layers: root.layers;
+        scroll: root.scroll;
+        probe: root.probe;
+        probe-x: root.probe-x;
+        probe-y: root.probe-y;
+        clicked(i) => { root.clicked(i); }
+        clip-moved(i, dx, lane) => { root.clip-moved(i, dx, lane); }
+        clip-trimmed(i, start, dx) => { root.clip-trimmed(i, start, dx); }
+        scrolled(dx) => { root.scrolled(dx); }
+        zoomed(steps, at) => { root.zoomed(steps, at); }
+        keyframe-clicked(i, k) => { root.keyframe-clicked(i, k); }
+        keyframe-moved(i, k, dx) => { root.keyframe-moved(i, k, dx); }
+    }
+}

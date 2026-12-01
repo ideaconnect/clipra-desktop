@@ -1,0 +1,12 @@
+# The converter of `cargo xtask models` (ADR 0005), pinned. Regenerate requirements.txt with:
+#   uv pip compile xtask/models/requirements.in --generate-hashes --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_28 -o xtask/models/requirements.txt
+tf2onnx==1.17.0
+tensorflow-cpu==2.21.0
+onnx==1.23.2
+onnxruntime==1.31.0
+ai-edge-litert==2.4.1
+numpy==2.5.5
+pillow==13.0.0
+protobuf==7.36.2
+flatbuffers==25.12.19

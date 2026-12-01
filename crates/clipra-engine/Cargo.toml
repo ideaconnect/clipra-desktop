@@ -1,0 +1,40 @@
+[package]
+name = "clipra-engine"
+description = "Render graph, preview player, export, proxies, caches and jobs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clipra-gpu.workspace = true
+clipra-model.workspace = true
+clipra-media.workspace = true
+clipra-ml.workspace = true
+clipra-audio.workspace = true
+clipra-platform.workspace = true
+clipra-text.workspace = true
+wgpu.workspace = true
+wgpu-hal.workspace = true
+ash.workspace = true
+log.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+flate2.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+flate2.workspace = true
+env_logger.workspace = true
+pollster.workspace = true
+png = "0.18"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

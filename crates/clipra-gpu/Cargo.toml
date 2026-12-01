@@ -1,0 +1,27 @@
+[package]
+name = "clipra-gpu"
+description = "The shared Vulkan device, WGSL shaders and compositor passes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clipra-model.workspace = true
+wgpu.workspace = true
+wgpu-hal.workspace = true
+ash.workspace = true
+log.workspace = true
+thiserror.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+clipra-media.workspace = true
+png = "0.18"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

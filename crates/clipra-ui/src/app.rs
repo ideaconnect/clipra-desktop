@@ -1,0 +1,287 @@
+//! The app: the window, the shared context, and the UI-thread plumbing that lets background work
+//! (thumbnails, waveforms, export progress) come back to the screens.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use clipra_engine::cache::MediaCache;
+use clipra_engine::jobs::{Jobs, Priority};
+use clipra_engine::library::Library;
+use clipra_engine::settings::Settings;
+use clipra_engine::sound_analysis::SoundAnalyzer;
+use clipra_engine::stabilize::Stabilizer;
+use clipra_engine::voice_cleaner::VoiceCleaner;
+use clipra_engine::{FrameImporter, ImportError};
+use clipra_gpu::SharedDevice;
+use clipra_media::HwDevice;
+use clipra_platform::AppDirs;
+use slint::ComponentHandle;
+
+use crate::editor::EditorVm;
+use crate::home::HomeVm;
+use crate::models_vm::ModelsVm;
+use crate::openh264_vm::OpenH264Vm;
+use crate::{AppWindow, Screen};
+
+/// What the whole app shares: the GPU, the folders, the library, background jobs, settings.
+pub struct AppContext {
+    pub gpu: Arc<SharedDevice>,
+    pub hw: Option<Arc<HwDevice>>,
+    pub importer: Arc<FrameImporter>,
+    pub dirs: AppDirs,
+    pub library: Library,
+    pub cache: MediaCache,
+    pub jobs: Arc<Jobs>,
+    pub settings: RefCell<Settings>,
+    /// Camera motion analysis for Stabilize (#54), shared by every project.
+    pub stabilizer: Arc<Stabilizer>,
+    /// AI voice cleanup and noise reduction (#38, #39), and speech and beats (#40).
+    pub voices: Arc<VoiceCleaner>,
+    pub analyzer: Arc<SoundAnalyzer>,
+}
+
+impl AppContext {
+    /// The context on `gpu`, with the app's folders in `dirs`. Without hardware video, video
+    /// decodes in software.
+    pub fn new(gpu: Arc<SharedDevice>, dirs: AppDirs) -> Result<Self, ImportError> {
+        let hw = HwDevice::vulkan(gpu.clone())
+            .map_err(|e| log::warn!("no hardware video: {e}"))
+            .ok()
+            .map(Arc::new);
+        let importer = Arc::new(FrameImporter::new(gpu.clone())?);
+        let settings = Settings::load(&dirs.settings_file());
+        let cache = MediaCache::new(dirs.cache.clone());
+        let stabilizer = Arc::new(Stabilizer::new(
+            cache.clone(),
+            Some(gpu.clone()),
+            hw.clone(),
+        ));
+        let voices = Arc::new(VoiceCleaner::new(
+            cache.clone(),
+            clipra_ml::ModelStore::new(dirs.models()),
+        ));
+        let analyzer = Arc::new(SoundAnalyzer::new(cache.clone()));
+        let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 6));
+        Ok(Self {
+            gpu,
+            hw,
+            importer,
+            library: Library::new(dirs.clone()),
+            cache: cache.clone(),
+            jobs: Arc::new(Jobs::new(workers)),
+            settings: RefCell::new(settings),
+            stabilizer,
+            voices,
+            analyzer,
+            dirs,
+        })
+    }
+}
+
+/// The UI-thread state of the app.
+pub struct Ui {
+    pub window: AppWindow,
+    pub ctx: AppContext,
+    pub home: RefCell<HomeVm>,
+    pub editor: RefCell<Option<EditorVm>>,
+    /// The AI models and their downloads.
+    pub models: RefCell<ModelsVm>,
+    /// Cisco's OpenH264: the user's switch and its download.
+    pub openh264: RefCell<OpenH264Vm>,
+    /// Pictures decoded from cache files (thumbnails, filmstrip frames), by file.
+    images: RefCell<HashMap<PathBuf, Option<slint::Image>>>,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the app, on the UI thread.
+pub fn with_ui(f: impl FnOnce(&Rc<Ui>)) {
+    let ui = UI.with(|u| u.borrow().clone());
+    if let Some(ui) = ui {
+        f(&ui);
+    }
+}
+
+/// Runs `f` with the app on the UI thread, from any thread.
+pub fn post(f: impl FnOnce(&Rc<Ui>) + Send + 'static) {
+    slint::invoke_from_event_loop(move || with_ui(f)).ok();
+}
+
+impl Ui {
+    /// Shows Home, refreshed.
+    pub fn show_home(self: &Rc<Self>) {
+        if let Some(editor) = self.editor.borrow_mut().take() {
+            editor.close();
+        }
+        self.home.borrow_mut().refresh(self);
+        self.window.set_screen(Screen::Home);
+    }
+
+    /// Opens `project` in the editor.
+    pub fn open_editor(self: &Rc<Self>, project: clipra_model::Project) {
+        let editor = EditorVm::open(self, project);
+        *self.editor.borrow_mut() = Some(editor);
+        self.window.set_screen(Screen::Editor);
+        if let Some(e) = self.editor.borrow_mut().as_mut() {
+            e.request_proxies(self);
+            e.refresh(self);
+        }
+        self.window.invoke_focus_shortcuts();
+    }
+
+    /// Refreshes what is on screen (after background work finished).
+    pub fn refresh(self: &Rc<Self>) {
+        if self.editor.borrow().is_some() {
+            if let Some(e) = self.editor.borrow_mut().as_mut() {
+                e.refresh(self);
+            }
+        } else {
+            self.home.borrow_mut().refresh(self);
+        }
+    }
+
+    /// The picture in `path` (a cache file), decoded once on a job thread; `None` until ready.
+    pub fn image(self: &Rc<Self>, path: &Path) -> Option<slint::Image> {
+        if let Some(found) = self.images.borrow().get(path) {
+            return found.clone();
+        }
+        if !path.exists() {
+            return None;
+        }
+        self.images.borrow_mut().insert(path.to_path_buf(), None);
+        let file = path.to_path_buf();
+        self.ctx.jobs.add(
+            format!("decode {}", file.display()),
+            Priority::Visible,
+            move || {
+                let pixels = decode_rgba(&file);
+                post(move |ui| {
+                    let image = pixels.map(slint::Image::from_rgba8);
+                    ui.images.borrow_mut().insert(file, image);
+                    ui.refresh();
+                });
+            },
+        );
+        None
+    }
+
+    /// Forgets a decoded picture (its file changed).
+    pub fn forget_image(&self, path: &Path) {
+        self.images.borrow_mut().remove(path);
+    }
+}
+
+fn decode_rgba(path: &Path) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    let img = image::open(path).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some(slint::SharedPixelBuffer::clone_from_slice(
+        img.as_raw(),
+        w,
+        h,
+    ))
+}
+
+/// Prints "clipra: first frame" once the window's first frame is drawn: `cargo xtask budgets`
+/// times the start to Home with it (`CLIPRA_REPORT_FIRST_FRAME=1`).
+fn report_first_frame(window: &AppWindow) {
+    let mut reported = false;
+    let set = window.window().set_rendering_notifier(move |state, _| {
+        if !reported && matches!(state, slint::RenderingState::AfterRendering) {
+            reported = true;
+            println!("clipra: first frame");
+        }
+    });
+    if let Err(e) = set {
+        log::warn!("the first frame can't be reported: {e}");
+    }
+}
+
+/// Runs the app until the window closes. With `files`, a new project with them opens.
+pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformError> {
+    let window = AppWindow::new()?;
+    // Before the window shows: on Wayland the desktop finds the window's icon and name by this id
+    // in Clipra's desktop file; without it the window shows a generic icon.
+    if let Err(e) = slint::set_xdg_app_id(clipra_platform::APP_ID) {
+        log::warn!("the app id can't be set: {e}");
+    }
+    crate::tr::select(ctx.settings.borrow().language);
+    let models = RefCell::new(ModelsVm::new(&ctx));
+    let openh264 = RefCell::new(OpenH264Vm::new(&ctx));
+    let ui = Rc::new(Ui {
+        window: window.clone_strong(),
+        ctx,
+        home: RefCell::new(HomeVm::default()),
+        editor: RefCell::new(None),
+        models,
+        openh264,
+        images: RefCell::new(HashMap::new()),
+    });
+    UI.with(|u| *u.borrow_mut() = Some(ui.clone()));
+    crate::home::bind(&ui);
+    crate::editor::bind(&ui);
+    crate::models_vm::bind(&ui);
+    crate::openh264_vm::bind(&ui);
+    crate::settings_vm::bind(&ui);
+    crate::licenses::bind(&ui);
+    crate::onboarding::bind(&ui);
+    crate::export_vm::bind(&ui);
+    crate::support::bind(&ui);
+    crate::panes::bind(&ui);
+    window.on_key_pressed(|text, control, shift, alt| {
+        let mut handled = false;
+        with_ui(|ui| {
+            handled = crate::settings_vm::key(ui, &text, control, alt);
+            if handled {
+                return;
+            }
+            if ui.window.get_screen() == Screen::Export {
+                handled = crate::export_vm::key(ui, &text);
+            } else if ui.window.get_screen() == Screen::Reframe {
+                handled = crate::reframe::key(ui, &text);
+            } else if ui.window.get_screen() == Screen::Editor
+                && let Some(e) = ui.editor.borrow_mut().as_mut()
+            {
+                handled = e.key(ui, &text, control, shift, alt);
+            }
+        });
+        handled
+    });
+    // The preview: drawn whenever it plays or changed.
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(8),
+        || {
+            with_ui(|ui| {
+                if let Some(e) = ui.editor.borrow_mut().as_mut() {
+                    e.tick(ui);
+                }
+            });
+        },
+    );
+    ui.show_home();
+    if !files.is_empty() {
+        crate::home::open_files(&ui, files);
+    } else if ui.ctx.settings.borrow().onboarded {
+        crate::support::ask(&ui);
+    } else {
+        crate::onboarding::show_first_run(&ui);
+    }
+    if std::env::var_os("CLIPRA_REPORT_FIRST_FRAME").is_some() {
+        report_first_frame(&window);
+    }
+    window.run()?;
+    crate::export_vm::shutdown();
+    with_ui(|ui| {
+        if let Some(editor) = ui.editor.borrow_mut().take() {
+            editor.close();
+        }
+    });
+    UI.with(|u| u.borrow_mut().take());
+    Ok(())
+}

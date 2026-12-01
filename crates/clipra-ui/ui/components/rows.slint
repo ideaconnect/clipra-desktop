@@ -1,0 +1,331 @@
+// The parts of the screens built from the design system rather than a board (Settings, the
+// open-source licenses, as on mobile): the header with Back, setting rows, notes, a text
+// action and the confirmation dialog.
+
+import { Theme } from "../theme.slint";
+import { DialogKeys, Divider, Metrics, Pressable } from "base.slint";
+import { IconButton, PrimaryButton, SecondaryButton } from "buttons.slint";
+
+// The header of a screen opened over Home or the editor: Back and the title. Children follow
+// on the right.
+export component ScreenHeader inherits Rectangle {
+    in property <string> title;
+    callback back();
+
+    height: Metrics.home-header-height;
+
+    HorizontalLayout {
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-8;
+        spacing: Theme.space-3;
+        alignment: stretch;
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("../icons/back.svg");
+                icon-size: 22px;
+                label: @tr("Back");
+                clicked => {
+                    root.back();
+                }
+            }
+        }
+        // The screen's title, read out by screen readers.
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: Theme.text-primary;
+            font-family: Theme.screen-title-family;
+            font-size: Theme.screen-title-size;
+            font-weight: Theme.screen-title-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        @children
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}
+
+// The words of a row: a title and an optional detail line under it.
+component RowText inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> mono-detail;
+    alignment: center;
+    spacing: Theme.space-0;
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: Theme.header-title-size;
+        font-weight: Theme.header-title-weight;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    if root.detail != "": Text {
+        text: root.detail;
+        color: Theme.text-secondary;
+        font-family: root.mono-detail ? Theme.meta-family : Theme.body-family;
+        font-size: Theme.caption-size;
+        wrap: root.mono-detail ? no-wrap : word-wrap;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+// A setting on a card: title, optional detail, an optional value on the right in Geist Mono,
+// then the children (a switch, a text action).
+export component InfoRow inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> value;
+    // The detail is a path or a measurement.
+    in property <bool> mono-detail;
+
+    min-height: 56px;
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-value: root.value;
+
+    HorizontalLayout {
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-3;
+        padding-top: Theme.space-4;
+        padding-bottom: Theme.space-4;
+        spacing: Theme.space-5;
+        RowText {
+            horizontal-stretch: 1;
+            title: root.title;
+            detail: root.detail;
+            mono-detail: root.mono-detail;
+        }
+        if root.value != "": Text {
+            text: root.value;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.section-label-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        @children
+    }
+}
+
+// A row that opens something: the whole card is the button, with a chevron (or `icon`).
+export component NavRow inherits Pressable {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> value;
+    in property <image> icon: @image-url("../icons/chevron-right.svg");
+
+    min-height: 56px;
+    border-radius: Theme.radius-card;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-value: root.value;
+
+    HorizontalLayout {
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-6;
+        padding-top: Theme.space-4;
+        padding-bottom: Theme.space-4;
+        spacing: Theme.space-5;
+        RowText {
+            horizontal-stretch: 1;
+            title: root.title;
+            detail: root.detail;
+        }
+        if root.value != "": Text {
+            text: root.value;
+            color: Theme.text-secondary;
+            font-family: Theme.meta-family;
+            font-size: Theme.section-label-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 20px;
+                height: 20px;
+                colorize: Theme.text-secondary;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// A switch setting: the row's title and detail name it.
+export component SwitchRow inherits Pressable {
+    in property <string> title;
+    in property <string> detail;
+    in-out property <bool> checked;
+    callback toggled(checked: bool);
+
+    min-height: 64px;
+    border-radius: Theme.radius-card;
+    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    accessible-role: switch;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    clicked => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-7;
+        padding-right: Theme.space-7;
+        padding-top: Theme.space-4;
+        padding-bottom: Theme.space-4;
+        spacing: Theme.space-7;
+        RowText {
+            horizontal-stretch: 1;
+            title: root.title;
+            detail: root.detail;
+        }
+        // The look of the switch; the row takes the click and the keyboard.
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 28px;
+                border-radius: self.height / 2;
+                background: root.checked ? Theme.accent : Theme.border;
+                Rectangle {
+                    x: root.checked ? parent.width - self.width - 3px : 3px;
+                    width: Theme.size-switch-knob;
+                    height: Theme.size-switch-knob;
+                    border-radius: self.height / 2;
+                    background: root.checked ? Theme.on-accent : Theme.text-secondary-alt;
+                    animate x { duration: 120ms; }
+                }
+            }
+        }
+    }
+}
+
+// A short note under a setting.
+export component Note inherits Text {
+    color: Theme.text-tertiary;
+    font-size: Theme.caption-size;
+    wrap: word-wrap;
+}
+
+// A text button in the accent colour ("Clear", "Check for updates").
+export component TextAction inherits Pressable {
+    in property <string> text;
+    in property <color> text-color: Theme.accent;
+
+    height: 40px;
+    border-radius: Theme.radius-segment;
+    background: root.hovered && root.enabled ? Theme.surface-raised : transparent;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        Text {
+            text: root.text;
+            color: root.enabled ? root.text-color : Theme.text-disabled;
+            font-size: Theme.button-size;
+            font-weight: Theme.button-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// A question over the screen with Cancel and, when `confirm-text` is set, the action. It opens
+// in a popup that keeps the keyboard (`DialogKeys`): Cancel takes the focus, Esc or a click
+// outside cancels.
+export component ConfirmDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> confirm-text;
+    callback confirmed();
+    callback cancelled();
+
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            dismissed => {
+                root.cancelled();
+            }
+
+            Rectangle {
+                background: #000000a0;
+            }
+
+            Rectangle {
+                width: min(440px, root.width - 48px);
+                height: box.preferred-height;
+                border-radius: Theme.radius-card-large;
+                background: Theme.surface-raised;
+                border-width: 1px;
+                border-color: Theme.border;
+                accessible-role: groupbox;
+                accessible-label: root.title;
+                accessible-description: root.body;
+                // Clicks on the card stay on the card.
+                TouchArea { }
+                box := VerticalLayout {
+                    padding: Theme.space-9;
+                    spacing: Theme.space-5;
+                    Text {
+                        text: root.title;
+                        color: Theme.text-primary;
+                        font-size: Theme.header-title-size + 3px;
+                        font-weight: Theme.button-weight;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.body;
+                        color: Theme.text-secondary;
+                        font-size: Theme.body-size;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        padding-top: Theme.space-3;
+                        spacing: Theme.space-3;
+                        alignment: end;
+                        SecondaryButton {
+                            text: @tr("Cancel");
+                            padding-x: Theme.space-8;
+                            clicked => {
+                                root.cancelled();
+                            }
+                        }
+                        if root.confirm-text != "": PrimaryButton {
+                            compact: true;
+                            height: Theme.size-secondary-button-height;
+                            text: root.confirm-text;
+                            clicked => {
+                                root.confirmed();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,569 @@
+// AI models (Models board, design/canvas/Models.dc.html; spec section 18): every model with its
+// real size and state, the space they take and the download settings.
+// Desktop: there is no tablet board, so the screen follows Home's layout: the board's model
+// list on the left, its storage card and switches in a side panel on the right. "Ask before
+// downloading on a metered connection" replaces "Download on Wi-Fi only" and "Use the GPU" the
+// phone's NPU or GPU; the metered-connection prompt is shown over any screen (app.slint).
+//
+// The Rust view model (src/models_vm.rs) fills `ModelsState` and handles its callbacks.
+
+import { Theme } from "theme.slint";
+import { DialogKeys, Divider, Metrics, Pressable } from "components/base.slint";
+import { IconButton } from "components/buttons.slint";
+import { Switch } from "components/controls.slint";
+
+// What a model's row offers: Get, Retry after a failure, Cancel while it downloads or waits,
+// Installed (removes it, after a confirmation) or Built in.
+export enum ModelAction { get, retry, cancel, installed, built-in }
+
+// A model's colour in the storage bar, as in the design.
+export enum ModelColor { tiny, base, small, turbo, other }
+
+export struct ModelRowView {
+    id: string,
+    // "Base", "English → Polish"
+    name: string,
+    // "148 MB", "lite", "50% of 78 MB", "Waiting for a connection", "Source not available"
+    detail: string,
+    // The detail is a failure, in the danger colour.
+    failed: bool,
+    is-default: bool,
+    action: ModelAction,
+    downloading: bool,
+    // 0 to 1 while downloading.
+    progress: float,
+}
+
+export struct ModelGroupView {
+    // "Captions · Whisper"
+    title: string,
+    models: [ModelRowView],
+}
+
+// An installed model's share of the storage bar.
+export struct StorageSlice {
+    share: float,
+    color: ModelColor,
+}
+
+export global ModelsState {
+    // "157 MB" and the bar of what takes the space.
+    in property <string> storage-total;
+    in property <[StorageSlice]> storage;
+    in property <[ModelGroupView]> groups;
+    in-out property <bool> ask-on-metered: true;
+    in-out property <bool> use-gpu: true;
+    callback back();
+    callback download(id: string);
+    callback cancel(id: string);
+    callback remove(id: string);
+    callback ask-on-metered-changed(on: bool);
+    callback use-gpu-changed(on: bool);
+
+    // The metered-connection prompt, with the size it would download ("488 MB").
+    in property <bool> metered-prompt;
+    in property <string> metered-size;
+    callback metered-allow();
+    callback metered-decline();
+}
+
+global ModelsLook {
+    // The icon is not in the shared set yet.
+    out property <image> back: @image-url("icons/back.svg");
+
+    // The storage bar's colours (mobile `modelColor`). Turbo takes Home's mosaic tint.
+    public pure function slice-color(c: ModelColor) -> color {
+        return c == ModelColor.tiny ? Theme.clip-music-wave : c == ModelColor.base ? Theme.on-device-text : c == ModelColor.small ? Theme.clip-caption-text : c == ModelColor.turbo ? Theme.clip-photo.mix(Theme.text-primary, 0.4) : Theme.clip-voice-wave;
+    }
+}
+
+// A row's action: the accent pill (Get, Retry) or a text button (Installed, Cancel). Inside the
+// 44 px row, as on the board: 34 px tall, 12/700.
+component ModelButton inherits Pressable {
+    in property <string> text;
+    in property <bool> filled;
+    in property <brush> text-color;
+
+    height: 34px;
+    border-radius: Theme.radius-segment;
+    background: root.filled ? (root.hovered ? Theme.accent-hover : Theme.accent) : root.hovered ? Theme.surface-raised : transparent;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        Text {
+            text: root.text;
+            color: root.filled ? Theme.on-accent : root.text-color;
+            font-size: Theme.caption-size;
+            font-weight: Theme.button-weight;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// A model: name, size or state, the Default badge and what can be done with it.
+component ModelRow inherits Rectangle {
+    in property <ModelRowView> model;
+    callback remove-clicked();
+
+    height: 44px;
+    border-radius: Theme.radius-segment + 2px;
+    background: Theme.surface;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: root.model.name;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-1;
+        spacing: Theme.space-4;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.space-3;
+            alignment: start;
+            Text {
+                text: root.model.name;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                font-weight: Theme.chip-weight;
+                vertical-alignment: center;
+            }
+            Text {
+                min-width: 0;
+                text: root.model.detail;
+                color: root.model.failed ? Theme.danger : Theme.text-secondary;
+                font-family: Theme.meta-family;
+                font-size: Theme.meta-size;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.model.is-default: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: badge.preferred-height + 2px;
+                    width: badge.preferred-width + 12px;
+                    border-radius: 5px;
+                    background: Theme.accent-chip-background;
+                    badge := Text {
+                        text: @tr("Default");
+                        color: Theme.accent;
+                        font-size: Theme.clip-label-size;
+                        font-weight: Theme.button-weight;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            if root.model.action == ModelAction.built-in: HorizontalLayout {
+                padding-left: Theme.space-5;
+                padding-right: Theme.space-5;
+                Text {
+                    text: @tr("Built in");
+                    color: Theme.on-device-text;
+                    font-size: Theme.caption-size;
+                    font-weight: Theme.button-weight;
+                    vertical-alignment: center;
+                }
+            }
+            if root.model.action == ModelAction.installed: ModelButton {
+                text: @tr("Installed");
+                text-color: Theme.on-device-text;
+                accessible-label: @tr("Remove {}", root.model.name);
+                clicked => {
+                    root.remove-clicked();
+                }
+            }
+            if root.model.action == ModelAction.cancel: ModelButton {
+                text: @tr("Cancel");
+                text-color: Theme.text-secondary;
+                clicked => {
+                    ModelsState.cancel(root.model.id);
+                }
+            }
+            if root.model.action == ModelAction.get || root.model.action == ModelAction.retry: ModelButton {
+                text: root.model.action == ModelAction.retry ? @tr("Retry") : @tr("Get");
+                filled: true;
+                accessible-label: @tr("Download {}", root.model.name);
+                clicked => {
+                    ModelsState.download(root.model.id);
+                }
+            }
+        }
+    }
+
+    // The download's progress along the bottom edge.
+    if root.model.downloading: Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        background: Theme.border;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.model.progress, 0, 1);
+            background: Theme.accent;
+        }
+    }
+}
+
+// "157 MB speech and voice models on this computer", with a bar of what takes the space.
+component StorageCard inherits Rectangle {
+    border-radius: Theme.radius-card;
+    background: Theme.on-device-card-background;
+    border-width: 1px;
+    border-color: Theme.on-device-card-border;
+    accessible-role: groupbox;
+    accessible-label: @tr("{} speech and voice models on this computer", ModelsState.storage-total);
+
+    VerticalLayout {
+        padding: Theme.space-5;
+        spacing: Theme.space-3;
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            alignment: start;
+            Text {
+                text: ModelsState.storage-total;
+                color: Theme.text-primary;
+                font-family: Theme.brand-family;
+                font-size: 24px;
+                font-weight: Theme.brand-weight;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("speech and voice models on this computer");
+                color: Theme.on-device-card-text;
+                font-size: Theme.caption-size;
+                vertical-alignment: bottom;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.on-device-card-border;
+            clip: true;
+            HorizontalLayout {
+                for slice in ModelsState.storage: Rectangle {
+                    horizontal-stretch: slice.share;
+                    min-width: 0;
+                    preferred-width: 0;
+                    background: ModelsLook.slice-color(slice.color);
+                }
+            }
+        }
+        Text {
+            text: @tr("Face and subject tracking is built in. Everything runs offline and nothing you edit is sent anywhere.");
+            color: Theme.on-device-card-text;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// A setting with its switch, 40 px as on the board.
+component SwitchRow inherits HorizontalLayout {
+    in property <string> text;
+    in-out property <bool> checked;
+    callback toggled(on: bool);
+
+    min-height: 40px;
+    spacing: Theme.space-5;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.text-primary;
+        font-size: Theme.body-size;
+        font-weight: Theme.body-weight;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            compact: true;
+            label: root.text;
+            checked <=> root.checked;
+            toggled(on) => {
+                root.toggled(on);
+            }
+        }
+    }
+}
+
+// A question over the screen: a title, a sentence and two answers. A dialog opens it in a popup
+// with `DialogKeys`, which keeps the keyboard in it; Escape gives the first answer.
+component Question inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> dismiss-text;
+    in property <string> confirm-text;
+    in property <brush> confirm-color: Theme.accent;
+    callback dismissed();
+    callback confirmed();
+
+    background: #000000a0;
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 420px;
+        height: card.preferred-height;
+        border-radius: Theme.radius-card-large;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+
+        card := VerticalLayout {
+            padding: Theme.space-9;
+            spacing: Theme.space-5;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-family: Theme.screen-title-family;
+                font-size: 20px;
+                font-weight: Theme.screen-title-weight;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.body;
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                padding-top: Theme.space-3;
+                spacing: Theme.space-3;
+                alignment: end;
+                ModelButton {
+                    height: 40px;
+                    text: root.dismiss-text;
+                    text-color: Theme.text-primary;
+                    clicked => {
+                        root.dismissed();
+                    }
+                }
+                ModelButton {
+                    height: 40px;
+                    text: root.confirm-text;
+                    text-color: root.confirm-color;
+                    clicked => {
+                        root.confirmed();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Before a download on a metered connection (spec section 18), over whatever screen is open:
+// the models' downloads, or OpenH264's.
+export component MeteredPrompt inherits Rectangle {
+    // What it would download: "488 MB".
+    in property <string> size;
+    callback allow();
+    callback decline();
+
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            // The answers are explicit: a click outside does nothing.
+            click-outside-dismisses: false;
+            dismissed => {
+                root.decline();
+            }
+
+            Question {
+                title: @tr("Download on a metered connection?");
+                body: @tr("This connection is metered, so downloading {} may cost you data.", root.size);
+                dismiss-text: @tr("Not now");
+                confirm-text: @tr("Download");
+                dismissed => {
+                    root.decline();
+                }
+                confirmed => {
+                    root.allow();
+                }
+            }
+        }
+    }
+}
+
+// Before a model's files are removed; Cancel or Esc keeps them.
+component RemovePrompt inherits Rectangle {
+    in-out property <string> removing-id;
+    in property <string> removing-name;
+
+    init => {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+
+        DialogKeys {
+            click-outside-dismisses: false;
+            dismissed => {
+                root.removing-id = "";
+            }
+
+            Question {
+                title: @tr("Remove {}?", root.removing-name);
+                body: @tr("Its files are deleted from this computer. You can download it again at any time.");
+                dismiss-text: @tr("Cancel");
+                confirm-text: @tr("Remove");
+                confirm-color: Theme.danger;
+                dismissed => {
+                    root.removing-id = "";
+                }
+                confirmed => {
+                    ModelsState.remove(root.removing-id);
+                    root.removing-id = "";
+                }
+            }
+        }
+    }
+}
+
+component ModelsHeader inherits Rectangle {
+    height: Metrics.home-header-height;
+
+    HorizontalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-8;
+        spacing: Theme.space-1;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: ModelsLook.back;
+                icon-size: 22px;
+                label: @tr("Back");
+                clicked => {
+                    ModelsState.back();
+                }
+            }
+        }
+        Text {
+            text: @tr("AI models");
+            color: Theme.text-primary;
+            font-family: Theme.screen-title-family;
+            font-size: Theme.screen-title-size;
+            font-weight: Theme.screen-title-weight;
+            vertical-alignment: center;
+        }
+    }
+
+    Divider {
+        y: parent.height - self.height;
+        height: Metrics.divider;
+    }
+}
+
+export component ModelsScreen inherits Rectangle {
+    // The model the remove confirmation is for, "" when it is closed.
+    property <string> removing-id;
+    property <string> removing-name;
+
+    background: Theme.background;
+
+    VerticalLayout {
+        ModelsHeader { }
+        HorizontalLayout {
+            // The models, group by group.
+            list := Flickable {
+                horizontal-stretch: 1;
+                mouse-drag-pan-enabled: false;
+                content-height: groups.preferred-height;
+                accessible-role: AccessibleRole.list;
+                accessible-label: @tr("AI models");
+                groups := VerticalLayout {
+                    width: list.width;
+                    padding-top: Theme.space-5;
+                    padding-bottom: Theme.space-9;
+                    padding-left: Theme.space-9;
+                    padding-right: Theme.space-9;
+                    spacing: Theme.space-5;
+                    for group in ModelsState.groups: VerticalLayout {
+                        spacing: Theme.space-1;
+                        Text {
+                            text: group.title;
+                            color: Theme.text-secondary;
+                            font-size: Theme.caption-size;
+                            font-weight: Theme.section-label-weight;
+                        }
+                        for model in group.models: ModelRow {
+                            model: model;
+                            remove-clicked => {
+                                root.removing-id = model.id;
+                                root.removing-name = model.name;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // The space the models take and the download settings.
+            Rectangle {
+                width: Metrics.new-project-width;
+                background: Theme.timeline-background;
+                Divider {
+                    x: 0;
+                    width: Metrics.divider;
+                }
+                VerticalLayout {
+                    padding-top: Theme.space-5;
+                    padding-bottom: Theme.space-9;
+                    padding-left: Theme.space-9 + Metrics.divider;
+                    padding-right: Theme.space-9;
+                    spacing: Theme.space-5;
+                    alignment: start;
+                    StorageCard { }
+                    VerticalLayout {
+                        SwitchRow {
+                            text: @tr("Ask before downloading on a metered connection");
+                            checked <=> ModelsState.ask-on-metered;
+                            toggled(on) => {
+                                ModelsState.ask-on-metered-changed(on);
+                            }
+                        }
+                        SwitchRow {
+                            text: @tr("Use the GPU");
+                            checked <=> ModelsState.use-gpu;
+                            toggled(on) => {
+                                ModelsState.use-gpu-changed(on);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.removing-id != "": RemovePrompt {
+        width: parent.width;
+        height: parent.height;
+        removing-id <=> root.removing-id;
+        removing-name: root.removing-name;
+    }
+}

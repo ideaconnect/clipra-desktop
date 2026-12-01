@@ -1,0 +1,50 @@
+// A border between two panes that can be dragged (desktop, spec section 20). It lies over the
+// 1 px divider, a few pixels wider so the pointer finds it, and shows an accent line while it is
+// hovered or dragged. A double-click puts the panes back as they were by default.
+
+import { Theme } from "../theme.slint";
+
+export component Splitter inherits Rectangle {
+    // Between columns, dragged left and right; otherwise between rows, dragged up and down.
+    in property <bool> vertical;
+    // Where the border is being dragged to, in window coordinates (x between columns, y
+    // between rows).
+    callback dragged(position: length);
+    // The drag ended.
+    callback released();
+    // A double-click: the default size.
+    callback reset();
+
+    private property <bool> active: touch.has-hover || touch.pressed;
+
+    Rectangle {
+        x: root.vertical ? (parent.width - self.width) / 2 : 0;
+        y: root.vertical ? 0 : (parent.height - self.height) / 2;
+        width: root.vertical ? 2px : parent.width;
+        height: root.vertical ? parent.height : 2px;
+        background: root.active ? Theme.accent : transparent;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.vertical ? MouseCursor.col-resize : MouseCursor.row-resize;
+        // The border follows the pointer from where it was pressed, so it doesn't jump by the
+        // few pixels between the press and the line.
+        moved => {
+            if self.pressed {
+                if root.vertical {
+                    root.dragged(self.absolute-position.x + self.mouse-x - self.pressed-x + self.width / 2);
+                } else {
+                    root.dragged(self.absolute-position.y + self.mouse-y - self.pressed-y + self.height / 2);
+                }
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                root.released();
+            }
+        }
+        double-clicked => {
+            root.reset();
+        }
+    }
+}
