@@ -13,6 +13,7 @@ use std::process::ExitCode;
 mod licenses;
 
 mod fetch;
+mod mcp;
 mod models;
 mod onnxruntime;
 
@@ -53,7 +54,10 @@ const HELP: &str = "cargo xtask <task>
   onnxruntime       build ONNX Runtime with WebGPU into the dev cache
       --prefix DIR    install into DIR
   models            convert the MediaPipe models to assets/models
-      --check         verify they reproduce";
+      --check         verify they reproduce
+  mcp               serve these tasks and the Makefile's to an AI agent over MCP (stdio);
+                    .mcp.json registers it, docs/agents/mcp.md describes the tools
+      --wait SECONDS  how long a tool call waits for its job by default (50)";
 
 fn main() -> ExitCode {
     let all: Vec<String> = std::env::args().skip(1).collect();
@@ -66,6 +70,7 @@ fn main() -> ExitCode {
         Some("desktop") => desktop::task(rest),
         Some("flatpak-sources") => flatpak::task(rest),
         Some("budgets") => budgets::task(rest),
+        Some("mcp") => mcp::task(rest),
         None | Some("help" | "--help" | "-h") => {
             println!("{HELP}");
             Ok(())

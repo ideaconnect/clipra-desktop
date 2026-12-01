@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "clipra": {
+      "command": "cargo",
+      "args": [
+        "run",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--target-dir",
+        "target/mcp-server",
+        "--",
+        "mcp",
+        "--wait",
+        "600"
+      ]
+    }
+  }
+}
