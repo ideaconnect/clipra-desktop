@@ -58,6 +58,7 @@ clipra-media-sys = { path = "crates/clipra-media-sys" }
 clipra-media = { path = "crates/clipra-media" }
 clipra-gpu = { path = "crates/clipra-gpu" }
 clipra-engine = { path = "crates/clipra-engine" }
+clipra-control = { path = "crates/clipra-control" }
 clipra-ui = { path = "crates/clipra-ui" }
 clipra-text = { path = "crates/clipra-text" }
 clipra-ml = { path = "crates/clipra-ml" }

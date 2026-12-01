@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::clip::{Clip, ClipType};
+use crate::clip::{Clip, ClipType, MediaRef};
 use crate::export::ExportSettings;
 use crate::format::{Format, Size};
 use crate::json::SCHEMA_VERSION;
@@ -232,6 +232,22 @@ impl MediaAsset {
     }
 
     /// The picture's size as shown, after the video's rotation; zero when unknown.
+    /// How long a photo lasts on the timeline when it is placed (mobile `PHOTO_DURATION_US`).
+    pub const PHOTO_DURATION_US: i64 = 3_000_000;
+
+    /// A new clip `id` of all of the media at `start_us` on the timeline (a photo for
+    /// [`Self::PHOTO_DURATION_US`]), as the editor places an imported file (mobile `clipOf`).
+    pub fn clip_at(&self, id: impl Into<String>, start_us: i64) -> Clip {
+        let (r#type, duration, out_point) = match self.kind {
+            MediaKind::Video => (ClipType::Video, self.duration_us, self.duration_us),
+            MediaKind::Photo => (ClipType::Photo, Self::PHOTO_DURATION_US, 0),
+            MediaKind::Audio => (ClipType::Audio, self.duration_us, self.duration_us),
+        };
+        let mut clip = Clip::new(id, r#type, start_us, duration);
+        clip.source = Some(MediaRef::new(self.id.clone(), 0, out_point));
+        clip
+    }
+
     pub fn display_size(&self) -> Size {
         if self.rotation % 180 != 0 {
             Size::new(self.height, self.width)

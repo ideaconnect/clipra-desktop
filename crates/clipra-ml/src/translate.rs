@@ -14,6 +14,9 @@
 
 use std::path::Path;
 
+use clipra_model::CaptionSentences;
+use clipra_model::kotlin::utf16_len;
+
 use crate::catalog::{AiModel, ModelCatalog};
 use crate::store::ModelStore;
 
@@ -223,11 +226,86 @@ impl<'a> CaptionTranslator<'a> {
         }
         Ok(text)
     }
+
+    /// Translates captions `texts` (mobile #47): they go to Marian as whole sentences
+    /// (`CaptionSentences`) and each translated sentence is shared back over its captions, one
+    /// piece per caption, in their order. As [`Self::translate`]: the models must be installed.
+    pub fn translate_captions(
+        &self,
+        texts: &[String],
+        from: &str,
+        to: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>, TranslateError> {
+        let (lines, lengths) = sentences(texts);
+        self.translate(&lines, from, to, cancelled)
+            .map(|lines| shared(&lines, &lengths))
+    }
+}
+
+/// The captions `texts` as whole sentences (mobile `CaptionSentences`): the sentences to
+/// translate, and how to share each translation back over its captions.
+fn sentences(texts: &[String]) -> (Vec<String>, Vec<Vec<i32>>) {
+    let groups = CaptionSentences::group(texts);
+    let lines = groups
+        .iter()
+        .map(|run| {
+            run.clone()
+                .map(|i| texts[i].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let lengths = groups
+        .iter()
+        .map(|run| run.clone().map(|i| utf16_len(&texts[i]) as i32).collect())
+        .collect();
+    (lines, lengths)
+}
+
+/// The translated `lines` shared back over the captions, one piece per caption.
+fn shared(lines: &[String], lengths: &[Vec<i32>]) -> Vec<String> {
+    lines
+        .iter()
+        .zip(lengths)
+        .flat_map(|(line, lengths)| CaptionSentences::split(line, lengths))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captions_go_as_sentences_and_come_back_per_caption() {
+        let texts: Vec<String> = [
+            "We finally made it",
+            "to Lisbon.",
+            "The light here is unreal",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (lines, lengths) = sentences(&texts);
+        assert_eq!(
+            vec!["We finally made it to Lisbon.", "The light here is unreal"],
+            lines
+        );
+        assert_eq!(vec![vec![18, 10], vec![24]], lengths);
+        let back = shared(
+            &[
+                "W końcu dotarliśmy do Lizbony.".to_string(),
+                "Światło tutaj jest nierealne".to_string(),
+            ],
+            &lengths,
+        );
+        assert_eq!(3, back.len());
+        assert_eq!("Światło tutaj jest nierealne", back[2]);
+        assert_eq!(
+            "W końcu dotarliśmy do Lizbony.",
+            format!("{} {}", back[0], back[1])
+        );
+    }
 
     /// Tags each line with the model that translated it.
     struct Tagging(String);

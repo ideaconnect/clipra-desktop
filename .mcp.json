@@ -6,6 +6,17 @@
         "run",
         "--quiet",
         "--package",
+        "clipra",
+        "--",
+        "--mcp"
+      ]
+    },
+    "clipra-dev": {
+      "command": "cargo",
+      "args": [
+        "run",
+        "--quiet",
+        "--package",
         "xtask",
         "--target-dir",
         "target/mcp-server",

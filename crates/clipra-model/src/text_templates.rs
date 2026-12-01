@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::clip::{Clip, ClipType, TextAlign, TextColors, TextFonts, TextSpec};
+use crate::clip::{
+    Clip, ClipType, Keyframed, TextAlign, TextColors, TextFonts, TextSpec, Transform,
+};
 
 /// A text look to start from (#34): `spec`'s font, weight, size, colours, alignment and effect,
 /// and, for words over a video, where they sit (`y`, from the frame's middle, as
@@ -28,6 +30,32 @@ impl TextTemplate {
             spec,
             y,
         }
+    }
+
+    /// How long new text lasts on the timeline (mobile `NEW_TEXT_US`).
+    pub const NEW_TEXT_US: i64 = 3_000_000;
+
+    /// New text clip `id` of `words` in this look at `at_us`: a full-frame card when it has a
+    /// card colour, otherwise over the video where the template puts it (mobile
+    /// `TextViewModel.addText`).
+    pub fn new_clip(&self, id: impl Into<String>, words: &str, at_us: i64) -> Clip {
+        let spec = TextSpec {
+            text: words.to_string(),
+            ..self.spec.clone()
+        };
+        let card = spec.background.is_some();
+        let r#type = if card {
+            ClipType::TextCard
+        } else {
+            ClipType::Text
+        };
+        let mut clip = Clip::new(id, r#type, at_us.max(0), Self::NEW_TEXT_US);
+        clip.text = Some(spec);
+        clip.transform = Keyframed::new(Transform {
+            y: if card { 0.0 } else { self.y.unwrap_or(0.0) },
+            ..Transform::default()
+        });
+        clip
     }
 }
 

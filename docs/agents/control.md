@@ -1,0 +1,75 @@
+# Editing with Clipra from an AI agent (`clipra --mcp`)
+
+`clipra --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with a tool for each editing feature of Clipra: projects, media, the timeline and layers, how clips look and sound, text, captions, Edit by text, frames to look at, export and the AI models. An agent edits with it as a person would, through the same commands as the editor's buttons, so the project format, the editor's rules and the undo history hold.
+
+This server edits videos. The one that builds, tests and packages Clipra's code is `clipra-dev` ([mcp.md](mcp.md)).
+
+The code is the `clipra-control` crate; `docs/architecture.md` (section 14) says how it fits.
+
+## Setting it up
+
+The command is the app itself:
+
+| Clipra | Command |
+|---|---|
+| Installed (release package) | `clipra --mcp` |
+| Flatpak | `flatpak run tech.idct.Clipra --mcp` |
+| This repository | `cargo run --quiet --package clipra -- --mcp` |
+
+`.mcp.json` registers the last as the `clipra` server for Claude Code; its first start builds the app, which takes a while on a fresh checkout (`make build` first avoids a client's start timeout). Another client takes one of these as a stdio server, for example:
+
+```json
+{ "mcpServers": { "clipra": { "command": "clipra", "args": ["--mcp"] } } }
+```
+
+Standard output carries only the protocol; logs go to standard error.
+
+## Window or headless
+
+Each call runs where it can be seen:
+
+- **In the open Clipra window** when there is one. The window listens for agents on a socket of the user's (`$XDG_RUNTIME_DIR/clipra/control.sock`, mode 0600, or under `app/tech.idct.Clipra` in it for the Flatpak). The agent's edits appear in the timeline and the preview as they happen and go into the window's undo history; the user can watch, undo, and edit at the same time. The first Clipra window started takes the agents; a second one does not listen.
+- **Headless** when no window is open: the tools work on the same project library, with an undo history and autosave of their own, and draw frames and export on the GPU without a window.
+
+The window takes precedence. When it opens while a project is open headless, that project is saved and closed headless (the call's answer says so), so a project is never edited in two places; `open_project` opens it in the window. When the window closes, calls go on headless with no project open. `open_window` starts the window with the project open headless. `clipra --mcp --headless` never uses or opens the window, for batch work.
+
+`status` says where calls run, what is open, and which AI models are on the machine.
+
+## Conventions
+
+- Ids: projects, clips, layers, media, jobs and transcript tokens have ids; `get_project` lists them, and every edit answers with the clips and layers it made or removed.
+- Times are microseconds on the timeline (1 s = 1000000), media times (`in_us`, `out_us`) in the media's own time.
+- Layers go bottom up: L1 is the first in `get_project`, higher layers cover lower ones. Any content goes on any layer; a layer only hides, mutes and locks. Everything else is set per clip.
+- One call is one undo step. An edit the editor refuses (a locked layer, an overlap, a value out of range) changes nothing and says why.
+- `list_catalog` gives the ids the tools take: filters and effects, transitions, animations, text templates and effects, fonts, blend modes, LUTs, speed ramps, caption styles, audio options, formats, export options.
+- `update_clip` takes a JSON merge patch over the clip's fields as `get_clip` shows them (the project file's names): `{"audio": {"volume": 0.3}}` changes the volume and leaves the rest. With `at_us`, transform and opacity set the keyframe there.
+- Tools that take a time default to the playhead; `playback` moves it.
+
+## Tools
+
+| Area | Tools |
+|---|---|
+| App and projects | `status`, `list_projects`, `create_project` (with `files` to import), `open_project`, `close_project`, `rename_project`, `duplicate_project`, `delete_project`, `undo`, `redo`, `playback`, `select_clips`, `open_window` |
+| Reading | `get_project`, `get_clip`, `get_transcript`, `list_catalog` |
+| Timeline | `import_media`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `delete_clips`, `duplicate_clip`, `freeze_frame`, `detach_audio`, `link_clips`, `unlink_clip`, `set_speed`, `cut_ranges`, `edit_by_text`, `add_layer`, `delete_layer`, `move_layer`, `set_layer`, `set_layout`, `set_cell` |
+| Look and sound | `update_clip` (transform, opacity, blend, effects, mask, color and LUT, audio and voice cleanup, text, animation), `set_filter`, `add_effect`, `remove_effect`, `set_transition`, `add_adjustment`, `add_text`, `apply_text_template`, `stabilize`, `cutout` |
+| Captions | `auto_captions`, `translate_captions`, `show_caption_language`, `import_captions`, `save_captions`, `set_caption_look`, `replace_in_captions`, `edit_caption_word`, `split_caption`, `merge_captions` |
+| Output | `render_frame` (pictures of the project at given times), `export`, `jobs`, `job_wait`, `job_cancel`, `list_models`, `download_model` |
+
+Arguments are checked against each tool's schema before anything runs: a misspelt name is refused with the names the tool takes.
+
+## Jobs
+
+Long work runs as a job: `export`, `auto_captions`, `translate_captions`, `stabilize`, `cutout` (person) and `download_model`. The call waits `wait_seconds` (50 by default, 0 answers at once) and answers with the result, or with the job's id and progress while it runs on. `job_wait` waits again, `job_cancel` stops it, `jobs` lists them. A job's result goes into the project it started on, as one undo step; if that project was closed meanwhile, nothing is added and the job says so. Progress goes to the client as MCP progress notifications when it asks for them.
+
+## What stays on the machine
+
+The server sends nothing anywhere: it answers the agent's client, and what the client does with the answers (project names, transcripts, frames) is the user's choice in connecting it. Transcription, translation, voice cleanup, cutout and stabilization run on this machine. The only network use is `download_model`, which fetches a model from its official source, pinned and checked against its SHA-256, as the AI models screen does; on a metered connection it asks first when the user's settings say so (`allow_metered` once the user agreed).
+
+## Not covered yet
+
+Voiceover recording, Follow face, Auto-reframe, relinking missing media, keyframe easing on its own, and the settings screen have no tools yet; they stay with the window. Each gets a tool the same way as the others.
+
+## Adding a tool
+
+A tool is an entry in one of `crates/clipra-control/src/tools/*.rs`: its name, title, description, effect (reads, edits or destroys), JSON schema, and the function that runs it. The function builds the `EditCommand` the editor's own control applies and passes it to `Call::apply`; it never touches the UI, so the same tool works in the window and headless. Check ids against the model's catalogs before building a command that `require`s them. `cargo test -p clipra-control` checks every schema and runs the tools headless.

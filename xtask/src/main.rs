@@ -58,7 +58,7 @@ const HELP: &str = "cargo xtask <task>
   models            convert the MediaPipe models to assets/models
       --check         verify they reproduce
   mcp               serve these tasks and the Makefile's to an AI agent over MCP (stdio);
-                    .mcp.json registers it, docs/agents/mcp.md describes the tools
+                    .mcp.json registers it as clipra-dev, docs/agents/mcp.md describes it
       --wait SECONDS  how long a tool call waits for its job by default (50)";
 
 fn main() -> ExitCode {

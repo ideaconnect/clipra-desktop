@@ -28,6 +28,7 @@ pub mod sound_analysis;
 pub mod sound_prep;
 pub mod source;
 pub mod stabilize;
+pub mod stills;
 pub mod tiles;
 pub mod timeline_compositor;
 pub mod transcribe;

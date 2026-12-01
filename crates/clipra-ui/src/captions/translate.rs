@@ -9,8 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipra_ml::{CaptionTranslator, ModelStore, TranslateError};
-use clipra_model::kotlin::utf16_len;
-use clipra_model::{CaptionSentences, TranslateCaptions};
+use clipra_model::TranslateCaptions;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::languages;
@@ -35,35 +34,6 @@ pub(crate) struct Sheet {
     pub busy: Option<Busy>,
     /// Stops the translation under way.
     pub stop: Option<Arc<AtomicBool>>,
-}
-
-/// `translation` of the captions `texts` (whole sentences, mobile `CaptionSentences`): the
-/// sentences to translate, and how to share each translation back over its captions.
-pub(crate) fn sentences(texts: &[String]) -> (Vec<String>, Vec<Vec<i32>>) {
-    let groups = CaptionSentences::group(texts);
-    let lines = groups
-        .iter()
-        .map(|run| {
-            run.clone()
-                .map(|i| texts[i].as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    let lengths = groups
-        .iter()
-        .map(|run| run.clone().map(|i| utf16_len(&texts[i]) as i32).collect())
-        .collect();
-    (lines, lengths)
-}
-
-/// The translated `lines` shared back over the captions, one piece per caption.
-pub(crate) fn shared(lines: &[String], lengths: &[Vec<i32>]) -> Vec<String> {
-    lines
-        .iter()
-        .zip(lengths)
-        .flat_map(|(line, lengths)| CaptionSentences::split(line, lengths))
-        .collect()
 }
 
 impl EditorVm {
@@ -222,10 +192,9 @@ impl EditorVm {
             .name("translate".into())
             .spawn(move || {
                 let store = ModelStore::new(models);
-                let (lines, lengths) = sentences(&texts);
-                let result = CaptionTranslator::new(&store)
-                    .translate(&lines, &from, &to, &|| stop.load(Ordering::Relaxed))
-                    .map(|lines| shared(&lines, &lengths));
+                let result =
+                    CaptionTranslator::new(&store)
+                        .translate_captions(&texts, &from, &to, &|| stop.load(Ordering::Relaxed));
                 post(move |_| with_editor(|e, ui| e.translated(ui, &to, ids, result)));
             });
         if let Err(e) = spawned {
@@ -275,41 +244,5 @@ impl EditorVm {
         }
         self.refresh_translate(ui);
         self.say_captions(ui, tr("Couldn't translate the captions. Try again."));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn captions_go_as_sentences_and_come_back_per_caption() {
-        let texts: Vec<String> = [
-            "We finally made it",
-            "to Lisbon.",
-            "The light here is unreal",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let (lines, lengths) = sentences(&texts);
-        assert_eq!(
-            vec!["We finally made it to Lisbon.", "The light here is unreal"],
-            lines
-        );
-        assert_eq!(vec![vec![18, 10], vec![24]], lengths);
-        let back = shared(
-            &[
-                "W końcu dotarliśmy do Lizbony.".to_string(),
-                "Światło tutaj jest nierealne".to_string(),
-            ],
-            &lengths,
-        );
-        assert_eq!(3, back.len());
-        assert_eq!("Światło tutaj jest nierealne", back[2]);
-        assert_eq!(
-            "W końcu dotarliśmy do Lizbony.",
-            format!("{} {}", back[0], back[1])
-        );
     }
 }

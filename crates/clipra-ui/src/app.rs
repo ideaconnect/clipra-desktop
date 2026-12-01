@@ -122,8 +122,12 @@ impl Ui {
         self.window.set_screen(Screen::Home);
     }
 
-    /// Opens `project` in the editor.
+    /// Opens `project` in the editor; one open already is saved and closed first (an agent
+    /// opening another project).
     pub fn open_editor(self: &Rc<Self>, project: clipra_model::Project) {
+        if let Some(open) = self.editor.borrow_mut().take() {
+            open.close();
+        }
         let editor = EditorVm::open(self, project);
         *self.editor.borrow_mut() = Some(editor);
         self.window.set_screen(Screen::Editor);
@@ -201,8 +205,18 @@ fn report_first_frame(window: &AppWindow) {
     }
 }
 
-/// Runs the app until the window closes. With `files`, a new project with them opens.
-pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformError> {
+/// What the window shows first.
+pub enum Start {
+    /// Home (or the first-run screen).
+    Home,
+    /// A new project with these files in it (`clipra <files>`).
+    Files(Vec<PathBuf>),
+    /// A project of the library, by id (`clipra --project <id>`: an agent opening the window).
+    Project(String),
+}
+
+/// Runs the app until the window closes.
+pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
     // Before the window shows: on Wayland the desktop finds the window's icon and name by this id
     // in Clipra's desktop file; without it the window shows a generic icon.
@@ -265,17 +279,30 @@ pub fn run(ctx: AppContext, files: Vec<PathBuf>) -> Result<(), slint::PlatformEr
         },
     );
     ui.show_home();
-    if !files.is_empty() {
-        crate::home::open_files(&ui, files);
-    } else if ui.ctx.settings.borrow().onboarded {
-        crate::support::ask(&ui);
-    } else {
-        crate::onboarding::show_first_run(&ui);
+    let project = match &start {
+        Start::Project(id) => ui
+            .ctx
+            .library
+            .load(id)
+            .map_err(|e| log::warn!("can't open project {id}: {e}"))
+            .ok(),
+        _ => None,
+    };
+    match (start, project) {
+        (_, Some(project)) => ui.open_editor(project),
+        (Start::Files(files), _) if !files.is_empty() => crate::home::open_files(&ui, files),
+        _ if ui.ctx.settings.borrow().onboarded => crate::support::ask(&ui),
+        _ => crate::onboarding::show_first_run(&ui),
     }
     if std::env::var_os("CLIPRA_REPORT_FIRST_FRAME").is_some() {
         report_first_frame(&window);
     }
+    // AI agents (`clipra --mcp`) act in this window from now on.
+    let listening = crate::control::start(&ui);
     window.run()?;
+    if listening {
+        crate::control::stop();
+    }
     crate::export_vm::shutdown();
     with_ui(|ui| {
         if let Some(editor) = ui.editor.borrow_mut().take() {

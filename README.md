@@ -18,6 +18,7 @@ Clipra Desktop is the desktop version of [Clipra for Android](https://github.com
 - Offline Whisper captions with styles, `.srt` and offline translation; edit the video by deleting words and pauses
 - Person cutout, chroma key, auto-reframe and stabilization
 - Hardware-accelerated decode, effects and export (Vulkan Video): H.264, HEVC or AV1
+- AI agents can edit with it: `clipra --mcp` is an MCP server with a tool for each feature, acting in the open window or headless ([docs/agents/control.md](docs/agents/control.md))
 - Free. No ads, nothing to buy
 
 ## Status
@@ -38,7 +39,7 @@ sudo dnf install ffmpeg-devel clang-devel cmake gcc-c++ vulkan-headers vulkan-lo
 cargo run -p clipra
 ```
 
-`cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, tests and `cargo deny`, as a pull request needs) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP ([docs/agents/mcp.md](docs/agents/mcp.md)).
+`cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, tests and `cargo deny`, as a pull request needs) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP, registered as `clipra-dev` ([docs/agents/mcp.md](docs/agents/mcp.md)).
 
 ## Documentation
 

@@ -256,75 +256,7 @@ pub fn size_text(bytes: u64, decimal: char) -> String {
     )
 }
 
-/// "lisbon-weekend.mp4": the project name as a plain file name (mobile `ExportManager.fileName`).
-pub fn file_name(project_name: &str) -> String {
-    // "ł" has no decomposition, so it is mapped by hand.
-    let latin = project_name.replace('ł', "l").replace('Ł', "L");
-    let plain: String = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
-        .normalize(&latin)
-        .chars()
-        .filter(|c| !is_combining_mark(*c))
-        .collect();
-    let mut slug = String::new();
-    for c in plain.to_lowercase().chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            slug.push(c);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    let slug: String = slug.trim_matches('-').chars().take(60).collect();
-    if slug.is_empty() {
-        "clipra.mp4".into()
-    } else {
-        format!("{slug}.mp4")
-    }
-}
-
-/// The combining marks NFD leaves after a letter (Kotlin's `\p{M}` for the scripts a file name
-/// keeps; any other mark is not `[a-z0-9]` and becomes a hyphen anyway).
-fn is_combining_mark(c: char) -> bool {
-    matches!(c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}')
-}
-
-/// `name` in `folder`, numbered when `taken` says a file of that name is there already:
-/// "lisbon-weekend.mp4", then "lisbon-weekend (1).mp4" (as MediaStore names them on mobile).
-pub fn free_path(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    let first = folder.join(name);
-    if !taken(&first) {
-        return first;
-    }
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-        _ => (name, String::new()),
-    };
-    (1..)
-        .map(|n| folder.join(format!("{stem} ({n}){extension}")))
-        .find(|path| !taken(path))
-        .unwrap_or(first)
-}
-
-/// The path the Save dialog gave, as an MP4: the extension added when there is none, and put
-/// in place of another video container's.
-pub fn as_mp4(path: PathBuf) -> PathBuf {
-    let extension = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("mp4") => path,
-        Some("mov" | "m4v" | "mkv" | "webm" | "avi") | None => path.with_extension("mp4"),
-        Some(_) => {
-            let mut name = path.file_name().unwrap_or_default().to_os_string();
-            name.push(".mp4");
-            path.with_file_name(name)
-        }
-    }
-}
+pub use clipra_engine::export::{as_mp4, file_name, free_path};
 
 /// The Also save chips the project offers (mobile `AlsoSave`): the cover and the project always,
 /// the captions when it has some, the sound when something plays some.

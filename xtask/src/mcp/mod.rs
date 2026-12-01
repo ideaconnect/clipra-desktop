@@ -147,7 +147,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {
-                "name": "clipra-xtask",
+                "name": "clipra-dev",
                 "title": "Clipra Desktop developer tasks",
                 "version": env!("CARGO_PKG_VERSION"),
             },

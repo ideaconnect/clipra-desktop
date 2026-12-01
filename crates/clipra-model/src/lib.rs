@@ -6,6 +6,7 @@
 //! colours are ARGB held in an `i64` (a Kotlin `Long` in the JSON).
 
 pub mod animations;
+pub mod caption_sources;
 pub mod caption_text;
 pub mod captions;
 pub mod cells;
