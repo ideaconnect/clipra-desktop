@@ -23,9 +23,10 @@
 //!   the render timeline holds: the desktop timeline holds descriptions, and decoding a photo
 //!   again each time it comes on screen would stall scrubbing.
 //! - Untagged video is read as BT.601 below 720 lines and BT.709 from 720, as players read it;
-//!   on Android the decoder's surface decides.
-//! - HDR (HLG, PQ) frames are drawn as they are: the tone mapping (ADR 0004, point 7) comes with
-//!   its pass.
+//!   on Android the decoder's surface decides ([`crate::video_import::yuv_color`]).
+//! - HDR (HLG, PQ) frames are tone-mapped to SDR BT.709 as they are converted to RGB (ADR 0004,
+//!   point 7; `clipra_gpu::nv12`), so the preview and the export draw the same SDR picture.
+//!   Mobile has no HDR handling.
 
 use clipra_text::TextRenderer;
 use std::collections::{HashMap, HashSet};
@@ -35,11 +36,10 @@ use std::sync::Arc;
 
 use clipra_gpu::SharedDevice;
 use clipra_gpu::compositor::Compositor;
-use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+use clipra_gpu::nv12::YuvToRgb;
 use clipra_gpu::passes::{
     ClipBlend, CopyPass, GpuLut, IDENTITY, Load, Mat4, Passes, PersonMask, Quad, TARGET_FORMAT,
 };
-use clipra_media::ColorInfo;
 use clipra_model::cube_lut::CubeLut;
 use clipra_model::kotlin::round_to_int_f32;
 
@@ -375,23 +375,10 @@ impl GpuState {
         };
         let holds = (frame.pts_us, identity(&frame.texture));
         if video.holds != Some(holds) {
-            let matrix = yuv_matrix(&frame.color, frame.height);
-            let range = if frame.color.is_full_range() {
-                YuvRange::Full
-            } else {
-                YuvRange::Limited
-            };
+            let color = frame.yuv_color();
             if turn == 0 {
-                self.yuv.encode(
-                    device,
-                    encoder,
-                    &frame.y,
-                    &frame.uv,
-                    &video.view,
-                    matrix,
-                    range,
-                    frame.ten_bit,
-                );
+                self.yuv
+                    .encode(device, encoder, &frame.y, &frame.uv, &video.view, &color);
             } else {
                 let shot = if quarter { [size[1], size[0]] } else { size };
                 if video.as_shot.as_ref().map(|(s, _)| *s) != Some(shot) {
@@ -400,16 +387,8 @@ impl GpuState {
                     video.as_shot = Some((shot, view));
                 }
                 let (_, as_shot) = video.as_shot.as_ref().expect("made above");
-                self.yuv.encode(
-                    device,
-                    encoder,
-                    &frame.y,
-                    &frame.uv,
-                    as_shot,
-                    matrix,
-                    range,
-                    frame.ten_bit,
-                );
+                self.yuv
+                    .encode(device, encoder, &frame.y, &frame.uv, as_shot, &color);
                 self.passes.clip.encode(
                     device,
                     encoder,
@@ -630,19 +609,6 @@ fn identity(texture: &wgpu::Texture) -> u64 {
     hasher.finish()
 }
 
-/// The YCbCr matrix of a stream: as tagged, or for untagged video BT.601 below 720 lines and
-/// BT.709 from 720 (AVColorSpace: 1 BT.709; 5 BT.470BG and 6 SMPTE 170M are BT.601; 9 and 10
-/// BT.2020).
-fn yuv_matrix(color: &ColorInfo, height: u32) -> YuvMatrix {
-    match color.matrix {
-        1 => YuvMatrix::Bt709,
-        5 | 6 => YuvMatrix::Bt601,
-        9 | 10 => YuvMatrix::Bt2020,
-        _ if height < 720 => YuvMatrix::Bt601,
-        _ => YuvMatrix::Bt709,
-    }
-}
-
 /// The texture matrix that reads a picture turned `turn` degrees clockwise (90, 180 or 270)
 /// from the picture as shot, on GL unit coordinates (origin at the bottom-left).
 fn upright(turn: i32) -> Mat4 {
@@ -749,23 +715,6 @@ mod tests {
         assert_eq!(read(&upright(180), 0.0, 1.0), (1.0, 0.0));
         assert_eq!(read(&upright(270), 0.0, 1.0), (1.0, 1.0));
         assert_eq!(upright(0), IDENTITY);
-    }
-
-    #[test]
-    fn untagged_video_is_read_by_its_size() {
-        let untagged = ColorInfo {
-            matrix: 2,
-            range: 0,
-            transfer: 2,
-            primaries: 2,
-        };
-        assert_eq!(yuv_matrix(&untagged, 240), YuvMatrix::Bt601);
-        assert_eq!(yuv_matrix(&untagged, 1080), YuvMatrix::Bt709);
-        let tagged = ColorInfo {
-            matrix: 1,
-            ..untagged
-        };
-        assert_eq!(yuv_matrix(&tagged, 240), YuvMatrix::Bt709);
     }
 
     #[test]

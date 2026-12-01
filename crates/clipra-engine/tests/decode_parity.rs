@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use clipra_engine::{FrameImporter, GpuFrame, read_rgba, upload_frame};
 use clipra_gpu::SharedDevice;
-use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+use clipra_gpu::nv12::YuvToRgb;
 use clipra_media::{Demuxer, Frame, HwDevice, MediaError, StreamKind, VideoDecoder};
 
 fn media(name: &str) -> PathBuf {
@@ -77,20 +77,13 @@ fn to_rgba(gpu: &SharedDevice, importer: Option<&FrameImporter>, mut frame: GpuF
     let convert = YuvToRgb::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
     let transition = importer.and_then(|i| frame.transition(i));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let range = if frame.color.is_full_range() {
-        YuvRange::Full
-    } else {
-        YuvRange::Limited
-    };
     convert.encode(
         &gpu.device,
         &mut encoder,
         &frame.y,
         &frame.uv,
         &target.create_view(&Default::default()),
-        YuvMatrix::Bt709,
-        range,
-        frame.ten_bit,
+        &frame.yuv_color(),
     );
     gpu.queue
         .submit(transition.into_iter().chain([encoder.finish()]));

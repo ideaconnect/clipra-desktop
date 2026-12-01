@@ -332,7 +332,7 @@ fn a_moved_clip_is_cut_at_its_cell() {
 /// The first frame of a test video (in tests/golden, as the mobile assets keep it), decoded in software by FFmpeg and converted to RGB on the
 /// GPU, for tests that need a decoded frame.
 mod video {
-    use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+    use clipra_gpu::nv12::{YuvColor, YuvMatrix, YuvRange, YuvToRgb};
     use clipra_gpu::wgpu;
     use clipra_media::{Demuxer, StreamKind, VideoDecoder};
 
@@ -444,9 +444,11 @@ mod video {
             &y_view,
             &uv_view,
             &view,
-            matrix,
-            range,
-            false,
+            &YuvColor {
+                matrix,
+                range,
+                ..YuvColor::default()
+            },
         );
         gpu.queue().submit([encoder.finish()]);
         Some(Texture {
