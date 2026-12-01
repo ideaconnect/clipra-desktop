@@ -38,7 +38,7 @@ sudo dnf install ffmpeg-devel clang-devel cmake gcc-c++ vulkan-headers vulkan-lo
 cargo run -p clipra
 ```
 
-`cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, tests and `cargo deny`, as a pull request needs) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details.
+`cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, tests and `cargo deny`, as a pull request needs) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP ([docs/agents/mcp.md](docs/agents/mcp.md)).
 
 ## Documentation
 

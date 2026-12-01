@@ -21,7 +21,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 | `design/` | The visual spec copied from mobile: tablet boards, states, static HTML, canvas sources, tokens, icons, fonts, logo |
 | `GLOSSARY.md` | The domain words. Use them in code, docs and UI |
 | `crates/` | The Cargo workspace (see `docs/architecture.md`, section 2) |
-| `xtask/` | Developer tasks (`cargo xtask <task>`) |
+| `xtask/` | Developer tasks (`cargo xtask <task>`); `cargo xtask mcp` serves them and the Makefile's to AI agents over MCP (`.mcp.json`, `docs/agents/mcp.md`) |
 | `Makefile` | Shortcuts for the everyday tasks: build, run, test, lint, clean (`make` lists them) |
 | `packaging/` | The Linux packaging: FFmpeg patches, the desktop file, metainfo and icons, the Flathub manifest |
 | `docs/release/publishing.md` | How to cut a release (`cargo xtask ffmpeg`, `cargo xtask package`, the release workflow) and submit to Flathub |
@@ -59,6 +59,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 - `clipra-ml` loads ONNX Runtime 1.31 at run time (ADR 0005): `cargo xtask onnxruntime` builds it once from source with the WebGPU provider (about half an hour; needs `git`, `patch` and Python 3 besides the packages above) into `~/.cache/clipra-dev/onnxruntime`. Without it the ONNX tests skip; `CLIPRA_NO_ONNX=1` turns it off. The DeepFilterNet and vision tests download their model and test portrait with `CLIPRA_FETCH_MODELS=1`. `cargo xtask models` converts the MediaPipe models in `assets/models/` (needs `uv`).
 - `cargo test --workspace` runs the unit and golden tests (set `WGPU_ADAPTER_NAME=llvmpipe` or use `VK_DRIVER_FILES` with lavapipe to test without a GPU).
 - `cargo xtask` lists the developer tasks (FFmpeg build, model conversion, goldens, hardware tests, budgets, packaging).
+- `cargo xtask mcp` is an MCP server (stdio) with a tool for every task of the Makefile and of `cargo xtask`, the release checks and the Flatpak; `.mcp.json` registers it as `clipra`. See `docs/agents/mcp.md`.
 
 ## Agent skills
 
@@ -69,6 +70,10 @@ Issues are tracked in GitHub Issues for `ideaconnect/clipra-desktop`, using the 
 ### Triage labels
 
 The five default triage labels are used as they are: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Build tasks
+
+The `clipra` MCP server (`docs/agents/mcp.md`) runs the builds, tests, checks and packaging as jobs and answers with the errors, the failing tests and the totals. When it is connected, use its tools rather than cargo in a shell for those: `environment` first, `check` before a pull request.
 
 ### Domain docs
 
