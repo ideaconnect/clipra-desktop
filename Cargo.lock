@@ -833,6 +833,7 @@ name = "clipra"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clipra-control",
  "clipra-engine",
  "clipra-gpu",
  "clipra-media",
@@ -872,6 +873,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipra-control"
+version = "0.1.0"
+dependencies = [
+ "clipra-engine",
+ "clipra-gpu",
+ "clipra-media",
+ "clipra-ml",
+ "clipra-model",
+ "clipra-platform",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "clipra-engine"
 version = "0.1.0"
 dependencies = [
@@ -885,6 +903,7 @@ dependencies = [
  "clipra-text",
  "env_logger",
  "flate2",
+ "icu_normalizer",
  "image",
  "log",
  "png",
@@ -991,6 +1010,7 @@ dependencies = [
 name = "clipra-ui"
 version = "0.1.0"
 dependencies = [
+ "clipra-control",
  "clipra-engine",
  "clipra-gpu",
  "clipra-media",
@@ -999,7 +1019,6 @@ dependencies = [
  "clipra-platform",
  "i-slint-backend-testing",
  "i-slint-core",
- "icu_normalizer",
  "image",
  "jiff",
  "log",

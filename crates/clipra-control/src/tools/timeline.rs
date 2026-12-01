@@ -1,0 +1,803 @@
+//! The timeline: importing media, placing, moving, trimming, splitting and deleting clips, speed,
+//! freeze frames, detaching sound, links, cutting time ranges, Edit by text, and the layers.
+//!
+//! Each tool is the command the editor's own button applies (`clipra-model`'s `edit`), so it is
+//! refused for the same reasons (a locked layer, an overlap) and undone the same way.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use clipra_engine::import::inspect;
+use clipra_model::{
+    AddClip, AddLayer, AddSound, AddToMosaic, AllOf, Clip, CutChoices, CutTimeRanges, DeleteClip,
+    DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame, LayerTarget,
+    LinkClips, MediaAsset, MediaKind, MoveClip, MoveLayer, Project, SetCell, SetLayerHidden,
+    SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed, Speed, SpeedCurve, SplitClip, TextCuts,
+    TrimClip, UnlinkClip, random_id,
+};
+use serde_json::{Value, json};
+
+use super::{
+    Args, Call, Effect, Outcome, Tool, ToolError, ToolResult, boolean, integer, number, one_of,
+    schema, string, strings, time,
+};
+use crate::describe::{self, LAYOUTS};
+
+pub fn tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "import_media",
+            title: "Import media",
+            description: "Imports video, photo and sound files into the open project. With place \
+                (the default) they go on the timeline as Import media puts them: pictures after \
+                the main layer's clips (or into the next empty mosaic cell), sounds at the \
+                playhead on a layer of their own. Answers with each file's media_id and clip_id.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("paths", strings("The files, as absolute paths")),
+                    ("place", boolean("Put them on the timeline (default true)")),
+                ],
+                &["paths"],
+            ),
+            run: import_media,
+        },
+        Tool {
+            name: "add_clip",
+            title: "Add clip",
+            description: "Puts imported media on the timeline: all of it, or the part from in_us \
+                to out_us of the media's own time. Without layer_id it goes on the lowest \
+                unlocked layer with room at that time, or on a new layer on top.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    (
+                        "media_id",
+                        string("From import_media or get_project's media"),
+                    ),
+                    (
+                        "start_us",
+                        time("Where it starts on the timeline (default: the playhead)"),
+                    ),
+                    ("layer_id", string("The layer to put it on")),
+                    ("new_layer", boolean("Put it on a new layer on top")),
+                    ("in_us", time("Where in the media it starts (default 0)")),
+                    (
+                        "out_us",
+                        time("Where in the media it ends (default: its end)"),
+                    ),
+                ],
+                &["media_id"],
+            ),
+            run: add_clip,
+        },
+        Tool {
+            name: "move_clip",
+            title: "Move clip",
+            description: "Moves a clip to another time, and to another layer or a new one on \
+                top. Its linked clips move with it.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("The clip")),
+                    ("start_us", time("Its new start on the timeline")),
+                    ("layer_id", string("The layer to move it to")),
+                    ("new_layer", boolean("Move it to a new layer on top")),
+                ],
+                &["clip_id", "start_us"],
+            ),
+            run: move_clip,
+        },
+        Tool {
+            name: "trim_clip",
+            title: "Trim clip",
+            description: "Moves a clip's start or end edge to a time on the timeline, showing \
+                more or less of its media (never past the media's own ends).",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("The clip")),
+                    ("edge", one_of(&["start", "end"], "Which edge")),
+                    ("to_us", time("Where the edge goes on the timeline")),
+                ],
+                &["clip_id", "edge", "to_us"],
+            ),
+            run: trim_clip,
+        },
+        Tool {
+            name: "split_clip",
+            title: "Split clip",
+            description: "Splits a clip in two at a time on the timeline. Without clip_id it \
+                splits every clip under that time on the unlocked layers.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("The clip (default: every clip at at_us)")),
+                    ("at_us", time("Where to split (default: the playhead)")),
+                ],
+                &[],
+            ),
+            run: split_clip,
+        },
+        Tool {
+            name: "delete_clips",
+            title: "Delete clips",
+            description: "Deletes clips. With ripple, the clips after each on its layer move up \
+                to close the gap.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_ids", strings("The clips")),
+                    ("ripple", boolean("Close the gaps (default false)")),
+                ],
+                &["clip_ids"],
+            ),
+            run: delete_clips,
+        },
+        Tool {
+            name: "duplicate_clip",
+            title: "Duplicate clip",
+            description: "Puts a copy of a clip right after it, with everything set on it.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(vec![("clip_id", string("The clip"))], &["clip_id"]),
+            run: duplicate_clip,
+        },
+        Tool {
+            name: "freeze_frame",
+            title: "Freeze frame",
+            description: "Holds a video clip's frame at a time for 2 seconds, pushing the rest \
+                of the layer later.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("A video clip")),
+                    (
+                        "at_us",
+                        time("The frame to hold, on the timeline (default: the playhead)"),
+                    ),
+                ],
+                &["clip_id"],
+            ),
+            run: freeze_frame,
+        },
+        Tool {
+            name: "detach_audio",
+            title: "Detach audio",
+            description: "Puts a video clip's sound on a layer of its own as an audio clip, \
+                linked to the video, and mutes the video.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![("clip_id", string("A video clip with sound"))],
+                &["clip_id"],
+            ),
+            run: detach_audio,
+        },
+        Tool {
+            name: "link_clips",
+            title: "Link clips",
+            description: "Links two clips so they move and get deleted together (a video and \
+                its sound).",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("One clip")),
+                    ("other_clip_id", string("The other")),
+                ],
+                &["clip_id", "other_clip_id"],
+            ),
+            run: link_clips,
+        },
+        Tool {
+            name: "unlink_clip",
+            title: "Unlink clip",
+            description: "Takes a clip out of its link group.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(vec![("clip_id", string("The clip"))], &["clip_id"]),
+            run: unlink_clip,
+        },
+        Tool {
+            name: "set_speed",
+            title: "Set speed",
+            description: "Plays a video or sound clip faster, slower or backwards, with its \
+                pitch kept: a constant rate, or a ramp preset (list_catalog speed). The clip's \
+                length follows, and the clips after it on its layer move to keep their places.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("The clip")),
+                    ("rate", number("Times real speed, 0.1 to 4 (1 is normal)")),
+                    ("reverse", boolean("Play it backwards")),
+                    (
+                        "ramp",
+                        string(
+                            "A ramp preset (montage, hero, bullet, flash_in, flash_out), \
+                            custom, or \"none\" for a constant rate",
+                        ),
+                    ),
+                    (
+                        "custom",
+                        json!({"type": "array", "items": {"type": "number"}, "description":
+                            "The speeds of a custom ramp, start to end"}),
+                    ),
+                ],
+                &["clip_id"],
+            ),
+            run: set_speed,
+        },
+        Tool {
+            name: "cut_ranges",
+            title: "Cut time ranges",
+            description: "Removes stretches of time from every unlocked layer and closes the \
+                gaps, so everything after each cut (captions, music, overlays) moves up and \
+                stays in sync. Clips across a cut are split around it.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![(
+                    "ranges",
+                    json!({
+                        "type": "array",
+                        "description": "The stretches to remove, on the timeline",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "start_us": {"type": "integer", "minimum": 0},
+                                "end_us": {"type": "integer", "minimum": 0},
+                            },
+                            "required": ["start_us", "end_us"],
+                        },
+                    }),
+                )],
+                &["ranges"],
+            ),
+            run: cut_ranges,
+        },
+        Tool {
+            name: "edit_by_text",
+            title: "Edit by text",
+            description: "Cuts what was said by its words: the tokens of get_transcript given \
+                by id, and with fillers or pauses on, every filler (um, uh) or every pause \
+                longer than the threshold, except the ids in keep. One undo step.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    (
+                        "cut",
+                        strings("Token ids to cut (words, fillers or pauses)"),
+                    ),
+                    ("fillers", boolean("Cut every filler (default false)")),
+                    ("pauses", boolean("Cut every long pause (default false)")),
+                    (
+                        "pause_threshold_us",
+                        integer(
+                            "A pause longer than this is long (300000 to 2000000, default 500000)",
+                        ),
+                    ),
+                    ("keep", strings("Fillers or pauses not to cut")),
+                ],
+                &[],
+            ),
+            run: edit_by_text,
+        },
+        Tool {
+            name: "add_layer",
+            title: "Add layer",
+            description: "Adds an empty layer on top.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(vec![], &[]),
+            run: add_layer,
+        },
+        Tool {
+            name: "delete_layer",
+            title: "Delete layer",
+            description: "Deletes a layer with its clips (not the last layer).",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(vec![("layer_id", string("The layer"))], &["layer_id"]),
+            run: delete_layer,
+        },
+        Tool {
+            name: "move_layer",
+            title: "Move layer",
+            description: "Moves a layer up or down: index 0 is L1, the bottom one.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("layer_id", string("The layer")),
+                    ("to_index", integer("Its new place, 0 for L1")),
+                ],
+                &["layer_id", "to_index"],
+            ),
+            run: move_layer,
+        },
+        Tool {
+            name: "set_layer",
+            title: "Set layer",
+            description: "Hides, mutes or locks a layer, or undoes that. Layers have only these \
+                three; everything else is set per clip.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("layer_id", string("The layer")),
+                    ("hidden", boolean("Hide it")),
+                    ("muted", boolean("Mute it")),
+                    ("locked", boolean("Lock it against edits")),
+                ],
+                &["layer_id"],
+            ),
+            run: set_layer,
+        },
+        Tool {
+            name: "set_layout",
+            title: "Set layout",
+            description: "Splits the frame into a mosaic of cells (split2, split3, grid2x2, \
+                grid3x3) or makes it single again. set_cell puts a clip in a cell.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![("layout", one_of(&LAYOUTS, "The layout"))],
+                &["layout"],
+            ),
+            run: set_layout,
+        },
+        Tool {
+            name: "set_cell",
+            title: "Set cell",
+            description: "Puts a picture clip in a cell of the mosaic (0 is the first), or takes \
+                it out of the cells with no cell.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("The clip")),
+                    (
+                        "cell",
+                        integer("The cell, from 0; leave out to take it out"),
+                    ),
+                ],
+                &["clip_id"],
+            ),
+            run: set_cell,
+        },
+    ]
+}
+
+/// Reads `paths` as media, every one or none.
+pub(super) fn inspect_files(paths: &[String]) -> Result<Vec<MediaAsset>, ToolError> {
+    paths
+        .iter()
+        .map(|p| {
+            let path = Path::new(p);
+            if !path.is_absolute() {
+                return Err(format!("{p:?} is not an absolute path.").into());
+            }
+            if !path.is_file() {
+                return Err(format!("There is no file {p:?}.").into());
+            }
+            inspect(path).map_err(|e| format!("{p:?} can't be imported: {e}").into())
+        })
+        .collect()
+}
+
+/// Adds `assets` to the open project and, with `place`, puts each on the timeline as the
+/// editor's Import media does: one undo step per file, as there.
+pub(super) fn place_assets(
+    call: &Call<'_>,
+    assets: Vec<MediaAsset>,
+    place: bool,
+) -> Result<Value, ToolError> {
+    let mut imported = Vec::new();
+    for asset in assets {
+        let playhead = call.host.view()?.playhead_us;
+        let edited = call.apply(Import {
+            asset: asset.clone(),
+            place,
+            playhead,
+        })?;
+        let mut item = describe::media(&asset);
+        if let Some(clip) = edited.added_clips().first() {
+            item["clip_id"] = clip.clone().into();
+        }
+        imported.push(item);
+    }
+    Ok(imported.into())
+}
+
+/// Adds an imported file to the project, placed or not (the editor's `place_imported`).
+struct Import {
+    asset: MediaAsset,
+    place: bool,
+    playhead: i64,
+}
+
+impl EditCommand for Import {
+    fn apply(&self, project: &Project) -> Result<Project, clipra_model::EditRejected> {
+        let with_asset = project.with_asset(self.asset.clone());
+        if !self.place {
+            return Ok(with_asset);
+        }
+        // The media it already had keeps its id (the same content).
+        let asset = with_asset
+            .asset(&self.asset.id)
+            .cloned()
+            .unwrap_or_else(|| self.asset.clone());
+        if asset.kind == MediaKind::Audio {
+            return AddSound::new(asset.clip_at(random_id(), self.playhead)).apply(&with_asset);
+        }
+        AddToMosaic::new(asset.clip_at(random_id(), 0), random_id()).apply(&with_asset)
+    }
+}
+
+fn import_media(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    call.project()?;
+    let paths = args.strs("paths")?;
+    if paths.is_empty() {
+        return Err("paths is empty.".into());
+    }
+    let assets = inspect_files(&paths)?;
+    let imported = place_assets(call, assets, args.bool_or("place", true))?;
+    Ok(ToolResult::json(&json!({ "imported": imported })))
+}
+
+/// The lowest unlocked layer with room for `clip`, or a new one on top (the editor's
+/// `add_to_timeline`).
+fn free_layer(project: &Project, clip: &Clip) -> LayerTarget {
+    project
+        .layers
+        .iter()
+        .find(|l| !l.locked && l.clips.iter().all(|c| !c.overlaps(clip)))
+        .map_or_else(
+            || LayerTarget::new_on_top(random_id()),
+            |l| LayerTarget::existing(l.id.clone()),
+        )
+}
+
+/// The layer `layer_id` or `new_layer` ask for, checked; `None` when neither is given.
+fn target_of(project: &Project, args: &Args<'_>) -> Result<Option<LayerTarget>, ToolError> {
+    match (args.opt_str("layer_id"), args.bool_or("new_layer", false)) {
+        (Some(_), true) => Err("Give layer_id or new_layer, not both.".into()),
+        (Some(id), false) => {
+            if project.layer_index_of(id) < 0 {
+                return Err(format!("There is no layer {id:?}; get_project lists them.").into());
+            }
+            Ok(Some(LayerTarget::existing(id)))
+        }
+        (None, true) => Ok(Some(LayerTarget::new_on_top(random_id()))),
+        (None, false) => Ok(None),
+    }
+}
+
+fn add_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let project = call.project()?;
+    let media_id = args.str("media_id")?;
+    let asset = project
+        .asset(media_id)
+        .ok_or_else(|| format!("There is no media {media_id:?}; get_project lists the media."))?;
+    let start = match args.opt_i64("start_us") {
+        Some(t) => t,
+        None => call.host.view()?.playhead_us,
+    };
+    let mut clip = asset.clip_at(random_id(), start.max(0));
+    if asset.kind != MediaKind::Photo {
+        let end = asset.duration_us;
+        let from = args.opt_i64("in_us").unwrap_or(0);
+        let to = args.opt_i64("out_us").unwrap_or(end);
+        if !(0 <= from && from < to && to <= end) {
+            return Err(format!(
+                "in_us and out_us must be within the media (0 to {end}), in_us before out_us."
+            )
+            .into());
+        }
+        if let Some(source) = clip.source.as_mut() {
+            source.in_point_us = from;
+            source.out_point_us = to;
+        }
+        clip.duration_us = to - from;
+    } else if args.has("in_us") || args.has("out_us") {
+        return Err("A photo has no in_us or out_us: trim_clip sets how long it lasts.".into());
+    }
+    let target = match target_of(&project, args)? {
+        Some(target) => target,
+        None => free_layer(&project, &clip),
+    };
+    let id = clip.id.clone();
+    let edited = call.apply(AddClip::new(clip, target))?;
+    call.host.select(vec![id.clone()])?;
+    let mut answer = edited.summary();
+    answer["clip_id"] = id.into();
+    Ok(ToolResult::json(&answer))
+}
+
+fn move_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let project = call.project()?;
+    let mut command = MoveClip::new(args.str("clip_id")?, args.i64("start_us")?);
+    if let Some(target) = target_of(&project, args)? {
+        command = command.to(target);
+    }
+    call.edit(command)
+}
+
+fn trim_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let edge = match args.str("edge")? {
+        "start" => Edge::Start,
+        _ => Edge::End,
+    };
+    call.edit(TrimClip::new(
+        args.str("clip_id")?,
+        edge,
+        args.i64("to_us")?,
+    ))
+}
+
+fn split_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let project = call.project()?;
+    let at = match args.opt_i64("at_us") {
+        Some(t) => t,
+        None => call.host.view()?.playhead_us,
+    };
+    let ids: Vec<String> = match args.opt_str("clip_id") {
+        Some(id) => vec![id.to_string()],
+        None => project
+            .layers
+            .iter()
+            .filter(|l| !l.locked)
+            .flat_map(|l| &l.clips)
+            .filter(|c| c.start_us < at && at < c.end_us())
+            .map(|c| c.id.clone())
+            .collect(),
+    };
+    if ids.is_empty() {
+        return Err(format!("No clip on an unlocked layer is under {at} µs.").into());
+    }
+    let commands: Vec<Box<dyn EditCommand>> = ids
+        .into_iter()
+        .map(|id| Box::new(SplitClip::new(id, at)) as Box<dyn EditCommand>)
+        .collect();
+    call.edit(AllOf::new(commands))
+}
+
+fn delete_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let ripple = args.bool_or("ripple", false);
+    let commands: Vec<Box<dyn EditCommand>> = args
+        .strs("clip_ids")?
+        .into_iter()
+        .map(|clip_id| Box::new(DeleteClip { clip_id, ripple }) as Box<dyn EditCommand>)
+        .collect();
+    if commands.is_empty() {
+        return Err("clip_ids is empty.".into());
+    }
+    call.edit(AllOf::new(commands))
+}
+
+fn duplicate_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    call.edit(DuplicateClip::new(args.str("clip_id")?))
+}
+
+fn freeze_frame(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let at = match args.opt_i64("at_us") {
+        Some(t) => t,
+        None => call.host.view()?.playhead_us,
+    };
+    call.edit(FreezeFrame::new(args.str("clip_id")?, at))
+}
+
+fn detach_audio(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    call.edit(ExtractAudio::new(args.str("clip_id")?))
+}
+
+fn link_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    call.edit(LinkClips::new(
+        args.str("clip_id")?,
+        args.str("other_clip_id")?,
+    ))
+}
+
+fn unlink_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    call.edit(UnlinkClip::new(args.str("clip_id")?))
+}
+
+fn set_speed(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let project = call.project()?;
+    let id = args.str("clip_id")?;
+    let (_, clip) = project
+        .find_clip(id)
+        .ok_or_else(|| format!("There is no clip {id:?}."))?;
+    let mut speed: Speed = clip.speed.clone();
+    if let Some(rate) = args.opt_f64("rate") {
+        let (min, max) = (
+            f64::from(SpeedCurve::MIN_SPEED),
+            f64::from(SpeedCurve::MAX_SPEED),
+        );
+        if !(min..=max).contains(&rate) {
+            return Err(format!("rate is between {min} and {max}.").into());
+        }
+        speed.rate = rate;
+    }
+    if let Some(reverse) = args.opt_bool("reverse") {
+        speed.reverse = reverse;
+    }
+    match args.opt_str("ramp") {
+        Some("none") => {
+            speed.ramp = None;
+            speed.custom = None;
+        }
+        Some(ramp) if ramp == SpeedCurve::CUSTOM => {
+            speed.ramp = Some(ramp.to_string());
+            if speed.custom.is_none() {
+                speed.custom = Some(SpeedCurve::CUSTOM_DEFAULT.to_vec());
+            }
+        }
+        Some(ramp) if SpeedCurve::ramp(ramp).is_some() => speed.ramp = Some(ramp.to_string()),
+        Some(other) => {
+            return Err(format!("Unknown ramp {other:?}; list_catalog speed lists them.").into());
+        }
+        None => {}
+    }
+    if let Some(custom) = args.value("custom").and_then(Value::as_array) {
+        let speeds: Option<Vec<f32>> = custom
+            .iter()
+            .map(|v| v.as_f64().map(|f| f as f32))
+            .collect();
+        let speeds = speeds
+            .filter(|s| s.len() >= 2)
+            .ok_or("custom is a list of two or more speeds.")?;
+        if speeds
+            .iter()
+            .any(|s| !(SpeedCurve::MIN_SPEED..=SpeedCurve::MAX_SPEED).contains(s))
+        {
+            return Err("Each custom speed is between 0.1 and 4.".into());
+        }
+        speed.ramp = Some(SpeedCurve::CUSTOM.to_string());
+        speed.custom = Some(speeds);
+    }
+    let edited = call.apply(SetSpeed::new(id, speed))?;
+    let mut answer = edited.summary();
+    if let Some((_, clip)) = edited.after.find_clip(id) {
+        answer["clip"] = describe::clip(&edited.after, clip);
+    }
+    Ok(ToolResult::json(&answer))
+}
+
+fn cut_ranges(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let ranges = args
+        .value("ranges")
+        .and_then(Value::as_array)
+        .ok_or("ranges is a list of {start_us, end_us}.")?;
+    let mut cuts = Vec::new();
+    for range in ranges {
+        let start = range.get("start_us").and_then(super::as_integer);
+        let end = range.get("end_us").and_then(super::as_integer);
+        match (start, end) {
+            (Some(s), Some(e)) if 0 <= s && s < e => cuts.push(s..=e),
+            _ => return Err("Each range has start_us before end_us, both 0 or more.".into()),
+        }
+    }
+    if cuts.is_empty() {
+        return Err("ranges is empty.".into());
+    }
+    call.edit(CutTimeRanges::new(cuts))
+}
+
+fn edit_by_text(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let project = call.project()?;
+    let sources = TextCuts::sources(&project);
+    if sources.is_empty() {
+        return Err("Nothing is transcribed yet: auto_captions transcribes the clips.".into());
+    }
+    let known: BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|s| &s.tokens)
+        .map(|t| t.id.as_str())
+        .collect();
+    let cut: BTreeSet<String> = args
+        .opt_strs("cut")?
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let keep: BTreeSet<String> = args
+        .opt_strs("keep")?
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    if let Some(unknown) = cut
+        .iter()
+        .chain(&keep)
+        .find(|id| !known.contains(id.as_str()))
+    {
+        return Err(format!("There is no token {unknown:?}; get_transcript lists them.").into());
+    }
+    let threshold = args
+        .opt_i64("pause_threshold_us")
+        .unwrap_or(CutChoices::DEFAULT_THRESHOLD_US);
+    if !(CutChoices::MIN_THRESHOLD_US..=CutChoices::MAX_THRESHOLD_US).contains(&threshold) {
+        return Err("pause_threshold_us is between 300000 and 2000000.".into());
+    }
+    let choices = CutChoices {
+        fillers: args.bool_or("fillers", false),
+        pauses: args.bool_or("pauses", false),
+        threshold_us: threshold,
+        restored: keep,
+        cut,
+    };
+    let ranges = TextCuts::ranges(&sources, &choices);
+    if ranges.is_empty() {
+        return Ok(ToolResult::text(
+            "Nothing to cut: the project is unchanged.",
+        ));
+    }
+    let summary = TextCuts::summary(&sources, &choices);
+    let edited = call.apply(CutTimeRanges::new(ranges))?;
+    let mut answer = edited.summary();
+    answer["cuts"] = summary.cuts.into();
+    answer["cut_us"] = summary.cut_us.into();
+    Ok(ToolResult::json(&answer))
+}
+
+fn add_layer(call: &Call<'_>, _: &Args<'_>) -> Outcome {
+    let id = random_id();
+    call.apply(AddLayer::new(id.clone()))?;
+    Ok(ToolResult::json(&json!({ "done": true, "layer_id": id })))
+}
+
+fn delete_layer(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    call.edit(DeleteLayer::new(args.str("layer_id")?))
+}
+
+fn move_layer(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let to = i32::try_from(args.i64("to_index")?).map_err(|_| "to_index is too large.")?;
+    call.edit(MoveLayer::new(args.str("layer_id")?, to))
+}
+
+fn set_layer(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let id = args.str("layer_id")?;
+    let mut commands: Vec<Box<dyn EditCommand>> = Vec::new();
+    if let Some(hidden) = args.opt_bool("hidden") {
+        commands.push(Box::new(SetLayerHidden::new(id, hidden)));
+    }
+    if let Some(muted) = args.opt_bool("muted") {
+        commands.push(Box::new(SetLayerMuted::new(id, muted)));
+    }
+    // Unlocking goes first and locking last, so the other changes apply to an unlocked layer.
+    if let Some(locked) = args.opt_bool("locked") {
+        let lock: Box<dyn EditCommand> = Box::new(SetLayerLocked::new(id, locked));
+        if locked {
+            commands.push(lock);
+        } else {
+            commands.insert(0, lock);
+        }
+    }
+    if commands.is_empty() {
+        return Err("Give hidden, muted or locked.".into());
+    }
+    call.edit(AllOf::new(commands))
+}
+
+fn set_layout(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let layout = describe::parse_layout(args.str("layout")?).ok_or("Unknown layout.")?;
+    call.edit(SetLayout::new(layout))
+}
+
+fn set_cell(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let cell = args
+        .opt_i64("cell")
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| "cell is too large.")?;
+    call.edit(SetCell::new(args.str("clip_id")?, cell))
+}

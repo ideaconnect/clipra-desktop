@@ -4,6 +4,7 @@
 //! coding rules).
 
 mod about;
+mod control;
 mod dialogs;
 mod dirs_;
 mod network;
@@ -11,6 +12,9 @@ mod notify;
 mod uri;
 
 pub use about::{is_flatpak, open_url};
+pub use control::{
+    ControlListener, ControlStream, connect_control, control_address, start_detached,
+};
 pub use dialogs::{FileKind, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
 pub use network::network_is_metered;

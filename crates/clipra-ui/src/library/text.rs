@@ -12,9 +12,8 @@ use std::time::Duration;
 use clipra_engine::tiles::{Tile, text_tile};
 use clipra_model::animations::Animations;
 use clipra_model::{
-    AddText, Animation, ApplyTextTemplate, Clip, ClipType, Keyframed, SetAnimation, SetText,
-    TextAlign, TextColors, TextEffects, TextFonts, TextSpec, TextTemplate, TextTemplates,
-    Transform, random_id,
+    AddText, Animation, ApplyTextTemplate, Clip, ClipType, SetAnimation, SetText, TextAlign,
+    TextColors, TextEffects, TextFonts, TextSpec, TextTemplate, TextTemplates, random_id,
 };
 use slint::{Color, ComponentHandle, SharedString};
 
@@ -24,8 +23,6 @@ use crate::editor::{EditorVm, animation_lengths, update_rows, with_animation_len
 use crate::tr::{locale, tr, trf};
 use crate::{LibraryState, TemplateView, TextClipView, TileView};
 
-/// New text lasts three seconds, as the editor's own (mobile `NEW_TEXT_US`).
-const NEW_TEXT_US: i64 = 3_000_000;
 /// Typing is committed this long after it stops (mobile `TYPING_PAUSE_MS`).
 const TYPING_PAUSE: Duration = Duration::from_millis(600);
 /// Template tiles are 46 px high and three across the library, drawn at twice that (mobile
@@ -245,23 +242,7 @@ fn effect_name(effect: Option<&str>) -> String {
 /// it has a card colour, otherwise over the video where the template puts it (mobile
 /// `TextViewModel.addText`).
 pub(crate) fn new_text(words: &str, template: &TextTemplate, at_us: i64) -> Clip {
-    let spec = TextSpec {
-        text: words.to_string(),
-        ..template.spec.clone()
-    };
-    let card = spec.background.is_some();
-    let r#type = if card {
-        ClipType::TextCard
-    } else {
-        ClipType::Text
-    };
-    let mut clip = Clip::new(random_id(), r#type, at_us.max(0), NEW_TEXT_US);
-    clip.text = Some(spec);
-    clip.transform = Keyframed::new(Transform {
-        y: if card { 0.0 } else { template.y.unwrap_or(0.0) },
-        ..Transform::default()
-    });
-    clip
+    template.new_clip(random_id(), words, at_us)
 }
 
 /// Android's `Color.HSVToColor` (Skia's `SkHSVToColor`): an opaque ARGB colour.
@@ -838,7 +819,7 @@ mod tests {
         let card = new_text("Day two", find("card"), 12_000_000);
         assert_eq!(card.r#type, ClipType::TextCard);
         assert_eq!(card.start_us, 12_000_000);
-        assert_eq!(card.duration_us, NEW_TEXT_US);
+        assert_eq!(card.duration_us, TextTemplate::NEW_TEXT_US);
         assert_eq!(card.transform.value.y, 0.0);
         let lower = new_text("Lisbon", find("lower_third"), -5);
         assert_eq!(lower.r#type, ClipType::Text);

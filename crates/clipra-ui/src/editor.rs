@@ -25,8 +25,8 @@ use clipra_gpu::wgpu;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, Clip, ClipType, DeleteClip, DuplicateClip, Edge,
     EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
-    MediaKind, MediaRef, MoveClip, MoveKeyframe, MoveLayer, Project, Reason, SetLayerHidden,
-    SetLayerLocked, SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip, random_id,
+    MediaKind, MoveClip, MoveKeyframe, MoveLayer, Project, Reason, SetLayerHidden, SetLayerLocked,
+    SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -46,8 +46,6 @@ mod reversed;
 mod sound;
 mod stabilize;
 
-/// A photo lasts 3 s on the timeline (mobile `PHOTO_DURATION_US`).
-const PHOTO_US: i64 = 3_000_000;
 /// Previous and next cut skip one this close to the playhead (mobile `CUT_SLOP_US`).
 const CUT_SLOP_US: i64 = 10_000;
 /// The preview is drawn at most this size; the export always draws the output size.
@@ -794,6 +792,69 @@ impl EditorVm {
         }
     }
 
+    // AI agents (`crate::control`, `clipra --mcp`): the editor as the tools drive it, through
+    // the same paths as the user's clicks and keys.
+
+    /// Applies an agent's edit as one undo step; why it was refused, with no toast (the agent
+    /// is told).
+    pub(crate) fn apply_from_agent(
+        &mut self,
+        ui: &Rc<Ui>,
+        command: Box<dyn EditCommand>,
+    ) -> Result<Arc<Project>, EditRejected> {
+        let project = self.session.apply(command)?;
+        self.changed(ui);
+        Ok(project)
+    }
+
+    /// Undoes the last edit for an agent; `None` when there was nothing to undo.
+    pub(crate) fn undo_for_agent(&mut self, ui: &Rc<Ui>) -> Option<Arc<Project>> {
+        let can = self.session.can_undo();
+        self.undo(ui);
+        can.then(|| self.project())
+    }
+
+    pub(crate) fn redo_for_agent(&mut self, ui: &Rc<Ui>) -> Option<Arc<Project>> {
+        let can = self.session.can_redo();
+        self.redo(ui);
+        can.then(|| self.project())
+    }
+
+    /// The playhead, whether it plays, the selection and the undo state.
+    pub(crate) fn agent_view(&self) -> clipra_control::View {
+        clipra_control::View {
+            playhead_us: self.playhead(),
+            playing: self.player.is_playing(),
+            selection: self.selection.clone(),
+            can_undo: self.session.can_undo(),
+            can_redo: self.session.can_redo(),
+        }
+    }
+
+    /// Moves the playhead for an agent, the timeline following it.
+    pub(crate) fn seek_for_agent(&mut self, ui: &Rc<Ui>, t: i64) {
+        self.seek_in_view(ui, t);
+        self.refresh(ui);
+    }
+
+    /// Plays from the playhead, or pauses, for an agent.
+    pub(crate) fn play_for_agent(&mut self, on: bool) {
+        if on != self.player.is_playing() {
+            self.play_pause();
+        }
+    }
+
+    /// Selects the clips an agent works on, so the user sees them in the timeline and the
+    /// inspector.
+    pub(crate) fn select_for_agent(&mut self, ui: &Rc<Ui>, ids: Vec<String>) {
+        let project = self.project();
+        self.selection = ids
+            .into_iter()
+            .filter(|id| project.find_clip(id).is_some())
+            .collect();
+        self.refresh(ui);
+    }
+
     fn set_zoom(&mut self, ui: &Rc<Ui>, zoom: f32) {
         // Zooming from the toolbar or the keys keeps the playhead where it is on screen.
         let at = self.playhead() as f32 / 1e6 * pixels_per_second(self.zoom);
@@ -1463,24 +1524,7 @@ fn clip_keyframes(clip: &Clip) -> Vec<i64> {
 
 /// A new clip of all of `asset` at `start_us` (photos 3 s).
 fn clip_of(asset: &MediaAsset, start_us: i64) -> Clip {
-    let duration = if asset.kind == MediaKind::Photo {
-        PHOTO_US
-    } else {
-        asset.duration_us
-    };
-    let r#type = match asset.kind {
-        MediaKind::Video => ClipType::Video,
-        MediaKind::Photo => ClipType::Photo,
-        MediaKind::Audio => ClipType::Audio,
-    };
-    let out_point = if asset.kind == MediaKind::Photo {
-        0
-    } else {
-        duration
-    };
-    let mut clip = Clip::new(random_id(), r#type, start_us, duration);
-    clip.source = Some(MediaRef::new(asset.id.clone(), 0, out_point));
-    clip
+    asset.clip_at(random_id(), start_us)
 }
 
 fn kind_of(clip: &Clip, asset: Option<&MediaAsset>) -> ClipKind {

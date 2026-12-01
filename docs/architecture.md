@@ -19,7 +19,8 @@ crates/
   clipra-audio     mixing, time stretch, DSP, audio I/O
   clipra-engine    render graph, preview player, export, proxies, caches, jobs
   clipra-ml        whisper.cpp, ONNX Runtime, Marian; model catalog and downloads
-  clipra-platform  directories, portals, notifications, network state
+  clipra-platform  directories, portals, notifications, network state, the agents' socket
+  clipra-control   AI agents: the MCP server (clipra --mcp), its tools, the link to the window
   clipra-ui        Slint UI and view models
   clipra           the binary
   clipra-bench     the performance budgets' runs (cargo xtask budgets), not shipped
@@ -29,12 +30,13 @@ xtask/             developer tasks
 Dependency direction (an arrow means "may depend on"):
 
 ```
-clipra -> clipra-ui -> clipra-engine -> clipra-gpu, clipra-media, clipra-audio, clipra-text, clipra-ml -> clipra-model
-                \-> clipra-platform                                          clipra-ml -> clipra-audio
+clipra -> clipra-ui -> clipra-control -> clipra-engine -> clipra-gpu, clipra-media, clipra-audio, clipra-text, clipra-ml -> clipra-model
+                \-> clipra-platform                                                           clipra-ml -> clipra-audio
 ```
 
 Rules:
 
+- `clipra-control` never depends on the UI: the window implements its `Host` seam (`clipra-ui`'s `control.rs`).
 - `clipra-ml` uses `clipra-audio` for the libDF signal processing around DeepFilterNet 3 (`DeepFilterModel`); `clipra-audio` knows nothing of the AI runtimes.
 - `clipra-model` has no I/O, no threads and no GPU. Everything in it is a pure function of its inputs and is unit tested; it is the port of the mobile `core:model`.
 - Only `clipra-ui` depends on Slint. Only `clipra-platform` contains `cfg(target_os)` code. `clipra-engine` never depends on the UI.
@@ -157,6 +159,21 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 
 See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł, Radeon 760M). `cargo xtask budgets` measures them with `clipra-bench`, here or on another machine over ssh (`--remote HOST`); the method and the results are in `docs/benchmarks.md`.
 
-## 14. Licensing
+## 14. AI agents (`clipra-control`)
+
+`clipra --mcp` is a Model Context Protocol server (stdio) with a tool for each editing feature, so an AI agent edits with Clipra as a person would (`docs/agents/control.md`):
+
+```
+agent --stdio--> clipra --mcp: mcp.rs, router.rs --control socket (link.rs)--> the window: LiveHost on the UI thread
+                                          \--------------------------------> headless: HeadlessHost (its own Session)
+```
+
+- The tools (`tools/`) are written once against the `Host` seam: the open project, `apply(EditCommand)`, undo, the playhead and the selection. Every edit is a `clipra-model` command, as the editor's own buttons apply, one undo step per call; arguments are checked against each tool's schema, ids against the catalogs, and a command's panic becomes a refusal, so an agent never takes the window down.
+- Where a call runs is chosen for each call: in the open window when there is one (the window listens on a per-user socket from `clipra-platform`: a Unix socket in `$XDG_RUNTIME_DIR`, shared by the Flatpak's sandboxes), headless otherwise. The window takes precedence; switching closes the project open headless, so a project is never edited in two places. `open_window` starts the window with the project open headless (`clipra --project <id>`).
+- In the window, `LiveHost` hands each step to the UI thread and waits (`on_ui`); the UI thread never waits for a tool. Edits go through `EditorVm::apply_from_agent`, so they refresh the timeline and the preview like a click.
+- Frames for the agent to look at (`render_frame`) are drawn with decoders of their own (`clipra-engine`'s `stills`, as the export's cover), never through the preview player. Export, Auto captions, translation and model downloads run as jobs with progress and cancel; their results go into the project they started on.
+- Nothing is sent anywhere by the server: the agent's client decides what it does with the answers. The only network use is a model download the agent asks for, through `ModelDownloader` (pinned, SHA-256 checked), asking first on a metered connection as the settings say.
+
+## 15. Licensing
 
 ADR 0002. `cargo deny check` enforces the allowlist; `docs/third-party.md` lists every dependency; the Open source licenses screen is generated at build time.

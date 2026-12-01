@@ -1,6 +1,9 @@
 //! Clipra Desktop.
 //!
-//! `clipra` opens the app; `clipra <files>` opens a new project with those files in it.
+//! `clipra` opens the app; `clipra <files>` opens a new project with those files in it, and
+//! `clipra --project <id>` a project of the library. `clipra --mcp` lets an AI agent edit with
+//! Clipra (docs/agents/control.md): a Model Context Protocol server on standard input and output
+//! that acts in the open window, or headless without one (`--headless`: never in the window).
 //! `clipra --check-ai` says whether the AI features that run on ONNX Runtime work here: it
 //! loads the runtime and runs the built-in models on the CPU, without a window or a GPU.
 //! Developer spikes stay behind flags: `clipra --spike <video>` plays a
@@ -27,9 +30,17 @@ fn main() -> anyhow::Result<()> {
         }
         Some("--help") => {
             println!(
-                "Clipra {}\n\nUsage: clipra [files] | --version | --check-ai | --spike <video> | --timeline-spike",
+                "Clipra {}\n\nUsage: clipra [files] | --project <id> | --mcp [--headless] | --version | --check-ai | --spike <video> | --timeline-spike",
                 env!("CARGO_PKG_VERSION")
             );
+            return Ok(());
+        }
+        Some("--mcp") => {
+            // Standard output is the agent's protocol from here on: logs go to standard error.
+            let dirs = AppDirs::system();
+            dirs.create().context("create the app's folders")?;
+            let window = !args.iter().any(|a| a == "--headless");
+            clipra_control::mcp::run_stdio(dirs, window);
             return Ok(());
         }
         Some("--check-ai") => {
@@ -60,11 +71,19 @@ fn main() -> anyhow::Result<()> {
             let dirs = AppDirs::system();
             dirs.create().context("create the app's folders")?;
             let ctx = clipra_ui::app::AppContext::new(gpu, dirs)?;
-            let files = args
-                .iter()
-                .map(std::path::PathBuf::from)
-                .filter(|p| p.is_file());
-            clipra_ui::app::run(ctx, files.collect())?;
+            let start = match args.first().map(String::as_str) {
+                Some("--project") => {
+                    let id = args.get(1).context("usage: clipra --project <id>")?;
+                    clipra_ui::app::Start::Project(id.clone())
+                }
+                _ => clipra_ui::app::Start::Files(
+                    args.iter()
+                        .map(std::path::PathBuf::from)
+                        .filter(|p| p.is_file())
+                        .collect(),
+                ),
+            };
+            clipra_ui::app::run(ctx, start)?;
             Ok(())
         }
     }

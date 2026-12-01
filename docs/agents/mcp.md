@@ -1,4 +1,6 @@
-# The build tasks over MCP
+# The build tasks over MCP (`clipra-dev`)
+
+This is the server for working on Clipra's code. The server that edits videos with the app itself (`clipra --mcp`, registered as `clipra`) is described in [control.md](control.md).
 
 `cargo xtask mcp` serves every developer task of this repository to an AI agent as a [Model Context Protocol](https://modelcontextprotocol.io) server: the Makefile's tasks, every `cargo xtask` task, the release checks and the Flatpak. An agent can build, test, check, package and benchmark Clipra Desktop with it, and read the results without wading through the raw output.
 
@@ -6,7 +8,7 @@ The server is part of `xtask` (`xtask/src/mcp/`), written on `serde_json` alone:
 
 ## Setting it up
 
-`.mcp.json` at the repository root registers it as the `clipra` server for Claude Code, which asks once whether to trust it:
+`.mcp.json` at the repository root registers it as the `clipra-dev` server for Claude Code, which asks once whether to trust it:
 
 ```json
 "command": "cargo",
