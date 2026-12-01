@@ -7,7 +7,9 @@
 # our patches (the same source, patches and options as `cargo xtask ffmpeg`, checked by
 # `cargo test -p xtask`), ONNX Runtime with its dependencies from their pinned archives (as
 # `cargo xtask onnxruntime` builds it, checked the same way), the app from the vendored crates
-# of cargo-sources.json (`cargo xtask flatpak-sources`). Hardware decode and encode come from the runtime's Mesa,
+# of cargo-sources.json (`cargo xtask flatpak-sources`) with whisper.cpp, the SPIR-V headers
+# and Marian from the pinned archives `crates/clipra-ml/build.rs` would download (checked the
+# same way). Hardware decode and encode come from the runtime's Mesa,
 # and from its "Mesa Extra" GL extension (org.freedesktop.Platform.GL.default//26.08-extra)
 # for H.264 and HEVC where the host's Mesa ships without those codecs. Software H.264 encoding
 # uses Cisco's OpenH264 binary, which the app downloads only when the user asks (ADR 0002):
@@ -267,6 +269,10 @@ modules:
       - type: file
         path: onnxruntime-source.md
 
+  # The app. clipra-ml's build script builds whisper.cpp (Vulkan and CPU backends), Marian and
+  # RNNoise with CMake: without network it takes the source trees unpacked below (ml-deps/)
+  # through the CLIPRA_*_SOURCE variables. The SDK has the Vulkan headers and loader and
+  # glslc, which whisper.cpp's Vulkan backend needs to compile its shaders.
   - name: clipra
     buildsystem: simple
     build-options:
@@ -274,6 +280,9 @@ modules:
       env:
         CARGO_HOME: /run/build/clipra/cargo
         CARGO_NET_OFFLINE: 'true'
+        CLIPRA_WHISPER_SOURCE: /run/build/clipra/ml-deps/whisper.cpp
+        CLIPRA_SPIRV_HEADERS_SOURCE: /run/build/clipra/ml-deps/spirv-headers
+        CLIPRA_MARIAN_SOURCE: /run/build/clipra/ml-deps/marian
         # bindgen (crates/clipra-media-sys) needs libclang.
         LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
         # Link our FFmpeg from this manifest, not the runtime's.
@@ -291,6 +300,10 @@ modules:
       # ONNX Runtime from /app/lib must load and run the built-in models (Cutout, Follow face,
       # Reframe).
       - "CLIPRA_DEV_CACHE=/nonexistent /app/bin/clipra --check-ai > check-ai.txt && cat check-ai.txt && grep -q -E '^ONNX Runtime: /app/(bin/\\.\\./)?lib/libonnxruntime\\.so\\.1 ' check-ai.txt"
+      # whisper.cpp (Auto captions) from ml-deps/ and Marian (caption translation) are built in.
+      - grep -q '^whisper\.cpp 1\.9\.6 (' check-ai.txt
+      - grep -q '^Marian (' check-ai.txt
+      - if grep 'not part of this build' check-ai.txt; then echo 'clipra must have whisper.cpp and Marian built in'; exit 1; fi
       - install -Dm644 packaging/linux/tech.idct.Clipra.desktop /app/share/applications/tech.idct.Clipra.desktop
       - install -Dm644 packaging/linux/tech.idct.Clipra.metainfo.xml /app/share/metainfo/tech.idct.Clipra.metainfo.xml
       - install -Dm644 design/logo/clipra-icon.svg /app/share/icons/hicolor/scalable/apps/tech.idct.Clipra.svg
@@ -305,3 +318,39 @@ modules:
           - .flatpak-builder
           - .git
       - cargo-sources.json
+      # whisper.cpp v1.9.6 (MIT) and the SPIR-V headers of the Vulkan SDK 1.4.363.0 (MIT), the
+      # release archives of WHISPER and SPIRV_HEADERS in crates/clipra-ml/build.rs.
+      - type: archive
+        url: https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
+        sha256: 7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
+        dest: ml-deps/whisper.cpp
+      - type: archive
+        url: https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+        sha256: 5b3a0d099f5c7649e29c0938476c462e71d66ad89a0bde42fa1ba3eb476956c9
+        dest: ml-deps/spirv-headers
+      # Marian (browsermt/marian-dev, MIT) with the submodules a CPU build needs, each at its
+      # path in Marian's tree, in the order of MARIAN_PARTS in crates/clipra-ml/build.rs.
+      - type: archive
+        url: https://github.com/browsermt/marian-dev/archive/2781d735d4a10dca876d61be587afdab2726293c.tar.gz
+        sha256: 96f3f31a79899f26217b5fa0a78d6e8a6bc5e7a8e4c50de7bde4c3fa2858999d
+        dest: ml-deps/marian
+      - type: archive
+        url: https://github.com/browsermt/sentencepiece/archive/ae41b7740d7006596bb9257e83340b2620db9d00.tar.gz
+        sha256: 4d2148ae7e240cd113586004d2cf0102f7ab1bae363b91b2934ee83c5ae3dbbe
+        dest: ml-deps/marian/src/3rd_party/sentencepiece
+      - type: archive
+        url: https://github.com/kpu/intgemm/archive/f7401513da71758dacce52fed1c7855549abee59.tar.gz
+        sha256: 8e827c445dbb1b117a9667616bac23b3c945e626da0a3466786cfd058ed2f41d
+        dest: ml-deps/marian/src/3rd_party/intgemm
+      - type: archive
+        url: https://github.com/google/ruy/archive/2d950b3bfa7ebfbe7a97ecb44b1cc4da5ac1d6f0.tar.gz
+        sha256: 6593ec4323ae69e542bde97711d5680069cb802301512063289b1103c5374244
+        dest: ml-deps/marian/src/3rd_party/ruy
+      - type: archive
+        url: https://github.com/pytorch/cpuinfo/archive/5916273f79a21551890fd3d56fc5375a78d1598d.tar.gz
+        sha256: f3c16d5d393d6d1fa6b6ed8621dd0a535552df9bc88cbba739375dde38a93142
+        dest: ml-deps/marian/src/3rd_party/ruy/third_party/cpuinfo
+      - type: archive
+        url: https://github.com/browsermt/simd_utils/archive/d0793d86aea9036a5bc77b9ca7791dff024168ca.tar.gz
+        sha256: 829325e164ee2be5dffed51ccf8cc4b776edbb4269d174e79f6708fd89fca59f
+        dest: ml-deps/marian/src/3rd_party/simd_utils
