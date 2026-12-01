@@ -1,8 +1,9 @@
 //! Clipra Desktop.
 //!
 //! `clipra` opens the app; `clipra <files>` opens a new project with those files in it.
-//! `clipra --check-ai` says whether the AI features that run on ONNX Runtime work here: it
-//! loads the runtime and runs the built-in models on the CPU, without a window or a GPU.
+//! `clipra --check-ai` says whether the AI features work here: it loads ONNX Runtime and runs
+//! the built-in models on the CPU, without a window or a GPU, says whether whisper.cpp and
+//! Marian are built in, and runs the downloaded Whisper and translation models on the CPU.
 //! Developer spikes stay behind flags: `clipra --spike <video>` plays a
 //! video decoded with Vulkan Video on the shared device (M1), `clipra --timeline-spike` scrolls
 //! a 500-clip timeline and logs its frame rate.
