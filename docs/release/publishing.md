@@ -9,12 +9,13 @@ How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006
 | `xtask/src/ffmpeg.rs` | `cargo xtask ffmpeg`: the pinned FFmpeg (version, URL, SHA-256), the configure options, the license checks |
 | `packaging/ffmpeg/patches/` | Our FFmpeg patches, applied in order with `patch -p1` (and by the Flatpak manifest) |
 | `xtask/src/onnxruntime.rs` | `cargo xtask onnxruntime`: the pinned ONNX Runtime (source, CMake settings), the dependencies it builds in (`DEPS`, `DAWN_DEPS`) and their license files (`COMPONENTS`) |
+| `crates/clipra-ml/build.rs` | The pinned whisper.cpp, SPIR-V headers (`WHISPER`, `SPIRV_HEADERS`) and Marian archives (`MARIAN_PARTS`), downloaded into the developer cache; the Flatpak unpacks the same archives |
 | `xtask/src/package.rs`, `xtask/src/sbom.rs` | `cargo xtask package`: the binary, the packages, the license texts, the SBOM |
 | `packaging/linux/` | The desktop file, the AppStream metainfo and the PNG icons (drawn from `design/logo/clipra-icon-1024.png`; the SVG is `design/logo/clipra-icon.svg`) |
 | `packaging/flatpak/` | The Flathub manifest, `cargo-sources.json` and `onnxruntime-source.md` (both written by `cargo xtask flatpak-sources`) |
 | `.github/workflows/release.yml` | On a `v*` tag: the packages in a Fedora 45 container, attached to a draft release |
 
-`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, and that the metainfo has a release entry for the workspace version.
+`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, the whisper.cpp, SPIR-V headers and Marian archives that `crates/clipra-ml/build.rs` pins, that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, and that the metainfo has a release entry for the workspace version.
 
 ## The build, locally
 
@@ -30,7 +31,7 @@ sudo dnf install --enablerepo=fedora-cisco-openh264 openh264-devel
 - `cargo xtask ffmpeg --programs` also builds `ffmpeg` and `ffprobe` (with libavfilter, which `ffmpeg` needs) into `target/ffmpeg-9.1-programs`, for testing exports by hand. It is never shipped; `ffmpeg -L` and `-buildconf` are checked too.
 - To run the app against our FFmpeg: `FFMPEG_DIR=$PWD/target/ffmpeg-9.1 cargo build -p clipra`, then `LD_LIBRARY_PATH=$PWD/target/ffmpeg-9.1/lib target/debug/clipra video.mp4`. The tests run the same way (`cargo test --workspace` with both variables).
 - `cargo xtask onnxruntime --prefix DIR` builds ONNX Runtime (about half an hour; needs `git`, `python3` and `ninja-build` besides the above) into `DIR/lib`, with `DIR/licenses/`: the license texts of everything built into it and `SOURCE.md`. Without `--prefix` it goes into the developer cache, where the tests find it.
-- `cargo xtask package [--version 1.2.3]` builds FFmpeg when needed, the release binary (with `RPATH=$ORIGIN/../lib`) and writes `dist/`. It ships ONNX Runtime from `--onnxruntime DIR`, or from the developer cache (built there when missing). Before it packs a tree it runs that tree's `bin/clipra --check-ai`, which must load ONNX Runtime from the tree's own `lib/` and run the bundled models on the CPU. `--skip-build` reuses `target/release/clipra`; `--ffmpeg DIR` uses another prefix.
+- `cargo xtask package [--version 1.2.3]` builds FFmpeg when needed, the release binary (with `RPATH=$ORIGIN/../lib`) and writes `dist/`. It ships ONNX Runtime from `--onnxruntime DIR`, or from the developer cache (built there when missing). Before it packs a tree it runs that tree's `bin/clipra --check-ai`, which must load ONNX Runtime from the tree's own `lib/`, run the bundled models on the CPU and have whisper.cpp and Marian built in. `--skip-build` reuses `target/release/clipra`; `--ffmpeg DIR` uses another prefix.
 
 The packages:
 
@@ -78,6 +79,12 @@ The patch `0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch` is in ma
 5. Regenerate `crates/clipra-ui/licenses/ONNXRuntime.txt` and `Dawn.txt` from the new `licenses/` when a text changed, and the Eigen note on the licenses screen when Eigen's commit did.
 6. Build it, run the ONNX tests (`cargo test --workspace`) and `cargo xtask package`, and build the Flatpak.
 
+## Updating whisper.cpp or Marian
+
+1. Update the pins in `crates/clipra-ml/build.rs`: `WHISPER` (and `SPIRV_HEADERS` when the new ggml's Vulkan backend wants other SPIR-V headers), or the commits and SHA-256 of `MARIAN_PARTS` (`MARIAN_REVISION` too), and the rows in `docs/third-party.md`.
+2. Update the archive sources of the `clipra` module in the manifest until `cargo test -p xtask` passes; for whisper.cpp also the version its build checks (`grep -q '^whisper\.cpp 1\.9\.6 ('`).
+3. Run the transcription and translation tests (`cargo test -p clipra-ml` with the models, see `CLAUDE.md`) and build the Flatpak.
+
 ## Flathub
 
 ### Build and lint the Flatpak locally
@@ -94,13 +101,14 @@ flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packagin
 
 Check on stock Fedora Mesa that H.264 and HEVC decode and encode on the GPU inside the Flatpak (roadmap `M11-flatpak`): that needs the runtime's Mesa Extra (`flatpak list --runtime` shows `org.freedesktop.Platform.GL.default` `26.08-extra`).
 
-`flatpak run tech.idct.Clipra --check-ai` says which ONNX Runtime the app loads (`/app/lib/libonnxruntime.so.1`) and runs the bundled models; the build runs it too and stops when it fails.
+`flatpak run tech.idct.Clipra --check-ai` says which ONNX Runtime the app loads (`/app/lib/libonnxruntime.so.1`) and runs the bundled models; the build runs it too and stops when it fails. It also says whether whisper.cpp (Auto captions) and Marian (caption translation) are built in, which the build requires, names the GPUs whisper.cpp's Vulkan backend finds in the sandbox, and once a Whisper or translation model is downloaded in the app it runs them on the CPU.
 
 What to expect:
 
 - The manifest lint warns `finish-args-only-wayland`: intended (ADR 0006), say so in the submission.
 - The `onnxruntime` module takes the longest (ONNX Runtime and Dawn). Its log shows Dawn's `fetch_dawn_dependencies.py` trying to clone its dependencies: ONNX Runtime always runs it, it fails without network, and the build uses the pinned sources the module provides through `DAWN_*_DIR` instead.
 - `flatpak-builder-lint repo` on a local build reports `appstream-external-screenshot-url` and `appstream-screenshots-not-mirrored-in-ostree`: Flathub's builder mirrors the screenshots; add `--mirror-screenshots-url=https://dl.flathub.org/media` to a local build to reproduce it.
+- The `clipra` module builds whisper.cpp and Marian offline from the archives it unpacks into `ml-deps/`, through `CLIPRA_WHISPER_SOURCE`, `CLIPRA_SPIRV_HEADERS_SOURCE` and `CLIPRA_MARIAN_SOURCE`. whisper.cpp's Vulkan backend compiles its shaders with the SDK's `glslc`.
 - The SDK carries FFmpeg 8 in `/usr/lib/x86_64-linux-gnu`, which the ALSA and fontconfig crates put on the linker's search path. The manifest sets `RUSTFLAGS=-L native=/app/lib` so that our FFmpeg comes first, and a build step stops the build if `clipra` would load any FFmpeg library from outside `/app/lib`.
 - The SDK's Rust (the `rust-stable` extension) can be older than `rust-toolchain.toml`: the Flatpak builds with it, so keep the code buildable with the extension's version (1.98 for 26.08 in November 2026) or add a newer Rust as a module.
 

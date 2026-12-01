@@ -390,7 +390,8 @@ fn onnxruntime_prefix(dir: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 /// `bin/clipra --check-ai` of a staged tree must load ONNX Runtime from that tree's `lib/`, not
-/// from a developer cache or `CLIPRA_ONNXRUNTIME`, and run the bundled models with it.
+/// from a developer cache or `CLIPRA_ONNXRUNTIME`, run the bundled models with it, and have
+/// whisper.cpp and Marian built in.
 fn check_ai(tree: &Path, work: &Path) -> Result<()> {
     let out = util::output(
         Command::new(tree.join("bin/clipra"))
@@ -412,6 +413,16 @@ fn check_ai(tree: &Path, work: &Path) -> Result<()> {
             "{}/bin/clipra loaded ONNX Runtime from {loaded}, not from its lib/",
             tree.display()
         );
+    }
+    // Auto captions and caption translation are built into the binary.
+    for part in ["whisper.cpp", "Marian"] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with(&format!("{part} ")))
+            .with_context(|| format!("--check-ai did not say whether {part} is built in"))?;
+        if line.ends_with("not part of this build") {
+            bail!("{}/bin/clipra has no {part}: {line}", tree.display());
+        }
     }
     Ok(())
 }

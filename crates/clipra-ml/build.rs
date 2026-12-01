@@ -26,6 +26,10 @@
 //! - `CLIPRA_MARIAN_SOURCE=<folder>`: Marian's source tree with its submodules in place, to
 //!   build as it is (offline and Flatpak builds).
 //!
+//! The Flatpak builds without network: its manifest (`packaging/flatpak/tech.idct.Clipra.yml`,
+//! module `clipra`) unpacks the archives pinned here and sets the `_SOURCE` variables to them;
+//! `cargo test -p xtask` checks that it pins the same archives.
+//!
 //! And RNNoise (xiph/rnnoise v0.2, BSD-3-Clause), the lite engine of AI voice cleanup, from the
 //! sources and weights vendored in `native/rnnoise` (see its `SOURCE.md`):
 //! - `CLIPRA_NO_RNNOISE=1`: no RNNoise; `RnNoise::new` says it is not available.
