@@ -5,8 +5,9 @@
 #     --state-dir=target/flatpak/state target/flatpak/build packaging/flatpak/tech.idct.Clipra.yml
 # Everything is built from source without network access: FFmpeg from the pinned release with
 # our patches (the same source, patches and options as `cargo xtask ffmpeg`, checked by
-# `cargo test -p xtask`), the app from the vendored crates of cargo-sources.json
-# (`cargo xtask flatpak-sources`). Hardware decode and encode come from the runtime's Mesa,
+# `cargo test -p xtask`), ONNX Runtime with its dependencies from their pinned archives (as
+# `cargo xtask onnxruntime` builds it, checked the same way), the app from the vendored crates
+# of cargo-sources.json (`cargo xtask flatpak-sources`). Hardware decode and encode come from the runtime's Mesa,
 # and from its "Mesa Extra" GL extension (org.freedesktop.Platform.GL.default//26.08-extra)
 # for H.264 and HEVC where the host's Mesa ships without those codecs. Software H.264 encoding
 # uses Cisco's OpenH264 binary, which the app downloads only when the user asks (ADR 0002):
@@ -112,6 +113,160 @@ modules:
       - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/ffmpeg/patches 0001-avcodec-vulkan_encode_av1-signal-the-render-size.patch
       - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/ffmpeg/patches 0002-avcodec-libopenh264enc-load-OpenH264-at-run-time.patch
 
+  # ONNX Runtime 1.31.0 (MIT), the build of `cargo xtask onnxruntime` (ADR 0005): one shared
+  # library with the CPU and WebGPU execution providers and Dawn (BSD-3-Clause) linked in, on
+  # Vulkan, without telemetry; clipra-ml loads it at run time from /app/lib as
+  # libonnxruntime.so.1. Offline: ONNX Runtime's CMake takes the archives of cmake/deps.txt from
+  # the local mirror it looks in first (mirror/, laid out as the URLs; each checked with SHA-1
+  # and patched as its build does), and Dawn's own dependencies from the commits its DEPS file
+  # pins, through their CMake variables. Its Eigen is MPL-2.0 (reviewed exception, ADR 0002).
+  # `cargo test -p xtask` checks this module against xtask/src/onnxruntime.rs.
+  - name: onnxruntime
+    buildsystem: cmake-ninja
+    subdir: cmake
+    builddir: true
+    config-opts:
+      # ONNX Runtime turns warnings into errors; newer compilers than its CI warn more.
+      - --compile-no-warning-as-error
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+      - -Donnxruntime_BUILD_SHARED_LIB=ON
+      - -Donnxruntime_USE_WEBGPU=ON
+      - -Donnxruntime_BUILD_DAWN_SHARED_LIBRARY=OFF
+      - -Donnxruntime_ENABLE_DAWN_BACKEND_VULKAN=ON
+      - -Donnxruntime_ENABLE_DAWN_BACKEND_D3D12=OFF
+      - -Donnxruntime_USE_TELEMETRY=OFF
+      - -Donnxruntime_ENABLE_PYTHON=OFF
+      - -Donnxruntime_BUILD_UNIT_TESTS=OFF
+      - -Donnxruntime_RUN_ONNX_TESTS=OFF
+      - -Donnxruntime_BUILD_BENCHMARKS=OFF
+      - -Donnxruntime_USE_MIMALLOC=OFF
+      - -Donnxruntime_DEV_MODE=OFF
+      - -DPython_EXECUTABLE=/usr/bin/python3
+      - -DFETCHCONTENT_BASE_DIR=/run/build/onnxruntime/_deps
+      - -DDAWN_SPIRV_HEADERS_DIR=/run/build/onnxruntime/dawn-deps/spirv-headers
+      - -DDAWN_SPIRV_TOOLS_DIR=/run/build/onnxruntime/dawn-deps/spirv-tools
+      - -DDAWN_VULKAN_HEADERS_DIR=/run/build/onnxruntime/dawn-deps/vulkan-headers
+      - -DDAWN_VULKAN_UTILITY_LIBRARIES_DIR=/run/build/onnxruntime/dawn-deps/vulkan-utility-libraries
+      - -DDAWN_JINJA2_DIR=/run/build/onnxruntime/dawn-deps/jinja2
+      - -DDAWN_MARKUPSAFE_DIR=/run/build/onnxruntime/dawn-deps/markupsafe
+    cleanup:
+      - /lib/cmake
+    post-install:
+      # The soname is what the app loads; the development symlink goes with the cleanup.
+      - test -f /app/lib/libonnxruntime.so.1
+      # Only glibc and the C++ runtime: every dependency is built in.
+      - if readelf -d /app/lib/libonnxruntime.so.1 | grep NEEDED | grep -v -E '\[(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libgcc_s|libstdc\+\+)\.so\.[0-9]+\]'; then echo 'libonnxruntime must need only glibc and the C++ runtime'; exit 1; fi
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/onnxruntime /run/build/onnxruntime/LICENSE /run/build/onnxruntime/ThirdPartyNotices.txt
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/abseil-cpp /run/build/onnxruntime/_deps/abseil_cpp-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/protobuf /run/build/onnxruntime/_deps/protobuf-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/onnx /run/build/onnxruntime/_deps/onnx-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/flatbuffers /run/build/onnxruntime/_deps/flatbuffers-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/re2 /run/build/onnxruntime/_deps/re2-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/date /run/build/onnxruntime/_deps/date-src/LICENSE.txt
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/safeint /run/build/onnxruntime/_deps/safeint-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/gsl /run/build/onnxruntime/_deps/gsl-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/mp11 /run/build/onnxruntime/BSL-1.0.txt
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/nlohmann-json /run/build/onnxruntime/_deps/nlohmann_json-src/LICENSE.MIT
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/cpuinfo /run/build/onnxruntime/_deps/pytorch_cpuinfo-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/eigen /run/build/onnxruntime/_deps/eigen3-src/COPYING.MPL2 /run/build/onnxruntime/_deps/eigen3-src/COPYING.README /run/build/onnxruntime/_deps/eigen3-src/COPYING.APACHE /run/build/onnxruntime/_deps/eigen3-src/COPYING.BSD /run/build/onnxruntime/_deps/eigen3-src/COPYING.MINPACK
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/dawn /run/build/onnxruntime/_deps/dawn-src/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/spirv-headers /run/build/onnxruntime/dawn-deps/spirv-headers/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/spirv-tools /run/build/onnxruntime/dawn-deps/spirv-tools/LICENSE
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/vulkan-headers /run/build/onnxruntime/dawn-deps/vulkan-headers/LICENSE.md
+      - install -Dm644 -t /app/share/licenses/tech.idct.Clipra/onnxruntime/vulkan-utility-libraries /run/build/onnxruntime/dawn-deps/vulkan-utility-libraries/LICENSE.md
+      - install -Dm644 /run/build/onnxruntime/onnxruntime-source.md /app/share/licenses/tech.idct.Clipra/onnxruntime/SOURCE.md
+    sources:
+      - type: archive
+        url: https://github.com/pykeio/onnxruntime/archive/refs/tags/v1.31.0.tar.gz
+        sha256: a7e84230b5d509e48fbd6b73c2453a56345ccb22da34a46dac1f0cb4a2d6507b
+      # cmake/deps.txt, for the local mirror.
+      - type: file
+        url: https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip
+        sha256: b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff
+        dest: mirror/github.com/abseil/abseil-cpp/archive/refs/tags
+      - type: file
+        url: https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip
+        sha256: f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f
+        dest: mirror/github.com/HowardHinnant/date/archive/refs/tags
+      - type: file
+        url: https://github.com/google/dawn/archive/refs/tags/v20260916.214021.zip
+        sha256: 507949fd45d7ca0cfc672617fd1e06ee02ce23c4f32856b342c48133e71d682e
+        dest: mirror/github.com/google/dawn/archive/refs/tags
+      - type: file
+        url: https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip
+        sha256: 6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0
+        dest: mirror/github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33
+      - type: file
+        url: https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip
+        sha256: 57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1
+        dest: mirror/github.com/google/flatbuffers/archive/refs/tags
+      - type: file
+        url: https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip
+        sha256: 04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069
+        dest: mirror/github.com/nlohmann/json/archive/refs/tags
+      - type: file
+        url: https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip
+        sha256: c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076
+        dest: mirror/github.com/microsoft/GSL/archive/refs/tags
+      - type: file
+        url: https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip
+        sha256: 81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899
+        dest: mirror/github.com/boostorg/mp11/archive/refs/tags
+      - type: file
+        url: https://github.com/onnx/onnx/archive/refs/tags/v1.22.0.zip
+        sha256: 8dc1181d33529a1249e031226126d0699ac9bdfc571ee530ee3a12f4656f2be3
+        dest: mirror/github.com/onnx/onnx/archive/refs/tags
+      - type: file
+        url: https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz
+        sha256: 16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355
+        dest: mirror/github.com/protocolbuffers/protobuf/releases/download/v33.6
+      - type: file
+        url: https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip
+        sha256: b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d
+        dest: mirror/github.com/pytorch/cpuinfo/archive
+      - type: file
+        url: https://github.com/google/re2/archive/refs/tags/2024-07-02.zip
+        sha256: a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e
+        dest: mirror/github.com/google/re2/archive/refs/tags
+      - type: file
+        url: https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip
+        sha256: 3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f
+        dest: mirror/github.com/dcleblanc/SafeInt/archive/refs/tags
+      # Dawn's dependencies, as its DEPS file pins them.
+      - type: archive
+        url: https://github.com/KhronosGroup/SPIRV-Headers/archive/04fd3caa1e8267e4d95c806cad901181728e1006.tar.gz
+        sha256: 392f4801409aad9c4f1b77745f179952fd6264e4c8bd0fc1bc45dfa6807bf6d0
+        dest: dawn-deps/spirv-headers
+      - type: archive
+        url: https://github.com/KhronosGroup/SPIRV-Tools/archive/25318da789b94854908a15b4c718145e4e63fc87.tar.gz
+        sha256: dd0f42179f4cb339ff116f4f225f8388feeedd1ad6d250620ebc4845822e9997
+        dest: dawn-deps/spirv-tools
+      - type: archive
+        url: https://github.com/KhronosGroup/Vulkan-Headers/archive/ee2ec5fd83dafce291024683b50dc89219333076.tar.gz
+        sha256: df7a152381a7fdaf98e36de7716b8d6d6ead776764bc76d1a1aef9049d1bca89
+        dest: dawn-deps/vulkan-headers
+      - type: archive
+        url: https://github.com/KhronosGroup/Vulkan-Utility-Libraries/archive/930a38bce146cf85c5bd7cb00fa33a66c640c0c6.tar.gz
+        sha256: 6d1f6fa01e756c0a3bf4e902e80c43b01aa77c8887ff252daa04425d2c0340bf
+        dest: dawn-deps/vulkan-utility-libraries
+      - type: git
+        url: https://chromium.googlesource.com/chromium/src/third_party/jinja2
+        commit: c3027d884967773057bf74b957e3fea87e5df4d7
+        dest: dawn-deps/jinja2
+      - type: git
+        url: https://chromium.googlesource.com/chromium/src/third_party/markupsafe
+        commit: 4256084ae14175d38a3ff7d739dca83ae49ccec6
+        dest: dawn-deps/markupsafe
+      # Boost.Mp11 ships no license file: the standard text.
+      - type: file
+        path: ../../xtask/licenses/BSL-1.0.txt
+      # Where each source comes from (`cargo xtask onnxruntime` writes the same file).
+      - type: file
+        path: onnxruntime-source.md
+
   - name: clipra
     buildsystem: simple
     build-options:
@@ -133,6 +288,9 @@ modules:
       # Refuse a binary that would load another FFmpeg than the one built above.
       - if ldd target/release/clipra | grep -E 'lib(av|sw)[a-z]*\.so' | grep -v '=> /app/lib/'; then echo 'clipra must link the FFmpeg in /app/lib'; exit 1; fi
       - install -Dm755 target/release/clipra /app/bin/clipra
+      # ONNX Runtime from /app/lib must load and run the built-in models (Cutout, Follow face,
+      # Reframe).
+      - "CLIPRA_DEV_CACHE=/nonexistent /app/bin/clipra --check-ai > check-ai.txt && cat check-ai.txt && grep -q -E '^ONNX Runtime: /app/(bin/\\.\\./)?lib/libonnxruntime\\.so\\.1 ' check-ai.txt"
       - install -Dm644 packaging/linux/tech.idct.Clipra.desktop /app/share/applications/tech.idct.Clipra.desktop
       - install -Dm644 packaging/linux/tech.idct.Clipra.metainfo.xml /app/share/metainfo/tech.idct.Clipra.metainfo.xml
       - install -Dm644 design/logo/clipra-icon.svg /app/share/icons/hicolor/scalable/apps/tech.idct.Clipra.svg

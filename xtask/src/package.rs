@@ -2,8 +2,9 @@
 //!
 //! Builds the release binary against our FFmpeg (`cargo xtask ffmpeg`) and writes to `dist/`:
 //!
-//! - `clipra-<version>-x86_64.tar.gz`: `bin/clipra`, the private libraries in `lib/`, a
-//!   `clipra` launcher, the desktop file, metainfo, icons and every license;
+//! - `clipra-<version>-x86_64.tar.gz`: `bin/clipra`, the private libraries in `lib/` (FFmpeg,
+//!   the codecs and ONNX Runtime), a `clipra` launcher, the desktop file, metainfo, icons and
+//!   every license;
 //! - `clipra-<version>-x86_64.rpm` and `.deb`: the same tree in `/usr/lib/clipra`, a
 //!   `/usr/bin/clipra` launcher, the desktop file, metainfo and icons in `/usr/share`;
 //! - `clipra-<version>-ffmpeg-source.tar`: the FFmpeg release tarball, our patches and the
@@ -11,6 +12,11 @@
 //! - `clipra-<version>.spdx.json`: the SPDX 2.3 SBOM (crates from `cargo metadata`, the C
 //!   libraries from the build);
 //! - `SHA256SUMS`.
+//!
+//! ONNX Runtime (`cargo xtask onnxruntime`, ADR 0005) is loaded at run time, never linked: it is
+//! shipped as `lib/libonnxruntime.so.1`, where `clipra-ml` looks for it, with the license texts
+//! of everything built into it and where their source is. Each staged tree's `bin/clipra
+//! --check-ai` must load it from its own `lib/` and run the bundled models, or the build stops.
 //!
 //! The binary carries `RPATH=$ORIGIN/../lib`, so it finds its libraries without a library path
 //! that would leak into the programs it starts (a browser opened from "Check for updates"
@@ -33,7 +39,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::sbom::{self, CLib, Crate};
 use crate::util::{self, Args};
-use crate::{ffmpeg, flatpak};
+use crate::{ffmpeg, flatpak, onnxruntime};
 
 pub const APP_ID: &str = "tech.idct.Clipra";
 const ARCH: &str = "x86_64";
@@ -48,22 +54,48 @@ auto-reframe) runs on your machine, on the GPU. It needs a GPU with Vulkan 1.3."
 /// distributions), matched by soname prefix. The .rpm takes them from Fedora.
 const BUNDLED_SYSTEM_LIBS: [&str; 3] = ["libdav1d.so.", "libSvtAv1Enc.so.", "libopus.so."];
 
-/// Private shared libraries beyond FFmpeg and the codecs, shipped in `lib/` by every package
-/// (the place for whisper.cpp and ONNX Runtime when `clipra-ml` links them). Each entry is a
-/// soname prefix and the directories searched for it besides the FFmpeg prefix and
-/// `target/release`; the license and version go into the SBOM.
-const EXTRA_PRIVATE_LIBS: &[ExtraLib] = &[];
+/// Private shared libraries beyond FFmpeg and the codecs, shipped in `lib/` by every package,
+/// with their license texts and an SBOM entry. A library the binary links is found through the
+/// NEEDED entries, in its prefix, the FFmpeg prefix or `target/release`; one `clipra-ml` loads
+/// at run time (`dlopen`) never shows up there, so it is added by `loaded_at_run_time`: its
+/// soname, the file name the app looks for in `lib/`.
+const EXTRA_PRIVATE_LIBS: &[ExtraLib] = &[ExtraLib {
+    soname_prefix: "libonnxruntime.so.",
+    name: "ONNX Runtime",
+    folder: "onnxruntime",
+    version: onnxruntime::VERSION,
+    license: onnxruntime::LICENSE,
+    url: "https://onnxruntime.ai",
+    download: onnxruntime::SOURCE.url,
+    sha256: onnxruntime::SOURCE.sha256,
+    loaded_at_run_time: Some(onnxruntime::SONAME),
+    comment: "Built by `cargo xtask onnxruntime` from the tag v1.31.0 (commit \
+              402979ac1bef89dcd55add41eaa7277c407599eb) with the CPU and WebGPU execution \
+              providers and without telemetry. Built in: Dawn and Tint (BSD-3-Clause), with \
+              SPIRV-Headers, SPIRV-Tools, Vulkan-Headers and Vulkan-Utility-Libraries; Abseil, \
+              protobuf, ONNX, FlatBuffers, RE2, date, SafeInt, Microsoft GSL, Boost.Mp11, \
+              nlohmann/json, cpuinfo; Eigen (MPL-2.0, reviewed exception of ADR 0002). Their \
+              license texts and exact sources: licenses/onnxruntime/ (SOURCE.md). Loaded at run \
+              time (dlopen). Shipped in every package.",
+}];
 
-#[allow(dead_code)]
 struct ExtraLib {
     soname_prefix: &'static str,
     name: &'static str,
+    /// Its folder under `share/doc/clipra/licenses`.
+    folder: &'static str,
     version: &'static str,
     license: &'static str,
     url: &'static str,
-    /// Environment variable naming a directory to search, for libraries built outside Cargo.
-    dir_env: Option<&'static str>,
+    download: &'static str,
+    sha256: &'static str,
+    loaded_at_run_time: Option<&'static str>,
+    comment: &'static str,
 }
+
+/// Where the extra private libraries were installed, by name: `<prefix>/lib` holds the
+/// library, `<prefix>/licenses` its license texts.
+type ExtraPrefixes = BTreeMap<&'static str, PathBuf>;
 
 /// System libraries the packages depend on and never ship: soname to Debian package. Fedora
 /// dependencies come from rpm's automatic soname requirements. A soname that is in no table
@@ -109,6 +141,7 @@ pub fn task(mut args: Args) -> Result<()> {
         None => workspace_version()?,
     };
     let ffmpeg_dir = args.value("--ffmpeg")?.map(PathBuf::from);
+    let onnx_dir = args.value("--onnxruntime")?.map(PathBuf::from);
     let skip_build = args.flag("--skip-build");
     args.finish()?;
     if !cfg!(target_os = "linux") {
@@ -124,7 +157,10 @@ pub fn task(mut args: Args) -> Result<()> {
     }
     check_metainfo_release(&version)?;
     if !flatpak::sources_up_to_date(&util::root())? {
-        bail!("packaging/flatpak/cargo-sources.json is stale: run `cargo xtask flatpak-sources`");
+        bail!(
+            "packaging/flatpak/cargo-sources.json or onnxruntime-source.md is stale: run \
+             `cargo xtask flatpak-sources`"
+        );
     }
     for tool in [
         "readelf", "objdump", "strip", "tar", "gzip", "rpm", "rpmbuild", "dpkg-deb",
@@ -158,6 +194,8 @@ pub fn task(mut args: Args) -> Result<()> {
             );
         }
     }
+    let onnx_prefix = onnxruntime_prefix(onnx_dir)?;
+    let extras = ExtraPrefixes::from([("ONNX Runtime", onnx_prefix)]);
 
     let root = util::root();
     let epoch = source_date_epoch(&root);
@@ -171,7 +209,7 @@ pub fn task(mut args: Args) -> Result<()> {
     }
     check_rpath(&binary)?;
 
-    let libs = resolve_libraries(&binary, &prefix, &root)?;
+    let libs = resolve_libraries(&binary, &prefix, &root, &extras)?;
     let work = root.join("target/package").join(&version);
     util::remove_dir(&work)?;
     let dist = root.join("dist");
@@ -180,7 +218,7 @@ pub fn task(mut args: Args) -> Result<()> {
 
     let crates = sbom::crates(&root)?;
     check_metainfo_license(&sbom::appstream_license(&crates))?;
-    let clibs = c_libraries(&prefix, &libs)?;
+    let clibs = c_libraries(&prefix, &libs, &extras)?;
     let licenses = Licenses {
         crates: &crates,
         clibs: &clibs,
@@ -191,6 +229,7 @@ pub fn task(mut args: Args) -> Result<()> {
     // The .tar.gz.
     let tar_root = work.join("tar").join(format!("clipra-{version}"));
     stage_app(&tar_root, &binary, &libs, true)?;
+    check_ai(&tar_root, &work)?;
     let glibc = glibc_needed(&tar_root)?;
     stage_share(&tar_root.join("share"))?;
     licenses.stage(&tar_root.join("share/doc/clipra"), true)?;
@@ -211,11 +250,13 @@ pub fn task(mut args: Args) -> Result<()> {
     // The .rpm and the .deb share the /usr tree, the .deb with the codecs in lib/.
     let rpm_root = work.join("rpm-root");
     stage_usr(&rpm_root, &binary, &libs, false, &licenses)?;
+    check_ai(&rpm_root.join("usr/lib/clipra"), &work)?;
     let rpm = dist.join(format!("{base}.rpm"));
     make_rpm(&work, &rpm_root, &version, &libs, &crates, &clibs, &rpm)?;
 
     let deb_root = work.join("deb-root");
     stage_usr(&deb_root, &binary, &libs, true, &licenses)?;
+    check_ai(&deb_root.join("usr/lib/clipra"), &work)?;
     let deb = dist.join(format!("{base}.deb"));
     make_deb(&deb_root, &version, &libs, &deb)?;
 
@@ -313,6 +354,68 @@ fn source_date_epoch(root: &Path) -> i64 {
     .unwrap_or(0)
 }
 
+/// The ONNX Runtime prefix (`cargo xtask onnxruntime --prefix`): `dir`, or the developer
+/// cache's, built there when it is missing (about half an hour).
+fn onnxruntime_prefix(dir: Option<PathBuf>) -> Result<PathBuf> {
+    let prefix = match dir {
+        Some(dir) => std::path::absolute(dir)?,
+        None => {
+            let prefix = onnxruntime::default_prefix();
+            if !onnxruntime::library(&prefix).is_file() {
+                println!(
+                    "building ONNX Runtime {} into {} (about half an hour)",
+                    onnxruntime::VERSION,
+                    prefix.display()
+                );
+                onnxruntime::build(&prefix);
+            }
+            prefix
+        }
+    };
+    for (file, what) in [
+        (onnxruntime::library(&prefix), "the library"),
+        (prefix.join("lib").join(onnxruntime::SONAME), "its soname"),
+        (prefix.join("licenses/SOURCE.md"), "its license texts"),
+    ] {
+        if !file.is_file() {
+            bail!(
+                "{} has no {} ({what}): build it with `cargo xtask onnxruntime --prefix {}`",
+                prefix.display(),
+                file.strip_prefix(&prefix).unwrap_or(&file).display(),
+                prefix.display()
+            );
+        }
+    }
+    Ok(prefix)
+}
+
+/// `bin/clipra --check-ai` of a staged tree must load ONNX Runtime from that tree's `lib/`, not
+/// from a developer cache or `CLIPRA_ONNXRUNTIME`, and run the bundled models with it.
+fn check_ai(tree: &Path, work: &Path) -> Result<()> {
+    let out = util::output(
+        Command::new(tree.join("bin/clipra"))
+            .arg("--check-ai")
+            .env_remove("CLIPRA_ONNXRUNTIME")
+            .env_remove("CLIPRA_NO_ONNX")
+            .env("CLIPRA_DEV_CACHE", work.join("no-dev-cache")),
+    )
+    .with_context(|| format!("{}/bin/clipra --check-ai", tree.display()))?;
+    print!("{out}");
+    let loaded = out
+        .lines()
+        .find_map(|l| l.strip_prefix("ONNX Runtime: "))
+        .and_then(|l| l.split(" (").next())
+        .context("--check-ai did not say which ONNX Runtime it loaded")?;
+    let expected = fs::canonicalize(tree.join("lib").join(onnxruntime::SONAME))?;
+    if fs::canonicalize(loaded)? != expected {
+        bail!(
+            "{}/bin/clipra loaded ONNX Runtime from {loaded}, not from its lib/",
+            tree.display()
+        );
+    }
+    Ok(())
+}
+
 fn build_binary(root: &Path, prefix: &Path) -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     util::run(
@@ -377,9 +480,9 @@ struct Libraries {
 }
 
 /// The libraries a package ships in `lib/` for `binary` (soname and file): for the bundle of
-/// `cargo xtask budgets`, which carries them as the .tar.gz does.
+/// `cargo xtask budgets`, which carries them as the .tar.gz does (and ONNX Runtime itself).
 pub fn shipped_libraries(binary: &Path, prefix: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let libs = resolve_libraries(binary, prefix, &util::root())?;
+    let libs = resolve_libraries(binary, prefix, &util::root(), &ExtraPrefixes::new())?;
     Ok(libs
         .shipped
         .into_iter()
@@ -387,9 +490,15 @@ pub fn shipped_libraries(binary: &Path, prefix: &Path) -> Result<Vec<(String, Pa
         .collect())
 }
 
-/// Walks the NEEDED entries from the binary: FFmpeg's and the extra private libraries are
+/// Walks the NEEDED entries from the binary and from the extra private libraries it loads at
+/// run time (those with a prefix in `extras`): FFmpeg's and the extra private libraries are
 /// shipped (and walked), the bundled system libraries too, the system libraries are recorded.
-fn resolve_libraries(binary: &Path, prefix: &Path, root: &Path) -> Result<Libraries> {
+fn resolve_libraries(
+    binary: &Path,
+    prefix: &Path,
+    root: &Path,
+    extras: &ExtraPrefixes,
+) -> Result<Libraries> {
     let ldconfig = ldconfig_paths()?;
     let mut libs = Libraries::default();
     let mut seen = BTreeSet::new();
@@ -397,6 +506,13 @@ fn resolve_libraries(binary: &Path, prefix: &Path, root: &Path) -> Result<Librar
         .into_iter()
         .map(|n| (n, "clipra".to_string()))
         .collect();
+    for extra in EXTRA_PRIVATE_LIBS {
+        if let Some(soname) = extra.loaded_at_run_time
+            && extras.contains_key(extra.name)
+        {
+            queue.push((soname.to_string(), "clipra (at run time)".to_string()));
+        }
+    }
     while let Some((soname, by)) = queue.pop() {
         if !seen.insert(soname.clone()) {
             continue;
@@ -418,8 +534,8 @@ fn resolve_libraries(binary: &Path, prefix: &Path, root: &Path) -> Result<Librar
             .find(|e| soname.starts_with(e.soname_prefix))
         {
             let mut dirs = vec![prefix.join("lib"), root.join("target/release")];
-            if let Some(dir) = extra.dir_env.and_then(std::env::var_os) {
-                dirs.insert(0, PathBuf::from(dir));
+            if let Some(dir) = extras.get(extra.name) {
+                dirs.insert(0, dir.join("lib"));
             }
             let path = dirs
                 .iter()
@@ -488,7 +604,7 @@ fn ldconfig_paths() -> Result<BTreeMap<String, PathBuf>> {
 }
 
 /// The C libraries for the SBOM and the license files: FFmpeg, then the shipped others.
-fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
+fn c_libraries(prefix: &Path, libs: &Libraries, extras: &ExtraPrefixes) -> Result<Vec<CLib>> {
     let configure = fs::read_to_string(prefix.join("configure-line.txt"))?;
     let patches: Vec<String> = ffmpeg::patches()?
         .iter()
@@ -496,6 +612,7 @@ fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
         .collect();
     let mut clibs = vec![CLib {
         name: "FFmpeg".into(),
+        folder: "ffmpeg".into(),
         version: ffmpeg::VERSION.into(),
         license: "LGPL-2.1-or-later".into(),
         url: "https://ffmpeg.org".into(),
@@ -511,6 +628,7 @@ fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
             prefix.join("licenses/COPYING.LGPLv2.1"),
             prefix.join("licenses/LICENSE.md"),
         ],
+        license_dir: None,
         comment: format!(
             "Built by `cargo xtask ffmpeg` from the release tarball with the patches {} and \
              `{}`. Shipped in every package.",
@@ -550,8 +668,10 @@ fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .collect();
+        let name = q("%{NAME}")?;
         clibs.push(CLib {
-            name: q("%{NAME}")?,
+            folder: name.clone(),
+            name,
             version: q("%{VERSION}")?,
             license: q("%{LICENSE}")?,
             url: q("%{URL}")?,
@@ -559,6 +679,7 @@ fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
             sha256: None,
             files: libs_of.iter().map(|l| l.soname.clone()).collect(),
             license_files,
+            license_dir: None,
             comment: format!(
                 "The build of Fedora's {package} rpm. Shipped in the .tar.gz and the .deb; the \
                  .rpm uses the system's."
@@ -571,16 +692,23 @@ fn c_libraries(prefix: &Path, libs: &Libraries) -> Result<Vec<CLib>> {
             .iter()
             .find(|e| lib.soname.starts_with(e.soname_prefix))
             .unwrap();
+        let licenses = extras
+            .get(extra.name)
+            .map(|p| p.join("licenses"))
+            .filter(|d| d.is_dir())
+            .with_context(|| format!("no license texts for {}", extra.name))?;
         clibs.push(CLib {
             name: extra.name.into(),
+            folder: extra.folder.into(),
             version: extra.version.into(),
             license: extra.license.into(),
             url: extra.url.into(),
-            download: extra.url.into(),
-            sha256: None,
+            download: extra.download.into(),
+            sha256: Some(extra.sha256.into()),
             files: vec![lib.soname.clone()],
             license_files: Vec::new(),
-            comment: "Shipped in every package.".into(),
+            license_dir: Some(licenses),
+            comment: extra.comment.into(),
             bundled_everywhere: true,
         });
     }
@@ -706,10 +834,14 @@ Clipra is under the Apache License 2.0. FFmpeg is under the LGPL 2.1 or later, b
 GPL, version 3 or nonfree parts and loaded from `lib/`, where you can replace it with your own
 build; its source, our patches and the configure line are in
 `clipra-{version}-ffmpeg-source.tar` on the release page and described in
-`share/doc/clipra/licenses/ffmpeg/SOURCE.md`. The UI uses Slint under its royalty-free license.
+`share/doc/clipra/licenses/ffmpeg/SOURCE.md`. ONNX Runtime ({onnx}) is in `lib/` too, with
+Dawn and the libraries built into it, among them Eigen under the MPL 2.0: their license texts
+and where their source is are in `share/doc/clipra/licenses/onnxruntime/`. The UI uses Slint
+under its royalty-free license.
 Every component and its license: `share/doc/clipra/third-party.md` and
 `share/doc/clipra/THIRD-PARTY-LICENSES.txt`.
-"
+",
+        onnx = onnxruntime::VERSION,
     )
 }
 
@@ -741,9 +873,12 @@ impl Licenses<'_> {
             if !with_codecs && !clib.bundled_everywhere {
                 continue;
             }
-            let dir = doc.join("licenses").join(&clib.name);
+            let dir = doc.join("licenses").join(&clib.folder);
             for file in &clib.license_files {
                 util::install(file, &dir.join(file.file_name().unwrap()), 0o644)?;
+            }
+            if let Some(tree) = &clib.license_dir {
+                util::copy_tree(tree, &dir)?;
             }
         }
         let text = sbom::third_party_licenses(self.crates, self.clibs, with_codecs)?;
@@ -938,9 +1073,9 @@ Files: *
 Copyright: IDCT Bartosz Pachołek
 License: Apache-2.0
  See /usr/share/doc/clipra/LICENSE. The bundled components (FFmpeg under the LGPL 2.1 or
- later, the codecs, the Rust crates, Slint under its royalty-free license) are listed with
- their licenses in /usr/share/doc/clipra/third-party.md and
- /usr/share/doc/clipra/THIRD-PARTY-LICENSES.txt.
+ later, the codecs, ONNX Runtime with Dawn and Eigen under the MPL 2.0, the Rust crates,
+ Slint under its royalty-free license) are listed with their licenses in
+ /usr/share/doc/clipra/third-party.md and /usr/share/doc/clipra/THIRD-PARTY-LICENSES.txt.
 "
         ),
         0o644,
@@ -1067,6 +1202,25 @@ mod tests {
     #[test]
     fn the_workspace_version_is_released_in_the_metainfo() {
         check_metainfo_release(&workspace_version().unwrap()).unwrap();
+    }
+
+    /// ONNX Runtime is shipped by every package under the name `clipra-ml` looks for, with its
+    /// license in the SBOM (issue #4).
+    #[test]
+    fn onnx_runtime_is_shipped_under_its_soname() {
+        let onnx = EXTRA_PRIVATE_LIBS
+            .iter()
+            .find(|e| e.name == "ONNX Runtime")
+            .unwrap();
+        assert_eq!(onnx.loaded_at_run_time, Some("libonnxruntime.so.1"));
+        assert!(
+            onnx.loaded_at_run_time
+                .unwrap()
+                .starts_with(onnx.soname_prefix)
+        );
+        assert_eq!(onnx.license, onnxruntime::LICENSE);
+        assert!(onnx.license.contains("MPL-2.0"));
+        assert!(tar_readme("1.0.0", "2.39", &Libraries::default()).contains("Eigen"));
     }
 
     #[test]

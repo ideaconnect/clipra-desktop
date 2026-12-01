@@ -11,7 +11,7 @@
     <name>IDCT Bartosz Pachołek</name>
   </developer>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>Apache-2.0 AND LGPL-2.1-or-later AND 0BSD AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND MIT AND OFL-1.1 AND Unicode-3.0 AND Zlib AND LicenseRef-proprietary=https://slint.dev/terms-and-conditions#royalty-free</project_license>
+  <project_license>Apache-2.0 AND LGPL-2.1-or-later AND 0BSD AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND MIT AND MPL-2.0 AND OFL-1.1 AND Unicode-3.0 AND Zlib AND LicenseRef-proprietary=https://slint.dev/terms-and-conditions#royalty-free</project_license>
   <launchable type="desktop-id">tech.idct.Clipra.desktop</launchable>
   <provides>
     <binary>clipra</binary>

@@ -14,6 +14,7 @@
 //! - [`rnnoise`]: RNNoise, the lite engine of AI voice cleanup, built in from vendored C.
 
 pub mod catalog;
+pub mod check;
 pub mod codecs;
 pub mod deep_filter_net;
 pub mod download;

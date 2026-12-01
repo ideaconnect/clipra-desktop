@@ -62,6 +62,8 @@ const FFMPEG_LIBRARIES: usize = 1;
 const OPENH264: usize = 2;
 /// Slint's row: its text is the `slint` crate's.
 const SLINT: usize = 3;
+/// Eigen, inside ONNX Runtime: MPL-2.0, so its row says where its exact source is (ADR 0002).
+const EIGEN: usize = 7;
 
 /// A component's name or license in the interface language: the words around the products'
 /// names are translated, the names stay as they are.
@@ -86,6 +88,11 @@ fn translated(text: &'static str) -> String {
             tr("BSD-2-Clause, BSD-3-Clause with the AOM patent license")
         }
         "whisper.cpp and ggml" => tr("whisper.cpp and ggml"),
+        "ONNX Runtime and the libraries built into it" => {
+            tr("ONNX Runtime and the libraries built into it")
+        }
+        "Dawn and Tint, inside ONNX Runtime" => tr("Dawn and Tint, inside ONNX Runtime"),
+        "Eigen, inside ONNX Runtime" => tr("Eigen, inside ONNX Runtime"),
         "Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in" => {
             tr("Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in")
         }
@@ -136,9 +143,19 @@ pub const COMPONENTS: &[Component] = &[
         text: Some(include_str!("../licenses/MIT-whisper.cpp.txt")),
     },
     Component {
-        name: "ONNX Runtime",
-        license: "MIT",
-        text: Some(include_str!("../licenses/MIT-ONNXRuntime.txt")),
+        name: "ONNX Runtime and the libraries built into it",
+        license: "MIT, Apache-2.0, BSD, BSL-1.0",
+        text: Some(include_str!("../licenses/ONNXRuntime.txt")),
+    },
+    Component {
+        name: "Dawn and Tint, inside ONNX Runtime",
+        license: "BSD-3-Clause, Apache-2.0, MIT",
+        text: Some(include_str!("../licenses/Dawn.txt")),
+    },
+    Component {
+        name: "Eigen, inside ONNX Runtime",
+        license: "MPL-2.0",
+        text: Some(include_str!("../licenses/MPL-2.0.txt")),
     },
     Component {
         name: "Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in",
@@ -302,6 +319,10 @@ fn select(ui: &Rc<Ui>, index: usize) {
                 tr(
                     "Not part of Clipra: Clipra downloads Cisco's binary from Cisco only when you ask, to encode H.264 when the GPU can't. Cisco's license follows.",
                 )
+            } else if i == EIGEN {
+                tr(
+                    "Clipra uses Eigen under the MPL 2.0, as ONNX Runtime 1.31.0 pins it: the archive of github.com/eigen-mirror/eigen at commit 1d8b82b0, with ONNX Runtime's two s390x build patches. Each package names the exact sources in SOURCE.md, in its onnxruntime license folder.",
+                )
             } else {
                 String::new()
             };
@@ -387,6 +408,47 @@ mod tests {
         assert!(rows().contains(&Row::Component(OPENH264)));
     }
 
+    /// ONNX Runtime ships with the app (issue #4): the screen names it, everything built into
+    /// it with its license text, and Eigen (MPL-2.0, ADR 0002) on a row of its own.
+    #[test]
+    fn onnx_runtime_and_what_it_carries_are_listed() {
+        let text = |name: &str| {
+            let i = COMPONENTS
+                .iter()
+                .position(|c| c.name.starts_with(name))
+                .unwrap_or_else(|| panic!("no {name} row"));
+            text_of(Row::Component(i)).unwrap()
+        };
+        let onnx = text("ONNX Runtime");
+        for part in [
+            "Copyright (c) Microsoft Corporation",
+            "Abseil",
+            "Protocol Buffers",
+            "ONNX (onnx/onnx)",
+            "FlatBuffers",
+            "RE2",
+            "HowardHinnant/date",
+            "SafeInt",
+            "Microsoft GSL",
+            "Boost Software License",
+            "nlohmann/json",
+            "cpuinfo",
+        ] {
+            assert!(onnx.contains(part), "{part}");
+        }
+        let dawn = text("Dawn");
+        for part in [
+            "The Dawn & Tint Authors",
+            "SPIRV-Headers",
+            "SPIRV-Tools",
+            "Vulkan-Headers",
+            "Vulkan-Utility-Libraries",
+        ] {
+            assert!(dawn.contains(part), "{part}");
+        }
+        assert!(text("Eigen").contains("Mozilla Public License Version 2.0"));
+    }
+
     #[test]
     fn paragraphs_are_joined_for_the_screen() {
         let license = "MIT License\n\nPermission is hereby granted,\n  free of charge.\n\n\n\
@@ -463,6 +525,8 @@ mod tests {
             assert!(crates().iter().any(|c| c.name == name), "{name} is missing");
         }
         assert_eq!(COMPONENTS[FFMPEG].license, "LGPL-2.1-or-later");
+        assert!(COMPONENTS[EIGEN].name.starts_with("Eigen"));
+        assert_eq!(COMPONENTS[EIGEN].license, "MPL-2.0");
         assert_eq!(COMPONENTS[SLINT].name, "Slint");
         assert_eq!(
             COMPONENTS[OPENH264].name,

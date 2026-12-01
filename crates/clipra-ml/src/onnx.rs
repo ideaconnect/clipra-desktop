@@ -8,11 +8,14 @@
 //! source with the WebGPU provider and without telemetry. It is looked for, in order:
 //!
 //! 1. the file `CLIPRA_ONNXRUNTIME` names;
-//! 2. next to the executable, then in `../lib` from it (the Flatpak's `/app/lib`) and in
-//!    `../lib/clipra` (the release packages' private library folder, ADR 0006);
+//! 2. next to the executable, then in `../lib` from it (the release packages' private `lib/`,
+//!    ADR 0006, and the Flatpak's `/app/lib`) and in `../lib/clipra`;
 //! 3. in the developer cache where `cargo xtask onnxruntime` installs it:
 //!    `$CLIPRA_DEV_CACHE`, else `clipra-dev` in the user's cache folder, then
 //!    `onnxruntime/<version>/lib` (or `bin` on Windows).
+//!
+//! In each folder by its soname first (`libonnxruntime.so.1`, the file the packages and the
+//! Flatpak ship), then by its development name (`libonnxruntime.so`).
 //!
 //! `CLIPRA_NO_ONNX=1` turns it off: [`OnnxRuntime::get`] says it is not available, and the
 //! tests that need it skip. `CLIPRA_ONNX_VERBOSE=1` prints ONNX Runtime's own log of every
@@ -148,6 +151,21 @@ pub fn library_name() -> String {
     )
 }
 
+/// The runtime's file names on this system, in the order they are looked for: the name of its
+/// ABI (the soname, `libonnxruntime.so.1`, which the release packages and the Flatpak ship),
+/// then [`library_name`]. Windows has only `onnxruntime.dll`.
+pub fn library_names() -> Vec<String> {
+    let major = VERSION.split('.').next().unwrap_or("1");
+    let abi = if cfg!(windows) {
+        None
+    } else if cfg!(target_os = "macos") {
+        Some(format!("libonnxruntime.{major}.dylib"))
+    } else {
+        Some(format!("{}.{major}", library_name()))
+    };
+    abi.into_iter().chain([library_name()]).collect()
+}
+
 /// The developer caches: `$CLIPRA_DEV_CACHE`, else `clipra-dev` in the user's cache folder
 /// (`$XDG_CACHE_HOME`, `~/.cache` or `%LOCALAPPDATA%`, whichever this system has).
 pub fn dev_caches() -> Vec<PathBuf> {
@@ -172,25 +190,43 @@ pub fn dev_caches() -> Vec<PathBuf> {
 
 /// Where the runtime is looked for, in order (the module's documentation).
 pub fn library_candidates() -> Vec<PathBuf> {
-    let name = library_name();
-    let mut candidates = Vec::new();
-    if let Some(file) = env::var_os("CLIPRA_ONNXRUNTIME").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(file));
-    }
-    if let Some(dir) = env::current_exe()
+    let exe_dir = env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        candidates.push(dir.join(&name));
-        candidates.push(dir.join("..").join("lib").join(&name));
-        candidates.push(dir.join("..").join("lib").join("clipra").join(&name));
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    candidates_from(
+        env::var_os("CLIPRA_ONNXRUNTIME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        exe_dir.as_deref(),
+        &dev_caches(),
+    )
+}
+
+/// [`library_candidates`] for a given setting, executable folder and developer caches.
+fn candidates_from(
+    file: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+    caches: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    if let Some(dir) = exe_dir {
+        folders.push(dir.to_path_buf());
+        folders.push(dir.join("..").join("lib"));
+        folders.push(dir.join("..").join("lib").join("clipra"));
     }
-    for cache in dev_caches() {
+    for cache in caches {
         let root = cache.join("onnxruntime").join(VERSION);
-        candidates.push(root.join("lib").join(&name));
-        candidates.push(root.join("bin").join(&name));
+        folders.push(root.join("lib"));
+        folders.push(root.join("bin"));
     }
-    candidates
+    let names = library_names();
+    file.into_iter()
+        .chain(
+            folders
+                .iter()
+                .flat_map(|dir| names.iter().map(move |name| dir.join(name))),
+        )
+        .collect()
 }
 
 /// How a model is opened.
@@ -430,13 +466,50 @@ mod tests {
     fn the_library_is_looked_for_by_its_system_name() {
         let name = library_name();
         assert!(name.contains("onnxruntime"));
+        let names = library_names();
+        assert_eq!(names.last(), Some(&name));
         let candidates = library_candidates();
-        assert!(candidates.iter().all(|p| p.ends_with(&name)));
+        if env::var_os("CLIPRA_ONNXRUNTIME").is_none() {
+            assert!(
+                candidates
+                    .iter()
+                    .all(|p| names.iter().any(|n| p.ends_with(n)))
+            );
+        }
         assert!(
             candidates
                 .iter()
                 .any(|p| p.to_string_lossy().contains(VERSION))
                 || dev_caches().is_empty()
+        );
+    }
+
+    /// The release packages and the Flatpak ship the runtime as `lib/libonnxruntime.so.1`
+    /// beside `bin/` (`cargo xtask package`, the Flatpak's `onnxruntime` module): the app finds
+    /// it there before any developer cache.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_packaged_library_is_found_beside_bin() {
+        assert_eq!(
+            library_names(),
+            ["libonnxruntime.so.1", "libonnxruntime.so"]
+        );
+        let exe = Path::new("/usr/lib/clipra/bin");
+        let cache = PathBuf::from("/home/u/.cache/clipra-dev");
+        let candidates = candidates_from(None, Some(exe), std::slice::from_ref(&cache));
+        let packaged = exe.join("..").join("lib").join("libonnxruntime.so.1");
+        let first = candidates.iter().position(|p| *p == packaged).unwrap();
+        assert!(candidates[..first].iter().all(|p| p.starts_with(exe)));
+        assert!(candidates[first..].iter().any(|p| p.starts_with(&cache)));
+        let flatpak = Path::new("/app/bin");
+        assert!(
+            candidates_from(None, Some(flatpak), &[])
+                .contains(&flatpak.join("..").join("lib").join("libonnxruntime.so.1"))
+        );
+        let named = PathBuf::from("/opt/ort/libonnxruntime.so");
+        assert_eq!(
+            candidates_from(Some(named.clone()), Some(exe), &[])[0],
+            named
         );
     }
 }

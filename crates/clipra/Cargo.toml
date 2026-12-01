@@ -16,6 +16,7 @@ workspace = true
 clipra-gpu.workspace = true
 clipra-media.workspace = true
 clipra-engine.workspace = true
+clipra-ml.workspace = true
 clipra-ui.workspace = true
 clipra-platform.workspace = true
 log.workspace = true
