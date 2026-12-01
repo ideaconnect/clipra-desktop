@@ -21,7 +21,8 @@ jobs:
   linux:
     name: Linux packages
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # ONNX Runtime with Dawn is most of it: about half an hour on 32 threads, a few hours here.
+    timeout-minutes: 330
     container: fedora:45
     defaults:
       run:
@@ -36,7 +37,7 @@ jobs:
             wayland-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel \
             freetype-devel libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
             alsa-lib-devel dbus-devel rustup binutils tar gzip curl rpm-build dpkg \
-            desktop-file-utils appstream gh
+            desktop-file-utils appstream gh python3 ninja-build
           # OpenH264's headers, to build FFmpeg's encoder only: FFmpeg loads OpenH264 at run time
           # (patch 0002) and the packages never ship it.
           dnf install -y --setopt=install_weak_deps=False --enablerepo=fedora-cisco-openh264 \
@@ -63,8 +64,14 @@ jobs:
           appstreamcli validate --no-net packaging/linux/tech.idct.Clipra.metainfo.xml
       - name: Packaging checks
         run: cargo test -p xtask
+      # ONNX Runtime (MIT, with Dawn and the libraries built into it) from its pinned sources,
+      # loaded at run time by Cutout, Follow face, Reframe and AI voice cleanup (ADR 0005).
+      - name: ONNX Runtime
+        run: cargo xtask onnxruntime --prefix "$PWD/target/onnxruntime"
+      # The packages refuse an ONNX Runtime that their own bin/clipra --check-ai does not load
+      # from their lib/.
       - name: FFmpeg (LGPL) and the packages
-        run: cargo xtask package --version "$VERSION"
+        run: cargo xtask package --version "$VERSION" --onnxruntime "$PWD/target/onnxruntime"
       - uses: actions/upload-artifact@v4
         with:
           name: clipra-${{ env.VERSION }}-linux

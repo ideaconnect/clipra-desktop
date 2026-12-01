@@ -13,8 +13,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use crate::flatpak;
 use crate::util;
+use crate::{flatpak, onnxruntime};
 
 const HOMEPAGE: &str = "https://github.com/ideaconnect/clipra-desktop";
 const SUPPLIER: &str = "Organization: IDCT Bartosz Pachołek";
@@ -38,6 +38,8 @@ pub struct Crate {
 #[derive(Debug, Clone)]
 pub struct CLib {
     pub name: String,
+    /// Its folder under `share/doc/clipra/licenses`.
+    pub folder: String,
     pub version: String,
     pub license: String,
     pub url: String,
@@ -45,6 +47,8 @@ pub struct CLib {
     pub sha256: Option<String>,
     pub files: Vec<String>,
     pub license_files: Vec<PathBuf>,
+    /// A folder of license texts, copied as it is (ONNX Runtime's `licenses/`).
+    pub license_dir: Option<PathBuf>,
     pub comment: String,
     /// Shipped by every package (FFmpeg); otherwise only by the .tar.gz and the .deb.
     pub bundled_everywhere: bool,
@@ -386,11 +390,13 @@ pub fn package_license(crates: &[Crate], clibs: &[CLib], with_codecs: bool) -> R
 }
 
 /// The metainfo's `project_license`: every license that applies to what the Flatpak ships (the
-/// `clipra` binary and our FFmpeg; the codecs and Mesa come from the runtime). Slint is named
-/// as proprietary, so Flathub shows the app as such: accurate, as the owner decided.
+/// `clipra` binary, our FFmpeg and ONNX Runtime; the codecs and Mesa come from the runtime).
+/// Slint is named as proprietary, so Flathub shows the app as such: accurate, as the owner
+/// decided.
 pub fn appstream_license(crates: &[Crate]) -> String {
     let mut licenses = vec!["Apache-2.0".to_string(), "LGPL-2.1-or-later".to_string()];
-    let rest = binary_licenses(crates);
+    let mut rest = binary_licenses(crates);
+    rest.extend(onnxruntime::LICENSE.split(" AND ").map(String::from));
     let slint = rest.contains(SLINT_LICENSE);
     licenses.extend(rest.into_iter().filter(|l| l != SLINT_LICENSE));
     if slint {
@@ -449,12 +455,14 @@ pub fn third_party_licenses(crates: &[Crate], clibs: &[CLib], with_codecs: bool)
         for file in &clib.license_files {
             out.push_str(&format!(
                 "  License text: licenses/{}/{}\n",
-                if clib.name == "FFmpeg" {
-                    "ffmpeg"
-                } else {
-                    &clib.name
-                },
+                clib.folder,
                 file.file_name().unwrap().to_string_lossy()
+            ));
+        }
+        if clib.license_dir.is_some() {
+            out.push_str(&format!(
+                "  License texts, and where the source of each part is: licenses/{}/\n",
+                clib.folder
             ));
         }
         out.push('\n');

@@ -563,6 +563,10 @@ fn plan_package(p: &Params, ctx: &Ctx) -> Result<Plan> {
         args.push("--ffmpeg".into());
         args.push(path_arg(ctx.root(), &ffmpeg).display().to_string());
     }
+    if let Some(onnx) = p.string("onnxruntime") {
+        args.push("--onnxruntime".into());
+        args.push(path_arg(ctx.root(), &onnx).display().to_string());
+    }
     if p.flag("skip_build") {
         args.push("--skip-build".into());
     }
@@ -902,12 +906,14 @@ pub fn catalog() -> Vec<Tool> {
             name: "package",
             title: "Make the release packages",
             description: "Make the release packages in dist/ (cargo xtask package): the \
-                release binary against our FFmpeg (built first when missing, which takes \
-                long), the .tar.gz, .rpm and .deb, the FFmpeg source, the SPDX SBOM and \
-                SHA256SUMS. The metainfo must have a release entry for the version.",
+                release binary against our FFmpeg, with ONNX Runtime (each built first when \
+                missing, which takes long), the .tar.gz, .rpm and .deb, the FFmpeg source, the \
+                SPDX SBOM and SHA256SUMS. The metainfo must have a release entry for the \
+                version.",
             properties: json!({
                 "version": {"type": "string", "description": "The release version, for example 1.2.3 (default the workspace version)."},
                 "ffmpeg": {"type": "string", "description": "The FFmpeg prefix (default target/ffmpeg-9.1, built when missing)."},
+                "onnxruntime": {"type": "string", "description": "The ONNX Runtime prefix of `cargo xtask onnxruntime --prefix` (default the developer cache's, built when missing)."},
                 "skip_build": {"type": "boolean", "description": "Package the binary already in target/release."},
             }),
             required: &[],

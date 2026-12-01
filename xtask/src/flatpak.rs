@@ -1,6 +1,8 @@
-//! `cargo xtask flatpak-sources`: the vendored crates for the offline Flatpak build.
+//! `cargo xtask flatpak-sources`: the generated files of the offline Flatpak build.
 //!
-//! Writes `packaging/flatpak/cargo-sources.json` from `Cargo.lock` in exactly the format of
+//! Writes `packaging/flatpak/onnxruntime-source.md` (where each source in the ONNX Runtime
+//! library comes from, installed with its licenses) and `packaging/flatpak/cargo-sources.json`
+//! from `Cargo.lock` in exactly the format of
 //! flatpak-cargo-generator (`flatpak/flatpak-builder-tools`, `cargo/flatpak-cargo-generator.py`):
 //! every crates.io crate as an archive source with the lock file's SHA-256 and its
 //! `.cargo-checksum.json`, and a `cargo/config` that replaces crates.io with the vendored
@@ -25,7 +27,15 @@ pub fn task(mut args: Args) -> Result<()> {
     let json = generate(&lock)?;
     util::write_file(&out, json, 0o644)?;
     println!("wrote {}", out.display());
+    let md = onnxruntime_source_path();
+    util::write_file(&md, crate::onnxruntime::source_md(), 0o644)?;
+    println!("wrote {}", md.display());
     Ok(())
+}
+
+/// `packaging/flatpak/onnxruntime-source.md`.
+pub fn onnxruntime_source_path() -> PathBuf {
+    util::root().join("packaging/flatpak/onnxruntime-source.md")
 }
 
 /// A `[[package]]` of `Cargo.lock`.
@@ -164,7 +174,10 @@ pub fn sources_up_to_date(root: &Path) -> Result<bool> {
     let current = std::fs::read_to_string(sources_path())
         .unwrap_or_default()
         .replace("\r\n", "\n");
-    Ok(current == generate(&lock)?)
+    let md = std::fs::read_to_string(onnxruntime_source_path())
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    Ok(current == generate(&lock)? && md == crate::onnxruntime::source_md())
 }
 
 #[cfg(test)]

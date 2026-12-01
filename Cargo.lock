@@ -836,6 +836,7 @@ dependencies = [
  "clipra-engine",
  "clipra-gpu",
  "clipra-media",
+ "clipra-ml",
  "clipra-platform",
  "clipra-ui",
  "env_logger",

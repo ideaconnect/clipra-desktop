@@ -1273,6 +1273,18 @@ msgstr "BSD-2-Clause, z licencją patentową AVC/H.264 firmy Cisco"
 msgid "whisper.cpp and ggml"
 msgstr "whisper.cpp i ggml"
 
+msgid "ONNX Runtime and the libraries built into it"
+msgstr "ONNX Runtime i biblioteki w nią wbudowane"
+
+msgid "Dawn and Tint, inside ONNX Runtime"
+msgstr "Dawn i Tint, wbudowane w ONNX Runtime"
+
+msgid "Eigen, inside ONNX Runtime"
+msgstr "Eigen, wbudowany w ONNX Runtime"
+
+msgid "Clipra uses Eigen under the MPL 2.0, as ONNX Runtime 1.31.0 pins it: the archive of github.com/eigen-mirror/eigen at commit 1d8b82b0, with ONNX Runtime's two s390x build patches. Each package names the exact sources in SOURCE.md, in its onnxruntime license folder."
+msgstr "Clipra używa Eigen na licencji MPL 2.0, w wersji przypiętej przez ONNX Runtime 1.31.0: archiwum github.com/eigen-mirror/eigen z commita 1d8b82b0, z dwiema poprawkami kompilacji ONNX Runtime dla s390x. Każdy pakiet podaje dokładne źródła w pliku SOURCE.md w folderze licencji onnxruntime."
+
 msgid "Marian NMT, with SentencePiece, ruy, intgemm and the code it builds in"
 msgstr "Marian NMT z SentencePiece, ruy, intgemm i kodem, który wbudowuje"
 

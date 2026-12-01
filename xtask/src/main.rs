@@ -34,13 +34,15 @@ const HELP: &str = "cargo xtask <task>
                     the SPDX SBOM and SHA256SUMS
       --version X     the release version (default: the workspace version)
       --ffmpeg DIR    the FFmpeg prefix (default target/ffmpeg-9.1, built when missing)
+      --onnxruntime DIR
+                      the ONNX Runtime prefix (default the dev cache's, built when missing)
       --skip-build    package the binary already in target/release
   desktop           put the build in target/release in the application menu, with the desktop
                     file and icons in ~/.local/share, so the desktop shows Clipra's name and
                     icon for its window
       --remove        take them out again
   flatpak-sources   write packaging/flatpak/cargo-sources.json from Cargo.lock (the format
-                    of flatpak-cargo-generator)
+                    of flatpak-cargo-generator) and onnxruntime-source.md
   licenses          generate the crate list of the Open source licenses screen
       --check         fail when it is stale
   budgets           measure the performance budgets of ADR 0006 (docs/benchmarks.md): build
@@ -51,8 +53,8 @@ const HELP: &str = "cargo xtask <task>
       --only RUN,...  only these runs (`clipra-bench list`); --skip RUN,... leaves some out
       --ffmpeg DIR    the FFmpeg prefix (default target/ffmpeg-9.1, built when missing)
       --skip-build    use the binaries already in target/bench-build
-  onnxruntime       build ONNX Runtime with WebGPU into the dev cache
-      --prefix DIR    install into DIR
+  onnxruntime       build ONNX Runtime with WebGPU, and its license texts, into the dev cache
+      --prefix DIR    install into DIR (for `package --onnxruntime DIR`)
   models            convert the MediaPipe models to assets/models
       --check         verify they reproduce
   mcp               serve these tasks and the Makefile's to an AI agent over MCP (stdio);
