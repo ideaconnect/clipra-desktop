@@ -195,7 +195,7 @@ fn check_file(gpu: &SharedDevice, path: &std::path::Path, codec: VideoCodecKind)
 }
 
 fn to_rgb(gpu: &SharedDevice, mut frame: clipra_engine::GpuFrame) -> Vec<u8> {
-    use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+    use clipra_gpu::nv12::YuvToRgb;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -219,9 +219,7 @@ fn to_rgb(gpu: &SharedDevice, mut frame: clipra_engine::GpuFrame) -> Vec<u8> {
         &frame.y,
         &frame.uv,
         &target.create_view(&Default::default()),
-        YuvMatrix::Bt709,
-        YuvRange::Limited,
-        frame.ten_bit,
+        &frame.yuv_color(),
     );
     gpu.queue.submit([encoder.finish()]);
     read_rgba(gpu, &target)

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipra_gpu::SharedDevice;
 use clipra_gpu::VideoCodecOps;
-use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+use clipra_gpu::nv12::YuvToRgb;
 use clipra_media::{
     AudioDecoder, AudioEncoder, Demuxer, HwDevice, MediaError, Muxer, StreamInfo, StreamKind,
     VideoCodecKind, VideoDecoder, VideoEncoder, VideoEncoderConfig,
@@ -206,20 +206,15 @@ fn write_proxy(
         };
         let transition = gpu_frame.transition(&importer);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let range = if gpu_frame.color.is_full_range() {
-            YuvRange::Full
-        } else {
-            YuvRange::Limited
-        };
+        // As the compositor reads the original, so the proxy shows the same picture: HDR
+        // tone-mapped to the proxy's SDR BT.709.
         convert.encode(
             &gpu.device,
             &mut encoder,
             &gpu_frame.y,
             &gpu_frame.uv,
             &view,
-            YuvMatrix::Bt709,
-            range,
-            gpu_frame.ten_bit,
+            &gpu_frame.yuv_color(),
         );
         gpu.queue
             .submit(transition.into_iter().chain([encoder.finish()]));

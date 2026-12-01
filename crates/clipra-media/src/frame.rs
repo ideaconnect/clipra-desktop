@@ -18,11 +18,20 @@ impl ColorInfo {
         self.range == sys::enum_value(sys::AVColorRange::AVCOL_RANGE_JPEG.0)
     }
 
+    /// PQ (SMPTE ST 2084), the transfer of HDR10 and HDR10+.
+    pub fn is_pq(&self) -> bool {
+        self.transfer == sys::enum_value(sys::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084.0)
+    }
+
+    /// HLG (ARIB STD-B67).
+    pub fn is_hlg(&self) -> bool {
+        self.transfer
+            == sys::enum_value(sys::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67.0)
+    }
+
     /// HLG or PQ: an HDR source that the SDR pipeline tone-maps (ADR 0004).
     pub fn is_hdr(&self) -> bool {
-        self.transfer == sys::enum_value(sys::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084.0)
-            || self.transfer
-                == sys::enum_value(sys::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67.0)
+        self.is_pq() || self.is_hlg()
     }
 }
 

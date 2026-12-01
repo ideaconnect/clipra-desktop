@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use clipra_engine::{FrameImporter, GpuFrame};
 use clipra_gpu::SharedDevice;
-use clipra_gpu::nv12::{YuvMatrix, YuvRange, YuvToRgb};
+use clipra_gpu::nv12::YuvToRgb;
 use clipra_gpu::wgpu;
 use slint::ComponentHandle;
 
@@ -101,20 +101,13 @@ pub fn play(
             let view = target.create_view(&Default::default());
             let transition = frame.transition(&importer);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let range = if frame.color.is_full_range() {
-                YuvRange::Full
-            } else {
-                YuvRange::Limited
-            };
             convert.encode(
                 &gpu.device,
                 &mut encoder,
                 &frame.y,
                 &frame.uv,
                 &view,
-                YuvMatrix::Bt709,
-                range,
-                frame.ten_bit,
+                &frame.yuv_color(),
             );
             gpu.queue
                 .submit(transition.into_iter().chain([encoder.finish()]));

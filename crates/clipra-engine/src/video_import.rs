@@ -19,6 +19,7 @@ use std::sync::Arc;
 use ash::vk;
 use ash::vk::Handle;
 use clipra_gpu::SharedDevice;
+use clipra_gpu::nv12::{Primaries, Transfer, YuvColor, YuvMatrix, YuvRange};
 use clipra_media::{ColorInfo, Frame, sys};
 use wgpu_hal::vulkan as hal_vk;
 
@@ -143,6 +144,12 @@ impl GpuFrame {
             });
         }
         Some(encoder.finish())
+    }
+
+    /// How [`YuvToRgb`](clipra_gpu::nv12::YuvToRgb) reads the frame: its matrix, range, depth
+    /// and, for HDR, the transfer and primaries its SDR picture is tone-mapped from.
+    pub fn yuv_color(&self) -> YuvColor {
+        yuv_color(&self.color, self.height, self.ten_bit)
     }
 
     /// A frame of planes of its own, as an upload has them: `y` and `uv` (half its size) in
@@ -430,6 +437,46 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
     })
 }
 
+/// How a picture `height` lines tall, described by `color`, is read. PQ and HLG pictures are
+/// HDR, tone-mapped to SDR BT.709 (ADR 0004, point 7), with BT.2020 primaries unless tagged
+/// BT.709. Untagged matrices are read as players read them: BT.2020 for HDR, otherwise BT.601
+/// below 720 lines and BT.709 from 720 (AVColorSpace: 1 BT.709; 5 BT.470BG and 6 SMPTE 170M
+/// are BT.601; 9 and 10 BT.2020. AVColorPrimaries: 1 BT.709).
+pub fn yuv_color(color: &ColorInfo, height: u32, ten_bit: bool) -> YuvColor {
+    let transfer = if color.is_pq() {
+        Transfer::Pq
+    } else if color.is_hlg() {
+        Transfer::Hlg
+    } else {
+        Transfer::Sdr
+    };
+    let hdr = transfer.is_hdr();
+    let matrix = match color.matrix {
+        1 => YuvMatrix::Bt709,
+        5 | 6 => YuvMatrix::Bt601,
+        9 | 10 => YuvMatrix::Bt2020,
+        _ if hdr => YuvMatrix::Bt2020,
+        _ if height < 720 => YuvMatrix::Bt601,
+        _ => YuvMatrix::Bt709,
+    };
+    let primaries = if hdr && color.primaries != 1 {
+        Primaries::Bt2020
+    } else {
+        Primaries::Bt709
+    };
+    YuvColor {
+        matrix,
+        range: if color.is_full_range() {
+            YuvRange::Full
+        } else {
+            YuvRange::Limited
+        },
+        transfer,
+        primaries,
+        ten_bit,
+    }
+}
+
 /// Reads an `Rgba8Unorm` texture back to memory (tests and the M1 spike's checks).
 pub fn read_rgba(gpu: &SharedDevice, texture: &wgpu::Texture) -> Vec<u8> {
     let (w, h) = (texture.width(), texture.height());
@@ -475,5 +522,68 @@ impl Drop for GpuFrame {
     fn drop(&mut self) {
         // The texture view and texture go first (fields), then the frame returns to FFmpeg.
         self.frame.take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Untagged: AVColorSpace, AVColorRange, AVColorTransferCharacteristic and AVColorPrimaries
+    /// all 2 (unspecified).
+    const UNTAGGED: ColorInfo = ColorInfo {
+        matrix: 2,
+        range: 0,
+        transfer: 2,
+        primaries: 2,
+    };
+
+    #[test]
+    fn untagged_video_is_read_by_its_size() {
+        assert_eq!(yuv_color(&UNTAGGED, 240, false).matrix, YuvMatrix::Bt601);
+        assert_eq!(yuv_color(&UNTAGGED, 1080, false).matrix, YuvMatrix::Bt709);
+        let tagged = ColorInfo {
+            matrix: 1,
+            ..UNTAGGED
+        };
+        assert_eq!(yuv_color(&tagged, 240, false).matrix, YuvMatrix::Bt709);
+        assert_eq!(yuv_color(&tagged, 240, false).transfer, Transfer::Sdr);
+    }
+
+    #[test]
+    fn pq_and_hlg_are_tone_mapped_from_bt2020() {
+        // AVColorTransferCharacteristic 16 is SMPTE ST 2084 (PQ), 18 ARIB STD-B67 (HLG).
+        let pq = ColorInfo {
+            matrix: 9,
+            range: 1,
+            transfer: 16,
+            primaries: 9,
+        };
+        assert_eq!(
+            yuv_color(&pq, 2160, true),
+            YuvColor {
+                matrix: YuvMatrix::Bt2020,
+                range: YuvRange::Limited,
+                transfer: Transfer::Pq,
+                primaries: Primaries::Bt2020,
+                ten_bit: true,
+            }
+        );
+        // Tagged HLG alone, as some cameras write it: the rest is BT.2020 too.
+        let hlg = ColorInfo {
+            transfer: 18,
+            ..UNTAGGED
+        };
+        let read = yuv_color(&hlg, 480, true);
+        assert_eq!(read.transfer, Transfer::Hlg);
+        assert_eq!(read.matrix, YuvMatrix::Bt2020);
+        assert_eq!(read.primaries, Primaries::Bt2020);
+        // An SDR BT.2020 picture is drawn as it is.
+        let sdr = ColorInfo {
+            matrix: 9,
+            primaries: 9,
+            ..UNTAGGED
+        };
+        assert_eq!(yuv_color(&sdr, 2160, true).primaries, Primaries::Bt709);
     }
 }
