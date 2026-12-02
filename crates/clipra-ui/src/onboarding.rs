@@ -173,8 +173,8 @@ fn refresh(ui: &Rc<Ui>) {
 
 /// Starts downloading the models chosen on the first run that are not installed yet.
 ///
-/// Hook for M8-models: the AI models screen should own the downloads instead (the queue,
-/// progress, the metered-connection question, retries).
+/// The AI models' `ModelManager` queues them; the AI models screen shows their progress and
+/// asks first on a metered connection.
 fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
     let vm = ui.models.borrow();
     for model in models {
