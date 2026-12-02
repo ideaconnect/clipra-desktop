@@ -183,14 +183,14 @@ fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
 }
 
 /// The Whisper model Auto captions should use after the first run, as mobile does
-/// (`OnboardingViewModel`): the most accurate of Small and Base that is among the selected
-/// catalog ids, whether or not it still needs downloading. `None` when neither was selected,
-/// which leaves `caption_model` as it was.
-fn caption_model_choice(selected_ids: &[&str]) -> Option<String> {
+/// (`OnboardingViewModel`): the most accurate of Small and Base that is selected, whether or
+/// not it still needs downloading. `None` when neither was selected, which leaves
+/// `caption_model` as it was.
+fn caption_model_choice(choices: &[Choice]) -> Option<String> {
     let catalog = ModelCatalog::get();
     [&catalog.whisper_small, &catalog.whisper_base]
         .into_iter()
-        .find(|model| selected_ids.contains(&model.id.as_str()))
+        .find(|model| choices.iter().any(|c| c.selected && c.model.id == model.id))
         .map(|model| model.id.clone())
 }
 
@@ -238,12 +238,7 @@ pub fn bind(ui: &Rc<Ui>) {
                     .filter(|c| c.selected && !c.installed)
                     .map(|c| c.model)
                     .collect();
-                let selected_ids: Vec<&str> = choices
-                    .iter()
-                    .filter(|c| c.selected)
-                    .map(|c| c.model.id.as_str())
-                    .collect();
-                (downloads, caption_model_choice(&selected_ids))
+                (downloads, caption_model_choice(choices))
             });
             if !downloads.is_empty() {
                 queue_downloads(ui, &downloads);
@@ -365,30 +360,40 @@ mod tests {
     #[test]
     fn small_selected_becomes_the_caption_model() {
         let catalog = ModelCatalog::get();
-        let selected = [
-            catalog.whisper_small.id.as_str(),
-            catalog.whisper_base.id.as_str(),
-        ];
+        let mut choices = default_choices(|_| false);
+        choices[2].selected = true;
         assert_eq!(
-            caption_model_choice(&selected),
+            caption_model_choice(&choices),
             Some(catalog.whisper_small.id.clone())
+        );
+    }
+
+    /// A selected model counts whether or not it is installed, as on mobile: Base installed
+    /// before the first run stays selected and becomes the caption model.
+    #[test]
+    fn installed_base_becomes_the_caption_model() {
+        let catalog = ModelCatalog::get();
+        let choices = default_choices(|m| m.id == catalog.whisper_base.id);
+        assert_eq!(
+            caption_model_choice(&choices),
+            Some(catalog.whisper_base.id.clone())
         );
     }
 
     #[test]
     fn base_without_small_becomes_the_caption_model() {
         let catalog = ModelCatalog::get();
-        let selected = [catalog.whisper_base.id.as_str()];
+        let choices = default_choices(|_| false);
         assert_eq!(
-            caption_model_choice(&selected),
+            caption_model_choice(&choices),
             Some(catalog.whisper_base.id.clone())
         );
     }
 
     #[test]
     fn neither_selected_leaves_the_caption_model_unchanged() {
-        let catalog = ModelCatalog::get();
-        let selected = [catalog.deep_filter_net.id.as_str()];
-        assert_eq!(caption_model_choice(&selected), None);
+        let mut choices = default_choices(|_| false);
+        choices[0].selected = false;
+        assert_eq!(caption_model_choice(&choices), None);
     }
 }
