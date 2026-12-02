@@ -36,6 +36,53 @@ impl VideoCodecOps {
     }
 }
 
+/// The pictures a Vulkan Video encoder takes for one codec, from `VkVideoCapabilitiesKHR` and
+/// `VkVideoEncodeCapabilitiesKHR` of the 8-bit 4:2:0 profile FFmpeg encodes NV12 with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodeExtent {
+    /// `maxCodedExtent`: the widest and the tallest coded picture.
+    pub max_width: u32,
+    pub max_height: u32,
+    /// `encodeInputPictureGranularity`: what a picture's width and height are rounded up to
+    /// before they are coded.
+    pub granularity_width: u32,
+    pub granularity_height: u32,
+}
+
+impl EncodeExtent {
+    /// Whether a `width` x `height` picture fits. FFmpeg's Vulkan encoders round the size up to
+    /// the granularity and refuse a coded size wider or taller than the maximum
+    /// (`ff_vulkan_encode_init`, libavcodec/vulkan_encode.c), so this does the same.
+    pub fn takes(&self, width: u32, height: u32) -> bool {
+        let coded =
+            |size: u32, granularity: u32| size.div_ceil(granularity.max(1)) * granularity.max(1);
+        coded(width, self.granularity_width) <= self.max_width
+            && coded(height, self.granularity_height) <= self.max_height
+    }
+}
+
+/// The [`EncodeExtent`] of each codec the GPU encodes; `None` for one it doesn't encode, or
+/// whose capabilities the driver did not give.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoEncodeExtents {
+    pub h264: Option<EncodeExtent>,
+    pub h265: Option<EncodeExtent>,
+    pub av1: Option<EncodeExtent>,
+}
+
+impl VideoEncodeExtents {
+    /// The extent for one encode operation of [`VideoCodecOps`] (`ENCODE_H264`, `ENCODE_H265`,
+    /// `ENCODE_AV1`); `None` for any other value.
+    pub fn of(&self, op: u32) -> Option<EncodeExtent> {
+        match op {
+            VideoCodecOps::ENCODE_H264 => self.h264,
+            VideoCodecOps::ENCODE_H265 => self.h265,
+            VideoCodecOps::ENCODE_AV1 => self.av1,
+            _ => None,
+        }
+    }
+}
+
 /// The device as the app sees it.
 #[derive(Clone, Debug)]
 pub struct GpuCaps {
@@ -48,6 +95,8 @@ pub struct GpuCaps {
     pub api_version: (u32, u32),
     /// Codec operations of the video queues; empty without Vulkan Video.
     pub video: VideoCodecOps,
+    /// The largest pictures the video encoders take, per codec, read at start-up.
+    pub encode_extents: VideoEncodeExtents,
     /// NV12 and P010 textures can be sampled plane by plane.
     pub nv12: bool,
     pub p010: bool,
@@ -60,5 +109,59 @@ impl GpuCaps {
 
     pub fn has_video_encode(&self) -> bool {
         self.video.0 & 0xFFFF_0000 != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A limit like 4096 x 2304 takes 16:9 4K and refuses 9:16 4K (#21).
+    #[test]
+    fn a_picture_fits_by_width_and_height_after_rounding_up() {
+        let extent = EncodeExtent {
+            max_width: 4096,
+            max_height: 2304,
+            granularity_width: 16,
+            granularity_height: 16,
+        };
+        assert!(extent.takes(3840, 2160));
+        assert!(extent.takes(4096, 2304));
+        assert!(!extent.takes(2160, 3840));
+        assert!(!extent.takes(4097, 1080));
+        // 1080 is coded as 1088: a maximum of 1080 refuses it, as FFmpeg does.
+        let tight = EncodeExtent {
+            max_width: 1920,
+            max_height: 1080,
+            granularity_width: 16,
+            granularity_height: 16,
+        };
+        assert!(!tight.takes(1920, 1080));
+        assert!(tight.takes(1920, 1072));
+        // A granularity the driver leaves at 0 counts as 1.
+        let loose = EncodeExtent {
+            granularity_width: 0,
+            granularity_height: 0,
+            ..tight
+        };
+        assert!(loose.takes(1920, 1080));
+    }
+
+    #[test]
+    fn extents_are_found_by_encode_operation() {
+        let h264 = EncodeExtent {
+            max_width: 4096,
+            max_height: 4096,
+            granularity_width: 16,
+            granularity_height: 16,
+        };
+        let extents = VideoEncodeExtents {
+            h264: Some(h264),
+            ..VideoEncodeExtents::default()
+        };
+        assert_eq!(extents.of(VideoCodecOps::ENCODE_H264), Some(h264));
+        assert_eq!(extents.of(VideoCodecOps::ENCODE_H265), None);
+        assert_eq!(extents.of(VideoCodecOps::ENCODE_AV1), None);
+        assert_eq!(extents.of(VideoCodecOps::DECODE_H264), None);
     }
 }
