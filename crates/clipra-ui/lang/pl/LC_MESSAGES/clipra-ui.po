@@ -621,6 +621,9 @@ msgstr "Kopiuj"
 msgid "Paste"
 msgstr "Wklej"
 
+msgid "Replace"
+msgstr "Zamień"
+
 # The editor header: proxies being made
 msgid "making proxies"
 msgstr "tworzenie proxy"

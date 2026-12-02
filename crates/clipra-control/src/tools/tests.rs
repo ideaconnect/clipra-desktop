@@ -353,6 +353,85 @@ fn imported_media_goes_on_the_timeline_and_can_be_looked_at() {
     );
 }
 
+/// Replace (#6): a file is imported and played in the clip in one undo step, or media of the
+/// project is; text clips and locked layers are refused.
+#[test]
+fn a_clip_plays_other_media_in_one_undo_step() {
+    let agent = Agent::new("replace");
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Replace", "files": [golden("frame-numbers.mp4")]}),
+    );
+    let clip = created["imported"][0]["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let video = created["imported"][0]["media_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let before = agent.project();
+
+    // A photo from a file: it keeps the clip's place and length.
+    let replaced = agent.ok(
+        "replace_media",
+        json!({"clip_id": clip, "path": golden("filters/vivid.png")}),
+    );
+    assert_eq!(replaced["clip"]["type"], "photo");
+    assert_eq!(replaced["clip"]["start_us"], 0);
+    assert_eq!(replaced["clip"]["duration_us"], 3_000_000);
+    let photo = replaced["clip"]["media_id"].as_str().unwrap().to_string();
+    assert_ne!(photo, video);
+    assert_eq!(agent.project().media.len(), 2);
+    // One undo takes back the import with the swap.
+    agent.ok("undo", json!({}));
+    assert_eq!(agent.project(), before);
+    agent.ok("redo", json!({}));
+    assert_eq!(agent.project().media.len(), 2);
+
+    // Back to the video by its media id: nothing is imported.
+    let back = agent.ok("replace_media", json!({"clip_id": clip, "media_id": video}));
+    assert_eq!(back["clip"]["type"], "video");
+    assert_eq!(back["clip"]["media_id"], video.as_str());
+    assert_eq!(agent.project().media.len(), 2);
+
+    let both = agent.refused(
+        "replace_media",
+        json!({"clip_id": clip, "media_id": photo, "path": golden("quadrants.mp4")}),
+    );
+    assert!(both.contains("not both"), "{both}");
+    let neither = agent.refused("replace_media", json!({"clip_id": clip}));
+    assert!(
+        neither.contains("path") && neither.contains("media_id"),
+        "{neither}"
+    );
+    let unknown = agent.refused(
+        "replace_media",
+        json!({"clip_id": clip, "media_id": "nope"}),
+    );
+    assert!(unknown.contains("no media"), "{unknown}");
+    let relative = agent.refused("replace_media", json!({"clip_id": clip, "path": "a.mp4"}));
+    assert!(relative.contains("absolute"), "{relative}");
+
+    let text = agent.ok(
+        "add_text",
+        json!({"text": "Day one", "start_us": 0, "duration_us": 1_000_000}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let not_media = agent.refused("replace_media", json!({"clip_id": text, "media_id": photo}));
+    assert!(not_media.contains("text clip"), "{not_media}");
+
+    let layer = agent.project().layers[0].id.clone();
+    agent.ok("set_layer", json!({"layer_id": layer, "locked": true}));
+    let locked = agent.refused("replace_media", json!({"clip_id": clip, "media_id": photo}));
+    assert!(
+        locked.contains("locked") && locked.contains("unchanged"),
+        "{locked}"
+    );
+}
+
 /// A command that panics on what it is given, as the mobile `require` throws.
 struct Panics;
 

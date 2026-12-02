@@ -51,7 +51,7 @@ The window takes precedence. When it opens while a project is open headless, tha
 |---|---|
 | App and projects | `status`, `list_projects`, `create_project` (with `files` to import), `open_project`, `close_project`, `rename_project`, `duplicate_project`, `delete_project`, `undo`, `redo`, `playback`, `select_clips`, `open_window` |
 | Reading | `get_project`, `get_clip`, `get_transcript`, `list_catalog` |
-| Timeline | `import_media`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `delete_clips`, `duplicate_clip`, `freeze_frame`, `detach_audio`, `link_clips`, `unlink_clip`, `set_speed`, `cut_ranges`, `edit_by_text`, `add_layer`, `delete_layer`, `move_layer`, `set_layer`, `set_layout`, `set_cell` |
+| Timeline | `import_media`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `delete_clips`, `duplicate_clip`, `replace_media`, `freeze_frame`, `detach_audio`, `link_clips`, `unlink_clip`, `set_speed`, `cut_ranges`, `edit_by_text`, `add_layer`, `delete_layer`, `move_layer`, `set_layer`, `set_layout`, `set_cell` |
 | Look and sound | `update_clip` (transform, opacity, blend, effects, mask, color and LUT, audio and voice cleanup, text, animation), `set_filter`, `add_effect`, `remove_effect`, `set_transition`, `add_adjustment`, `add_text`, `apply_text_template`, `stabilize`, `cutout` |
 | Captions | `auto_captions`, `translate_captions`, `show_caption_language`, `import_captions`, `save_captions`, `set_caption_look`, `replace_in_captions`, `edit_caption_word`, `split_caption`, `merge_captions` |
 | Output | `render_frame` (pictures of the project at given times), `export`, `jobs`, `job_wait`, `job_cancel`, `list_models`, `download_model` |

@@ -1,5 +1,6 @@
-//! The timeline: importing media, placing, moving, trimming, splitting and deleting clips, speed,
-//! freeze frames, detaching sound, links, cutting time ranges, Edit by text, and the layers.
+//! The timeline: importing media, placing, moving, trimming, splitting, replacing the media of
+//! and deleting clips, speed, freeze frames, detaching sound, links, cutting time ranges, Edit by
+//! text, and the layers.
 //!
 //! Each tool is the command the editor's own button applies (`clipra-model`'s `edit`), so it is
 //! refused for the same reasons (a locked layer, an overlap) and undone the same way.
@@ -9,11 +10,11 @@ use std::path::Path;
 
 use clipra_engine::import::inspect;
 use clipra_model::{
-    AddClip, AddLayer, AddSound, AddToMosaic, AllOf, Clip, CutChoices, CutTimeRanges, DeleteClip,
-    DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame, LayerTarget,
-    LinkClips, MediaAsset, MediaKind, MoveClip, MoveLayer, Project, SetCell, SetLayerHidden,
-    SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed, Speed, SpeedCurve, SplitClip, TextCuts,
-    TrimClip, UnlinkClip, random_id,
+    AddClip, AddLayer, AddSound, AddToMosaic, AllOf, Clip, ClipType, CutChoices, CutTimeRanges,
+    DeleteClip, DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame,
+    LayerTarget, LinkClips, MediaAsset, MediaKind, MoveClip, MoveLayer, Project, ReplaceMedia,
+    SetCell, SetLayerHidden, SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed, Speed, SpeedCurve,
+    SplitClip, TextCuts, TrimClip, UnlinkClip, random_id,
 };
 use serde_json::{Value, json};
 
@@ -148,6 +149,29 @@ pub fn tools() -> Vec<Tool> {
             network: false,
             schema: schema(vec![("clip_id", string("The clip"))], &["clip_id"]),
             run: duplicate_clip,
+        },
+        Tool {
+            name: "replace_media",
+            title: "Replace media",
+            description: "Plays another file, or other media of the project, in a video, photo \
+                or sound clip, as the editor's Replace does: the clip keeps its place and its \
+                length (a shorter video or sound shortens it), its effects, color and the rest; \
+                its speed goes back to normal and the new media plays from its start. Give path \
+                (imported in the same undo step) or media_id.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_id", string("A video, photo or sound clip")),
+                    ("path", string("The new file, as an absolute path")),
+                    (
+                        "media_id",
+                        string("Media already in the project instead (get_project lists it)"),
+                    ),
+                ],
+                &["clip_id"],
+            ),
+            run: replace_media,
         },
         Tool {
             name: "freeze_frame",
@@ -587,6 +611,65 @@ fn delete_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 
 fn duplicate_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     call.edit(DuplicateClip::new(args.str("clip_id")?))
+}
+
+/// Adds an imported file to the project and plays it in clip `clip_id` instead of its media, as
+/// one edit (the editor's Replace).
+struct ReplaceWithFile {
+    clip_id: String,
+    asset: MediaAsset,
+}
+
+impl EditCommand for ReplaceWithFile {
+    fn apply(&self, project: &Project) -> Result<Project, clipra_model::EditRejected> {
+        ReplaceMedia::new(self.clip_id.clone(), self.asset.id.clone())
+            .apply(&project.with_asset(self.asset.clone()))
+    }
+}
+
+fn replace_media(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let project = call.project()?;
+    let id = args.str("clip_id")?;
+    let (_, clip) = project
+        .find_clip(id)
+        .ok_or_else(|| format!("There is no clip {id:?}; get_project lists them."))?;
+    if !matches!(
+        clip.r#type,
+        ClipType::Video | ClipType::Photo | ClipType::Audio
+    ) {
+        return Err(format!(
+            "Replace takes a video, photo or sound clip; {id:?} is a {} clip.",
+            describe::clip_type(clip.r#type)
+        )
+        .into());
+    }
+    let edited = match (args.opt_str("path"), args.opt_str("media_id")) {
+        (Some(_), Some(_)) => return Err("Give path or media_id, not both.".into()),
+        (None, None) => {
+            return Err("Give path (a file to import) or media_id (media of the project).".into());
+        }
+        (Some(path), None) => {
+            let asset = inspect_files(&[path.to_string()])?.remove(0);
+            call.apply(ReplaceWithFile {
+                clip_id: id.to_string(),
+                asset,
+            })?
+        }
+        (None, Some(media_id)) => {
+            if project.asset(media_id).is_none() {
+                return Err(format!(
+                    "There is no media {media_id:?}; get_project lists the media."
+                )
+                .into());
+            }
+            call.apply(ReplaceMedia::new(id, media_id))?
+        }
+    };
+    let mut answer = edited.summary();
+    if let Some((_, clip)) = edited.after.find_clip(id) {
+        answer["clip"] = describe::clip(&edited.after, clip);
+    }
+    Ok(ToolResult::json(&answer))
 }
 
 fn freeze_frame(call: &Call<'_>, args: &Args<'_>) -> Outcome {
