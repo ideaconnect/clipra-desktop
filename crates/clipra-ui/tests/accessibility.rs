@@ -1187,14 +1187,16 @@ fn replace_is_offered_for_media_clips_only() {
         press(&app, Key::Escape);
         assert_eq!(named("Paste"), 0, "the menu closed");
     }
+    // A menu item has no accessible action of its own (Slint's MenuItemBase): it is clicked.
     one_clip(ClipKind::Photo);
     open_menu("Photo");
     ElementHandle::find_by_accessible_label(&app, "Replace")
         .next()
         .unwrap()
-        .invoke_accessible_default_action();
+        .mock_single_click(PointerEventButton::Left);
     settle(&app);
     assert_eq!(*picked.borrow(), [(0, ClipMenu::Replace)]);
+    assert_eq!(named("Paste"), 0, "the menu closed");
 
     // The Clip tab, beside Crop, Flip horizontally and Fit to frame.
     i.set_has_selection(true);
