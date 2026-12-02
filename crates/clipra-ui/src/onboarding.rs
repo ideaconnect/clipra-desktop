@@ -171,12 +171,10 @@ fn refresh(ui: &Rc<Ui>) {
     state.set_notices(ModelRc::new(VecModel::from(notices)));
 }
 
-/// Hands the models chosen on the first run to the AI models downloads.
+/// Starts downloading the models chosen on the first run that are not installed yet.
 ///
-/// Hook for M8-models: the AI models screen owns the downloads (the queue, progress, the
-/// metered-connection question, retries) and should take these here, and choose the most
-/// accurate Whisper model chosen for Auto captions, as mobile does. Until it lands, the choice
-/// is logged and the models can be got from AI models later.
+/// The AI models' `ModelManager` queues them; the AI models screen shows their progress and
+/// asks first on a metered connection.
 fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
     let vm = ui.models.borrow();
     for model in models {
@@ -184,11 +182,28 @@ fn queue_downloads(ui: &Rc<Ui>, models: &[&'static AiModel]) {
     }
 }
 
+/// The Whisper model Auto captions should use after the first run, as mobile does
+/// (`OnboardingViewModel`): the most accurate of Small and Base that is selected, whether or
+/// not it still needs downloading. `None` when neither was selected, which leaves
+/// `caption_model` as it was.
+fn caption_model_choice(choices: &[Choice]) -> Option<String> {
+    let catalog = ModelCatalog::get();
+    [&catalog.whisper_small, &catalog.whisper_base]
+        .into_iter()
+        .find(|model| choices.iter().any(|c| c.selected && c.model.id == model.id))
+        .map(|model| model.id.clone())
+}
+
 /// The first run is done: it is saved, Home shows, and "Free software runs on coffee" asks.
-fn finish(ui: &Rc<Ui>) {
+/// `caption_model` is what `caption_model_choice` picked on Start, or `None` on Skip or when
+/// neither Small nor Base was selected, which leaves `caption_model` as it was.
+fn finish(ui: &Rc<Ui>, caption_model: Option<String>) {
     {
         let mut settings = ui.ctx.settings.borrow_mut();
         settings.onboarded = true;
+        if let Some(model_id) = caption_model {
+            settings.caption_model = Some(model_id);
+        }
         if let Err(e) = settings.save(&ui.ctx.dirs.settings_file()) {
             log::warn!("can't save the settings: {e}");
         }
@@ -217,20 +232,21 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_start(|| {
         with_ui(|ui| {
-            let chosen: Vec<&'static AiModel> = CHOICES.with_borrow(|choices| {
-                choices
+            let (downloads, caption_model) = CHOICES.with_borrow(|choices| {
+                let downloads: Vec<&'static AiModel> = choices
                     .iter()
                     .filter(|c| c.selected && !c.installed)
                     .map(|c| c.model)
-                    .collect()
+                    .collect();
+                (downloads, caption_model_choice(choices))
             });
-            if !chosen.is_empty() {
-                queue_downloads(ui, &chosen);
+            if !downloads.is_empty() {
+                queue_downloads(ui, &downloads);
             }
-            finish(ui);
+            finish(ui, caption_model);
         })
     });
-    state.on_skip(|| with_ui(finish));
+    state.on_skip(|| with_ui(|ui| finish(ui, None)));
 }
 
 #[cfg(test)]
@@ -339,5 +355,45 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, "Update your graphics driver");
         assert!(notices[0].1.contains("Vulkan 1.2"));
+    }
+
+    #[test]
+    fn small_selected_becomes_the_caption_model() {
+        let catalog = ModelCatalog::get();
+        let mut choices = default_choices(|_| false);
+        choices[2].selected = true;
+        assert_eq!(
+            caption_model_choice(&choices),
+            Some(catalog.whisper_small.id.clone())
+        );
+    }
+
+    /// A selected model counts whether or not it is installed, as on mobile: Base installed
+    /// before the first run stays selected and becomes the caption model.
+    #[test]
+    fn installed_base_becomes_the_caption_model() {
+        let catalog = ModelCatalog::get();
+        let choices = default_choices(|m| m.id == catalog.whisper_base.id);
+        assert_eq!(
+            caption_model_choice(&choices),
+            Some(catalog.whisper_base.id.clone())
+        );
+    }
+
+    #[test]
+    fn base_without_small_becomes_the_caption_model() {
+        let catalog = ModelCatalog::get();
+        let choices = default_choices(|_| false);
+        assert_eq!(
+            caption_model_choice(&choices),
+            Some(catalog.whisper_base.id.clone())
+        );
+    }
+
+    #[test]
+    fn neither_selected_leaves_the_caption_model_unchanged() {
+        let mut choices = default_choices(|_| false);
+        choices[0].selected = false;
+        assert_eq!(caption_model_choice(&choices), None);
     }
 }
