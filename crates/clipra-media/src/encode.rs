@@ -50,6 +50,48 @@ impl VideoCodecKind {
             ],
         }
     }
+
+    /// The largest frame the codec's allowed software encoder takes; `None` for HEVC, which has
+    /// none (ADR 0002).
+    pub fn software_limit(self) -> Option<SoftwareLimit> {
+        match self {
+            // OpenH264's README, Encoder Features: "Constrained Baseline Profile up to Level 5.2
+            // (Max frame size is 36864 macro-blocks)". Its `ParamValidationExt`
+            // (codec/encoder/core/src/encoder_ext.cpp) rounds the size up to whole 16 x 16
+            // macroblocks and refuses a larger area, whatever the width and height are.
+            Self::H264 => Some(SoftwareLimit::Macroblocks(36_864)),
+            Self::Hevc => None,
+            // SVT-AV1's Docs/Parameters.md: SourceWidth [4-16384], SourceHeight [4-8704].
+            Self::Av1 => Some(SoftwareLimit::Extent {
+                width: 16_384,
+                height: 8_704,
+            }),
+        }
+    }
+}
+
+/// The largest frame a software encoder takes, from the encoder's own documentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoftwareLimit {
+    /// At most this many 16 x 16 macroblocks, the size rounded up to whole ones (OpenH264).
+    Macroblocks(u32),
+    /// Up to this width and up to this height (SVT-AV1).
+    Extent { width: u32, height: u32 },
+}
+
+impl SoftwareLimit {
+    /// Whether a `width` x `height` frame is within the limit.
+    pub fn takes(self, width: u32, height: u32) -> bool {
+        match self {
+            Self::Macroblocks(most) => {
+                u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16)) <= u64::from(most)
+            }
+            Self::Extent {
+                width: widest,
+                height: tallest,
+            } => width <= widest && height <= tallest,
+        }
+    }
 }
 
 /// What to encode.
@@ -658,5 +700,33 @@ unsafe fn crop_coded_padding(par: *mut sys::AVCodecParameters) {
         (*par).width = coded_w as i32;
         (*par).height = coded_h as i32;
         log::info!("AV1 coded at {coded_w}x{coded_h}: cropped to {w}x{h} in the file");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The software encoders' limits (#21): OpenH264 counts macroblocks, so 4K in 16:9 and 9:16
+    /// fit and 21:9 4K (42525 macroblocks) doesn't; SVT-AV1 takes every export size.
+    #[test]
+    fn software_encoders_take_frames_up_to_their_documented_limit() {
+        let openh264 = VideoCodecKind::H264.software_limit().unwrap();
+        assert_eq!(openh264, SoftwareLimit::Macroblocks(36_864));
+        assert!(openh264.takes(3840, 2160));
+        assert!(openh264.takes(2160, 3840));
+        assert!(openh264.takes(4096, 2304));
+        assert!(!openh264.takes(5040, 2160));
+        // Rounded up to whole macroblocks: 4097 is 257 of them, 257 x 144 > 36864.
+        assert!(!openh264.takes(4097, 2304));
+        assert!(openh264.takes(9216, 1024));
+
+        let svt_av1 = VideoCodecKind::Av1.software_limit().unwrap();
+        assert!(svt_av1.takes(5040, 2160));
+        assert!(svt_av1.takes(16_384, 8_704));
+        assert!(!svt_av1.takes(16_385, 720));
+        assert!(!svt_av1.takes(720, 8_705));
+
+        assert_eq!(VideoCodecKind::Hevc.software_limit(), None);
     }
 }
