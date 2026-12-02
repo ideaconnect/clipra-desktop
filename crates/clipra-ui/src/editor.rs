@@ -1081,12 +1081,13 @@ impl EditorVm {
         }
     }
 
-    /// An entry of a clip's menu: on that clip.
+    /// An entry of a clip's menu: on that clip, or on the selection that holds it
+    /// (`menu_keeps_selection`).
     fn clip_menu(&mut self, ui: &Rc<Ui>, index: i32, action: ClipMenu) {
         let Some(id) = self.clip_at(index) else {
             return;
         };
-        if !self.selection.contains(&id) {
+        if !menu_keeps_selection(&self.selection, &id, action) {
             self.select(ui, id);
         }
         match action {
@@ -1746,9 +1747,79 @@ fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
         .map(|c| c.id.clone())
 }
 
+/// Whether an entry of the clip menu, picked on clip `clicked`, leaves the selection as it is
+/// (#45). Cut, Copy, Paste and Delete work on the whole selection, so a selection that holds
+/// the clip stays. The other entries work on one clip, the first selected: they select the clip
+/// that was right-clicked alone, so that they act on it and the timeline and the inspector show
+/// the clip they act on. Without the clip in the selection, every entry selects it alone, as a
+/// click does. Mobile keeps one selected clip; only desktop selects several (Ctrl+A, an agent's
+/// `select_clips`).
+fn menu_keeps_selection(selection: &[String], clicked: &str, action: ClipMenu) -> bool {
+    match action {
+        ClipMenu::Cut | ClipMenu::Copy | ClipMenu::Paste | ClipMenu::Delete => {
+            selection.iter().any(|id| id == clicked)
+        }
+        ClipMenu::Split
+        | ClipMenu::Duplicate
+        | ClipMenu::Freeze
+        | ClipMenu::DetachAudio
+        | ClipMenu::Linked
+        | ClipMenu::Mask
+        | ClipMenu::Cutout
+        | ClipMenu::Replace => matches!(selection, [only] if only == clicked),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ONE_CLIP_ENTRIES: [ClipMenu; 8] = [
+        ClipMenu::Split,
+        ClipMenu::Duplicate,
+        ClipMenu::Freeze,
+        ClipMenu::DetachAudio,
+        ClipMenu::Linked,
+        ClipMenu::Mask,
+        ClipMenu::Cutout,
+        ClipMenu::Replace,
+    ];
+    const SELECTION_ENTRIES: [ClipMenu; 4] = [
+        ClipMenu::Cut,
+        ClipMenu::Copy,
+        ClipMenu::Paste,
+        ClipMenu::Delete,
+    ];
+
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// After Ctrl+A, Split, Replace and the other one-clip entries picked on a clip further
+    /// along act on that clip, not on the first selected one (#45).
+    #[test]
+    fn one_clip_entries_select_the_right_clicked_clip_alone() {
+        let (all, a, c) = (ids(&["a", "b", "c"]), ids(&["a"]), ids(&["c"]));
+        for action in ONE_CLIP_ENTRIES {
+            assert!(!menu_keeps_selection(&all, "c", action), "{action:?}");
+            assert!(!menu_keeps_selection(&all, "a", action), "{action:?}");
+            assert!(!menu_keeps_selection(&a, "c", action), "{action:?}");
+            // Already the only one selected: nothing to change.
+            assert!(menu_keeps_selection(&c, "c", action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn cut_copy_paste_and_delete_keep_the_selection_that_holds_the_clip() {
+        let (all, ab, c) = (ids(&["a", "b", "c"]), ids(&["a", "b"]), ids(&["c"]));
+        for action in SELECTION_ENTRIES {
+            assert!(menu_keeps_selection(&all, "c", action), "{action:?}");
+            assert!(menu_keeps_selection(&c, "c", action), "{action:?}");
+            // A clip outside the selection is selected alone, as a click does.
+            assert!(!menu_keeps_selection(&ab, "c", action), "{action:?}");
+            assert!(!menu_keeps_selection(&[], "c", action), "{action:?}");
+        }
+    }
 
     #[test]
     fn a_caption_is_labelled_with_its_words() {

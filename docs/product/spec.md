@@ -48,7 +48,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 ### 3.1 Desktop window and input
 
 - One window, one project open at a time. Minimum size 1280 × 720; the design's 1280 × 800 is the reference size. The splitters between library, preview, inspector and timeline can be dragged; sizes are remembered. No floating or dockable panels in v1.
-- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. A touchpad pinch to zoom, and drag and drop from the file manager, wait for gesture and drop support in winit's Wayland backend, which Slint uses.
+- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. On a clip among several selected ones (Ctrl+A), the clip menu's Cut, Copy and Delete act on the whole selection; its other clip tools (Split, Replace and the rest) select that clip alone and act on it. A touchpad pinch to zoom, and drag and drop from the file manager, wait for gesture and drop support in winit's Wayland backend, which Slint uses.
 - Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts:
 
 | Shortcut | Action |
