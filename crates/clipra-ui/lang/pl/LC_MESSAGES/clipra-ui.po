@@ -945,6 +945,17 @@ msgstr "Przeciągnij narożniki, aby wykadrować"
 msgid "Grade this clip"
 msgstr "Kolor tego klipu"
 
+# The Clip tab's mosaic cell picker (mobile editor_transform_cell and _whole_frame); a cell's
+# number is its screen reader name.
+msgid "Cell"
+msgstr "Pole"
+
+msgid "Whole frame"
+msgstr "Cały kadr"
+
+msgid "Cell {}"
+msgstr "Pole {}"
+
 # The Color tab's before and after split on the preview (mobile effects_color_before and _after).
 msgid "Before and after"
 msgstr "Przed i po"

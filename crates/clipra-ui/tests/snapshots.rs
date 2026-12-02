@@ -880,6 +880,25 @@ fn editor_matches_the_board() {
     check_snapshot("editor", &render(&window));
 }
 
+/// The Clip tab of a clip in a 2×2 mosaic (#20, mobile `CellPicker`): under the Transform
+/// heading, Cell, Whole frame and the four cells, the clip's third one marked.
+#[test]
+fn clip_tab_in_a_mosaic_shows_its_cells() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_clip(ClipInspectorView {
+        cells: 4,
+        cell: 2,
+        ..i.get_clip()
+    });
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("editor-cells", &render(&window));
+}
+
 /// The inspector's other tabs, as the TabletEditor tab states show them.
 fn inspector_tab_matches_the_board(tab: InspectorTab, index: i32, name: &str) {
     let window = software_window();
