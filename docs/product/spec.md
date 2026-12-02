@@ -26,7 +26,7 @@ Screens: `TabletHome`, `NewProject`, `Main`.
 - Frame rate: 24, 25, 30, 50, 60.
 - Background: Black, White, Yellow, Blur. Fills empty space and is the default colour of text cards.
 - Projects autosave continuously. The project format is the mobile one, versioned (ADR 0003).
-- Desktop: media is added with the file dialog, by dragging files from the file manager onto the media library, the preview or the timeline, or with "Import" on Home.
+- Desktop: media is added with the file dialog, or with "Import" on Home; dragging files from the file manager waits for drop support in winit's Wayland backend, which Slint uses (section 3.1).
 
 ## 3. Editor and timeline
 
@@ -48,7 +48,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 ### 3.1 Desktop window and input
 
 - One window, one project open at a time. Minimum size 1280 × 720; the design's 1280 × 800 is the reference size. The splitters between library, preview, inspector and timeline can be dragged; sizes are remembered. No floating or dockable panels in v1.
-- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel (or a pinch on a touchpad) to zoom it, drag and drop from the file manager.
+- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. A touchpad pinch to zoom, and drag and drop from the file manager, wait for gesture and drop support in winit's Wayland backend, which Slint uses.
 - Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts:
 
 | Shortcut | Action |
