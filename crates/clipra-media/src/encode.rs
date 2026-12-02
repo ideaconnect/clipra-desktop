@@ -6,6 +6,11 @@
 //! Video can't encode the codec or the size (see [`choose_encoders`]); software only where an
 //! allowed encoder exists (OpenH264 for H.264, when the user allows it and it opens, see
 //! [`crate::openh264`]; SVT-AV1 for AV1; none for HEVC).
+//!
+//! A VA-API encoder takes Vulkan images of the shared device where the GPU shares them as
+//! dma-bufs (#53): the engine fills them as it fills a Vulkan encoder's, and
+//! [`VideoEncoder::send`] makes a VA surface of each (`crate::dmabuf`), so no frame is read back
+//! to memory. Elsewhere it takes NV12 frames in memory and uploads them (see [`vaapi_input`]).
 
 use std::ffi::CString;
 use std::path::Path;
@@ -15,6 +20,7 @@ use clipra_gpu::{EncodeExtent, VideoCodecOps, VideoEncodeExtents};
 
 use crate::audio::{CHANNELS, SAMPLE_RATE};
 use crate::demux::Packet;
+use crate::dmabuf::DmabufExport;
 use crate::error::{MediaError, check};
 use crate::frame::Frame;
 use crate::hw::HwDevice;
@@ -34,8 +40,9 @@ pub enum VideoCodecKind {
 pub enum EncoderBackend {
     /// Vulkan Video on the shared device: input frames are `AVVkFrame`s from [`VideoEncoder::input_frame`].
     Vulkan,
-    /// VA-API on the same GPU: input frames are NV12 in memory, which [`VideoEncoder::send`]
-    /// uploads into the encoder's VA surfaces.
+    /// VA-API on the same GPU: input frames are Vulkan images that [`VideoEncoder::send`] makes
+    /// the encoder's VA surfaces of, as dma-bufs, where the GPU shares them; else NV12 in memory
+    /// that it uploads into its surfaces.
     Vaapi,
     /// Software: input frames are YUV 4:2:0 in memory.
     Software,
@@ -215,7 +222,11 @@ pub struct VideoEncoderConfig {
 
 pub struct VideoEncoder {
     ctx: *mut sys::AVCodecContext,
+    /// The encoder's frames: Vulkan images for Vulkan encoders, VA surfaces for VA-API ones.
     frames: *mut sys::AVBufferRef,
+    /// A VA-API encoder's input frames on the shared Vulkan device, which become its surfaces
+    /// ([`vaapi_input`]); `None` when its input comes in memory.
+    vulkan_input: Option<VulkanInput>,
     pub backend: EncoderBackend,
     pub name: &'static str,
 }
@@ -308,6 +319,7 @@ impl VideoEncoder {
             let mut enc = Self {
                 ctx,
                 frames: ptr::null_mut(),
+                vulkan_input: None,
                 backend,
                 name,
             };
@@ -363,26 +375,16 @@ impl VideoEncoder {
                     (*ctx).hw_frames_ctx = sys::av_buffer_ref(frames);
                 }
                 EncoderBackend::Vaapi => {
+                    let hw = hw.ok_or_else(|| MediaError::Unsupported("no GPU".into()))?;
                     let va = hw
-                        .and_then(HwDevice::vaapi)
+                        .vaapi()
                         .ok_or_else(|| MediaError::Unsupported("no VA-API".into()))?;
                     (*ctx).pix_fmt = sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
                     (*ctx).sw_pix_fmt = sys::AVPixelFormat::AV_PIX_FMT_NV12;
-                    // NV12 surfaces, which `send` fills from an NV12 frame in memory: FFmpeg maps
-                    // a surface in the source frame's format to upload it (hwcontext_vaapi.c), so
-                    // planar 4:2:0 would need the driver to convert.
-                    let frames = sys::av_hwframe_ctx_alloc(va.buf);
-                    if frames.is_null() {
-                        return Err(MediaError::Unsupported("out of memory".into()));
-                    }
-                    enc.frames = frames;
-                    let fc = (*frames).data as *mut sys::AVHWFramesContext;
-                    (*fc).format = sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
-                    (*fc).sw_format = sys::AVPixelFormat::AV_PIX_FMT_NV12;
-                    (*fc).width = config.width;
-                    (*fc).height = config.height;
-                    check("encoder frames", sys::av_hwframe_ctx_init(frames))?;
-                    (*ctx).hw_frames_ctx = sys::av_buffer_ref(frames);
+                    let input = vaapi_input(hw, va, &config)?;
+                    enc.frames = input.surfaces.into_raw();
+                    enc.vulkan_input = input.vulkan;
+                    (*ctx).hw_frames_ctx = sys::av_buffer_ref(enc.frames);
                 }
                 EncoderBackend::Software => {
                     (*ctx).pix_fmt = sys::AVPixelFormat::AV_PIX_FMT_YUV420P;
@@ -419,23 +421,18 @@ impl VideoEncoder {
         }
     }
 
-    /// An empty frame for the next picture: on the GPU for Vulkan encoders (fill it with the
-    /// engine's NV12 copy); in memory for the others, NV12 for VA-API (uploaded by `send`) and
-    /// YUV 4:2:0 for software ones.
+    /// An empty frame for the next picture: on the GPU for Vulkan encoders and for VA-API ones
+    /// that take Vulkan images (fill it with the engine's NV12 copy; a VA-API encoder's may be
+    /// larger than the picture, rounded up to the codec's blocks); in memory for the others, NV12
+    /// for VA-API (uploaded by `send`) and YUV 4:2:0 for software ones.
     pub fn input_frame(&self) -> Result<Frame, MediaError> {
         let (width, height) = unsafe { ((*self.ctx).width, (*self.ctx).height) };
         let mut frame = match self.backend {
-            EncoderBackend::Vulkan => unsafe {
-                let mut f = sys::av_frame_alloc();
-                let r = sys::av_hwframe_get_buffer(self.frames, f, 0);
-                if r < 0 {
-                    sys::av_frame_free(&mut f);
-                    return Err(MediaError::ffmpeg("encoder frame", r));
-                }
-                Frame {
-                    ptr: f,
-                    time_base: sys::AVRational { num: 0, den: 1 },
-                }
+            // SAFETY: `frames` is the encoder's Vulkan frames context.
+            EncoderBackend::Vulkan => unsafe { gpu_frame(self.frames)? },
+            // SAFETY: the input's frames are a Vulkan frames context.
+            EncoderBackend::Vaapi if let Some(input) = &self.vulkan_input => unsafe {
+                gpu_frame(input.frames.0)?
             },
             EncoderBackend::Vaapi => {
                 Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_NV12, width, height)?
@@ -449,16 +446,20 @@ impl VideoEncoder {
     }
 
     /// Sends frame number `index` (its time is `index / fps`), or `None` to drain. A VA-API
-    /// encoder's frame is uploaded into one of its surfaces first.
+    /// encoder's frame becomes one of its surfaces first: made on the Vulkan image's dma-buf, or
+    /// uploaded from memory.
     pub fn send(&mut self, frame: Option<(&Frame, i64)>) -> Result<(), MediaError> {
         unsafe {
-            let mut upload = ptr::null_mut();
+            let mut surface = ptr::null_mut();
             let ptr = match frame {
                 Some((f, index)) => {
                     (*f.ptr).pts = index;
                     if self.backend == EncoderBackend::Vaapi {
-                        upload = self.upload(f)?;
-                        upload as *const _
+                        surface = match &self.vulkan_input {
+                            Some(input) if f.is_vulkan() => input.surface(self.frames, f)?,
+                            _ => self.upload(f)?,
+                        };
+                        surface as *const _
                     } else {
                         f.ptr as *const _
                     }
@@ -467,7 +468,7 @@ impl VideoEncoder {
             };
             let r = sys::avcodec_send_frame(self.ctx, ptr);
             // The encoder took its own reference.
-            sys::av_frame_free(&mut upload);
+            sys::av_frame_free(&mut surface);
             if r == sys::AVERROR_EOF {
                 return Ok(());
             }
@@ -518,6 +519,259 @@ impl Drop for VideoEncoder {
             sys::avcodec_free_context(&mut self.ctx);
             sys::av_buffer_unref(&mut self.frames);
         }
+    }
+}
+
+/// A new frame of the hardware frames context `frames`.
+///
+/// # Safety
+/// `frames` must be an initialized hardware frames context.
+unsafe fn gpu_frame(frames: *mut sys::AVBufferRef) -> Result<Frame, MediaError> {
+    unsafe {
+        let mut f = sys::av_frame_alloc();
+        if f.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        let r = sys::av_hwframe_get_buffer(frames, f, 0);
+        if r < 0 {
+            sys::av_frame_free(&mut f);
+            return Err(MediaError::ffmpeg("encoder frame", r));
+        }
+        Ok(Frame {
+            ptr: f,
+            time_base: sys::AVRational { num: 0, den: 1 },
+        })
+    }
+}
+
+/// A reference to a hardware frames context, unreferenced when dropped.
+struct FramesRef(*mut sys::AVBufferRef);
+
+impl FramesRef {
+    /// The reference, for the caller to own.
+    fn into_raw(self) -> *mut sys::AVBufferRef {
+        std::mem::ManuallyDrop::new(self).0
+    }
+}
+
+impl Drop for FramesRef {
+    fn drop(&mut self) {
+        // SAFETY: an owned reference, or null.
+        unsafe { sys::av_buffer_unref(&mut self.0) };
+    }
+}
+
+/// A VA-API encoder's frames ([`vaapi_input`]).
+struct VaapiInput {
+    /// The VA-API frames context the encoder is given (`hw_frames_ctx`).
+    surfaces: FramesRef,
+    /// Vulkan frames that become its surfaces; `None` for input in memory.
+    vulkan: Option<VulkanInput>,
+}
+
+/// A VA-API encoder's input frames on the shared Vulkan device: NV12 images with one of the
+/// device's dma-buf modifiers, made exportable by FFmpeg, and what exports them.
+struct VulkanInput {
+    frames: FramesRef,
+    export: DmabufExport,
+}
+
+impl VulkanInput {
+    /// A new surface of the VA-API frames `surfaces` on the image of `frame`, one of this input's
+    /// frames, with its time and properties. The surface holds the frame (and its dma-buf) until
+    /// the encoder lets it go.
+    fn surface(
+        &self,
+        surfaces: *mut sys::AVBufferRef,
+        frame: &Frame,
+    ) -> Result<*mut sys::AVFrame, MediaError> {
+        // SAFETY: `frame` is a frame of `frames` (DRM format modifier tiling, dma-buf export, one
+        // NV12 image), and `surfaces` is a VA-API frames context of the same size.
+        unsafe {
+            let mut drm = self.export.export(frame)?;
+            let surface = map_to_surface(surfaces, drm);
+            sys::av_frame_free(&mut drm);
+            surface
+        }
+    }
+}
+
+/// A VA-API encoder's frames for `config` (#53). Where the shared device makes NV12 images it can
+/// export as dma-bufs ([`clipra_gpu::GpuCaps::nv12_dmabuf_modifiers`]), the input is a Vulkan
+/// frames context of them, and each frame becomes a VA surface on its dma-buf
+/// ([`VulkanInput::surface`]), so a frame never leaves the GPU. Their size is the picture's
+/// rounded up to the codec's blocks (the VA-API limit's granularity, see `crate::vaapi`), the
+/// size FFmpeg's encoder codes, so the encoder reads no line past the image. One frame is made a
+/// surface here to find out that the driver takes them; where it doesn't, or the GPU makes none,
+/// the input is NV12 in memory, which [`VideoEncoder::send`] uploads into surfaces of the
+/// picture's size.
+fn vaapi_input(
+    hw: &HwDevice,
+    va: &crate::VaapiDevice,
+    config: &VideoEncoderConfig,
+) -> Result<VaapiInput, MediaError> {
+    let modifiers = &hw.gpu.caps.nv12_dmabuf_modifiers;
+    if modifiers.is_empty() {
+        log::info!("VA-API input in memory: the GPU shares no NV12 images as dma-bufs");
+    } else {
+        let (mut width, mut height) = (config.width, config.height);
+        if let Some(extent) = va.encode.of(config.codec.encode_op()) {
+            let round = |size: i32, block: u32| {
+                let block = block.max(1) as i32;
+                (size + block - 1) / block * block
+            };
+            width = round(width, extent.granularity_width);
+            height = round(height, extent.granularity_height);
+        }
+        match vulkan_input(hw, va, modifiers, width, height) {
+            Ok((input, modifier)) => {
+                log::info!(
+                    "VA-API input on the GPU: Vulkan images of {width}x{height} as dma-bufs, \
+                     modifier {modifier:#x}"
+                );
+                return Ok(input);
+            }
+            Err(e) => log::warn!("VA-API input in memory: no surface on a Vulkan image ({e})"),
+        }
+    }
+    // NV12 surfaces, which `send` fills from an NV12 frame in memory: FFmpeg maps a surface in
+    // the source frame's format to upload it (hwcontext_vaapi.c), so planar 4:2:0 would need the
+    // driver to convert.
+    Ok(VaapiInput {
+        surfaces: vaapi_frames(va, config.width, config.height)?,
+        vulkan: None,
+    })
+}
+
+/// A VA-API frames context of NV12 surfaces of `width` x `height` on `va`.
+fn vaapi_frames(va: &crate::VaapiDevice, width: i32, height: i32) -> Result<FramesRef, MediaError> {
+    // SAFETY: FFmpeg allocates the context on a live device; it is filled, then initialized, and
+    // unreferenced on failure.
+    unsafe {
+        let frames = FramesRef(sys::av_hwframe_ctx_alloc(va.buf));
+        if frames.0.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        let fc = (*frames.0).data as *mut sys::AVHWFramesContext;
+        (*fc).format = sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
+        (*fc).sw_format = sys::AVPixelFormat::AV_PIX_FMT_NV12;
+        (*fc).width = width;
+        (*fc).height = height;
+        check("encoder frames", sys::av_hwframe_ctx_init(frames.0))?;
+        Ok(frames)
+    }
+}
+
+/// The DRM format modifier list of a Vulkan frames context (its `create_pnext`), which FFmpeg
+/// reads each time it creates an image; the context owns it and frees it with
+/// [`free_modifier_list`].
+struct ModifierList {
+    info: ash::vk::ImageDrmFormatModifierListCreateInfoEXT<'static>,
+    /// What `info` points to.
+    modifiers: Vec<u64>,
+}
+
+/// `AVHWFramesContext::free` of a context whose `user_opaque` is a boxed [`ModifierList`].
+unsafe extern "C" fn free_modifier_list(fc: *mut sys::AVHWFramesContext) {
+    // SAFETY: `user_opaque` was set from `Box::into_raw` and FFmpeg calls this once, when the
+    // context is freed and creates no more images.
+    unsafe {
+        let list = (*fc).user_opaque as *mut ModifierList;
+        if !list.is_null() {
+            drop(Box::from_raw(list));
+            (*fc).user_opaque = ptr::null_mut();
+        }
+    }
+}
+
+/// Vulkan frames of NV12 images of `width` x `height` with one of `modifiers`, exportable as
+/// dma-bufs, and VA-API surfaces of the same size on `va` to make of them, with the modifier the
+/// driver chose; one frame is made a surface to find out that the driver takes them.
+fn vulkan_input(
+    hw: &HwDevice,
+    va: &crate::VaapiDevice,
+    modifiers: &[u64],
+    width: i32,
+    height: i32,
+) -> Result<(VaapiInput, u64), MediaError> {
+    let surfaces = vaapi_frames(va, width, height)?;
+    // SAFETY: as in `vaapi_frames`, on the shared Vulkan device; the modifier list lives as long
+    // as the context (`free_modifier_list`).
+    let frames = unsafe {
+        let frames = FramesRef(sys::av_hwframe_ctx_alloc(hw.buf));
+        if frames.0.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        let fc = (*frames.0).data as *mut sys::AVHWFramesContext;
+        (*fc).format = sys::AVPixelFormat::AV_PIX_FMT_VULKAN;
+        (*fc).sw_format = sys::AVPixelFormat::AV_PIX_FMT_NV12;
+        (*fc).width = width;
+        (*fc).height = height;
+        let mut list = Box::new(ModifierList {
+            info: Default::default(),
+            modifiers: modifiers.to_vec(),
+        });
+        list.info.drm_format_modifier_count = list.modifiers.len() as u32;
+        list.info.p_drm_format_modifiers = list.modifiers.as_ptr();
+        let list = Box::into_raw(list);
+        (*fc).user_opaque = list.cast();
+        (*fc).free = Some(free_modifier_list);
+        let vk = (*fc).hwctx as *mut sys::AVVulkanFramesContext;
+        (*vk).tiling = sys::VkImageTiling::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+        (*vk).create_pnext = (&raw mut (*list).info).cast();
+        // Filled by the bridge's copy; FFmpeg adds what else the format supports, and the
+        // dma-buf export.
+        (*vk).usage = sys::VkImageUsageFlagBits::VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        check("Vulkan frames", sys::av_hwframe_ctx_init(frames.0))?;
+        frames
+    };
+    let input = VulkanInput {
+        export: DmabufExport::new(&hw.gpu),
+        frames,
+    };
+    // SAFETY: `frames` is an initialized frames context, so `frame` is one of its images.
+    let (frame, modifier) = unsafe {
+        let frame = gpu_frame(input.frames.0)?;
+        let modifier = input.export.modifier(&frame)?;
+        (frame, modifier)
+    };
+    let mut surface = input.surface(surfaces.0, &frame)?;
+    // SAFETY: a frame of ours.
+    unsafe { sys::av_frame_free(&mut surface) };
+    Ok((
+        VaapiInput {
+            surfaces,
+            vulkan: Some(input),
+        },
+        modifier,
+    ))
+}
+
+/// A DRM PRIME frame `drm` mapped to a new surface of the VA-API frames context `surfaces`, with
+/// its time and properties. The surface holds a reference to `drm` until the encoder lets it go.
+///
+/// # Safety
+/// `drm` must be a DRM PRIME frame and `surfaces` a VA-API frames context of its size.
+unsafe fn map_to_surface(
+    surfaces: *mut sys::AVBufferRef,
+    drm: *const sys::AVFrame,
+) -> Result<*mut sys::AVFrame, MediaError> {
+    unsafe {
+        let mut surface = sys::av_frame_alloc();
+        if surface.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        (*surface).format = sys::AVPixelFormat::AV_PIX_FMT_VAAPI.0;
+        (*surface).hw_frames_ctx = sys::av_buffer_ref(surfaces);
+        let mut r = sys::av_hwframe_map(surface, drm, sys::AV_HWFRAME_MAP_READ.0 as i32);
+        if r >= 0 {
+            r = sys::av_frame_copy_props(surface, drm);
+        }
+        if r < 0 {
+            sys::av_frame_free(&mut surface);
+            return Err(MediaError::ffmpeg("a VA-API surface on the dma-buf", r));
+        }
+        Ok(surface)
     }
 }
 

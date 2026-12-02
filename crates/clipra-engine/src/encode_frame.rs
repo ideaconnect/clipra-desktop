@@ -1,11 +1,17 @@
 //! From a rendered frame to an encoder's input (ADR 0004): a compute pass converts the RGBA
 //! picture to NV12 (BT.709, limited range, the format every export encoder takes) in a buffer,
-//! then, for Vulkan encoders, a raw copy puts the planes into FFmpeg's encoder image on the same
-//! device; for VA-API and software encoders the NV12 is read back into the frame's memory (as it
-//! is for VA-API, which uploads it; planar 4:2:0 for software encoders).
+//! then, for a frame on the GPU (a Vulkan encoder's, or a VA-API encoder's that it maps as a
+//! dma-buf, #53), a raw copy puts the planes into the frame's image on the same device, at its
+//! top left (a VA-API encoder's image may be larger than the picture); for a frame in memory (a
+//! software encoder's, or a VA-API encoder's where the GPU shares no dma-bufs) the NV12 is read
+//! back into it (as it is for VA-API, which uploads it; planar 4:2:0 for software encoders).
 //!
 //! As for decoding (docs/spikes/m1-shared-device.md), no semaphore goes to the shared queue:
-//! the copy is waited for on the CPU before FFmpeg encodes the frame.
+//! the copy is waited for on the CPU before FFmpeg encodes the frame. A VA-API encoder's image is
+//! shared with the VA driver as a dma-buf, so the copy also takes it from the external queue
+//! family and releases it back afterwards (`VkFrameRef::is_dmabuf`); the wait on the CPU is what
+//! the VA driver needs before it reads, and FFmpeg's encoder lets a surface go only once it has
+//! encoded it, so the image is not written while it is read.
 
 use std::sync::Arc;
 
@@ -68,6 +74,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 pub struct EncodeBridge {
     gpu: Arc<SharedDevice>,
     raw: ash::Device,
+    /// The queue family that owns FFmpeg's images when no other driver has them
+    /// ([`home_queue_family`]).
+    home: u32,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     buffer: Option<(u32, u32, wgpu::Buffer, wgpu::Buffer)>,
@@ -149,9 +158,11 @@ impl EncodeBridge {
                 compilation_options: Default::default(),
                 cache: None,
             });
+        let home = home_queue_family(&gpu);
         Ok(Self {
             gpu,
             raw,
+            home,
             pipeline,
             layout,
             buffer: None,
@@ -269,14 +280,21 @@ impl EncodeBridge {
         let raw_buffer = unsafe { nv12.as_hal::<hal_vk::Api>() }
             .map(|b| unsafe { b.raw_handle() })
             .ok_or(EncodeBridgeError::NotVulkan)?;
-        let (image, old_layout) = vk_frame.with_locked(|vkf| {
+        let shared = vk_frame.is_dmabuf();
+        let (image, old_layout, owner) = vk_frame.with_locked(|vkf| {
             let state = (
                 vk::Image::from_raw(vkf.img[0] as u64),
                 vk::ImageLayout::from_raw(vkf.layout[0].0 as i32),
+                vkf.queue_family[0],
             );
-            vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw(),
-            )));
+            // A shared image is the VA driver's again after the copy, in the general layout.
+            let (layout, owner) = if shared {
+                (vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_EXTERNAL)
+            } else {
+                (vk::ImageLayout::TRANSFER_DST_OPTIMAL, state.2)
+            };
+            vkf.layout[0] = sys::VkImageLayout(sys::enum_raw(i64::from(layout.as_raw())));
+            vkf.queue_family[0] = owner;
             // The copy waits for FFmpeg's last use of the image and signals the frame's
             // semaphore at the next value, which FFmpeg's encode waits for: that wait makes our
             // writes visible to the encode queue. So nothing is left for FFmpeg's barrier to
@@ -295,6 +313,13 @@ impl EncodeBridge {
             }
             state
         });
+        // Taken from the VA driver, where the last copy left it.
+        let (from, to) = if owner == vk::QUEUE_FAMILY_EXTERNAL {
+            (vk::QUEUE_FAMILY_EXTERNAL, self.home)
+        } else {
+            (vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED)
+        };
+        let home = self.home;
         let mut encoder = self
             .gpu
             .device
@@ -323,16 +348,10 @@ impl EncodeBridge {
                     .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
                     .old_layout(old_layout)
                     .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .src_queue_family_index(from)
+                    .dst_queue_family_index(to)
                     .image(image)
-                    .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        base_mip_level: 0,
-                        level_count: 1,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    });
+                    .subresource_range(WHOLE_IMAGE);
                 let buffers = [buffer_barrier];
                 let images = [image_barrier];
                 let dep = vk::DependencyInfo::default()
@@ -372,9 +391,51 @@ impl EncodeBridge {
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &regions,
                 );
+                if shared {
+                    // Back to the VA driver: the release makes the copy's writes available to it.
+                    let release = [vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                        .dst_stage_mask(vk::PipelineStageFlags2::NONE)
+                        .dst_access_mask(vk::AccessFlags2::NONE)
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::GENERAL)
+                        .src_queue_family_index(home)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                        .image(image)
+                        .subresource_range(WHOLE_IMAGE)];
+                    raw.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&release),
+                    );
+                }
             });
         }
         Ok(encoder.finish())
+    }
+}
+
+/// The one mip level and layer of an encoder's image, every plane.
+const WHOLE_IMAGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+
+/// The queue family that owns FFmpeg's images when no other driver has them, for the barriers
+/// that take an image from the external queue family and give it back: FFmpeg shares its images
+/// between the queue families it is given when they are more than one (`img_qfs` in
+/// hwcontext_vulkan.c), and `HwDevice::vulkan` gives it every family of the device, so then the
+/// owner is no one family (`VK_QUEUE_FAMILY_IGNORED`); otherwise the one family owns them.
+fn home_queue_family(gpu: &SharedDevice) -> u32 {
+    let mut families: Vec<u32> = gpu.vulkan.queue_families.iter().map(|q| q.index).collect();
+    families.sort_unstable();
+    families.dedup();
+    match families[..] {
+        [one] => one,
+        _ => vk::QUEUE_FAMILY_IGNORED,
     }
 }
 

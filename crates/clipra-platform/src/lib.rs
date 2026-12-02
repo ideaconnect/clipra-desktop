@@ -18,7 +18,7 @@ pub use control::{
 };
 pub use dialogs::{FileKind, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
-pub use drm::render_node_path;
+pub use drm::{Dmabuf, render_node_path};
 pub use network::network_is_metered;
 pub use notify::notify;
 pub use uri::{file_uri, uri_path};
