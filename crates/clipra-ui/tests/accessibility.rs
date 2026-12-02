@@ -1512,8 +1512,10 @@ fn the_cell_picker_names_each_cell() {
         .position(|s| s == "Whole frame")
         .unwrap_or_else(|| panic!("Tab never reaches Whole frame: {stops:?}"));
     assert_eq!(stops[at..at + names.len()], names, "{stops:?}");
+    // Under the Transform heading, before the number fields.
     let reset = stops.iter().position(|s| s == "Reset transform").unwrap();
-    assert!(reset < at, "under the Transform heading: {stops:?}");
+    let x = stops.iter().position(|s| s == "X").unwrap();
+    assert!(reset < at && at + names.len() <= x, "{stops:?}");
 
     // Over the whole frame.
     i.set_clip(clip(4, -1));
@@ -1528,19 +1530,22 @@ fn the_cell_picker_names_each_cell() {
     settle(&app);
     assert_eq!(*picked.borrow(), [1]);
     assert_eq!(checked(), ["Whole frame"]);
+    // By key: Space on Cell 4, then the view the edit gives keeps the keyboard there; Enter on
+    // Cell 3.
     app.invoke_focus_shortcuts();
     while focused_label(&app) != "Cell 4" {
         press(&app, Key::Tab);
     }
     assert_eq!(focus(&app).unwrap().role, AccessibleRole::RadioButton);
-    press(&app, Key::Return);
-    // The view after an edit keeps the keyboard where it was.
-    i.set_clip(clip(4, 1));
+    press(&app, " ");
+    i.set_clip(clip(4, 3));
     settle(&app);
     assert_eq!(focused_label(&app), "Cell 4");
-    press(&app, " ");
-    assert_eq!(*picked.borrow(), [1, 3, 3]);
-    assert_eq!(checked(), ["Cell 2"]);
+    assert_eq!(checked(), ["Cell 4"]);
+    press_with(&app, Key::Shift, Key::Tab);
+    assert_eq!(focused_label(&app), "Cell 3");
+    press(&app, Key::Return);
+    assert_eq!(*picked.borrow(), [1, 3, 2]);
 
     // A 3×3 mosaic has nine.
     i.set_clip(clip(9, 8));

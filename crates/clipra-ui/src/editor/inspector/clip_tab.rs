@@ -470,8 +470,10 @@ mod tests {
         assert_eq!(cell_choice(Layout::Split3, Some(0)), (3, 0));
         assert_eq!(cell_choice(Layout::Grid2x2, Some(2)), (4, 2));
         assert_eq!(cell_choice(Layout::Grid3x3, Some(8)), (9, 8));
-        // A cell kept from a 3×3 layout is marked where it shows, as `Cells::rect` folds it.
+        // A cell kept from a 3×3 layout is marked where it shows, as `Cells::rect` folds it;
+        // a negative one too (Kotlin's `mod`), not as the whole frame.
         assert_eq!(cell_choice(Layout::Split2, Some(5)), (2, 1));
+        assert_eq!(cell_choice(Layout::Grid2x2, Some(-1)), (4, 3));
     }
 
     #[test]
