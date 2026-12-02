@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use clipra_ui::{
     AnimateTabView, AppWindow, AudioTabView, ChoiceView, ClipInspectorView, ClipKind, ColorTabView,
-    EditorState, HomeState, InspectorState, InspectorTab, LayerView, MediaItemView, OverlayBox,
-    OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView, TimelineClipView,
+    EditorState, HomeState, HueRangeView, InspectorState, InspectorTab, LayerView, MediaItemView,
+    OverlayBox, OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView, TimelineClipView,
     TransformOverlayView, TransitionView,
 };
 use slint::platform::software_renderer::{
@@ -574,6 +574,15 @@ fn inspector_sample(app: &AppWindow) {
         tint_text: "-10".into(),
         vignette: 20.0,
         vignette_text: "+20".into(),
+        // The Color--hsl board: the oranges picked, -8, +12 and +5.
+        hues: hues(1),
+        hsl_hint: "Adjusting oranges only, for example skin tones or sky".into(),
+        hsl_hue: -8.0,
+        hsl_hue_text: "-8".into(),
+        hsl_saturation: 12.0,
+        hsl_saturation_text: "+12".into(),
+        hsl_luminance: 5.0,
+        hsl_luminance_text: "+5".into(),
         luts: choices(
             &[
                 "None",
@@ -658,6 +667,32 @@ fn inspector_sample(app: &AppWindow) {
 }
 
 /// Chips or options, `selected` picked (-1: none).
+/// The eight hue ranges of HSL, as the Color tab shows them (mobile's swatches: each range's
+/// centre hue, saturation 0.75, lightness 0.55), the one at `selected` picked.
+fn hues(selected: usize) -> ModelRc<HueRangeView> {
+    use clipra_model::HueRange;
+    use clipra_model::color_math::ColorMath;
+    let names = [
+        "Reds", "Oranges", "Yellows", "Greens", "Aquas", "Blues", "Purples", "Magentas",
+    ];
+    ModelRc::new(VecModel::from(
+        HueRange::ALL
+            .iter()
+            .zip(names)
+            .enumerate()
+            .map(|(i, (range, name))| {
+                let [r, g, b] = ColorMath::hsl_to_rgb(range.degrees(), 0.75, 0.55)
+                    .map(|c| (c * 255.0).round() as u8);
+                HueRangeView {
+                    name: name.into(),
+                    swatch: slint::Color::from_rgb_u8(r, g, b),
+                    selected: i == selected,
+                }
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
 fn choices(labels: &[&str], selected: i32) -> ModelRc<ChoiceView> {
     ModelRc::new(VecModel::from(
         labels
@@ -861,6 +896,32 @@ fn inspector_tab_matches_the_board(tab: InspectorTab, index: i32, name: &str) {
 #[test]
 fn color_tab_matches_the_board() {
     inspector_tab_matches_the_board(InspectorTab::Color, 1, "editor-color");
+}
+
+/// The Color tab scrolled down to HSL (Color--hsl): the eight ranges with the oranges picked,
+/// the hint, and the oranges' Hue, Saturation and Luminance.
+#[test]
+fn color_tab_hsl_matches_the_board() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Color);
+    i.set_tab_index(1);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    render(&window);
+    // The wheel over the sliders' labels, not a slider, scrolls the panel.
+    let at = slint::LogicalPosition::new(1000.0, 250.0);
+    let w = app.window();
+    w.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+    w.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+        position: at,
+        delta_x: 0.0,
+        delta_y: -240.0,
+    });
+    check_snapshot("editor-color-hsl", &render(&window));
 }
 
 #[test]

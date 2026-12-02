@@ -300,3 +300,52 @@ fn the_grade_is_set_pasted_and_saved() {
     let json = ProjectJson::new();
     assert_eq!(pasted, json.decode(&json.encode(&pasted)).unwrap());
 }
+
+#[test]
+fn reset_clears_every_hue_range_and_paste_carries_them() {
+    let clip = |id: &str| Clip {
+        source: Some(MediaRef::new(id, 0, 1_000_000)),
+        ..Clip::new(id, ClipType::Video, 0, 1_000_000)
+    };
+    let project = Project {
+        layers: vec![Layer {
+            clips: vec![clip("a"), clip("b")],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "Colour")
+    };
+    // Every range shifted, and nothing else.
+    let grade = ColorGrade {
+        hsl: HueRange::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &range)| {
+                let n = i as f32 + 1.0;
+                (
+                    range,
+                    HslShift {
+                        hue: n,
+                        saturation: -2.0 * n,
+                        luminance: 3.0 * n,
+                    },
+                )
+            })
+            .collect(),
+        ..ColorGrade::default()
+    };
+    let color = |p: &Project, id: &str| p.find_clip(id).unwrap().1.color.clone();
+    let graded = SetColor::new("a", Some(grade.clone()))
+        .apply(&project)
+        .unwrap();
+    assert_eq!(Some(grade.clone()), color(&graded, "a"));
+
+    let pasted = PasteColor::new("a").apply(&graded).unwrap();
+    let carried = color(&pasted, "b").unwrap();
+    assert_eq!(HueRange::ALL.len(), carried.hsl.len());
+    assert_eq!(grade.hsl, carried.hsl);
+
+    // Reset grade (the Color tab's Reset) takes the whole grade away, every range with it.
+    let reset = SetColor::new("a", None).apply(&pasted).unwrap();
+    assert_eq!(None, color(&reset, "a"));
+    assert_eq!(Some(grade), color(&reset, "b"));
+}
