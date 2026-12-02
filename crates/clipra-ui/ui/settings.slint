@@ -11,6 +11,7 @@ import { Icons } from "components/base.slint";
 import { SegmentedControl } from "components/segmented.slint";
 import { SectionLabel } from "components/controls.slint";
 import { ConfirmDialog, InfoRow, NavRow, Note, ScreenHeader, SwitchRow, TextAction } from "components/rows.slint";
+import { SecondaryButton } from "components/buttons.slint";
 import { DownloadBar, OpenH264State, OpenH264Status } from "openh264.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { CoffeeButton, SponsorButton } from "components/support.slint";
@@ -63,6 +64,14 @@ export global SettingsState {
     // Opens the releases page on GitHub.
     callback open-releases();
     callback licenses();
+    // Who makes Clipra (mobile About): idct.tech.
+    callback website();
+    // "Ideas and bugs": a mailto: link with the running version in the subject.
+    callback report();
+
+    // Privacy.
+    callback privacy-policy();
+
     callback back();
 }
 
@@ -296,6 +305,12 @@ export component SettingsScreen inherits Rectangle {
                     Note {
                         text: @tr("No account and no telemetry. Clipra goes online only to download AI models and OpenH264 when you ask, and when you click Check for updates.");
                     }
+                    NavRow {
+                        title: @tr("Privacy policy");
+                        clicked => {
+                            SettingsState.privacy-policy();
+                        }
+                    }
                 }
 
                 Section {
@@ -367,6 +382,59 @@ export component SettingsScreen inherits Rectangle {
                             SettingsState.open-releases();
                         }
                     }
+                    // Who makes Clipra (mobile About's company card): IDCT, its details and
+                    // its website.
+                    Rectangle {
+                        border-radius: Theme.radius-card;
+                        background: Theme.surface;
+                        accessible-role: groupbox;
+                        accessible-label: @tr("Made by IDCT");
+                        VerticalLayout {
+                            padding: Theme.space-7;
+                            spacing: Theme.space-2;
+                            alignment: center;
+                            Text {
+                                text: @tr("Made by IDCT");
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.chip-weight;
+                                horizontal-alignment: center;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: "IDCT Bartosz Pachołek";
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.chip-weight;
+                                horizontal-alignment: center;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: @tr("AI-first software studio from Szczecin, Poland");
+                                color: Theme.text-secondary;
+                                font-size: Theme.caption-size;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: @tr("ul. Kaszubska 12/8C, 70-403 Szczecin, Poland");
+                                color: Theme.text-secondary;
+                                font-size: Theme.caption-size;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: none;
+                            }
+                            SecondaryButton {
+                                text: @tr("Visit idct.tech");
+                                icon: @image-url("icons/globe.svg");
+                                outline: true;
+                                clicked => {
+                                    SettingsState.website();
+                                }
+                            }
+                        }
+                    }
                     // Support Clipra (mobile About): why, and the two buttons.
                     Rectangle {
                         border-radius: Theme.radius-card;
@@ -396,6 +464,38 @@ export component SettingsScreen inherits Rectangle {
                                 }
                                 SponsorButton {
                                     horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                    // Ideas and bugs (mobile About's feedback card): a report opens the mail
+                    // program with the running version in the subject.
+                    Rectangle {
+                        border-radius: Theme.radius-card;
+                        background: Theme.surface;
+                        accessible-role: groupbox;
+                        accessible-label: @tr("Ideas and bugs");
+                        VerticalLayout {
+                            padding: Theme.space-7;
+                            spacing: Theme.space-5;
+                            Text {
+                                text: @tr("Ideas and bugs");
+                                color: Theme.text-primary;
+                                font-size: Theme.body-size;
+                                font-weight: Theme.chip-weight;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: @tr("Missing a feature, or something doesn't work? Write to us.");
+                                color: Theme.text-secondary;
+                                font-size: Theme.caption-size;
+                                wrap: word-wrap;
+                            }
+                            SecondaryButton {
+                                text: @tr("Report a feature/bug");
+                                icon: @image-url("icons/mail.svg");
+                                clicked => {
+                                    SettingsState.report();
                                 }
                             }
                         }

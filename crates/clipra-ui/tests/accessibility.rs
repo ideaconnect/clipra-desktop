@@ -1705,6 +1705,38 @@ fn polish_names_follow_their_context() {
     );
 }
 
+/// Privacy policy, "Visit idct.tech" and "Report a feature/bug" (issue #26, mobile's About and
+/// Settings): each opens something outside the app and Tab reaches it by name, with a focus
+/// ring, in English and Polish.
+#[test]
+fn settings_about_buttons_say_what_they_open() {
+    let (app, _) = window();
+    app.set_screen(Screen::Settings);
+    let mut problems = Vec::new();
+    let stops = check_tab_stops(&app, "Settings", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    for label in ["Privacy policy", "Visit idct.tech", "Report a feature/bug"] {
+        assert!(
+            stops.iter().any(|s| s == label),
+            "Tab never reaches {label:?}: {stops:?}"
+        );
+    }
+
+    slint::select_bundled_translation("pl").unwrap();
+    let stops = check_tab_stops(&app, "Settings (Polish)", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    for label in [
+        "Polityka prywatności",
+        "Odwiedź idct.tech",
+        "Zgłoś pomysł/błąd",
+    ] {
+        assert!(
+            stops.iter().any(|s| s == label),
+            "Tab never reaches {label:?}: {stops:?}"
+        );
+    }
+}
+
 /// OpenH264 (ADR 0002): Cisco's text names the switch where the user controls it, in Settings
 /// and on Export's offer; the download, its progress, Cancel and Remove are named controls that
 /// Tab reaches; the switch says its state and Space flips it; the metered prompt keeps the
