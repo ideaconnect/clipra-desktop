@@ -300,6 +300,16 @@ export component ClipTab inherits VerticalLayout {
                     InspectorState.fit-to-frame();
                 }
             }
+            // Another file in the clip (#6): pictures here, sounds have no Clip tab.
+            if InspectorState.clip.kind == ClipKind.video || InspectorState.clip.kind == ClipKind.photo: SquareButton {
+                horizontal-stretch: 1;
+                icon: Icons.replace;
+                label: @tr("Replace");
+                toggle: false;
+                clicked => {
+                    InspectorState.replace();
+                }
+            }
         }
     }
 

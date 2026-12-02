@@ -235,6 +235,8 @@ export component SquareButton inherits Pressable {
     in property <image> icon;
     in property <string> label;
     in property <bool> selected;
+    // A toggle (Crop, Flip) tells its state; an action (Replace) is a plain button.
+    in property <bool> toggle: true;
 
     height: Theme.size-segment-height;
     border-radius: Theme.radius-segment;
@@ -242,7 +244,7 @@ export component SquareButton inherits Pressable {
     border-width: root.selected ? 1px : 0;
     border-color: Theme.accent-selected-border;
     accessible-label: root.label;
-    accessible-checkable: true;
+    accessible-checkable: root.toggle;
     accessible-checked: root.selected;
 
     Image {

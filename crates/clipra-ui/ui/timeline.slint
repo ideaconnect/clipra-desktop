@@ -53,7 +53,7 @@ export struct LayerView {
 // What a layer's menu (right click on its header) does.
 export enum LayerMenu { hide, mute, lock, move-up, move-down }
 
-export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete, mask, cutout }
+export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete, mask, cutout, replace }
 
 // A transition on a cut.
 export struct TransitionView {
@@ -631,6 +631,12 @@ export component Timeline inherits Rectangle {
                             MenuItem {
                                 title: @tr("Cutout");
                                 activated => { root.clip-menu(i, ClipMenu.cutout); }
+                            }
+                            // Another file in a media clip (#6); text, captions and adjustment
+                            // clips have no media.
+                            if c.kind == ClipKind.video || c.kind == ClipKind.photo || root.is-audio(c.kind): MenuItem {
+                                title: @tr("Replace");
+                                activated => { root.clip-menu(i, ClipMenu.replace); }
                             }
                             MenuSeparator { }
                             MenuItem {

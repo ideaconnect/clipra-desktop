@@ -1134,6 +1134,113 @@ fn controls_tell_their_state() {
     assert_eq!(*clicked.borrow(), [2]);
 }
 
+/// Replace (#6) is on the clip menu of video, photo and sound clips, and in the Clip tab of
+/// pictures (sounds have no Clip tab) as a plain button, not a toggle; text, captions and
+/// adjustment clips have no media to replace.
+#[test]
+fn replace_is_offered_for_media_clips_only() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    let i = app.global::<InspectorState>();
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    let kinds = [
+        (ClipKind::Video, "Video", true),
+        (ClipKind::Photo, "Photo", true),
+        (ClipKind::Audio, "Audio", true),
+        (ClipKind::Voice, "Voiceover", true),
+        (ClipKind::Text, "Text", false),
+        (ClipKind::TextCard, "Text card", false),
+        (ClipKind::Caption, "Caption", false),
+        (ClipKind::Adjustment, "Adjustment clip", false),
+    ];
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    e.on_clip_menu(move |index, action| log.borrow_mut().push((index, action)));
+    let one_clip = |kind| {
+        e.set_clips(model(vec![TimelineClipView {
+            width: 300.0,
+            kind,
+            label: "One".into(),
+            duration: "2 seconds".into(),
+            ..Default::default()
+        }]));
+        settle(&app);
+    };
+    let open_menu = |name: &str| {
+        let label = format!("{name} One, 2 seconds, layer L1");
+        ElementHandle::find_by_accessible_label(&app, &label)
+            .next()
+            .unwrap_or_else(|| panic!("no clip {label:?}"))
+            .mock_single_click(PointerEventButton::Right);
+        settle(&app);
+        assert!(named("Paste") > 0, "the menu of {label:?} opened");
+    };
+
+    // The clip menu; the inspector shows nothing meanwhile.
+    i.set_has_selection(false);
+    for (kind, name, offered) in kinds {
+        one_clip(kind);
+        assert_eq!(named("Paste"), 0);
+        open_menu(name);
+        assert_eq!(named("Replace") > 0, offered, "the menu of a {name} clip");
+        press(&app, Key::Escape);
+        assert_eq!(named("Paste"), 0, "the menu closed");
+    }
+    one_clip(ClipKind::Photo);
+    open_menu("Photo");
+    ElementHandle::find_by_accessible_label(&app, "Replace")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(*picked.borrow(), [(0, ClipMenu::Replace)]);
+
+    // The Clip tab, beside Crop, Flip horizontally and Fit to frame.
+    i.set_has_selection(true);
+    i.set_tab(InspectorTab::Clip);
+    for (kind, name, _) in kinds {
+        i.set_clip(ClipInspectorView {
+            name: "One".into(),
+            kind,
+            ..Default::default()
+        });
+        settle(&app);
+        let shown = matches!(kind, ClipKind::Video | ClipKind::Photo);
+        assert_eq!(
+            named("Replace"),
+            usize::from(shown),
+            "the Clip tab of a {name} clip"
+        );
+    }
+    i.set_clip(ClipInspectorView {
+        name: "One".into(),
+        kind: ClipKind::Video,
+        ..Default::default()
+    });
+    settle(&app);
+    let replace = ElementHandle::find_by_accessible_label(&app, "Replace")
+        .next()
+        .unwrap();
+    assert_eq!(replace.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(replace.accessible_checkable(), Some(false));
+    let crop = ElementHandle::find_by_accessible_label(&app, "Crop")
+        .next()
+        .unwrap();
+    assert_eq!(crop.accessible_checkable(), Some(true));
+    let replaced = Rc::new(RefCell::new(0));
+    let count = replaced.clone();
+    i.on_replace(move || *count.borrow_mut() += 1);
+    replace.invoke_accessible_default_action();
+    assert_eq!(*replaced.borrow(), 1);
+
+    // In Polish it is Zamień, as on mobile.
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    assert_eq!(named("Zamień"), 1);
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// From the focus a dialog opened with, the stops Tab goes round, and whether each showed a
 /// ring; panics when Tab leaves the dialog for a control behind it (`behind`).
 fn dialog_stops(app: &AppWindow, behind: &[&str]) -> Vec<(Focus, bool)> {

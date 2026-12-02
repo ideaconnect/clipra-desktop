@@ -42,6 +42,7 @@ use crate::{
 
 mod missing;
 mod proxies;
+mod replace;
 mod reversed;
 mod sound;
 mod stabilize;
@@ -1068,6 +1069,7 @@ impl EditorVm {
             ClipMenu::Delete => self.tool(ui, TimelineTool::Delete),
             ClipMenu::Mask => self.open_masks(ui, -1),
             ClipMenu::Cutout => self.open_cutout(ui),
+            ClipMenu::Replace => self.replace_media(ui),
         }
     }
 
@@ -1592,6 +1594,7 @@ pub fn with_editor(f: impl FnOnce(&mut EditorVm, &Rc<Ui>)) {
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
     missing::bind(&state);
+    replace::bind(ui);
     stabilize::bind(ui);
     state.on_close(|| with_ui(crate::export_vm::close_project));
     state.on_undo(|| with_editor(|e, ui| e.undo(ui)));
