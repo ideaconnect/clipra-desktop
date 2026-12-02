@@ -360,6 +360,7 @@ fn editor_sample(app: &AppWindow) {
         beats: ModelRc::default(),
         missing: false,
         keyframes: model(vec![30.0, 120.0]),
+        tools: ModelRc::default(),
     };
     e.set_clips(model(vec![
         clip(0.0, 440.0, 2, ClipKind::Video, "sunset.mp4", true),
@@ -1256,74 +1257,224 @@ fn controls_tell_their_state() {
     assert_eq!(*clicked.borrow(), [2]);
 }
 
-/// Replace (#6) is on the clip menu of video, photo and sound clips, and in the Clip tab of
-/// pictures (sounds have no Clip tab) as a plain button, not a toggle; text, captions and
-/// adjustment clips have no media to replace.
-#[test]
-fn replace_is_offered_for_media_clips_only() {
-    let (app, _) = window();
-    editor_sample(&app);
-    let e = app.global::<EditorState>();
-    let i = app.global::<InspectorState>();
-    let named = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
-    let kinds = [
-        (ClipKind::Video, "Video", true),
-        (ClipKind::Photo, "Photo", true),
-        (ClipKind::Audio, "Audio", true),
-        (ClipKind::Voice, "Voiceover", true),
-        (ClipKind::Text, "Text", false),
-        (ClipKind::TextCard, "Text card", false),
-        (ClipKind::Caption, "Caption", false),
-        (ClipKind::Adjustment, "Adjustment clip", false),
-    ];
-    let picked = Rc::new(RefCell::new(Vec::new()));
-    let log = picked.clone();
-    e.on_clip_menu(move |index, action| log.borrow_mut().push((index, action)));
-    let one_clip = |kind| {
-        e.set_clips(model(vec![TimelineClipView {
+/// The clip tools of the clip menu (#7), in the spec's order (section 3), then Cut, Copy and
+/// Paste, then Delete. Which tools a clip takes is the view model's (`clip_menu::tests` in
+/// src/editor/): the menu shows the ones it is given.
+const CLIP_MENU: [(ClipMenu, &str); 20] = [
+    (ClipMenu::Split, "Split"),
+    (ClipMenu::Speed, "Speed"),
+    (ClipMenu::Audio, "Audio"),
+    (ClipMenu::Filters, "Filters"),
+    (ClipMenu::Mask, "Mask"),
+    (ClipMenu::Layer, "Layer"),
+    (ClipMenu::Color, "Color"),
+    (ClipMenu::Cutout, "Cutout"),
+    (ClipMenu::Stabilize, "Stabilize"),
+    (ClipMenu::Linked, "Linked"),
+    (ClipMenu::Duplicate, "Duplicate"),
+    (ClipMenu::Crop, "Crop"),
+    (ClipMenu::Freeze, "Freeze"),
+    (ClipMenu::Reverse, "Reverse"),
+    (ClipMenu::DetachAudio, "Detach audio"),
+    (ClipMenu::Replace, "Replace"),
+    (ClipMenu::Cut, "Cut"),
+    (ClipMenu::Copy, "Copy"),
+    (ClipMenu::Paste, "Paste"),
+    (ClipMenu::Delete, "Delete"),
+];
+
+/// One video clip on L1 whose menu has `tools`, with the inspector empty.
+fn one_clip(app: &AppWindow, tools: &[ClipMenu]) {
+    app.global::<InspectorState>().set_has_selection(false);
+    app.global::<EditorState>()
+        .set_clips(model(vec![TimelineClipView {
             width: 300.0,
-            kind,
+            kind: ClipKind::Video,
             label: "One".into(),
             duration: "2 seconds".into(),
+            tools: model(tools.to_vec()),
             ..Default::default()
         }]));
-        settle(&app);
-    };
-    let open_menu = |name: &str| {
-        let label = format!("{name} One, 2 seconds, layer L1");
-        ElementHandle::find_by_accessible_label(&app, &label)
-            .next()
-            .unwrap_or_else(|| panic!("no clip {label:?}"))
-            .mock_single_click(PointerEventButton::Right);
-        settle(&app);
-        assert!(named("Paste") > 0, "the menu of {label:?} opened");
-    };
+    settle(app);
+}
 
-    // The clip menu; the inspector shows nothing meanwhile.
-    i.set_has_selection(false);
-    for (kind, name, offered) in kinds {
-        one_clip(kind);
-        assert_eq!(named("Paste"), 0);
-        open_menu(name);
-        assert_eq!(named("Replace") > 0, offered, "the menu of a {name} clip");
-        press(&app, Key::Escape);
-        assert_eq!(named("Paste"), 0, "the menu closed");
+/// The clip menu lists the clip tools it is given, then Cut, Copy, Paste and Delete, each by
+/// its name, and picking one sends it (#7). From the keyboard (Shift+F10 on the clip, the
+/// arrows, Enter) every entry is reached in the spec's order, the separators skipped.
+#[test]
+fn the_clip_menu_has_every_clip_tool_in_the_spec_order() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    app.global::<EditorState>()
+        .on_clip_menu(move |index, action| log.borrow_mut().push((index, action)));
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    let tools: Vec<ClipMenu> = CLIP_MENU[..16].iter().map(|&(tool, _)| tool).collect();
+    one_clip(&app, &tools);
+    let closed: Vec<usize> = CLIP_MENU.iter().map(|&(_, name)| named(name)).collect();
+
+    // A right click: one more of each name on screen.
+    let clip = || {
+        ElementHandle::find_by_accessible_label(&app, "Video One, 2 seconds, layer L1")
+            .next()
+            .expect("the clip")
+    };
+    clip().mock_single_click(PointerEventButton::Right);
+    settle(&app);
+    for (&(_, name), before) in CLIP_MENU.iter().zip(&closed) {
+        assert_eq!(named(name), before + 1, "{name} on the menu");
     }
     // A menu item has no accessible action of its own (Slint's MenuItemBase): it is clicked.
-    one_clip(ClipKind::Photo);
-    open_menu("Photo");
-    ElementHandle::find_by_accessible_label(&app, "Replace")
+    ElementHandle::find_by_accessible_label(&app, "Layer")
         .next()
         .unwrap()
         .mock_single_click(PointerEventButton::Left);
     settle(&app);
-    assert_eq!(*picked.borrow(), [(0, ClipMenu::Replace)]);
-    assert_eq!(named("Paste"), 0, "the menu closed");
+    assert_eq!(*picked.borrow(), [(0, ClipMenu::Layer)]);
+    assert_eq!(named("Paste"), closed[18], "the menu closed");
+
+    // The keyboard: the k-th entry is k steps down.
+    for (k, &(tool, name)) in CLIP_MENU.iter().enumerate() {
+        picked.borrow_mut().clear();
+        app.invoke_focus_shortcuts();
+        while !focused_label(&app).starts_with("Video One") {
+            press(&app, Key::Tab);
+        }
+        press_with(&app, Key::Shift, Key::F10);
+        assert_eq!(named("Paste"), closed[18] + 1, "Shift+F10 opened the menu");
+        for _ in 0..=k {
+            press(&app, Key::DownArrow);
+        }
+        press(&app, Key::Return);
+        assert_eq!(*picked.borrow(), [(0, tool)], "{name}, {} down", k + 1);
+        assert_eq!(named("Paste"), closed[18], "the menu closed");
+    }
+
+    // In Polish, as the toolbar and the inspector's tabs say them (the clip's own name is in
+    // Polish too, so it is found first).
+    let clip = clip();
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    let polish = [
+        "Prędkość",
+        "Dźwięk",
+        "Filtry",
+        "Warstwa",
+        "Kolor",
+        "Kadruj",
+        "Odwróć",
+    ];
+    let closed: Vec<usize> = polish.iter().map(|&name| named(name)).collect();
+    clip.mock_single_click(PointerEventButton::Right);
+    settle(&app);
+    for (&name, before) in polish.iter().zip(&closed) {
+        assert_eq!(named(name), before + 1, "{name} on the menu");
+    }
+    press(&app, Key::Escape);
+    slint::select_bundled_translation("").unwrap();
+}
+
+/// A clip whose kind takes fewer tools (text: Split, Linked and Duplicate) has only those
+/// before Cut, Copy, Paste and Delete; the keyboard goes from Duplicate to Cut.
+#[test]
+fn the_clip_menu_leaves_out_the_tools_a_clip_does_not_take() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    app.global::<EditorState>()
+        .on_clip_menu(move |index, action| log.borrow_mut().push((index, action)));
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    let text = [ClipMenu::Split, ClipMenu::Linked, ClipMenu::Duplicate];
+    one_clip(&app, &text);
+    let closed: Vec<usize> = CLIP_MENU.iter().map(|&(_, name)| named(name)).collect();
+    app.invoke_focus_shortcuts();
+    while !focused_label(&app).starts_with("Video One") {
+        press(&app, Key::Tab);
+    }
+    press_with(&app, Key::Shift, Key::F10);
+    for (&(tool, name), before) in CLIP_MENU.iter().zip(&closed) {
+        let shown = text.contains(&tool) || CLIP_MENU[16..].iter().any(|&(t, _)| t == tool);
+        assert_eq!(named(name), before + usize::from(shown), "{name}");
+    }
+    for _ in 0..4 {
+        press(&app, Key::DownArrow);
+    }
+    press(&app, Key::Return);
+    assert_eq!(*picked.borrow(), [(0, ClipMenu::Cut)]);
+
+    // No tools at all: Cut is the first entry.
+    picked.borrow_mut().clear();
+    one_clip(&app, &[]);
+    while !focused_label(&app).starts_with("Video One") {
+        press(&app, Key::Tab);
+    }
+    press_with(&app, Key::Shift, Key::F10);
+    press(&app, Key::DownArrow);
+    press(&app, Key::Return);
+    assert_eq!(*picked.borrow(), [(0, ClipMenu::Cut)]);
+}
+
+/// The clip menu's Layer (#7) opens the Clip tab with the keyboard on Opacity, above Blend:
+/// asked for while the tab shows, or as it opens in place of another; the ask is used once.
+#[test]
+fn layer_puts_the_keyboard_on_opacity() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_clip(ClipInspectorView {
+        name: "One".into(),
+        kind: ClipKind::Video,
+        opacity: 1.0,
+        opacity_text: "100%".into(),
+        blend: "Normal".into(),
+        ..Default::default()
+    });
+    for from in [InspectorTab::Clip, InspectorTab::Color] {
+        i.set_tab(from);
+        settle(&app);
+        app.invoke_focus_shortcuts();
+        settle(&app);
+        assert_ne!(focused_label(&app), "Opacity");
+        i.set_tab(InspectorTab::Clip);
+        i.set_focus_opacity(true);
+        settle(&app);
+        let f = focus(&app).expect("a focused control");
+        assert_eq!(
+            (f.role, f.label.as_str()),
+            (AccessibleRole::Slider, "Opacity"),
+            "from the {from:?} tab"
+        );
+        assert!(!i.get_focus_opacity(), "the ask is used");
+    }
+}
+
+/// Replace (#6) is in the Clip tab of pictures (sounds have no Clip tab) as a plain button, not
+/// a toggle; text, captions and adjustment clips have no media to replace. On the clip menu it
+/// follows the same rule (`clip_menu::tests`).
+#[test]
+fn replace_is_offered_for_media_clips_only() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    let kinds = [
+        (ClipKind::Video, "Video"),
+        (ClipKind::Photo, "Photo"),
+        (ClipKind::Audio, "Audio"),
+        (ClipKind::Voice, "Voiceover"),
+        (ClipKind::Text, "Text"),
+        (ClipKind::TextCard, "Text card"),
+        (ClipKind::Caption, "Caption"),
+        (ClipKind::Adjustment, "Adjustment clip"),
+    ];
 
     // The Clip tab, beside Crop, Flip horizontally and Fit to frame.
     i.set_has_selection(true);
     i.set_tab(InspectorTab::Clip);
-    for (kind, name, _) in kinds {
+    for (kind, name) in kinds {
         i.set_clip(ClipInspectorView {
             name: "One".into(),
             kind,

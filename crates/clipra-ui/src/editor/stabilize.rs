@@ -31,6 +31,13 @@ impl EditorVm {
         ui.window.global::<StabilizeState>().set_shown(true);
     }
 
+    /// Closes the panel: Done, or a tab of the inspector asked for in its place. An analysis
+    /// going on goes on.
+    pub(crate) fn close_stabilize(&mut self, ui: &Rc<Ui>) {
+        self.stabilize_clip = None;
+        ui.window.global::<StabilizeState>().set_shown(false);
+    }
+
     /// The panel's clip and its media.
     fn stabilize_target(&self) -> Option<(Clip, MediaAsset)> {
         let id = self.stabilize_clip.as_ref()?;
@@ -154,10 +161,5 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     });
     state.on_cancel(|| with_editor(|e, ui| e.cancel_stabilize(ui)));
     state.on_retry(|| with_editor(|e, ui| e.retry_stabilize(ui)));
-    state.on_done(|| {
-        with_editor(|e, ui| {
-            e.stabilize_clip = None;
-            ui.window.global::<StabilizeState>().set_shown(false);
-        })
-    });
+    state.on_done(|| with_editor(|e, ui| e.close_stabilize(ui)));
 }

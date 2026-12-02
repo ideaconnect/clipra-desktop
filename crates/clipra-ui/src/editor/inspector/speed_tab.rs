@@ -167,6 +167,13 @@ impl EditorVm {
         self.set_speed_of(ui, &clip, speed);
     }
 
+    /// The clip menu's Reverse (#7): the Speed tab's switch, turned the other way.
+    pub(in crate::editor) fn toggle_reverse(&mut self, ui: &Rc<Ui>) {
+        if let Some((_, clip)) = self.selected_clip() {
+            self.reverse_toggled(ui, !clip.speed.reverse);
+        }
+    }
+
     /// A Custom speed moved: the tab shows it; the clip changes when it is let go.
     pub(super) fn ramp_moved(&mut self, ui: &Rc<Ui>) {
         if let Some((_, clip)) = self.selected_clip() {

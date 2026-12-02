@@ -624,6 +624,9 @@ msgstr "Wklej"
 msgid "Replace"
 msgstr "Zamień"
 
+msgid "Layer"
+msgstr "Warstwa"
+
 # The editor header: proxies being made
 msgid "making proxies"
 msgstr "tworzenie proxy"

@@ -9,6 +9,13 @@ import { FocusRing, Icons, KeyboardFocus, Pressable } from "components/base.slin
 
 export enum ClipKind { video, photo, text, text-card, caption, audio, voice, adjustment }
 
+// What a layer's menu (right click on its header) does.
+export enum LayerMenu { hide, mute, lock, move-up, move-down }
+
+// What the clip menu (right click) does: the clip tools in the spec's order (section 3; Detach
+// audio is its Extract), then Cut, Copy, Paste and Delete.
+export enum ClipMenu { split, speed, audio, filters, mask, layer, color, cutout, stabilize, linked, duplicate, crop, freeze, reverse, detach-audio, replace, cut, copy, paste, delete }
+
 export struct TimelineClipView {
     // Start, in timeline pixels at the current zoom.
     x: length,
@@ -41,6 +48,9 @@ export struct TimelineClipView {
     missing: bool,
     // Keyframes (#21) of the selected clip, as offsets from its start (timeline pixels).
     keyframes: [length],
+    // The clip tools on its menu (#7): the ones its kind takes, in the spec's order
+    // (src/editor/clip_menu.rs). Cut, Copy, Paste and Delete follow on every clip.
+    tools: [ClipMenu],
 }
 
 export struct LayerView {
@@ -48,12 +58,6 @@ export struct LayerView {
     muted: bool,
     locked: bool,
 }
-
-// What the clip menu (right click) does.
-// What a layer's menu (right click on its header) does.
-export enum LayerMenu { hide, mute, lock, move-up, move-down }
-
-export enum ClipMenu { split, cut, copy, paste, duplicate, freeze, detach-audio, linked, delete, mask, cutout, replace }
 
 // A transition on a cut.
 export struct TransitionView {
@@ -231,6 +235,26 @@ export component Timeline inherits Rectangle {
     }
     pure function is-audio(kind: ClipKind) -> bool {
         kind == ClipKind.audio || kind == ClipKind.voice
+    }
+    // A clip tool's name on the clip menu, as on the toolbar and the inspector's tabs.
+    pure function tool-name(tool: ClipMenu) -> string {
+        if tool == ClipMenu.split { return @tr("Split"); }
+        if tool == ClipMenu.speed { return @tr("Tool" => "Speed"); }
+        if tool == ClipMenu.audio { return @tr("Audio"); }
+        if tool == ClipMenu.filters { return @tr("Filters"); }
+        if tool == ClipMenu.mask { return @tr("Mask"); }
+        if tool == ClipMenu.layer { return @tr("Layer"); }
+        if tool == ClipMenu.color { return @tr("Color"); }
+        if tool == ClipMenu.cutout { return @tr("Cutout"); }
+        if tool == ClipMenu.stabilize { return @tr("Stabilize"); }
+        if tool == ClipMenu.linked { return @tr("Linked"); }
+        if tool == ClipMenu.duplicate { return @tr("Duplicate"); }
+        if tool == ClipMenu.crop { return @tr("Crop"); }
+        if tool == ClipMenu.freeze { return @tr("Freeze"); }
+        if tool == ClipMenu.reverse { return @tr("Reverse"); }
+        if tool == ClipMenu.detach-audio { return @tr("Detach audio"); }
+        if tool == ClipMenu.replace { return @tr("Replace"); }
+        ""
     }
     pure function label-prefix(kind: ClipKind) -> string {
         kind == ClipKind.text || kind == ClipKind.text-card ? "T " : kind == ClipKind.adjustment ? "fx " : ""
@@ -675,41 +699,12 @@ export component Timeline inherits Rectangle {
                     // selects it, the Menu key or Shift+F10 opens the menu.
                     clip-menu := ContextMenuArea {
                         Menu {
-                            MenuItem {
-                                title: @tr("Split");
-                                activated => { root.clip-menu(i, ClipMenu.split); }
+                            // The clip tools its kind takes (#7).
+                            for tool in c.tools: MenuItem {
+                                title: root.tool-name(tool);
+                                activated => { root.clip-menu(i, tool); }
                             }
-                            MenuItem {
-                                title: @tr("Duplicate");
-                                activated => { root.clip-menu(i, ClipMenu.duplicate); }
-                            }
-                            MenuItem {
-                                title: @tr("Freeze");
-                                activated => { root.clip-menu(i, ClipMenu.freeze); }
-                            }
-                            MenuItem {
-                                title: @tr("Detach audio");
-                                activated => { root.clip-menu(i, ClipMenu.detach-audio); }
-                            }
-                            MenuItem {
-                                title: @tr("Linked");
-                                activated => { root.clip-menu(i, ClipMenu.linked); }
-                            }
-                            MenuItem {
-                                title: @tr("Mask");
-                                activated => { root.clip-menu(i, ClipMenu.mask); }
-                            }
-                            MenuItem {
-                                title: @tr("Cutout");
-                                activated => { root.clip-menu(i, ClipMenu.cutout); }
-                            }
-                            // Another file in a media clip (#6); text, captions and adjustment
-                            // clips have no media.
-                            if c.kind == ClipKind.video || c.kind == ClipKind.photo || root.is-audio(c.kind): MenuItem {
-                                title: @tr("Replace");
-                                activated => { root.clip-menu(i, ClipMenu.replace); }
-                            }
-                            MenuSeparator { }
+                            if c.tools.length > 0: MenuSeparator { }
                             MenuItem {
                                 title: @tr("Cut");
                                 activated => { root.clip-menu(i, ClipMenu.cut); }

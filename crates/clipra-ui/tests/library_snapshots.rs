@@ -245,6 +245,7 @@ fn editor(app: &AppWindow, tool: EditorTool) {
             beats: ModelRc::default(),
             missing: false,
             keyframes: ModelRc::default(),
+            tools: ModelRc::default(),
         };
     e.set_clips(ModelRc::new(slint::VecModel::from(vec![
         clip(0.0, 9.2, 2, ClipKind::Video, "sunset.mp4", false),

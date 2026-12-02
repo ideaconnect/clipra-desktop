@@ -292,6 +292,9 @@ export global InspectorState {
     callback slider-typed(slider: InspectorSlider, text: string);
 
     // Clip.
+    // The clip menu's Layer (#7): the Clip tab gives the keyboard to Opacity, above Blend, and
+    // turns this off.
+    in-out property <bool> focus-opacity;
     // The blend modes, in the order of the menu.
     in property <[string]> blends;
     // The typed text of a transform field, on Enter or when focus leaves it.
