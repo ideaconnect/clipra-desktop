@@ -18,6 +18,8 @@ use crate::app::Ui;
 
 pub use screen::{key, open_later};
 
+pub(crate) use follow_face::{FollowStatus, follow_status};
+
 struct Services {
     faces: Arc<FaceTracks>,
     reframer: Arc<Reframer>,
