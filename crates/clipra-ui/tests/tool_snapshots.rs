@@ -359,7 +359,7 @@ fn oval_panel() -> MaskPanelView {
         show_follow: true,
         following: false,
         follow_note: "Tracked on this computer, frame by frame".into(),
-        no_face: false,
+        warning: false,
         keyed: false,
         can_key: true,
         keyframe_label: "Add mask keyframe at 00:07.12".into(),
