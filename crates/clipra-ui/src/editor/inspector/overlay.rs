@@ -2,7 +2,9 @@
 //! drag the picture to move it, a corner to scale it, the knob to turn it; while cropping, the
 //! corners trim it. A click on another clip's picture selects it, a click on nothing clears
 //! the selection. The preview follows a drag through the player's live edits, and letting go
-//! makes it one undo step.
+//! makes it one undo step. While the Color tab's before and after split is on (#15), its
+//! divider takes the handles' place: a press or a drag on the picture puts it under the
+//! pointer, and it is never an edit.
 //!
 //! Positions are logical pixels from the overlay's top-left corner (the preview above the
 //! transport), where the frame sits as Slint lays it out.
@@ -17,7 +19,10 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{EditorVm, normalize_degrees};
 use crate::app::Ui;
-use crate::{InspectorState, OverlayBox, OverlayCursor, OverlayPoint, TransformOverlayView};
+use crate::{
+    InspectorState, OverlayBox, OverlayCursor, OverlayPoint, SplitLabelView, SplitView,
+    TransformOverlayView,
+};
 
 /// How far from a handle a press still grabs it.
 const HANDLE_REACH: f32 = 22.0;
@@ -36,6 +41,15 @@ const MAX_SCALE: f32 = 20.0;
 const MIN_KEPT: f32 = 0.05;
 /// A turn snaps to a quarter turn this close to it, in degrees.
 const ANGLE_SNAP: f32 = 3.0;
+/// The before and after divider moves this far for Left or Right: a twentieth of the source's
+/// width.
+pub(super) const SPLIT_STEP: f32 = 0.05;
+/// The divider's line, and how far from its middle a press still grabs its round handle (the
+/// handle's radius in `overlay.slint`).
+const SPLIT_LINE: f32 = 2.0;
+const SPLIT_HANDLE_REACH: f32 = 16.0;
+/// The Before and After labels sit this far inside the picture's corners (mobile).
+const LABEL_INSET: f32 = 6.0;
 
 /// Where the overlay and the frame are on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -415,14 +429,13 @@ pub(super) fn clip_at<'p>(
         })
 }
 
-/// The pointer's shape for what is under it.
-fn cursor(grab: Option<Grab>, placed: &Placed) -> OverlayCursor {
+/// The pointer's shape over what a press would grab.
+fn cursor(grab: Grab, placed: &Placed) -> OverlayCursor {
     match grab {
-        None => OverlayCursor::None,
-        Some(Grab::Picture) => OverlayCursor::Move,
-        Some(Grab::Rotate) => OverlayCursor::Rotate,
-        Some(Grab::CropCorner(_)) => OverlayCursor::Crop,
-        Some(Grab::Corner(i)) => {
+        Grab::Picture => OverlayCursor::Move,
+        Grab::Rotate => OverlayCursor::Rotate,
+        Grab::CropCorner(_) => OverlayCursor::Crop,
+        Grab::Corner(i) => {
             let d = sub(placed.corners()[i], placed.centre());
             if d.x * d.y > 0.0 {
                 OverlayCursor::ResizeNwse
@@ -483,6 +496,172 @@ pub(super) fn view_of(placed: &Placed, cropping: bool, view: &Viewport) -> Trans
     }
 }
 
+// The before and after split (#15; mobile `SplitOverlay`). The grade pass leaves the source
+// ungraded left of the split's `u` before the picture is placed, so the divider follows the
+// picture through `ClipGeometry`: flipped, Before is on the right; turned, the divider is too.
+
+/// The part of the source the picture shows across: from the crop's left edge to its right.
+fn shown_across(transform: &Transform) -> (f32, f32) {
+    (transform.crop_left, 1.0 - transform.crop_right)
+}
+
+/// `u` kept on the part of the source the picture shows (0..1 when it is not cropped).
+fn on_picture(transform: &Transform, u: f32) -> f32 {
+    let (left, right) = shown_across(transform);
+    u.max(left).min(right)
+}
+
+/// Where a split that is turned on starts: the middle of the picture, 0.5 when it is not
+/// cropped (mobile).
+pub(super) fn split_start(transform: &Transform) -> f32 {
+    let (left, right) = shown_across(transform);
+    (left + right) / 2.0
+}
+
+/// The split under the pointer at `at`: the source's `u` there, kept on the picture (mobile:
+/// `toSource(...).x`, clamped).
+pub(super) fn split_under(placed: &Placed, at: Point) -> f32 {
+    let u = ClipGeometry::to_source(
+        &placed.transform,
+        placed.area,
+        placed.source,
+        placed.frame_box.frame(at),
+    )
+    .x;
+    on_picture(&placed.transform, u)
+}
+
+/// The split `steps` keyboard steps on from `split` (negative: towards the source's left).
+pub(super) fn split_stepped(transform: &Transform, split: f32, steps: i32) -> f32 {
+    on_picture(transform, split + steps as f32 * SPLIT_STEP)
+}
+
+/// Where a label goes: a point just inside a corner of the picture, and which way the label
+/// goes from it so that it stays on the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LabelPlace {
+    pub at: Point,
+    /// The label's right edge is at `at` (the corner is on the picture's right).
+    pub end: bool,
+    /// The label's bottom edge is at `at` (the corner is on the picture's lower side).
+    pub below: bool,
+}
+
+/// What the preview draws of the split at `split`: the divider from the picture's upper edge
+/// to its lower one, its handle in the middle, Before by the upper corner of the ungraded side
+/// and After by the graded side's, and whether the source's left is on the screen's right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SplitMarks {
+    pub top: Point,
+    pub bottom: Point,
+    pub handle: Point,
+    pub before: LabelPlace,
+    pub after: LabelPlace,
+    pub reversed: bool,
+}
+
+pub(super) fn split_marks(placed: &Placed, split: f32) -> SplitMarks {
+    let t = &placed.transform;
+    let on_screen = |u: f32, v: f32| {
+        placed
+            .frame_box
+            .view(ClipGeometry::to_frame(t, placed.area, placed.source, u, v))
+    };
+    let (left, right) = shown_across(t);
+    let (upper, lower) = (t.crop_top, 1.0 - t.crop_bottom);
+    let top = on_screen(split, upper);
+    let bottom = on_screen(split, lower);
+    // The labels go along the edge that is higher on screen: the source's bottom edge when it
+    // is flipped upside down.
+    let middle = (left + right) / 2.0;
+    let label_edge = if on_screen(middle, lower).y < on_screen(middle, upper).y - 0.5 {
+        lower
+    } else {
+        upper
+    };
+    let centre = times(
+        placed
+            .corners()
+            .iter()
+            .fold(Point::default(), |s, c| add(s, *c)),
+        0.25,
+    );
+    let label = |corner: Point| {
+        let end = corner.x > centre.x + 0.5;
+        let below = corner.y > centre.y + 0.5;
+        LabelPlace {
+            at: Point::new(
+                corner.x + if end { -LABEL_INSET } else { LABEL_INSET },
+                corner.y + if below { -LABEL_INSET } else { LABEL_INSET },
+            ),
+            end,
+            below,
+        }
+    };
+    SplitMarks {
+        top,
+        bottom,
+        handle: times(add(top, bottom), 0.5),
+        before: label(on_screen(left, label_edge)),
+        after: label(on_screen(right, label_edge)),
+        reversed: on_screen(right, upper).x < on_screen(left, upper).x - 0.5,
+    }
+}
+
+/// What the overlay draws of the split at `split` over `placed`.
+pub(super) fn split_view(placed: &Placed, split: f32) -> SplitView {
+    let marks = split_marks(placed, split);
+    let label = |place: LabelPlace| SplitLabelView {
+        x: place.at.x,
+        y: place.at.y,
+        end: place.end,
+        below: place.below,
+    };
+    SplitView {
+        visible: true,
+        line: OverlayBox {
+            x: marks.handle.x,
+            y: marks.handle.y,
+            width: SPLIT_LINE,
+            height: ClipGeometry::distance(marks.top, marks.bottom),
+        },
+        rotation: placed.transform.rotation,
+        before: label(marks.before),
+        after: label(marks.after),
+        at: split,
+        step: SPLIT_STEP,
+        reversed: marks.reversed,
+    }
+}
+
+/// What a press on the preview takes of the selected clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Press {
+    /// The before and after divider: it goes where the pointer is.
+    Divider,
+    Handles(Grab),
+}
+
+/// What a press at `at` takes of the selected clip `placed`. With the before and after split
+/// on (`split`), the divider, from anywhere on the picture or on its handle, and the hidden
+/// handles nothing; otherwise the handles ([`grab_at`]).
+pub(super) fn press_at(
+    placed: &Placed,
+    cropping: bool,
+    split: Option<f32>,
+    view: &Viewport,
+    at: Point,
+) -> Option<Press> {
+    match split {
+        Some(split) => {
+            let handle = split_marks(placed, split).handle;
+            (placed.contains(at) || ClipGeometry::distance(handle, at) <= SPLIT_HANDLE_REACH)
+                .then_some(Press::Divider)
+        }
+        None => grab_at(placed, cropping, view, at).map(Press::Handles),
+    }
+}
+
 impl EditorVm {
     /// The selected clip as the handles show it now, if it has them: on screen at the playhead,
     /// the preview paused. During a drag, with the drag's transform.
@@ -505,14 +684,21 @@ impl EditorVm {
         Some((id, placed(&project, clip, transform, &view)))
     }
 
-    /// Draws the handles again.
+    /// Draws the handles again, or the before and after split in their place.
     pub(super) fn refresh_overlay(&mut self, ui: &Rc<Ui>) {
         let state = ui.window.global::<InspectorState>();
-        let view = match (self.handled(), self.inspector.viewport) {
-            (Some((_, placed)), Some(view)) => view_of(&placed, self.inspector.cropping, &view),
-            _ => TransformOverlayView::default(),
+        let (handles, split) = match (self.handled(), self.inspector.viewport) {
+            (Some((id, placed)), Some(view)) => match self.split_of(&id) {
+                Some(split) => (TransformOverlayView::default(), split_view(&placed, split)),
+                None => (
+                    view_of(&placed, self.inspector.cropping, &view),
+                    SplitView::default(),
+                ),
+            },
+            _ => (TransformOverlayView::default(), SplitView::default()),
         };
-        state.set_overlay(view);
+        state.set_overlay(handles);
+        state.set_split(split);
     }
 
     pub(super) fn overlay_resized(&mut self, ui: &Rc<Ui>, viewport: Viewport) {
@@ -530,12 +716,27 @@ impl EditorVm {
             return;
         }
         self.inspector.gesture = None;
-        // The selected clip's handles and picture come first.
-        if let Some((id, placed)) = self.handled()
-            && let Some(grab) = grab_at(&placed, self.inspector.cropping, &view, at)
-        {
-            self.inspector.gesture = Some(Gesture::new(id, grab, &placed, at));
-            return;
+        self.inspector.dividing = false;
+        // The selected clip's handles and picture come first (with the split on, its divider).
+        if let Some((id, placed)) = self.handled() {
+            match press_at(
+                &placed,
+                self.inspector.cropping,
+                self.split_of(&id),
+                &view,
+                at,
+            ) {
+                Some(Press::Divider) => {
+                    self.inspector.dividing = true;
+                    self.divider_moved(ui, at);
+                    return;
+                }
+                Some(Press::Handles(grab)) => {
+                    self.inspector.gesture = Some(Gesture::new(id, grab, &placed, at));
+                    return;
+                }
+                None => {}
+            }
         }
         let project = self.project();
         let t = self.playhead();
@@ -557,6 +758,10 @@ impl EditorVm {
     }
 
     pub(super) fn overlay_moved(&mut self, ui: &Rc<Ui>, at: Point) {
+        if self.inspector.dividing {
+            self.divider_moved(ui, at);
+            return;
+        }
         let Some(view) = self.inspector.viewport else {
             return;
         };
@@ -584,6 +789,8 @@ impl EditorVm {
 
     pub(super) fn overlay_released(&mut self, ui: &Rc<Ui>, at: Point) {
         self.overlay_moved(ui, at);
+        // The divider is no edit: letting go leaves it where it is.
+        self.inspector.dividing = false;
         let Some(gesture) = self.inspector.gesture.take() else {
             return;
         };
@@ -600,15 +807,45 @@ impl EditorVm {
             return;
         };
         let cursor = match self.handled() {
-            Some((_, placed)) => cursor(
-                grab_at(&placed, self.inspector.cropping, &view, at),
+            Some((id, placed)) => match press_at(
                 &placed,
-            ),
+                self.inspector.cropping,
+                self.split_of(&id),
+                &view,
+                at,
+            ) {
+                Some(Press::Divider) => OverlayCursor::Split,
+                Some(Press::Handles(grab)) => cursor(grab, &placed),
+                None => OverlayCursor::None,
+            },
             None => OverlayCursor::None,
         };
         let state = ui.window.global::<InspectorState>();
         if state.get_overlay_cursor() != cursor {
             state.set_overlay_cursor(cursor);
+        }
+    }
+
+    /// The divider of the split goes under the pointer at `at`.
+    fn divider_moved(&mut self, ui: &Rc<Ui>, at: Point) {
+        let Some((id, placed)) = self.handled() else {
+            self.inspector.dividing = false;
+            return;
+        };
+        if self.split_of(&id).is_some() {
+            self.move_split(ui, split_under(&placed, at));
+        } else {
+            self.inspector.dividing = false;
+        }
+    }
+
+    /// Left or Right on the divider's handle (or a screen reader's step): `steps` steps across
+    /// the source.
+    pub(super) fn split_keyed(&mut self, ui: &Rc<Ui>, steps: i32) {
+        if let Some((id, placed)) = self.handled()
+            && let Some(split) = self.split_of(&id)
+        {
+            self.move_split(ui, split_stepped(&placed.transform, split, steps));
         }
     }
 
@@ -846,5 +1083,146 @@ mod tests {
         );
         project.layers[1].hidden = true;
         assert_eq!(id(&project, 500.0, 300.0), Some("main"));
+    }
+
+    // The before and after split.
+
+    fn label(x: f32, y: f32, end: bool, below: bool) -> LabelPlace {
+        LabelPlace {
+            at: Point::new(x, y),
+            end,
+            below,
+        }
+    }
+
+    #[test]
+    fn the_split_crosses_a_plain_picture_with_before_on_the_left() {
+        // The whole frame: 20..980 × 30..570 on the overlay.
+        let marks = split_marks(&placed_at(Transform::default()), 0.5);
+        assert!(near(marks.top, Point::new(500.0, 30.0)));
+        assert!(near(marks.bottom, Point::new(500.0, 570.0)));
+        assert!(near(marks.handle, Point::new(500.0, 300.0)));
+        assert_eq!(marks.before, label(26.0, 36.0, false, false));
+        assert_eq!(marks.after, label(974.0, 36.0, true, false));
+        assert!(!marks.reversed);
+        // A quarter across, a quarter of the way along.
+        let quarter = split_marks(&placed_at(Transform::default()), 0.25);
+        assert!(near(quarter.top, Point::new(260.0, 30.0)));
+
+        let view = split_view(&placed_at(Transform::default()), 0.25);
+        assert!(view.visible);
+        assert_eq!((view.line.x, view.line.y), (260.0, 300.0));
+        assert_eq!((view.line.width, view.line.height), (SPLIT_LINE, 540.0));
+        assert_eq!((view.rotation, view.at, view.step), (0.0, 0.25, SPLIT_STEP));
+        assert!(!view.reversed);
+    }
+
+    #[test]
+    fn a_flipped_picture_shows_before_on_the_right() {
+        let flipped = placed_at(Transform {
+            flip_horizontal: true,
+            ..Transform::default()
+        });
+        // The ungraded 30% of the source is the right 30% of the picture.
+        let marks = split_marks(&flipped, 0.3);
+        assert!(near(marks.top, Point::new(692.0, 30.0)));
+        assert_eq!(marks.before, label(974.0, 36.0, true, false));
+        assert_eq!(marks.after, label(26.0, 36.0, false, false));
+        assert!(marks.reversed);
+        // Upside down, the labels stay along the top of the screen.
+        let upside_down = placed_at(Transform {
+            flip_vertical: true,
+            ..Transform::default()
+        });
+        let marks = split_marks(&upside_down, 0.5);
+        assert_eq!(marks.before, label(26.0, 36.0, false, false));
+        assert!(near(marks.top, Point::new(500.0, 570.0)));
+        assert!(!marks.reversed);
+    }
+
+    #[test]
+    fn a_turned_picture_turns_the_split() {
+        // Half the frame, turned a quarter clockwise: 480 × 270 standing as 270 × 480 around
+        // the centre, the source's top edge on the right.
+        let turned = placed_at(Transform {
+            scale: 0.5,
+            rotation: 90.0,
+            ..Transform::default()
+        });
+        let marks = split_marks(&turned, 0.5);
+        assert!(near(marks.top, Point::new(635.0, 300.0)));
+        assert!(near(marks.bottom, Point::new(365.0, 300.0)));
+        assert!(near(marks.handle, Point::new(500.0, 300.0)));
+        assert_eq!(marks.before, label(629.0, 66.0, true, false));
+        assert_eq!(marks.after, label(629.0, 534.0, true, true));
+        assert!(!marks.reversed);
+        let view = split_view(&turned, 0.5);
+        assert_eq!(view.rotation, 90.0);
+        assert!((view.line.height - 270.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_drag_puts_the_split_under_the_pointer_on_the_picture() {
+        let plain = placed_at(Transform::default());
+        assert!((split_under(&plain, Point::new(260.0, 300.0)) - 0.25).abs() < 1e-5);
+        // Off the picture it stays at its edge.
+        assert_eq!(split_under(&plain, Point::new(0.0, 300.0)), 0.0);
+        assert_eq!(split_under(&plain, Point::new(2000.0, 900.0)), 1.0);
+        let flipped = placed_at(Transform {
+            flip_horizontal: true,
+            ..Transform::default()
+        });
+        assert!((split_under(&flipped, Point::new(260.0, 300.0)) - 0.75).abs() < 1e-5);
+        // A cropped picture keeps it on what it shows, and starts in its middle.
+        let cropped = Transform {
+            crop_left: 0.2,
+            crop_right: 0.4,
+            ..Transform::default()
+        };
+        assert!((split_under(&placed_at(cropped), Point::new(20.0, 300.0)) - 0.2).abs() < 1e-6);
+        assert!((split_under(&placed_at(cropped), Point::new(980.0, 300.0)) - 0.6).abs() < 1e-6);
+        assert_eq!(split_start(&Transform::default()), 0.5);
+        assert!((split_start(&cropped) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_keyboard_moves_the_split_a_step_at_a_time() {
+        let t = Transform::default();
+        assert!((split_stepped(&t, 0.5, 1) - 0.55).abs() < 1e-6);
+        assert!((split_stepped(&t, 0.5, -2) - 0.4).abs() < 1e-6);
+        assert_eq!(split_stepped(&t, 0.98, 1), 1.0);
+        assert_eq!(split_stepped(&t, 0.02, -1), 0.0);
+    }
+
+    #[test]
+    fn with_the_split_on_the_picture_moves_the_divider_not_the_clip() {
+        let half = placed_at(Transform {
+            scale: 0.5,
+            ..Transform::default()
+        });
+        let v = view();
+        let press = |split, x, y| press_at(&half, false, split, &v, Point::new(x, y));
+        // Without the split: the picture moves, a corner scales, the knob turns.
+        assert_eq!(
+            press(None, 400.0, 300.0),
+            Some(Press::Handles(Grab::Picture))
+        );
+        assert_eq!(
+            press(None, 258.0, 163.0),
+            Some(Press::Handles(Grab::Corner(0)))
+        );
+        assert_eq!(
+            press(None, 500.0, 136.0),
+            Some(Press::Handles(Grab::Rotate))
+        );
+        // With it: anywhere on the picture takes the divider; the hidden handles take nothing.
+        assert_eq!(press(Some(0.5), 400.0, 300.0), Some(Press::Divider));
+        assert_eq!(press(Some(0.5), 700.0, 200.0), Some(Press::Divider));
+        assert_eq!(press(Some(0.5), 258.0, 163.0), None);
+        assert_eq!(press(Some(0.5), 500.0, 136.0), None);
+        assert_eq!(press(Some(0.5), 100.0, 300.0), None);
+        // The handle of a divider at the picture's edge reaches past it.
+        assert_eq!(press(Some(0.0), 250.0, 300.0), Some(Press::Divider));
+        assert_eq!(press(Some(0.5), 250.0, 300.0), None);
     }
 }

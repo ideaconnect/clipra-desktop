@@ -133,6 +133,7 @@ Screens: `TabletEditor--color-tab`, `Color`, `Color--hsl`, `Color--lut`.
 - HSL: 8 hue ranges, each with hue, saturation, luminance.
 - LUT: built-in and imported `.cube` files, with strength.
 - Before and after split, Auto, Reset, Paste to other clips.
+  - Desktop: a Before and after switch in the Color tab of a clip with a picture of its own (not an adjustment clip). On, a divider crosses the clip's picture on the preview: Before, ungraded, on the source's left (the screen's right on a flipped clip), After on the other side. A press or a drag on the picture moves it, and so do Left and Right on its handle, 5% of the picture per step. It replaces the preview's handles while on, is never saved or exported, and ends with another tab or clip, or when a panel takes the inspector's place.
 - Adjustment clips: a clip on any layer that grades every layer below it for its duration.
 - Desktop: the picture is composited in 16-bit float and output as SDR BT.709. HDR sources are tone-mapped to SDR. HDR editing and export come after v1.
 

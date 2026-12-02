@@ -1,7 +1,8 @@
-//! The Color tab (mobile tablet `ColorTab` and the Color board's Auto, HSL and LUT import; spec
-//! section 9): the six main sliders (-100 to +100) shown live, Auto, Reset, HSL for one of the
-//! eight hue ranges at a time, the LUT with imported `.cube` files and its strength, and paste to
-//! the other clips.
+//! The Color tab (mobile tablet `ColorTab` and the Color board's Auto, HSL, LUT import and
+//! before and after split; spec section 9): the six main sliders (-100 to +100) shown live,
+//! Auto, Reset, HSL for one of the eight hue ranges at a time, the LUT with imported `.cube`
+//! files and its strength, paste to the other clips, and the before and after split on the
+//! preview (#15), which is a live edit only and never reaches the project or the export.
 
 use std::rc::Rc;
 
@@ -16,12 +17,14 @@ use clipra_model::{Clip, ColorGrade, HueRange, PasteColor, Project, SetColor};
 use clipra_platform::{FileKind, pick_files};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use super::{EditorVm, format, imported_luts};
+use super::{EditorVm, format, imported_luts, overlay, shown_tab, tabs_for};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
 use crate::tr::{tr, tr_n, trf};
 use crate::{
-    ChoiceView, ColorTabView, EditorMessage, HueRangeView, InspectorSlider, InspectorState,
+    ChoiceView, ColorTabView, CutoutState, EditorMessage, EditorState, EditorTool, HueRangeView,
+    InspectorSlider, InspectorState, InspectorTab, LibraryInspector, LibraryState, MaskState,
+    StabilizeState,
 };
 
 /// Auto looks at the frame this small (mobile `AUTO_SIDE`).
@@ -154,6 +157,35 @@ fn lut_ids(imported: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+/// What decides whether the before and after split stays on ([`split_stays`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SplitScene<'a> {
+    /// The selected clip, if any: its id, whether it has handles on the preview, and the tab the
+    /// inspector shows of it.
+    pub clip: Option<(&'a str, bool, InspectorTab)>,
+    /// What takes the inspector's place (`ui/editor.slint`, where the row of panes shows the
+    /// Inspector): Stabilize, the Captions tool, the Mask or Cutout panel, a library's
+    /// inspector (text, effect stack, transition).
+    pub stabilizing: bool,
+    pub captions: bool,
+    pub mask: bool,
+    pub cutout: bool,
+    pub library_inspector: bool,
+}
+
+/// Whether the before and after split of `clip_id` stays on: that clip, one with handles, is
+/// selected and its Color tab is on screen. Another tab, another clip, no clip (a removed one
+/// is no longer selected) or a panel in the inspector's place ends it, and turned on again it
+/// starts at the middle. Edits, undo and playing keep it.
+pub(super) fn split_stays(clip_id: &str, scene: &SplitScene) -> bool {
+    scene.clip == Some((clip_id, true, InspectorTab::Color))
+        && !(scene.stabilizing
+            || scene.captions
+            || scene.mask
+            || scene.cutout
+            || scene.library_inspector)
+}
+
 impl EditorVm {
     /// The grade the tab shows: the one a slider is changing, else the clip's.
     fn shown_grade(&self, clip: &Clip) -> ColorGrade {
@@ -216,9 +248,84 @@ impl EditorVm {
                 Default::default()
             },
             busy: self.inspector.auto_busy,
+            can_split: overlay::has_handles(clip),
+            split: self.split_of(&clip.id).is_some(),
             ..Default::default()
         };
         with_hsl(view, &grade, self.inspector.hue_range)
+    }
+
+    // The before and after split.
+
+    /// Where the split of `clip_id` is, while it is on.
+    pub(super) fn split_of(&self, clip_id: &str) -> Option<f32> {
+        self.inspector
+            .split
+            .as_ref()
+            .filter(|(id, _)| id == clip_id)
+            .map(|(_, at)| *at)
+    }
+
+    /// The Before and after switch: on, the selected clip splits at the middle of its picture.
+    /// Never an edit.
+    pub(super) fn split_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
+        self.inspector.split = None;
+        self.inspector.dividing = false;
+        if on
+            && let Some((_, clip)) = self.selected_clip()
+            && overlay::has_handles(&clip)
+        {
+            let t = self.playhead().clamp(clip.start_us, clip.end_us());
+            let start = overlay::split_start(&clip.transform_at(t - clip.start_us));
+            self.inspector.split = Some((clip.id, start));
+        }
+        self.show_live();
+        self.refresh_inspector(ui);
+    }
+
+    /// The divider goes to `at` (0..1 across the source). Never an edit.
+    pub(super) fn move_split(&mut self, ui: &Rc<Ui>, at: f32) {
+        let Some((_, split)) = self.inspector.split.as_mut() else {
+            return;
+        };
+        if *split == at {
+            return;
+        }
+        *split = at;
+        self.show_live();
+        self.refresh_overlay(ui);
+    }
+
+    /// Ends the split unless [`split_stays`]; whether it ended.
+    pub(super) fn keep_split_in_place(&mut self, ui: &Rc<Ui>) -> bool {
+        let Some((clip_id, _)) = &self.inspector.split else {
+            return false;
+        };
+        let project = self.project();
+        let selected = self.selected_clip().map(|(_, clip)| clip);
+        let tool = ui.window.global::<EditorState>().get_tool();
+        let scene = SplitScene {
+            clip: selected.as_ref().map(|clip| {
+                (
+                    clip.id.as_str(),
+                    overlay::has_handles(clip),
+                    shown_tab(&tabs_for(&project, clip), self.inspector.chosen),
+                )
+            }),
+            stabilizing: ui.window.global::<StabilizeState>().get_shown(),
+            captions: tool == EditorTool::Captions,
+            mask: ui.window.global::<MaskState>().get_open(),
+            cutout: ui.window.global::<CutoutState>().get_open(),
+            library_inspector: ui.window.global::<LibraryState>().get_inspector()
+                != LibraryInspector::None,
+        };
+        if split_stays(clip_id, &scene) {
+            return false;
+        }
+        self.inspector.split = None;
+        self.inspector.dividing = false;
+        self.show_live();
+        true
     }
 
     /// A grade slider moved (`inspector.slider`): the preview shows the grade, the tab its
@@ -586,5 +693,57 @@ mod tests {
         assert_eq!(ids[0], "builtin:teal_orange");
         assert_eq!(ids[5], "imported:ab");
         assert_eq!(lut_label("warm_film"), "Warm film");
+    }
+
+    /// The Color tab of clip "a", which has handles, on screen.
+    fn color_of_a() -> SplitScene<'static> {
+        SplitScene {
+            clip: Some(("a", true, InspectorTab::Color)),
+            stabilizing: false,
+            captions: false,
+            mask: false,
+            cutout: false,
+            library_inspector: false,
+        }
+    }
+
+    #[test]
+    fn the_split_stays_only_while_its_color_tab_is_on_screen() {
+        let on = color_of_a();
+        assert!(split_stays("a", &on));
+        // Another tab, another clip, no clip (also a removed one), a clip without handles.
+        let ended = [
+            SplitScene {
+                clip: Some(("a", true, InspectorTab::Clip)),
+                ..on
+            },
+            SplitScene {
+                clip: Some(("b", true, InspectorTab::Color)),
+                ..on
+            },
+            SplitScene { clip: None, ..on },
+            SplitScene {
+                clip: Some(("a", false, InspectorTab::Color)),
+                ..on
+            },
+            // What takes the inspector's place.
+            SplitScene {
+                stabilizing: true,
+                ..on
+            },
+            SplitScene {
+                captions: true,
+                ..on
+            },
+            SplitScene { mask: true, ..on },
+            SplitScene { cutout: true, ..on },
+            SplitScene {
+                library_inspector: true,
+                ..on
+            },
+        ];
+        for scene in ended {
+            assert!(!split_stays("a", &scene), "{scene:?}");
+        }
     }
 }

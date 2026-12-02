@@ -1,7 +1,8 @@
 //! Colour (#28) on the GPU, ported from the mobile `ColorGoldenTest` and
 //! `AdjustmentRenderTest`: every patch of a test card comes out as `ColorMath` grades it, for
 //! the adjustments, the HSL ranges, a built-in look and an imported standard 33-point `.cube`
-//! file; an adjustment clip greys the layers below it but not those above.
+//! file; the before and after split leaves one side of the card as it was (#15); an adjustment
+//! clip greys the layers below it but not those above.
 
 mod common;
 
@@ -168,6 +169,84 @@ fn a_standard_33_point_cube_file_imports_and_renders_correctly() {
         4,
         Some(&lut),
     );
+}
+
+// The Color board's before and after split (#15): the grade pass leaves the source as it was left
+// of the split's `u`, before the picture is placed.
+
+/// Renders the card graded and split at `split`, placed by `transform`, and compares each patch
+/// on screen with the card where `ungraded(column)` (a column of the screen), else with
+/// `ColorMath`.
+fn check_split(transform: Transform, split: f32, ungraded: impl Fn(u32) -> bool) {
+    let Some(gpu) = gpu() else { return };
+    let grade = ColorGrade {
+        exposure: 30.0,
+        contrast: 20.0,
+        saturation: -60.0,
+        ..Default::default()
+    };
+    let card = upload(gpu, &card());
+    let mut clip = placed(&card, [WIDTH, HEIGHT], &transform);
+    clip.look.grade = Some(Grading {
+        grade: &grade,
+        lut: None,
+        split: Some(split),
+    });
+    let shown = render(
+        gpu,
+        WIDTH,
+        HEIGHT,
+        &frame(0.5, vec![layer(Draw::Clip(clip))]),
+    );
+    for i in 0..PATCHES.len() as u32 {
+        let (column, row) = (i % COLUMNS, i / COLUMNS);
+        let x = column * PATCH + PATCH / 2;
+        let y = row * PATCH + PATCH / 2;
+        // A flipped card shows its columns the other way round.
+        let source_column = if transform.flip_horizontal {
+            COLUMNS - 1 - column
+        } else {
+            column
+        };
+        let patch = PATCHES[(row * COLUMNS + source_column) as usize];
+        let card_rgb = patch.map(i32::from);
+        let graded = ColorMath::apply(
+            patch.map(|v| v as f32 / 255.0),
+            x as f32 / WIDTH as f32,
+            y as f32 / HEIGHT as f32,
+            &grade,
+            None,
+        )
+        .map(|v| (v * 255.0 + 0.5) as i32);
+        // The grade changes every patch, so each comparison tells the sides apart.
+        assert!(
+            (0..3).any(|c| (graded[c] - card_rgb[c]).abs() > 12),
+            "patch {i}: the grade barely changes {card_rgb:?}"
+        );
+        let want = if ungraded(column) { card_rgb } else { graded };
+        let got = shown.rgb(x, y);
+        assert!(
+            (0..3).all(|c| (got[c] - want[c]).abs() <= 3),
+            "patch {i} (column {column}): expected {want:?}, got {got:?}"
+        );
+    }
+}
+
+#[test]
+fn left_of_the_split_the_card_stays_as_it_was() {
+    check_split(Transform::default(), 0.5, |column| column < 2);
+    check_split(Transform::default(), 0.75, |column| column < 3);
+}
+
+#[test]
+fn a_flipped_clip_shows_its_ungraded_side_on_the_right() {
+    // The source's left half, ungraded, is the right half of the screen.
+    let flipped = Transform {
+        flip_horizontal: true,
+        ..Default::default()
+    };
+    check_split(flipped, 0.5, |column| column >= 2);
+    check_split(flipped, 0.25, |column| column == 3);
 }
 
 // Adjustment clips (#23).

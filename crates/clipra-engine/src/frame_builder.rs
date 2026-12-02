@@ -820,6 +820,32 @@ mod tests {
     }
 
     #[test]
+    fn a_live_split_reaches_the_planned_grade() {
+        let mut clip = photo("clip", 0, 1_000_000);
+        clip.color = Some(ColorGrade {
+            saturation: -50.0,
+            ..ColorGrade::default()
+        });
+        let t = timeline(vec![
+            RenderLayer::new(vec![clip]),
+            RenderLayer::new(vec![photo("other", 0, 1_000_000)]),
+        ]);
+        let split = |live: Option<&LiveEdits>| {
+            let plan = FramePlan::at(&t, 0, [540, 960], live);
+            let planned = plan.clips().find(|c| c.clip.id == "clip").unwrap();
+            planned.grade.as_ref().unwrap().split
+        };
+        assert_eq!(split(None), None);
+        let mut live = LiveEdits::default();
+        live.set_split("clip", Some(0.3));
+        assert_eq!(split(Some(&live)), Some(0.3));
+        // Another clip's split leaves this one whole.
+        let mut other = LiveEdits::default();
+        other.set_split("other", Some(0.3));
+        assert_eq!(split(Some(&other)), None);
+    }
+
+    #[test]
     fn adjustments_draw_only_what_changes_something() {
         let mut adjust = RenderClip::new("adjust", 0, 1_000_000, RenderSource::Adjustment);
         let t = timeline(vec![RenderLayer::new(vec![adjust.clone()])]);
