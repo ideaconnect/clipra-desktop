@@ -175,6 +175,8 @@ export global EditorState {
     callback timeline-zoomed(steps: float, at: length);
     callback clip-menu(index: int, action: ClipMenu);
     callback layer-menu(layer: int, action: LayerMenu);
+    // A layer header dragged to another place among the layers (0 = L1).
+    callback layer-moved(layer: int, to: int);
     // A media item's menu: add it at the playhead, or show its file.
     callback media-show-file(index: int);
     callback timeline-keyframe-clicked(index: int, keyframe: int);
@@ -1248,6 +1250,9 @@ export component EditorScreen inherits Rectangle {
                     }
                     layer-menu(l, action) => {
                         EditorState.layer-menu(l, action);
+                    }
+                    layer-moved(l, to) => {
+                        EditorState.layer-moved(l, to);
                     }
                     missing-clicked(i) => {
                         EditorState.missing-clicked(i);

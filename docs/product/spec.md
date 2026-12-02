@@ -26,7 +26,7 @@ Screens: `TabletHome`, `NewProject`, `Main`.
 - Frame rate: 24, 25, 30, 50, 60.
 - Background: Black, White, Yellow, Blur. Fills empty space and is the default colour of text cards.
 - Projects autosave continuously. The project format is the mobile one, versioned (ADR 0003).
-- Desktop: media is added with the file dialog, by dragging files from the file manager onto the media library, the preview or the timeline, or with "Import" on Home.
+- Desktop: media is added with the file dialog, or with "Import" on Home; dragging files from the file manager waits for drop support in winit's Wayland backend, which Slint uses (section 3.1).
 
 ## 3. Editor and timeline
 
@@ -36,7 +36,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 - Tool rail: Media, Audio, Text, Effects, Transitions, Captions. Library panel next to it, then the preview, then the inspector.
 - Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, full screen, add keyframe.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
-- Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock, layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
+- Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock (drag a header up or down to reorder the layers: a line shows where the layer lands, Esc cancels; the header's right-click menu has Move layer up and Move layer down), layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
 - Timeline toolbar: Split, Delete, Duplicate, Speed, Freeze, Stabilize, Detach audio, Linked, Add layer, Snap, Ripple, zoom.
 - Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Extract, Replace.
 - Stabilize: smooths out handheld shake. Clipra tracks the camera motion, smooths it and moves each frame onto the smooth path, zooming in just enough that no edge shows. Strength 0 to 100 (default 50) trades smoothness against crop, and the crop is shown. The analysis runs in the background; the clip plays unstabilized until it is ready.
@@ -48,7 +48,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 ### 3.1 Desktop window and input
 
 - One window, one project open at a time. Minimum size 1280 × 720; the design's 1280 × 800 is the reference size. The splitters between library, preview, inspector and timeline can be dragged; sizes are remembered. No floating or dockable panels in v1.
-- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel (or a pinch on a touchpad) to zoom it, drag and drop from the file manager.
+- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. A touchpad pinch to zoom, and drag and drop from the file manager, wait for gesture and drop support in winit's Wayland backend, which Slint uses.
 - Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts:
 
 | Shortcut | Action |
