@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clipra_engine::render::live_edits::LiveEdits;
-use clipra_model::{BlendMode, Clip, ClipType, Point, Project};
+use clipra_model::{BlendMode, Clip, ClipType, HueRange, Point, Project};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{EditorVm, with_editor};
@@ -61,6 +61,8 @@ pub(super) struct InspectorVm {
     targets: HashMap<String, i32>,
     /// Auto is looking at a frame.
     auto_busy: bool,
+    /// The hue range the Color tab's HSL changes.
+    hue_range: HueRange,
     /// The imported LUTs: id and name.
     luts: Vec<(String, String)>,
     /// Counts refreshes, so controls a gesture moved go back to the project's values.
@@ -88,6 +90,7 @@ impl InspectorVm {
             measuring: HashSet::new(),
             targets: HashMap::new(),
             auto_busy: false,
+            hue_range: color_tab::FIRST_HUE_RANGE,
             luts: imported_luts(&ui.ctx.dirs.luts()),
             revision: 0,
             filled_at: None,
@@ -349,6 +352,9 @@ impl EditorVm {
             | InspectorSlider::Temperature
             | InspectorSlider::Tint
             | InspectorSlider::Vignette
+            | InspectorSlider::HslHue
+            | InspectorSlider::HslSaturation
+            | InspectorSlider::HslLuminance
             | InspectorSlider::LutStrength => self.grade_moved(ui),
             InspectorSlider::Volume
             | InspectorSlider::CleanupStrength
@@ -397,6 +403,9 @@ impl EditorVm {
             | InspectorSlider::Temperature
             | InspectorSlider::Tint
             | InspectorSlider::Vignette
+            | InspectorSlider::HslHue
+            | InspectorSlider::HslSaturation
+            | InspectorSlider::HslLuminance
             | InspectorSlider::LutStrength => self.commit_grade(ui, slider, value),
             InspectorSlider::Volume
             | InspectorSlider::CleanupStrength
@@ -455,6 +464,7 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     // Color.
     state.on_auto_color(|| with_editor(|e, ui| e.auto_color(ui)));
     state.on_reset_color(|| with_editor(|e, ui| e.reset_color(ui)));
+    state.on_hue_range_picked(|i| with_editor(|e, ui| e.hue_range_picked(ui, i)));
     state.on_lut_picked(|i| with_editor(|e, ui| e.lut_picked(ui, i)));
     state.on_import_lut(|| with_editor(|e, ui| e.import_lut(ui)));
     state.on_paste_color(|| with_editor(|e, ui| e.paste_color(ui)));

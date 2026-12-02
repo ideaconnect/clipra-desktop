@@ -365,6 +365,19 @@ fn editor_sample(app: &AppWindow) {
     });
     i.set_blends(strings(&["Normal", "Multiply", "Screen", "Overlay"]));
     i.set_color(ColorTabView {
+        hues: model(vec![
+            HueRangeView {
+                name: "Reds".into(),
+                swatch: slint::Color::from_rgb_u8(226, 54, 54),
+                selected: false,
+            },
+            HueRangeView {
+                name: "Oranges".into(),
+                swatch: slint::Color::from_rgb_u8(226, 140, 54),
+                selected: true,
+            },
+        ]),
+        hsl_hint: "Adjusting oranges only, for example skin tones or sky".into(),
         luts: model(vec![
             ChoiceView {
                 label: "None".into(),
