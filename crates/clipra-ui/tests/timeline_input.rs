@@ -1,13 +1,14 @@
 //! The timeline's gestures with real pointer events (spec section 3.1): a click selects, a drag
-//! moves a clip along and onto another layer, the selected clip's handles trim, and the wheel
-//! scrolls or, with Ctrl, zooms. Rendered with Slint's software renderer, no window system.
+//! moves a clip along and onto another layer, the selected clip's handles trim, a layer header
+//! dragged up or down reorders the layers, and the wheel scrolls or, with Ctrl, zooms. Rendered
+//! with Slint's software renderer, no window system.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use clipra_ui::{ClipKind, LayerView, TimelineClipView, TimelineTestWindow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, VecModel};
 
 struct TestPlatform {
@@ -25,6 +26,13 @@ impl Platform for TestPlatform {
 const LANES_X: f32 = 121.0;
 const L1_MIDDLE: f32 = 246.0;
 const L2_MIDDLE: f32 = 208.0;
+/// L3 is at 130 px, 56 px tall; L4 at 90 px, 34 px tall.
+const L3_MIDDLE: f32 = 158.0;
+const L4_MIDDLE: f32 = 107.0;
+/// In a layer header, on its number chip: left of the hide, mute and lock toggles (the hide
+/// toggle is 42 to 66 px).
+const HEADER_X: f32 = 20.0;
+const HIDE_TOGGLE_X: f32 = 54.0;
 
 #[derive(Debug, PartialEq)]
 enum Event {
@@ -35,6 +43,8 @@ enum Event {
     Zoomed(f32, f32),
     KeyframeClicked(i32, i32),
     KeyframeMoved(i32, i32, f32),
+    LayerMoved(i32, i32),
+    LayerHidden(i32),
 }
 
 struct Harness {
@@ -87,6 +97,10 @@ impl Harness {
         ui.on_keyframe_clicked(move |i, k| e.borrow_mut().push(Event::KeyframeClicked(i, k)));
         let e = events.clone();
         ui.on_keyframe_moved(move |i, k, dx| e.borrow_mut().push(Event::KeyframeMoved(i, k, dx)));
+        let e = events.clone();
+        ui.on_layer_moved(move |l, to| e.borrow_mut().push(Event::LayerMoved(l, to)));
+        let e = events.clone();
+        ui.on_layer_visibility_toggled(move |l| e.borrow_mut().push(Event::LayerHidden(l)));
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(1000, 271));
         let harness = Self { window, ui, events };
@@ -131,6 +145,54 @@ impl Harness {
 
     fn events(&self) -> Vec<Event> {
         std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// `count` plain layers, L1 to L`count`.
+    fn set_layers(&self, count: usize) {
+        self.ui.set_layers(ModelRc::new(VecModel::from(vec![
+            LayerView::default();
+            count
+        ])));
+        self.settle();
+    }
+
+    /// Presses the left button at (x, y) in window coordinates.
+    fn press(&self, x: f32, y: f32) {
+        let position = LogicalPosition::new(x, y);
+        self.send(WindowEvent::PointerMoved { position });
+        self.send(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn move_to(&self, x: f32, y: f32) {
+        self.send(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    }
+
+    fn release(&self, x: f32, y: f32) {
+        self.send(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn key(&self, key: Key) {
+        self.send(WindowEvent::KeyPressed { text: key.into() });
+        self.send(WindowEvent::KeyReleased { text: key.into() });
+    }
+
+    /// The middle of the line showing where a dragged layer would land (window coordinates), if
+    /// it is shown.
+    fn landing_mark(&self) -> Option<f32> {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &self.ui,
+            "Timeline::layer-landing-mark",
+        )
+        .next()
+        .map(|mark| mark.absolute_position().y + mark.size().height / 2.0)
     }
 }
 
@@ -293,5 +355,118 @@ fn a_long_clip_draws_only_the_part_in_view() {
             .any(|e| matches!(e, Event::Moved(0, dx, 0) if (dx - 50.0).abs() < 1.0)),
         "a drag in the middle of a long clip: {events:?}"
     );
+    drop(h.ui);
+}
+
+/// A layer header dragged up or down moves the layer (#8): past 4 px the drag shows a line
+/// where the layer would land, and the release moves it there. A click on the header still does
+/// nothing, and its toggles keep their clicks.
+#[test]
+fn a_layer_header_dragged_moves_the_layer() {
+    let h = Harness::new();
+    h.set_layers(4);
+
+    // A press and release on the header moves nothing; nor does a move within 4 px.
+    h.press(HEADER_X, L1_MIDDLE);
+    h.release(HEADER_X, L1_MIDDLE);
+    assert_eq!(h.events(), []);
+    h.press(HEADER_X, L1_MIDDLE);
+    h.move_to(HEADER_X, L1_MIDDLE - 3.0);
+    assert_eq!(h.ui.get_layer_landing(), -1);
+    h.release(HEADER_X, L1_MIDDLE - 3.0);
+    assert_eq!(h.events(), []);
+
+    // The hide toggle in the header keeps its click.
+    h.press(HIDE_TOGGLE_X, L1_MIDDLE);
+    h.release(HIDE_TOGGLE_X, L1_MIDDLE);
+    assert_eq!(h.events(), [Event::LayerHidden(0)]);
+
+    // L1 dragged up, in steps, to the upper half of L3: it would land above L3 (index 2), and
+    // the line is between L3 (top at 130 px) and L4 (bottom at 124 px).
+    h.press(HEADER_X, L1_MIDDLE);
+    h.move_to(HEADER_X, L1_MIDDLE - 10.0);
+    h.move_to(HEADER_X, L2_MIDDLE);
+    h.move_to(HEADER_X, L3_MIDDLE - 18.0);
+    assert_eq!(h.ui.get_layer_landing(), 2);
+    let mark = h.landing_mark().expect("a line where L1 would land");
+    assert!((mark - 127.0).abs() < 1.0, "the line at {mark} px");
+    h.release(HEADER_X, L3_MIDDLE - 18.0);
+    assert_eq!(h.events(), [Event::LayerMoved(0, 2)]);
+    assert_eq!(h.ui.get_layer_landing(), -1);
+    assert_eq!(h.landing_mark(), None);
+    drop(h.ui);
+}
+
+/// A drag that ends where it started, or that Esc cancels, moves nothing.
+#[test]
+fn a_layer_drag_back_to_its_place_or_cancelled_moves_nothing() {
+    let h = Harness::new();
+    h.set_layers(4);
+
+    // Up to L3 and back over L1's own lane: no line there, and the release moves nothing.
+    h.press(HEADER_X, L1_MIDDLE);
+    h.move_to(HEADER_X, L3_MIDDLE - 15.0);
+    assert_eq!(h.ui.get_layer_landing(), 2);
+    h.move_to(HEADER_X, L1_MIDDLE + 2.0);
+    assert_eq!(h.ui.get_layer_landing(), 0);
+    assert_eq!(h.landing_mark(), None, "no line where nothing would move");
+    h.release(HEADER_X, L1_MIDDLE + 2.0);
+    assert_eq!(h.events(), []);
+
+    // L2 dragged over the lower half of L4, then Esc: the drag ends, and moving on before the
+    // release starts no new one.
+    h.press(HEADER_X, L2_MIDDLE);
+    h.move_to(HEADER_X, L4_MIDDLE + 8.0);
+    assert_eq!(h.ui.get_layer_landing(), 2);
+    assert!(h.landing_mark().is_some());
+    h.key(Key::Escape);
+    assert_eq!(h.ui.get_layer_landing(), -1);
+    assert_eq!(h.landing_mark(), None);
+    h.move_to(HEADER_X, L4_MIDDLE - 10.0);
+    assert_eq!(h.ui.get_layer_landing(), -1);
+    h.release(HEADER_X, L4_MIDDLE - 10.0);
+    assert_eq!(h.events(), []);
+
+    // The next drag works again: L2 to the lower half of L1, under it (the line just below L1).
+    h.press(HEADER_X, L2_MIDDLE);
+    h.move_to(HEADER_X, L1_MIDDLE + 9.0);
+    assert_eq!(h.ui.get_layer_landing(), 0);
+    let mark = h.landing_mark().expect("a line below L1");
+    assert!((mark - 265.0).abs() < 1.0, "the line at {mark} px");
+    h.release(HEADER_X, L1_MIDDLE + 9.0);
+    assert_eq!(h.events(), [Event::LayerMoved(1, 0)]);
+    drop(h.ui);
+}
+
+/// Where a dragged layer lands: over the upper half of a lane, above that layer; over the lower
+/// half, below it; past the top layer, on top. Dragging L2 of four layers.
+#[test]
+fn a_dragged_layer_lands_by_the_half_of_the_lane_under_the_pointer() {
+    let h = Harness::new();
+    h.set_layers(4);
+    h.press(HEADER_X, L2_MIDDLE);
+    h.move_to(HEADER_X, L2_MIDDLE - 6.0);
+    for (y, landing) in [
+        // L1: lower half below it, upper half above it (L2's own place).
+        (L1_MIDDLE + 9.0, 0),
+        (L1_MIDDLE - 9.0, 1),
+        // L2 itself, both halves.
+        (L2_MIDDLE + 9.0, 1),
+        (L2_MIDDLE - 9.0, 1),
+        // L3: lower half under it (L2's own place), upper half above it.
+        (L3_MIDDLE + 14.0, 1),
+        (L3_MIDDLE - 14.0, 2),
+        // L4, the top layer: lower half under it, upper half on top.
+        (L4_MIDDLE + 9.0, 2),
+        (L4_MIDDLE - 9.0, 3),
+        // The empty lanes above the top layer: on top.
+        (75.0, 3),
+        (35.0, 3),
+    ] {
+        h.move_to(HEADER_X, y);
+        assert_eq!(h.ui.get_layer_landing(), landing, "at {y} px");
+    }
+    h.release(HEADER_X, 35.0);
+    assert_eq!(h.events(), [Event::LayerMoved(1, 3)]);
     drop(h.ui);
 }

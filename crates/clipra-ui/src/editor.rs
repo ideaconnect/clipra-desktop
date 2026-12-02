@@ -1032,6 +1032,20 @@ impl EditorVm {
         }
     }
 
+    /// A layer header dragged up or down (#8): moves the layer to `to` (0 = L1), one undo step.
+    fn layer_moved(&mut self, ui: &Rc<Ui>, lane: i32, to: i32) {
+        let project = self.project();
+        let Some(layer) = usize::try_from(lane)
+            .ok()
+            .and_then(|i| project.layers.get(i))
+        else {
+            return;
+        };
+        if to != lane {
+            self.edit(ui, MoveLayer::new(layer.id.clone(), to));
+        }
+    }
+
     /// A media item's "Show in file manager".
     fn media_show_file(&self, index: i32) {
         let Some(id) = usize::try_from(index)
@@ -1664,6 +1678,7 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_clip_menu(|index, action| with_editor(|e, ui| e.clip_menu(ui, index, action)));
     state.on_layer_menu(|lane, action| with_editor(|e, ui| e.layer_menu(ui, lane, action)));
+    state.on_layer_moved(|lane, to| with_editor(|e, ui| e.layer_moved(ui, lane, to)));
     state.on_media_show_file(|index| with_editor(|e, _| e.media_show_file(index)));
     state.on_timeline_keyframe_clicked(|index, k| {
         with_editor(|e, _| e.timeline_keyframe_clicked(index, k));

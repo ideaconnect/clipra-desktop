@@ -14,14 +14,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use clipra_model::{
-    Cells, Clip, Filters, FollowFace, KeyframeTarget, Mask, MaskShape, Point, Project,
-    SetEffectParam, SetEffectStrength, SetMask, Size, ToggleKeyframe,
+    Cells, Clip, Filters, KeyframeTarget, Mask, MaskShape, Point, Project, SetEffectParam,
+    SetEffectStrength, SetMask, Size, ToggleKeyframe,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::app::Ui;
 use crate::editor::{EditorVm, with_editor};
 use crate::library::{clip_name, filter_name};
+use crate::reframe::{FollowStatus, follow_status};
 use crate::tr::{tr, trf};
 use crate::{
     EditorMessage, EditorState, MaskCursor, MaskOverlayView, MaskPanelView, MaskSlider, MaskState,
@@ -52,12 +53,9 @@ pub(crate) struct MasksVm {
     live: Option<Mask>,
     /// The strength or the block size being slid, and its value.
     slider: Option<(MaskSlider, f32)>,
-    /// The playhead and whether it played, when the panel was last filled.
-    filled_at: Option<(i64, bool)>,
-    /// Follow face (#52) at work: how far along, 0 to 1. Follow face's tracker sets it.
-    tracking: Option<f32>,
-    /// The last Follow face found no face in the clip.
-    no_face: bool,
+    /// The playhead, whether it played and how Follow face stood, when the panel was last
+    /// filled.
+    filled_at: Option<(i64, bool, FollowStatus)>,
     _tick: slint::Timer,
 }
 
@@ -78,8 +76,6 @@ impl MasksVm {
             live: None,
             slider: None,
             filled_at: None,
-            tracking: None,
-            no_face: false,
             _tick: tick,
         }
     }
@@ -160,12 +156,17 @@ pub(crate) fn chip_text(mask: &Mask, short_side: i32, tracking: Option<f32>) -> 
     trf("{} · feather {}", &[&place, &feather])
 }
 
-/// What Follow face says under its name (mobile `FollowFace`).
-pub(crate) fn follow_note(tracking: Option<f32>, no_face: bool) -> String {
-    match tracking {
-        Some(done) => trf("Tracking face {}%", &[&((done * 100.0).round() as i32)]),
-        None if no_face => tr("No face found in this clip"),
-        None => tr("Tracked on this computer, frame by frame"),
+/// What Follow face says under its name (mobile `FollowFace`): how far the tracking is, that
+/// no face was found or it failed (with `true`: in the danger colour), or what it does.
+pub(crate) fn follow_note(follow: FollowStatus) -> (String, bool) {
+    match follow.progress {
+        Some(done) => (
+            trf("Tracking face {}%", &[&((done * 100.0).round() as i32)]),
+            false,
+        ),
+        None if follow.failed => (tr("Couldn't track the face in this clip"), true),
+        None if follow.no_face => (tr("No face found in this clip"), true),
+        None => (tr("Tracked on this computer, frame by frame"), false),
     }
 }
 
@@ -239,7 +240,6 @@ impl EditorVm {
         self.masks.live = None;
         self.masks.slider = None;
         self.masks.filled_at = None;
-        self.masks.no_face = false;
         ui.window.global::<MaskState>().set_open(true);
         self.select(ui, clip.id);
     }
@@ -272,20 +272,27 @@ impl EditorVm {
             return;
         };
         let playing = ui.window.global::<EditorState>().get_playing();
-        self.masks.filled_at = Some((self.playhead(), playing));
+        let follow = follow_status(ui, &clip.id);
+        self.masks.filled_at = Some((self.playhead(), playing, follow));
         let project = self.project();
         let state = ui.window.global::<MaskState>();
         let mask = self.shown_mask(&clip);
-        state.set_panel(self.mask_panel(&project, &clip, mask.as_ref()));
+        state.set_panel(self.mask_panel(&project, &clip, mask.as_ref(), follow));
         let effects: Vec<SharedString> = applies_to(&clip)
             .iter()
             .map(|t| effect_label(t).into())
             .collect();
         state.set_effects(ModelRc::new(VecModel::from(effects)));
-        self.refresh_mask_overlay(ui, &project, &clip, mask.as_ref(), playing);
+        self.refresh_mask_overlay(ui, &project, &clip, mask.as_ref(), follow, playing);
     }
 
-    fn mask_panel(&self, project: &Project, clip: &Clip, mask: Option<&Mask>) -> MaskPanelView {
+    fn mask_panel(
+        &self,
+        project: &Project,
+        clip: &Clip,
+        mask: Option<&Mask>,
+        follow: FollowStatus,
+    ) -> MaskPanelView {
         let shape = mask.map_or(MaskShape::None, |m| m.shape);
         let r#type = mask
             .and_then(|m| m.effect.clone())
@@ -301,7 +308,8 @@ impl EditorVm {
             .mask_keyframed()
             .is_some_and(|k| k.keyframe_at(time).is_some());
         let at = crate::labels::timecode(self.playhead());
-        let following = mask.is_some_and(|m| m.follow_face) || self.masks.tracking.is_some();
+        let following = mask.is_some_and(|m| m.follow_face) || follow.progress.is_some();
+        let (follow_note, warning) = follow_note(follow);
         MaskPanelView {
             subtitle: trf(
                 "{} · {}",
@@ -328,8 +336,8 @@ impl EditorVm {
             short_side: short_side(project) as f32,
             show_follow: CAN_FOLLOW || following,
             following,
-            follow_note: follow_note(self.masks.tracking, self.masks.no_face).into(),
-            no_face: self.masks.no_face && self.masks.tracking.is_none(),
+            follow_note: follow_note.into(),
+            warning,
             keyed,
             can_key: (0..=clip.duration_us).contains(&time),
             keyframe_label: if keyed {
@@ -348,6 +356,7 @@ impl EditorVm {
         project: &Project,
         clip: &Clip,
         mask: Option<&Mask>,
+        follow: FollowStatus,
         playing: bool,
     ) {
         let state = ui.window.global::<MaskState>();
@@ -390,7 +399,7 @@ impl EditorVm {
             stem: format!("M {:.1} {:.1} L {:.1} {:.1}", top.x, top.y, knob.x, knob.y).into(),
             handles: ModelRc::new(VecModel::from(handles)),
             knob: point(knob),
-            chip: chip_text(mask, short_side(project), self.masks.tracking).into(),
+            chip: chip_text(mask, short_side(project), follow.progress).into(),
             chip_x: centre.x,
             chip_y: bottom + space::CHIP_GAP,
         });
@@ -417,14 +426,17 @@ impl EditorVm {
     }
 
     /// Follows the playhead: while paused, the panel and the outline show the mask where it is;
-    /// while playing, the outline hides.
+    /// while playing, the outline hides. Follow face's progress and answer show as they come.
     fn masks_tick(&mut self, ui: &Rc<Ui>) {
-        if self.masks.clip.is_none() || self.masks.gesture.is_some() || self.masks.slider.is_some()
-        {
+        let Some(id) = self.masks.clip.clone() else {
+            return;
+        };
+        if self.masks.gesture.is_some() || self.masks.slider.is_some() {
             return;
         }
         let playing = ui.window.global::<EditorState>().get_playing();
-        if self.masks.filled_at != Some((self.playhead(), playing)) {
+        let follow = follow_status(ui, &id);
+        if self.masks.filled_at != Some((self.playhead(), playing, follow)) {
             self.refresh_masks(ui);
         }
     }
@@ -612,8 +624,9 @@ impl EditorVm {
         self.refresh_masks(ui);
     }
 
-    /// Follow face (#52) on or off; off stops following, leaving the mask where it is (mobile
-    /// `followFace`).
+    /// Follow face (#52) on or off; off cancels the tracking and stops following, leaving the
+    /// mask where it is (mobile `followFace`). Both go through Follow face's own state, which
+    /// the effect stack shows too.
     fn mask_follow_face(&mut self, ui: &Rc<Ui>, on: bool) {
         let Some(clip) = self.masks_clip() else {
             return;
@@ -621,22 +634,19 @@ impl EditorVm {
         if on {
             self.start_following(ui, &clip);
         } else {
-            self.masks.tracking = None;
-            if clip.mask.as_ref().is_some_and(|m| m.follow_face) {
-                self.edit(ui, FollowFace::new(clip.id, None, self.playhead()));
-            }
+            self.set_follow_face(ui, clip, false);
         }
         self.refresh_masks(ui);
     }
 
     /// Starts finding the face along `clip` for Follow face (#52): the face tracker of
     /// `src/reframe/follow_face.rs` runs in the background and its path becomes one
-    /// [`FollowFace`] edit.
+    /// [`FollowFace`](clipra_model::FollowFace) edit.
     fn start_following(&mut self, ui: &Rc<Ui>, clip: &Clip) {
         if self.selected().as_deref() != Some(clip.id.as_str()) {
             self.select(ui, clip.id.clone());
         }
-        self.follow_face(ui, true);
+        self.set_follow_face(ui, clip.clone(), true);
     }
 
     // The outline on the preview.
@@ -688,7 +698,8 @@ impl EditorVm {
         // The panel's chip and the outline follow; the gesture blocks the tick's refresh.
         let project = self.project();
         let shown = self.masks.live.clone();
-        self.refresh_mask_overlay(ui, &project, &clip, shown.as_ref(), false);
+        let follow = follow_status(ui, &clip.id);
+        self.refresh_mask_overlay(ui, &project, &clip, shown.as_ref(), follow, false);
     }
 
     fn mask_released(&mut self, ui: &Rc<Ui>) {
@@ -869,12 +880,37 @@ mod tests {
             chip_text(&following, 1080, None)
         );
         assert_eq!(
-            "Tracked on this computer, frame by frame",
-            follow_note(None, false)
+            (
+                "Tracked on this computer, frame by frame".to_string(),
+                false
+            ),
+            follow_note(FollowStatus::default())
         );
+        let tracking = FollowStatus {
+            progress: Some(0.4),
+            ..FollowStatus::default()
+        };
         assert_eq!("Tracking face 40%", chip_text(&following, 1080, Some(0.4)));
-        assert_eq!("Tracking face 40%", follow_note(Some(0.4), false));
-        assert_eq!("No face found in this clip", follow_note(None, true));
+        assert_eq!(
+            ("Tracking face 40%".to_string(), false),
+            follow_note(tracking)
+        );
+        let no_face = FollowStatus {
+            no_face: true,
+            ..FollowStatus::default()
+        };
+        assert_eq!(
+            ("No face found in this clip".to_string(), true),
+            follow_note(no_face)
+        );
+        let failed = FollowStatus {
+            failed: true,
+            ..FollowStatus::default()
+        };
+        assert_eq!(
+            ("Couldn't track the face in this clip".to_string(), true),
+            follow_note(failed)
+        );
     }
 
     /// The effect the mask limits: the one it names, else the one the panel was opened for,

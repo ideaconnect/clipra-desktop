@@ -32,10 +32,11 @@ export struct MaskPanelView {
     // Follow face (#52) shows where faces can be tracked, or to stop a mask following one.
     show-follow: bool,
     // Follow face: on, how it stands ("Tracked on this computer, frame by frame",
-    // "Tracking face 40%", "No face found in this clip"), the last in the danger colour.
+    // "Tracking face 40%", "No face found in this clip", "Couldn't track the face in this
+    // clip"), and whether the note warns, in the danger colour (no face, or it failed).
     following: bool,
     follow-note: string,
-    no-face: bool,
+    warning: bool,
     // A mask keyframe at the playhead, whether one can go there, and the button's name.
     keyed: bool,
     can-key: bool,

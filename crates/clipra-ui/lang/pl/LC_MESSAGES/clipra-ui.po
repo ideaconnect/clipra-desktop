@@ -1354,6 +1354,9 @@ msgstr "Nasycenie"
 msgid "Temperature"
 msgstr "Temperatura"
 
+msgid "Tint"
+msgstr "Odcień"
+
 msgid "LUT"
 msgstr "LUT"
 

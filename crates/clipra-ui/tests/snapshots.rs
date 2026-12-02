@@ -570,6 +570,10 @@ fn inspector_sample(app: &AppWindow) {
         saturation_text: "+12".into(),
         temperature: 30.0,
         temperature_text: "+30".into(),
+        tint: -10.0,
+        tint_text: "-10".into(),
+        vignette: 20.0,
+        vignette_text: "+20".into(),
         luts: choices(
             &[
                 "None",

@@ -1,5 +1,5 @@
 // The Color tab (TabletEditor--color-tab; mobile `ColorTab`; spec section 9): Auto and Reset,
-// the four main sliders, the LUT with imported .cube files and its strength, and paste to the
+// the six main sliders, the LUT with imported .cube files and its strength, and paste to the
 // other clips.
 
 import { Theme } from "../theme.slint";
@@ -85,6 +85,18 @@ export component ColorTab inherits VerticalLayout {
             label: @tr("Temperature");
             value: InspectorState.color.temperature;
             text: InspectorState.color.temperature-text;
+        }
+        GradeRow {
+            slider: InspectorSlider.tint;
+            label: @tr("Tint");
+            value: InspectorState.color.tint;
+            text: InspectorState.color.tint-text;
+        }
+        GradeRow {
+            slider: InspectorSlider.vignette;
+            label: @tr("Vignette");
+            value: InspectorState.color.vignette;
+            text: InspectorState.color.vignette-text;
         }
     }
 

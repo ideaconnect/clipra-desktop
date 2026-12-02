@@ -36,7 +36,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 - Tool rail: Media, Audio, Text, Effects, Transitions, Captions. Library panel next to it, then the preview, then the inspector.
 - Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, full screen, add keyframe.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
-- Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock, layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
+- Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock (drag a header up or down to reorder the layers: a line shows where the layer lands, Esc cancels; the header's right-click menu has Move layer up and Move layer down), layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
 - Timeline toolbar: Split, Delete, Duplicate, Speed, Freeze, Stabilize, Detach audio, Linked, Add layer, Snap, Ripple, zoom.
 - Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Extract, Replace.
 - Stabilize: smooths out handheld shake. Clipra tracks the camera motion, smooths it and moves each frame onto the smooth path, zooming in just enough that no edge shows. Strength 0 to 100 (default 50) trades smoothness against crop, and the crop is shown. The analysis runs in the background; the clip plays unstabilized until it is ready.
