@@ -945,6 +945,19 @@ msgstr "Przeciągnij narożniki, aby wykadrować"
 msgid "Grade this clip"
 msgstr "Kolor tego klipu"
 
+# The Color tab's before and after split on the preview (mobile effects_color_before and _after).
+msgid "Before and after"
+msgstr "Przed i po"
+
+msgid "Before and after divider"
+msgstr "Linia podziału przed i po"
+
+msgid "Before"
+msgstr "Przed"
+
+msgid "After"
+msgstr "Po"
+
 msgid "Auto"
 msgstr "Auto"
 

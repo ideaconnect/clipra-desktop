@@ -63,6 +63,12 @@ pub(super) struct InspectorVm {
     auto_busy: bool,
     /// The hue range the Color tab's HSL changes.
     hue_range: HueRange,
+    /// The Color tab's before and after split (#15): the clip and where its divider is, 0..1
+    /// across its source. A live edit of its own, which gestures leave alone; it ends when its
+    /// Color tab leaves the screen (`color_tab::split_stays`).
+    split: Option<(String, f32)>,
+    /// The divider is being dragged.
+    dividing: bool,
     /// The imported LUTs: id and name.
     luts: Vec<(String, String)>,
     /// Counts refreshes, so controls a gesture moved go back to the project's values.
@@ -91,6 +97,8 @@ impl InspectorVm {
             targets: HashMap::new(),
             auto_busy: false,
             hue_range: color_tab::FIRST_HUE_RANGE,
+            split: None,
+            dividing: false,
             luts: imported_luts(&ui.ctx.dirs.luts()),
             revision: 0,
             filled_at: None,
@@ -222,6 +230,32 @@ fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     ))
 }
 
+/// The tab the inspector shows of a clip with `tabs`: the one picked last, else its first.
+fn shown_tab(tabs: &[InspectorTab], chosen: InspectorTab) -> InspectorTab {
+    if tabs.contains(&chosen) {
+        chosen
+    } else {
+        tabs[0]
+    }
+}
+
+/// What the player draws over the clips' own values: the gesture's live edits, and the before
+/// and after split of a clip at `split` (mobile `PreviewPlayer`, which keeps the splits apart
+/// and puts them into every new `LiveEdits`). A gesture that ends leaves the split on.
+pub(super) fn player_live(
+    gesture: Option<&LiveEdits>,
+    split: Option<(&str, f32)>,
+) -> Option<LiveEdits> {
+    if gesture.is_none() && split.is_none() {
+        return None;
+    }
+    let mut live = gesture.cloned().unwrap_or_default();
+    if let Some((clip_id, at)) = split {
+        live.set_split(clip_id, Some(at));
+    }
+    Some(live)
+}
+
 impl EditorVm {
     /// The selected clip, with its layer's place (0 = L1).
     pub(super) fn selected_clip(&self) -> Option<(usize, Clip)> {
@@ -246,17 +280,14 @@ impl EditorVm {
             self.inspector.gesture = None;
             self.clear_live();
         }
+        self.keep_split_in_place(ui);
         self.inspector.revision = self.inspector.revision.wrapping_add(1);
         self.inspector.filled_at = Some((self.playhead(), self.player.is_playing()));
         state.set_revision(self.inspector.revision);
         state.set_has_selection(current.is_some());
         if let Some((lane, clip)) = current {
             let tabs = tabs_for(&project, &clip);
-            let shown = if tabs.contains(&self.inspector.chosen) {
-                self.inspector.chosen
-            } else {
-                tabs[0]
-            };
+            let shown = shown_tab(&tabs, self.inspector.chosen);
             state.set_tabs(ModelRc::new(VecModel::from(
                 tabs.iter()
                     .map(|&t| SegmentItem {
@@ -283,6 +314,14 @@ impl EditorVm {
     /// Follows the playhead: while paused, the inspector and the handles show the values where
     /// it is; while playing, the handles hide. Called every tick.
     pub(in crate::editor) fn inspector_tick(&mut self, ui: &Rc<Ui>) {
+        // A panel or a tool that takes the inspector's place ends the split without a refresh.
+        if self.keep_split_in_place(ui) {
+            if self.inspector_idle() {
+                self.refresh_inspector(ui);
+            } else {
+                self.refresh_overlay(ui);
+            }
+        }
         let now = (self.playhead(), self.player.is_playing());
         if self.inspector.filled_at == Some(now) {
             return;
@@ -327,17 +366,27 @@ impl EditorVm {
     pub(crate) fn set_live(&mut self, edit: impl FnOnce(&mut LiveEdits)) {
         let mut live = self.inspector.live.take().unwrap_or_default();
         edit(&mut live);
-        self.player.set_live_edits(Some(Arc::new(live.clone())));
         self.inspector.live = Some(live);
-        self.settle();
+        self.show_live();
     }
 
     /// The gesture landed or was given up: the clips draw their own values again.
     pub(crate) fn clear_live(&mut self) {
         if self.inspector.live.take().is_some() {
-            self.player.set_live_edits(None);
-            self.settle();
+            self.show_live();
         }
+    }
+
+    /// Hands the player the gesture's live edits with the before and after split.
+    fn show_live(&mut self) {
+        let split = self
+            .inspector
+            .split
+            .as_ref()
+            .map(|(id, at)| (id.as_str(), *at));
+        let live = player_live(self.inspector.live.as_ref(), split);
+        self.player.set_live_edits(live.map(Arc::new));
+        self.settle();
     }
 
     // Sliders.
@@ -468,6 +517,8 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_lut_picked(|i| with_editor(|e, ui| e.lut_picked(ui, i)));
     state.on_import_lut(|| with_editor(|e, ui| e.import_lut(ui)));
     state.on_paste_color(|| with_editor(|e, ui| e.paste_color(ui)));
+    state.on_split_toggled(|on| with_editor(|e, ui| e.split_toggled(ui, on)));
+    state.on_split_stepped(|steps| with_editor(|e, ui| e.split_keyed(ui, steps)));
 
     // Audio.
     state.on_mute_toggled(|| with_editor(|e, ui| e.mute_toggled(ui)));
@@ -604,5 +655,28 @@ mod tests {
             ]
         );
         assert!(imported_luts(Path::new("/nonexistent/clipra")).is_empty());
+    }
+
+    #[test]
+    fn the_split_outlives_the_gestures() {
+        let mut gesture = LiveEdits::default();
+        gesture.set_opacity("a", 0.4);
+        // A gesture without the split, then the gesture ended: the clips' own values again.
+        let live = player_live(Some(&gesture), None).unwrap();
+        assert_eq!((live.opacity("a"), live.split("a")), (Some(0.4), None));
+        assert!(player_live(None, None).is_none());
+        // With the split on: both while the gesture goes, the split alone once it ended.
+        let both = player_live(Some(&gesture), Some(("a", 0.3))).unwrap();
+        assert_eq!((both.opacity("a"), both.split("a")), (Some(0.4), Some(0.3)));
+        let after = player_live(None, Some(("a", 0.3))).unwrap();
+        assert_eq!((after.opacity("a"), after.split("a")), (None, Some(0.3)));
+        assert_eq!(after.split("b"), None);
+    }
+
+    #[test]
+    fn the_tab_shown_is_the_one_picked_when_the_clip_has_it() {
+        use InspectorTab::*;
+        assert_eq!(shown_tab(&tabs("sunset"), Color), Color);
+        assert_eq!(shown_tab(&tabs("guitar"), Color), Audio);
     }
 }

@@ -1,15 +1,16 @@
 // The selected clip's handles on the preview (spec section 3; mobile `TransformOverlay`): an
 // outline with a handle on each corner that scales the clip, and a knob that turns it; dragging
 // the picture moves it. A click on another clip's picture selects it. While cropping, the
-// corners trim the picture instead, over the whole picture's outline.
+// corners trim the picture instead, over the whole picture's outline. While the Color tab's
+// before and after split is on, its divider takes the handles' place (#15).
 //
 // The overlay covers the preview above the transport, so handles beyond the frame can still be
 // reached. Rust (src/editor/inspector/overlay.rs) works out where everything is and what a
 // drag does; this draws it and reports the pointer.
 
 import { Theme } from "../theme.slint";
-import { KeyboardFocus } from "../components/base.slint";
-import { InspectorState, OverlayCursor } from "state.slint";
+import { FocusRing, KeyboardFocus } from "../components/base.slint";
+import { InspectorState, OverlayCursor, SplitLabelView } from "state.slint";
 
 // An outline around a centre (turned where it is used).
 component Outline inherits Rectangle {
@@ -21,6 +22,96 @@ component Outline inherits Rectangle {
     y: self.cy - self.height / 2;
     border-width: 1.5px;
     border-color: root.line;
+}
+
+// "Before" or "After" of the before and after split, on the picture by one of its top corners
+// (mobile `Chip` of the Color board).
+component SplitLabel inherits Rectangle {
+    in property <SplitLabelView> place;
+    in property <string> text;
+    in property <color> ink;
+
+    x: root.place.end ? root.place.x - self.width : root.place.x;
+    y: root.place.below ? root.place.y - self.height : root.place.y;
+    width: label.preferred-width + 12px;
+    height: label.preferred-height + 4px;
+    border-radius: 6px;
+    background: Theme.background.with-alpha(0.85);
+
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        font-size: Theme.caption-size;
+        font-weight: Theme.chip-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The round handle in the middle of the before and after divider. It takes the keyboard: Left
+// and Right move the divider a step, as the screen shows it (`reversed` on a flipped clip).
+// The overlay's touch area under it takes the pointer.
+component SplitHandle inherits Rectangle {
+    // 0..1 across the source, and the step.
+    in property <float> at;
+    in property <float> step;
+    in property <bool> reversed;
+    callback stepped(steps: int);
+
+    width: 32px;
+    height: 32px;
+    border-radius: self.width / 2;
+    background: Theme.text-primary;
+    accessible-role: slider;
+    accessible-label: @tr("Before and after divider");
+    // In percent of the picture's width, unlocalized as the sliders' values.
+    accessible-value: round(root.at * 100).to-string-unlocalized();
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: root.step * 100;
+    accessible-action-increment => {
+        root.stepped(1);
+    }
+    accessible-action-decrement => {
+        root.stepped(-1);
+    }
+    forward-focus: focus;
+
+    Image {
+        width: 20px;
+        height: 20px;
+        source: @image-url("../icons/compare-arrows.svg");
+        colorize: Theme.background;
+        accessible-role: none;
+    }
+
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow {
+                root.stepped(root.reversed ? -1 : 1);
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.stepped(root.reversed ? 1 : -1);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if focus.has-focus: FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius;
+    }
 }
 
 export component TransformOverlay inherits Rectangle {
@@ -117,8 +208,40 @@ export component TransformOverlay inherits Rectangle {
         }
     }
 
+    // The before and after split (Color tab), instead of the handles: the divider, the labels
+    // and the divider's handle.
+    if InspectorState.split.visible: Rectangle {
+        x: InspectorState.split.line.x - self.width / 2;
+        y: InspectorState.split.line.y - self.height / 2;
+        width: InspectorState.split.line.width;
+        height: InspectorState.split.line.height;
+        background: Theme.text-primary;
+        transform-rotation: InspectorState.split.rotation * 1deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+    if InspectorState.split.visible: SplitLabel {
+        place: InspectorState.split.before;
+        text: @tr("Before");
+        ink: Theme.text-primary;
+    }
+    if InspectorState.split.visible: SplitLabel {
+        place: InspectorState.split.after;
+        text: @tr("After");
+        ink: Theme.accent;
+    }
+    if InspectorState.split.visible: SplitHandle {
+        x: InspectorState.split.line.x - self.width / 2;
+        y: InspectorState.split.line.y - self.height / 2;
+        at: InspectorState.split.at;
+        step: InspectorState.split.step;
+        reversed: InspectorState.split.reversed;
+        stepped(steps) => {
+            InspectorState.split-stepped(steps);
+        }
+    }
+
     touch := TouchArea {
-        mouse-cursor: InspectorState.overlay-cursor == OverlayCursor.move ? MouseCursor.move : InspectorState.overlay-cursor == OverlayCursor.resize-nwse ? MouseCursor.nwse-resize : InspectorState.overlay-cursor == OverlayCursor.resize-nesw ? MouseCursor.nesw-resize : InspectorState.overlay-cursor == OverlayCursor.rotate ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : InspectorState.overlay-cursor == OverlayCursor.crop ? MouseCursor.crosshair : MouseCursor.default;
+        mouse-cursor: InspectorState.overlay-cursor == OverlayCursor.move ? MouseCursor.move : InspectorState.overlay-cursor == OverlayCursor.resize-nwse ? MouseCursor.nwse-resize : InspectorState.overlay-cursor == OverlayCursor.resize-nesw ? MouseCursor.nesw-resize : InspectorState.overlay-cursor == OverlayCursor.rotate ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : InspectorState.overlay-cursor == OverlayCursor.crop ? MouseCursor.crosshair : InspectorState.overlay-cursor == OverlayCursor.split ? MouseCursor.ew-resize : MouseCursor.default;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                 // A click on the preview gives the keyboard back to the shortcuts (spec 3.1).

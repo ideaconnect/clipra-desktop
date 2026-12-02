@@ -256,6 +256,31 @@ fn audit(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
 
 // The sample data: enough for every list on every screen to show a few rows.
 
+/// The before and after split at `at` across a picture on the preview.
+fn split_sample(at: f32, reversed: bool) -> SplitView {
+    let label = |x, end| SplitLabelView {
+        x,
+        y: 60.0,
+        end,
+        below: false,
+    };
+    SplitView {
+        visible: true,
+        line: OverlayBox {
+            x: 300.0,
+            y: 180.0,
+            width: 2.0,
+            height: 240.0,
+        },
+        rotation: 0.0,
+        before: label(100.0, false),
+        after: label(500.0, true),
+        at,
+        step: 0.05,
+        reversed,
+    }
+}
+
 fn home_sample(app: &AppWindow) {
     let h = app.global::<HomeState>();
     h.set_projects(model(vec![
@@ -388,8 +413,12 @@ fn editor_sample(app: &AppWindow) {
                 selected: false,
             },
         ]),
+        can_split: true,
+        split: true,
         ..Default::default()
     });
+    // The before and after split on, its handle on the preview.
+    i.set_split(split_sample(0.5, false));
 
     let l = app.global::<LibraryState>();
     let tile = |name: &str, selected| TileView {
@@ -915,6 +944,86 @@ fn tab_goes_through_the_editor_in_order() {
     }
     press(&app, Key::Return);
     assert_eq!(*clicked.borrow(), [2]);
+}
+
+/// The before and after divider's handle is a slider the keyboard moves (#15): Left and Right
+/// ask for a step each way, swapped on a flipped clip (whose source runs right to left on
+/// screen); a screen reader's increment is always a step up; it reads the divider's place in
+/// percent of the picture.
+#[test]
+fn the_before_and_after_divider_moves_with_the_arrows() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Color);
+    settle(&app);
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let log = steps.clone();
+    let weak = app.as_weak();
+    // As the view model does: the divider moves a step per step asked, kept on the picture.
+    i.on_split_stepped(move |n| {
+        log.borrow_mut().push(n);
+        let app = weak.unwrap();
+        let state = app.global::<InspectorState>();
+        let split = state.get_split();
+        state.set_split(SplitView {
+            at: (split.at + n as f32 * split.step).clamp(0.0, 1.0),
+            ..split
+        });
+    });
+    let handle = || {
+        ElementHandle::find_by_accessible_label(&app, "Before and after divider")
+            .next()
+            .expect("the divider's handle")
+    };
+    let value = || handle().accessible_value().unwrap_or_default().to_string();
+    assert_eq!(handle().accessible_role(), Some(AccessibleRole::Slider));
+    assert_eq!(
+        (
+            handle().accessible_value_minimum(),
+            handle().accessible_value_maximum(),
+            handle().accessible_value_step()
+        ),
+        (Some(0.0), Some(100.0), Some(5.0))
+    );
+    let switch = ElementHandle::find_by_accessible_label(&app, "Before and after")
+        .next()
+        .expect("the switch");
+    assert_eq!(switch.accessible_role(), Some(AccessibleRole::Switch));
+    assert_eq!(switch.accessible_checked(), Some(true));
+
+    app.invoke_focus_shortcuts();
+    for _ in 0..100 {
+        if focused_label(&app) == "Before and after divider" {
+            break;
+        }
+        press(&app, Key::Tab);
+    }
+    assert_eq!(focused_label(&app), "Before and after divider");
+    assert_eq!(value(), "50");
+    press(&app, Key::RightArrow);
+    assert_eq!(value(), "55");
+    press(&app, Key::LeftArrow);
+    press(&app, Key::LeftArrow);
+    assert_eq!(value(), "45");
+    assert_eq!(*steps.borrow(), [1, -1, -1]);
+
+    // Flipped, Right moves the divider right on screen: towards the source's left.
+    i.set_split(split_sample(0.45, true));
+    settle(&app);
+    press(&app, Key::RightArrow);
+    assert_eq!(value(), "40");
+    press(&app, Key::LeftArrow);
+    assert_eq!(value(), "45");
+    handle().invoke_accessible_increment_action();
+    settle(&app);
+    assert_eq!(value(), "50");
+    handle().invoke_accessible_decrement_action();
+    settle(&app);
+    assert_eq!(value(), "45");
+    assert_eq!(*steps.borrow(), [1, -1, -1, -1, 1, 1, -1]);
+    // The arrows never reached the shortcuts.
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
 }
 
 /// Space plays from the shortcuts; on a focused button it presses the button; Esc gives the
@@ -1454,7 +1563,16 @@ fn every_screen_works_with_the_keyboard() {
         (InspectorTab::Animate, "Animate"),
     ] {
         i.set_tab(tab);
-        check_tab_stops(&app, &format!("Inspector, {name}"), &mut problems);
+        let stops = check_tab_stops(&app, &format!("Inspector, {name}"), &mut problems);
+        // The before and after switch, and the divider's handle on the preview.
+        if tab == InspectorTab::Color {
+            for control in ["Before and after", "Before and after divider"] {
+                assert!(
+                    stops.iter().any(|s| s == control),
+                    "Tab never reaches {control:?}: {stops:#?}"
+                );
+            }
+        }
     }
     i.set_tab(InspectorTab::Clip);
     let l = app.global::<LibraryState>();

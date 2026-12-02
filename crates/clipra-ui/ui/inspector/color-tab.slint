@@ -1,6 +1,6 @@
 // The Color tab (TabletEditor--color-tab; mobile `ColorTab`; spec section 9): Auto and Reset,
-// the six main sliders, HSL (Color--hsl; mobile `HslTab`), the LUT with imported .cube files
-// and its strength, and paste to the other clips.
+// the before and after split on the preview, the six main sliders, HSL (Color--hsl; mobile
+// `HslTab`), the LUT with imported .cube files and its strength, and paste to the other clips.
 
 import { Theme } from "../theme.slint";
 import { SecondaryButton } from "../components/buttons.slint";
@@ -8,7 +8,7 @@ import { AddChip, Chip, ChipLook } from "../components/chips.slint";
 import { Pressable } from "../components/base.slint";
 import { SectionLabel } from "../components/controls.slint";
 import { HueRangeView, InspectorSlider, InspectorState } from "state.slint";
-import { SliderRow, SmallButton } from "parts.slint";
+import { SliderRow, SmallButton, SwitchRow } from "parts.slint";
 
 // A grade slider, -100 to +100.
 component GradeRow inherits SliderRow {
@@ -81,6 +81,16 @@ export component ColorTab inherits VerticalLayout {
             clicked => {
                 InspectorState.reset-color();
             }
+        }
+    }
+
+    // Splits the selected clip on the preview: left of the divider as it was, right of it
+    // graded (#15).
+    if InspectorState.color.can-split: SwitchRow {
+        title: @tr("Before and after");
+        checked: InspectorState.color.split;
+        toggled(on) => {
+            InspectorState.split-toggled(on);
         }
     }
 

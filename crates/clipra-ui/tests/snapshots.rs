@@ -14,8 +14,8 @@ use std::rc::Rc;
 use clipra_ui::{
     AnimateTabView, AppWindow, AudioTabView, ChoiceView, ClipInspectorView, ClipKind, ColorTabView,
     EditorState, HomeState, HueRangeView, InspectorState, InspectorTab, LayerView, MediaItemView,
-    OverlayBox, OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView, TimelineClipView,
-    TransformOverlayView, TransitionView,
+    OverlayBox, OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView, SplitLabelView,
+    SplitView, TimelineClipView, TransformOverlayView, TransitionView,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -597,6 +597,7 @@ fn inspector_sample(app: &AppWindow) {
         lut_strength: 1.0,
         lut_strength_text: "100%".into(),
         paste: "Paste grade to 4 clips".into(),
+        can_split: true,
         ..Default::default()
     });
     i.set_audio(AudioTabView {
@@ -922,6 +923,49 @@ fn color_tab_hsl_matches_the_board() {
         delta_y: -240.0,
     });
     check_snapshot("editor-color-hsl", &render(&window));
+}
+
+/// The Color tab with Before and after on: the divider across the middle of the sample's
+/// picture (24..564 × 12..315.75 on the overlay) instead of its handles, Before by its top-left
+/// corner and After by its top-right one.
+#[test]
+fn color_tab_split_shows_on_the_preview() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Color);
+    i.set_tab_index(1);
+    i.set_color(ColorTabView {
+        split: true,
+        ..i.get_color()
+    });
+    i.set_overlay(TransformOverlayView::default());
+    let label = |x, end| SplitLabelView {
+        x,
+        y: 18.0,
+        end,
+        below: false,
+    };
+    i.set_split(SplitView {
+        visible: true,
+        line: OverlayBox {
+            x: 294.0,
+            y: 163.875,
+            width: 2.0,
+            height: 303.75,
+        },
+        rotation: 0.0,
+        before: label(30.0, false),
+        after: label(558.0, true),
+        at: 0.5,
+        step: 0.05,
+        reversed: false,
+    });
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("editor-color-split", &render(&window));
 }
 
 #[test]

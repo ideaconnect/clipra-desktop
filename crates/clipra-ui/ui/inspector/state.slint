@@ -130,6 +130,10 @@ export struct ColorTabView {
     paste: string,
     // Auto is looking at the frame.
     busy: bool,
+    // The clip has a picture of its own, so the preview can split it into before and after
+    // (#15; adjustment clips cannot), and whether the split is on.
+    can-split: bool,
+    split: bool,
 }
 
 export struct AudioTabView {
@@ -233,8 +237,38 @@ export struct TransformOverlayView {
     stem: OverlayBox,
 }
 
-// The pointer's shape over the preview's handles.
-export enum OverlayCursor { none, move, resize-nwse, resize-nesw, rotate, crop }
+// A label of the before and after split: the point it is placed at, and which way it goes from
+// there (`end`: its right edge is at `x`; `below`: its bottom edge is at `y`), so that it stays
+// on the picture.
+export struct SplitLabelView {
+    x: length,
+    y: length,
+    end: bool,
+    below: bool,
+}
+
+// The Color tab's before and after split on the preview (#15; mobile `SplitOverlay`): a
+// divider across the selected clip's picture with a round handle in its middle, "Before" at the
+// top corner of the ungraded side and "After" at the graded side's.
+export struct SplitView {
+    visible: bool,
+    // The divider: its centre (where the handle is), its width and length, before it is turned
+    // by `rotation` degrees clockwise.
+    line: OverlayBox,
+    rotation: float,
+    before: SplitLabelView,
+    after: SplitLabelView,
+    // Where the divider is, 0..1 across the clip's source: left of it the picture is ungraded.
+    at: float,
+    // How far Left or Right moves it, 0..1.
+    step: float,
+    // The source's left is on the screen's right (a flipped clip): Left and Right swap.
+    reversed: bool,
+}
+
+// The pointer's shape over the preview's handles (`split`: over the picture while the before
+// and after split is on).
+export enum OverlayCursor { none, move, resize-nwse, resize-nesw, rotate, crop, split }
 
 export global InspectorState {
     in property <bool> has-selection;
@@ -284,6 +318,11 @@ export global InspectorState {
     callback lut-picked(index: int);
     callback import-lut();
     callback paste-color();
+    // The before and after split on the preview: the switch, and the divider's handle moved by
+    // the keyboard (`steps` of `split.step` across the source, negative towards its left).
+    in property <SplitView> split;
+    callback split-toggled(on: bool);
+    callback split-stepped(steps: int);
 
     // Audio.
     in property <AudioTabView> audio;
