@@ -497,6 +497,7 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     // Clip.
     state.on_transform_edited(|f, t| with_editor(|e, ui| e.transform_edited(ui, f, &t)));
     state.on_blend_picked(|i| with_editor(|e, ui| e.blend_picked(ui, i)));
+    state.on_cell_picked(|i| with_editor(|e, ui| e.cell_picked(ui, i)));
     state.on_crop(|| with_editor(|e, ui| e.crop_toggled(ui)));
     state.on_flip(|| with_editor(|e, ui| e.flip(ui)));
     state.on_fit_to_frame(|| with_editor(|e, ui| e.fit_to_frame(ui)));

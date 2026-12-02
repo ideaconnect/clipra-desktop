@@ -86,6 +86,10 @@ export struct ClipInspectorView {
     fitted: bool,
     // The preview's handles crop instead of moving.
     cropping: bool,
+    // The mosaic layout's cells, 0 in a Single project (no cell picker), and the choice
+    // marked: the cell the clip shows in, -1 over the whole frame.
+    cells: int,
+    cell: int,
 }
 
 // One of the eight hue ranges of HSL, as a swatch of its centre hue.
@@ -293,6 +297,8 @@ export global InspectorState {
     // The typed text of a transform field, on Enter or when focus leaves it.
     callback transform-edited(field: TransformField, text: string);
     callback blend-picked(index: int);
+    // A mosaic cell picked: 0 to cells - 1, -1 the whole frame.
+    callback cell-picked(cell: int);
     callback crop();
     callback flip();
     callback fit-to-frame();

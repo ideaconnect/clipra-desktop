@@ -1,11 +1,12 @@
-//! The Clip tab (mobile tablet `ClipTab`, and the Layers board's keyframe row and Reset):
-//! transform, keyframes, opacity, blend, crop, flip, fit, and the clip's effects.
+//! The Clip tab (mobile tablet `ClipTab`, and the Layers board's keyframe row, Reset and cell
+//! picker): transform, keyframes, the mosaic cell, opacity, blend, crop, flip, fit, and the clip's
+//! effects.
 
 use std::rc::Rc;
 
 use clipra_model::{
-    BlendMode, Clip, Easing, Fit, KeyframeTarget, Keyframes, MoveKeyframe, Project, SetBlend,
-    SetKeyframeEasing, ToggleKeyframe, Transform,
+    BlendMode, Clip, Easing, Fit, KeyframeTarget, Keyframes, Layout, MoveKeyframe, Project,
+    SetBlend, SetCell, SetKeyframeEasing, ToggleKeyframe, Transform,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -67,6 +68,28 @@ pub(super) fn with_field(
     Some(t)
 }
 
+/// The cell picker of `layout` (mobile `CellPicker`): its cells, 0 in a Single project,
+/// which has no picker, and the choice marked for a clip in `cell`: -1 the whole frame, else the
+/// cell it shows in. A cell the layout doesn't have folds back into it, as `Cells::rect` draws it.
+pub(super) fn cell_choice(layout: Layout, cell: Option<i32>) -> (i32, i32) {
+    let cells = layout.cells();
+    if cells <= 1 {
+        return (0, -1);
+    }
+    (cells, cell.map_or(-1, |c| c.rem_euclid(cells)))
+}
+
+/// What a pick in the cell picker does (mobile `setCell`): `index` -1 puts `clip` over the whole
+/// frame, 0 and on in that cell. `None` when the choice is marked already, so the clip keeps the
+/// cell it had, or `layout` has no such cell.
+pub(super) fn cell_command(layout: Layout, clip: &Clip, index: i32) -> Option<SetCell> {
+    let (cells, marked) = cell_choice(layout, clip.cell);
+    if index == marked || !(-1..cells).contains(&index) {
+        return None;
+    }
+    Some(SetCell::new(clip.id.clone(), (index >= 0).then_some(index)))
+}
+
 /// Fit or Fill swapped, the clip back in the middle at its full size (mobile).
 pub(super) fn fit_swapped(t: Transform) -> Transform {
     Transform {
@@ -115,6 +138,7 @@ impl EditorVm {
             .keyframe_at(time)
             .map(|k| k.easing)
             .or(clip.opacity.keyframe_at(time).map(|k| k.easing));
+        let (cells, cell) = cell_choice(project.format.layout, clip.cell);
         ClipInspectorView {
             name: super::super::label_of(clip, asset).into(),
             kind: super::super::kind_of(clip, asset),
@@ -158,6 +182,8 @@ impl EditorVm {
             flipped: transform.flip_horizontal,
             fitted: transform.fit == Fit::Fit,
             cropping: self.inspector.cropping,
+            cells,
+            cell,
         }
     }
 
@@ -232,6 +258,18 @@ impl EditorVm {
             }
         }
         self.refresh_inspector(ui);
+    }
+
+    /// A mosaic cell picked: -1 the whole frame. One undo step; a clip on a locked layer
+    /// stays where it is, and the editor says why.
+    pub(super) fn cell_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        let layout = self.project().format.layout;
+        if let Some(command) = cell_command(layout, &clip, index) {
+            self.edit(ui, command);
+        }
     }
 
     // Opacity and blend (#20).
@@ -408,6 +446,91 @@ mod tests {
         assert_eq!((fitted.x, fitted.y, fitted.scale), (0.0, 0.0, 1.0));
         assert_eq!(fitted.rotation, 10.0);
         assert_eq!(fit_swapped(fitted).fit, Fit::Fill);
+    }
+
+    /// A mosaic in `layout` with a photo in its third cell, on L1.
+    fn mosaic(layout: Layout) -> Project {
+        let mut project = Project::new("p", "Mosaic");
+        project.format.layout = layout;
+        let mut photo = Clip::new("c", clipra_model::ClipType::Photo, 0, 2_000_000);
+        photo.cell = Some(2);
+        let mut layer = clipra_model::Layer::new("L1");
+        layer.clips.push(photo);
+        project.layers = vec![layer];
+        project
+    }
+
+    #[test]
+    fn the_cell_picker_shows_in_a_mosaic_with_the_clips_cell_marked() {
+        // A Single project has no picker, whatever cell a clip kept from another layout.
+        assert_eq!(cell_choice(Layout::Single, None), (0, -1));
+        assert_eq!(cell_choice(Layout::Single, Some(2)), (0, -1));
+        // Whole frame, then one choice per cell.
+        assert_eq!(cell_choice(Layout::Split2, None), (2, -1));
+        assert_eq!(cell_choice(Layout::Split3, Some(0)), (3, 0));
+        assert_eq!(cell_choice(Layout::Grid2x2, Some(2)), (4, 2));
+        assert_eq!(cell_choice(Layout::Grid3x3, Some(8)), (9, 8));
+        // A cell kept from a 3×3 layout is marked where it shows, as `Cells::rect` folds it;
+        // a negative one too (Kotlin's `mod`), not as the whole frame.
+        assert_eq!(cell_choice(Layout::Split2, Some(5)), (2, 1));
+        assert_eq!(cell_choice(Layout::Grid2x2, Some(-1)), (4, 3));
+    }
+
+    #[test]
+    fn a_picked_cell_is_one_undo_step() {
+        let project = mosaic(Layout::Grid2x2);
+        let clip = project.find_clip("c").unwrap().1.clone();
+        let mut history = clipra_model::EditHistory::new(project.clone());
+        // Cell 4 is index 3.
+        let command = cell_command(Layout::Grid2x2, &clip, 3).unwrap();
+        assert_eq!(command, SetCell::new("c", Some(3)));
+        let moved = history.apply(command).unwrap();
+        assert_eq!(moved.find_clip("c").unwrap().1.cell, Some(3));
+        assert_eq!(*history.undo(), project);
+        assert!(!history.can_undo());
+        // Whole frame takes it out of the cells.
+        let command = cell_command(Layout::Grid2x2, &clip, -1).unwrap();
+        assert_eq!(command, SetCell::new("c", None));
+        let whole = command.apply(&project).unwrap();
+        assert_eq!(whole.find_clip("c").unwrap().1.cell, None);
+    }
+
+    #[test]
+    fn a_pick_that_changes_nothing_is_no_edit() {
+        let project = mosaic(Layout::Grid2x2);
+        let clip = project.find_clip("c").unwrap().1.clone();
+        // The marked choice, and choices the layout doesn't have.
+        assert_eq!(cell_command(Layout::Grid2x2, &clip, 2), None);
+        assert_eq!(cell_command(Layout::Grid2x2, &clip, 4), None);
+        assert_eq!(cell_command(Layout::Grid2x2, &clip, -2), None);
+        assert_eq!(cell_command(Layout::Single, &clip, 0), None);
+        // A clip whose cell folds into the marked one keeps its own number.
+        let folded = Clip {
+            cell: Some(6),
+            ..clip.clone()
+        };
+        assert_eq!(cell_command(Layout::Split2, &folded, 0), None);
+        assert_eq!(
+            cell_command(Layout::Split2, &folded, 1),
+            Some(SetCell::new("c", Some(1)))
+        );
+        let whole = Clip { cell: None, ..clip };
+        assert_eq!(cell_command(Layout::Grid2x2, &whole, -1), None);
+    }
+
+    #[test]
+    fn a_clip_on_a_locked_layer_keeps_its_cell() {
+        let project = mosaic(Layout::Grid2x2);
+        let locked = clipra_model::SetLayerLocked::new(project.layers[0].id.clone(), true)
+            .apply(&project)
+            .unwrap();
+        let clip = locked.find_clip("c").unwrap().1.clone();
+        let refused = cell_command(Layout::Grid2x2, &clip, 0)
+            .unwrap()
+            .apply(&locked)
+            .unwrap_err();
+        // What the editor says (`message_of`): the layer is locked.
+        assert_eq!(refused.reason, clipra_model::Reason::LayerLocked);
     }
 
     #[test]

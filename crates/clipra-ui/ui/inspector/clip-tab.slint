@@ -1,5 +1,6 @@
-// The Clip tab (TabletEditor board; mobile `ClipTab` and the Layers board's keyframe row):
-// transform with keyframes, opacity, blend, crop, flip, fit, and the clip's effects.
+// The Clip tab (TabletEditor board; mobile `ClipTab` and the Layers board's keyframe row and
+// cell picker): transform with keyframes, the mosaic cell, opacity, blend, crop, flip, fit, and
+// the clip's effects.
 
 import { Theme } from "../theme.slint";
 import { FocusStart, Icons, Pressable } from "../components/base.slint";
@@ -123,6 +124,40 @@ export component ClipTab inherits VerticalLayout {
             enabled: InspectorState.clip.can-key;
             clicked => {
                 InspectorState.toggle-keyframe();
+            }
+        }
+    }
+
+    // The mosaic cell the clip is in (mobile `CellPicker`): the whole frame, or one of the
+    // layout's cells, numbered row by row from the top left. A Single project has none.
+    if InspectorState.clip.cells > 1: FlexboxLayout {
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        accessible-role: radio-group;
+        accessible-label: @tr("Cell");
+        Text {
+            height: 32px;
+            text: @tr("Cell");
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Chip {
+            height: 32px;
+            text: @tr("Whole frame");
+            selected: InspectorState.clip.cell < 0;
+            clicked => {
+                InspectorState.cell-picked(-1);
+            }
+        }
+        for cell in InspectorState.clip.cells: Chip {
+            height: 32px;
+            text: "\{cell + 1}";
+            accessible-label: @tr("Cell {}", cell + 1);
+            selected: InspectorState.clip.cell == cell;
+            clicked => {
+                InspectorState.cell-picked(cell);
             }
         }
     }

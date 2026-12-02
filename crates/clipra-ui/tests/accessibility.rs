@@ -1443,6 +1443,123 @@ fn loudness_targets_are_a_choice_of_one() {
     slint::select_bundled_translation("").unwrap();
 }
 
+/// The Clip tab's cell picker (#20, mobile `CellPicker`): only in a mosaic project, a radio
+/// group under the Transform heading with Whole frame and a choice per cell, each named for the
+/// screen reader ("Cell 2") and reached by Tab in order; the clip's own is checked, and a pick,
+/// by click or key, reaches `cell-picked`.
+#[test]
+fn the_cell_picker_names_each_cell() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_tab(InspectorTab::Clip);
+    i.set_tab_index(0);
+    let clip = |cells: i32, cell: i32| ClipInspectorView {
+        name: "sunset.mp4".into(),
+        kind: ClipKind::Video,
+        layer: 2,
+        length: "9.2 s".into(),
+        cells,
+        cell,
+        ..Default::default()
+    };
+    let named = |label: &str, role: AccessibleRole| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .filter(|e| e.accessible_role() == Some(role))
+            .collect::<Vec<_>>()
+    };
+    let choice = |label: &str| {
+        named(label, AccessibleRole::RadioButton)
+            .pop()
+            .unwrap_or_else(|| panic!("no choice {label:?}"))
+    };
+    let checked = || {
+        app.root_element()
+            .query_descendants()
+            .find_all()
+            .into_iter()
+            .filter(|e| {
+                e.accessible_role() == Some(AccessibleRole::RadioButton)
+                    && e.accessible_checked() == Some(true)
+            })
+            .filter_map(|e| e.accessible_label().map(|l| l.to_string()))
+            .filter(|l| l == "Whole frame" || l.starts_with("Cell "))
+            .collect::<Vec<_>>()
+    };
+
+    // A Single project has no cells to pick.
+    i.set_clip(clip(0, -1));
+    settle(&app);
+    assert!(named("Cell", AccessibleRole::RadioGroup).is_empty());
+    assert!(named("Whole frame", AccessibleRole::RadioButton).is_empty());
+
+    // A 2×2 mosaic, the clip in its third cell.
+    i.set_clip(clip(4, 2));
+    settle(&app);
+    assert_eq!(named("Cell", AccessibleRole::RadioGroup).len(), 1);
+    let names = ["Whole frame", "Cell 1", "Cell 2", "Cell 3", "Cell 4"];
+    for name in names {
+        choice(name);
+    }
+    assert_eq!(checked(), ["Cell 3"]);
+    let mut problems = Vec::new();
+    audit(&app, "Inspector, Clip, 2×2 mosaic", &mut problems);
+    let stops = check_tab_stops(&app, "Inspector, Clip, 2×2 mosaic", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let at = stops
+        .iter()
+        .position(|s| s == "Whole frame")
+        .unwrap_or_else(|| panic!("Tab never reaches Whole frame: {stops:?}"));
+    assert_eq!(stops[at..at + names.len()], names, "{stops:?}");
+    // Under the Transform heading, before the number fields.
+    let reset = stops.iter().position(|s| s == "Reset transform").unwrap();
+    let x = stops.iter().position(|s| s == "X").unwrap();
+    assert!(reset < at && at + names.len() <= x, "{stops:?}");
+
+    // Over the whole frame.
+    i.set_clip(clip(4, -1));
+    settle(&app);
+    assert_eq!(checked(), ["Whole frame"]);
+
+    // A pick asks for the cell; the clip's own stays checked until the view says otherwise.
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    i.on_cell_picked(move |cell| log.borrow_mut().push(cell));
+    choice("Cell 2").invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(*picked.borrow(), [1]);
+    assert_eq!(checked(), ["Whole frame"]);
+    // By key: Space on Cell 4, then the view the edit gives keeps the keyboard there; Enter on
+    // Cell 3.
+    app.invoke_focus_shortcuts();
+    while focused_label(&app) != "Cell 4" {
+        press(&app, Key::Tab);
+    }
+    assert_eq!(focus(&app).unwrap().role, AccessibleRole::RadioButton);
+    press(&app, " ");
+    i.set_clip(clip(4, 3));
+    settle(&app);
+    assert_eq!(focused_label(&app), "Cell 4");
+    assert_eq!(checked(), ["Cell 4"]);
+    press_with(&app, Key::Shift, Key::Tab);
+    assert_eq!(focused_label(&app), "Cell 3");
+    press(&app, Key::Return);
+    assert_eq!(*picked.borrow(), [1, 3, 2]);
+
+    // A 3×3 mosaic has nine.
+    i.set_clip(clip(9, 8));
+    settle(&app);
+    assert_eq!(checked(), ["Cell 9"]);
+
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    assert_eq!(named("Pole", AccessibleRole::RadioGroup).len(), 1);
+    choice("Cały kadr");
+    choice("Pole 9");
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// #21: a resolution the chosen codec's encoder can't encode stays in the row, announced as
 /// unavailable, with the reason under the row; neither a click nor the screen reader's action
 /// picks it. The frame rates, which disable nothing, stay as they were.
