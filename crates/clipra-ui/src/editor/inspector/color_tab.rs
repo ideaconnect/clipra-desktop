@@ -1,5 +1,5 @@
 //! The Color tab (mobile tablet `ColorTab` and the Color board's Auto and LUT import; spec
-//! section 9): the four main sliders (-100 to +100) shown live, Auto, Reset, the LUT with
+//! section 9): the six main sliders (-100 to +100) shown live, Auto, Reset, the LUT with
 //! imported `.cube` files and its strength, and paste to the other clips.
 
 use std::rc::Rc;
@@ -43,6 +43,8 @@ pub(super) fn with_slider(grade: &ColorGrade, slider: InspectorSlider, value: f3
         InspectorSlider::Contrast => grade.contrast = step,
         InspectorSlider::Saturation => grade.saturation = step,
         InspectorSlider::Temperature => grade.temperature = step,
+        InspectorSlider::Tint => grade.tint = step,
+        InspectorSlider::Vignette => grade.vignette = step,
         InspectorSlider::LutStrength => grade.lut_strength = value.clamp(0.0, 1.0),
         _ => {}
     }
@@ -104,6 +106,8 @@ impl EditorVm {
         let (contrast, contrast_text) = value(grade.contrast);
         let (saturation, saturation_text) = value(grade.saturation);
         let (temperature, temperature_text) = value(grade.temperature);
+        let (tint, tint_text) = value(grade.tint);
+        let (vignette, vignette_text) = value(grade.vignette);
         ColorTabView {
             exposure,
             exposure_text,
@@ -113,6 +117,10 @@ impl EditorVm {
             saturation_text,
             temperature,
             temperature_text,
+            tint,
+            tint_text,
+            vignette,
+            vignette_text,
             luts: ModelRc::new(VecModel::from(luts)),
             has_lut: grade.lut.is_some(),
             lut_strength: grade.lut_strength,
@@ -319,6 +327,11 @@ mod tests {
         );
         assert_eq!(
             with_slider(&grade, InspectorSlider::Temperature, -130.0).temperature,
+            -100.0
+        );
+        assert_eq!(with_slider(&grade, InspectorSlider::Tint, 10.4).tint, 10.0);
+        assert_eq!(
+            with_slider(&grade, InspectorSlider::Vignette, -130.0).vignette,
             -100.0
         );
         assert_eq!(

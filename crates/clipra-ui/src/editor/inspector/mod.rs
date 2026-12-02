@@ -343,6 +343,8 @@ impl EditorVm {
             | InspectorSlider::Contrast
             | InspectorSlider::Saturation
             | InspectorSlider::Temperature
+            | InspectorSlider::Tint
+            | InspectorSlider::Vignette
             | InspectorSlider::LutStrength => self.grade_moved(ui),
             InspectorSlider::Volume
             | InspectorSlider::CleanupStrength
@@ -389,6 +391,8 @@ impl EditorVm {
             | InspectorSlider::Contrast
             | InspectorSlider::Saturation
             | InspectorSlider::Temperature
+            | InspectorSlider::Tint
+            | InspectorSlider::Vignette
             | InspectorSlider::LutStrength => self.commit_grade(ui, slider, value),
             InspectorSlider::Volume
             | InspectorSlider::CleanupStrength
