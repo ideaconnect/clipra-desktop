@@ -44,6 +44,7 @@ mod missing;
 mod proxies;
 mod replace;
 mod reversed;
+mod shuttle;
 mod sound;
 mod stabilize;
 
@@ -136,8 +137,8 @@ pub struct EditorVm {
     settle_cap: Instant,
     /// The time last drawn.
     shown_us: i64,
-    /// J: playing backwards at this many times real time, since the instant.
-    reverse: Option<(f64, Instant)>,
+    /// J, and L above 1x: the scan under way, if any (spec 3.1, "press again to speed up").
+    shuttle: Option<shuttle::Shuttle>,
     /// Linked was pressed on an unlinked clip: the next clip clicked is linked with it.
     linking: Option<String>,
     clipboard: Vec<Clip>,
@@ -222,7 +223,7 @@ impl EditorVm {
             settle_until: Instant::now() + SETTLE,
             settle_cap: Instant::now() + SETTLE_CAP,
             shown_us: -1,
-            reverse: None,
+            shuttle: None,
             linking: None,
             clipboard: Vec::new(),
             message: None,
@@ -253,7 +254,7 @@ impl EditorVm {
 
     /// Another screen (Settings, Export) opens over the editor: the preview stops.
     pub fn pause(&mut self) {
-        self.reverse = None;
+        self.shuttle = None;
         self.player.pause();
     }
 
@@ -341,7 +342,7 @@ impl EditorVm {
             layer.muted |= on;
         }
         self.player.set_timeline(Arc::new(timeline));
-        self.reverse = None;
+        self.shuttle = None;
         if on {
             self.player.play();
         } else {
@@ -709,17 +710,24 @@ impl EditorVm {
             _ if control => return false,
             _ if text == " " => self.play_pause(),
             _ if lower == "k" => {
-                self.reverse = None;
+                self.shuttle = None;
                 self.player.pause();
             }
             _ if lower == "l" => {
-                self.reverse = None;
-                self.player.play();
+                match shuttle::Shuttle::pressed_l(self.shuttle, self.player.is_playing()) {
+                    Some(scan) => {
+                        self.player.pause();
+                        self.shuttle = Some(scan);
+                    }
+                    None => {
+                        self.shuttle = None;
+                        self.player.play();
+                    }
+                }
             }
             _ if lower == "j" => {
                 self.player.pause();
-                let speed = self.reverse.map_or(1.0, |(s, _)| (s * 2.0).min(8.0));
-                self.reverse = Some((speed, Instant::now()));
+                self.shuttle = Some(shuttle::Shuttle::pressed_j(self.shuttle));
             }
             _ if is(Key::LeftArrow) && shift => self.seek_in_view(ui, self.playhead() - 1_000_000),
             _ if is(Key::RightArrow) && shift => self.seek_in_view(ui, self.playhead() + 1_000_000),
@@ -768,7 +776,10 @@ impl EditorVm {
     }
 
     fn play_pause(&mut self) {
-        self.reverse = None;
+        if self.shuttle.take().is_some() {
+            self.player.pause();
+            return;
+        }
         if self.player.is_playing() {
             self.player.pause();
         } else {
@@ -821,11 +832,11 @@ impl EditorVm {
         can.then(|| self.project())
     }
 
-    /// The playhead, whether it plays, the selection and the undo state.
+    /// The playhead, whether it plays (a J or L scan too), the selection and the undo state.
     pub(crate) fn agent_view(&self) -> clipra_control::View {
         clipra_control::View {
             playhead_us: self.playhead(),
-            playing: self.player.is_playing(),
+            playing: self.player.is_playing() || self.shuttle.is_some(),
             selection: self.selection.clone(),
             can_undo: self.session.can_undo(),
             can_redo: self.session.can_redo(),
@@ -838,8 +849,9 @@ impl EditorVm {
         self.refresh(ui);
     }
 
-    /// Plays from the playhead, or pauses, for an agent.
+    /// Plays from the playhead at 1x, or pauses, for an agent; either ends a J or L scan.
     pub(crate) fn play_for_agent(&mut self, on: bool) {
+        self.shuttle = None;
         if on != self.player.is_playing() {
             self.play_pause();
         }
@@ -896,15 +908,21 @@ impl EditorVm {
         self.follow_playhead(ui);
     }
 
-    /// Turns the page when the playhead nears the right edge or is out of view (while playing,
-    /// and after a jump from the keys or an edit that shortened the project).
+    /// Turns the page when the playhead nears the right edge or is out of view (while playing
+    /// or scanning, and after a jump from the keys or an edit that shortened the project). A
+    /// backward scan (J) turns it the other way: near the left edge, the playhead lands near the
+    /// right one, so the way it goes stays in view.
     fn follow_playhead(&mut self, ui: &Rc<Ui>) {
         let view = ui.window.global::<EditorState>().get_timeline_view_width();
         if view <= 0.0 {
             return;
         }
         let x = self.playhead() as f32 / 1e6 * pixels_per_second(self.zoom);
-        if x > self.scroll + view * 0.95 || x < self.scroll {
+        if self.shuttle.is_some_and(shuttle::Shuttle::is_backward) {
+            if x < self.scroll + view * 0.05 || x > self.scroll + view {
+                self.scroll_to(ui, x - view * 0.9);
+            }
+        } else if x > self.scroll + view * 0.95 || x < self.scroll {
             self.scroll_to(ui, x - view * 0.1);
         }
     }
@@ -1094,14 +1112,13 @@ impl EditorVm {
         self.check_stabilizing(ui);
         self.tick_captions(ui);
         self.tick_sound(ui);
-        if let Some((speed, since)) = self.reverse {
-            let back = (since.elapsed().as_secs_f64() * speed * 1e6) as i64;
-            self.reverse = Some((speed, Instant::now()));
-            let t = self.playhead() - back;
+        // A scan moved the playhead this tick (its last step too, at the start or the end).
+        let scanned = self.shuttle.is_some();
+        if let Some(scan) = self.shuttle {
+            let dt = scan.since().elapsed();
+            let (t, going) = scan.after(self.playhead(), dt, self.project().duration_us());
+            self.shuttle = going.then(|| scan.ticked());
             self.seek(t);
-            if t <= 0 {
-                self.reverse = None;
-            }
         }
         if self.player.is_playing() && self.player.at_end() {
             self.player.pause();
@@ -1114,8 +1131,9 @@ impl EditorVm {
             let state = ui.window.global::<EditorState>();
             state.set_timecode(labels::timecode(t).into());
             state.set_playhead(t as f32 / 1e6 * pixels_per_second(self.zoom));
-            state.set_playing(playing);
-            if playing {
+            // A scan shows Pause, as Space and the button stop it.
+            state.set_playing(playing || self.shuttle.is_some());
+            if playing || scanned {
                 self.follow_playhead(ui);
             }
             let image = &self.preview.textures[(self.preview.next + 2) % 3];
