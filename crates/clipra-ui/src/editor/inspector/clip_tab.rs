@@ -260,6 +260,13 @@ impl EditorVm {
         self.refresh_inspector(ui);
     }
 
+    /// The clip menu's Crop (#7): cropping starts, or goes on.
+    pub(in crate::editor) fn start_cropping(&mut self, ui: &Rc<Ui>) {
+        if !self.inspector.cropping {
+            self.crop_toggled(ui);
+        }
+    }
+
     /// A mosaic cell picked: -1 the whole frame. One undo step; a clip on a locked layer
     /// stays where it is, and the editor says why.
     pub(super) fn cell_picked(&mut self, ui: &Rc<Ui>, index: i32) {

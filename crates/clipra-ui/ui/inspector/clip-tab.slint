@@ -96,7 +96,24 @@ component KeyframeStrip inherits Rectangle {
 }
 
 export component ClipTab inherits VerticalLayout {
+    // The clip menu's Layer (#7), asked for while the tab was on screen or as it opened.
+    private property <bool> focus-opacity: InspectorState.focus-opacity;
+
     spacing: Theme.space-4;
+
+    init => {
+        root.go-to-opacity();
+    }
+    changed focus-opacity => {
+        root.go-to-opacity();
+    }
+
+    function go-to-opacity() {
+        if InspectorState.focus-opacity {
+            InspectorState.focus-opacity = false;
+            opacity.focus();
+        }
+    }
 
     HorizontalLayout {
         cross-axis-alignment: center;
@@ -271,7 +288,7 @@ export component ClipTab inherits VerticalLayout {
         }
     }
 
-    SliderRow {
+    opacity := SliderRow {
         height: 36px;
         label: @tr("Opacity");
         value: InspectorState.clip.opacity;

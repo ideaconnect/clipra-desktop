@@ -36,10 +36,11 @@ use crate::app::{Ui, post, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
-    ClipKind, ClipMenu, EditorMessage, EditorState, InspectorTab, LayerMenu, LayerView,
-    MediaItemView, MediaSource, TimelineClipView, TimelineTool, TransitionView,
+    ClipKind, EditorMessage, EditorState, InspectorTab, LayerMenu, LayerView, MediaItemView,
+    MediaSource, TimelineClipView, TimelineTool, TransitionView,
 };
 
+mod clip_menu;
 mod missing;
 mod proxies;
 mod replace;
@@ -531,6 +532,13 @@ impl EditorVm {
         self.edit(ui, Place { asset, playhead });
     }
 
+    /// The tool rail's `tool`: its panel in the library column (the clip menu's Filters opens
+    /// Effects).
+    pub(crate) fn show_tool(&mut self, ui: &Rc<Ui>, tool: crate::EditorTool) {
+        ui.window.global::<EditorState>().set_tool(tool);
+        self.refresh_library(ui);
+    }
+
     // The timeline toolbar.
 
     fn tool(&mut self, ui: &Rc<Ui>, tool: TimelineTool) {
@@ -558,19 +566,8 @@ impl EditorVm {
                 }
             }
             TimelineTool::Duplicate => self.on_selected(ui, DuplicateClip::new),
-            TimelineTool::Speed => {
-                // The Speed tab is in the clip's inspector, which Effects and Transitions cover
-                // with their own: the media library comes back so that it shows.
-                let state = ui.window.global::<EditorState>();
-                if matches!(
-                    state.get_tool(),
-                    crate::EditorTool::Effects | crate::EditorTool::Transitions
-                ) {
-                    state.set_tool(crate::EditorTool::Media);
-                    self.refresh(ui);
-                }
-                self.show_tab(ui, InspectorTab::Speed);
-            }
+            // The Speed tab is in the clip's inspector, which other panels can cover.
+            TimelineTool::Speed => self.open_tab(ui, InspectorTab::Speed),
             TimelineTool::Freeze => self.on_selected(ui, |id| FreezeFrame::new(id, playhead)),
             TimelineTool::Stabilize => self.open_stabilize(ui),
             TimelineTool::DetachAudio => self.on_selected(ui, ExtractAudio::new),
@@ -1081,31 +1078,6 @@ impl EditorVm {
         }
     }
 
-    /// An entry of a clip's menu: on that clip, or on the selection that holds it
-    /// (`menu_keeps_selection`).
-    fn clip_menu(&mut self, ui: &Rc<Ui>, index: i32, action: ClipMenu) {
-        let Some(id) = self.clip_at(index) else {
-            return;
-        };
-        if !menu_keeps_selection(&self.selection, &id, action) {
-            self.select(ui, id);
-        }
-        match action {
-            ClipMenu::Split => self.tool(ui, TimelineTool::Split),
-            ClipMenu::Duplicate => self.tool(ui, TimelineTool::Duplicate),
-            ClipMenu::Freeze => self.tool(ui, TimelineTool::Freeze),
-            ClipMenu::DetachAudio => self.tool(ui, TimelineTool::DetachAudio),
-            ClipMenu::Linked => self.tool(ui, TimelineTool::Linked),
-            ClipMenu::Cut => self.copy(true, ui),
-            ClipMenu::Copy => self.copy(false, ui),
-            ClipMenu::Paste => self.paste(ui),
-            ClipMenu::Delete => self.tool(ui, TimelineTool::Delete),
-            ClipMenu::Mask => self.open_masks(ui, -1),
-            ClipMenu::Cutout => self.open_cutout(ui),
-            ClipMenu::Replace => self.replace_media(ui),
-        }
-    }
-
     // Drawing.
 
     /// Draws the preview when it plays or changed; called every few milliseconds.
@@ -1297,6 +1269,7 @@ impl EditorVm {
                     } else {
                         ModelRc::default()
                     },
+                    tools: ModelRc::new(VecModel::from(clip_menu::clip_tools(&project, clip))),
                 });
                 self.clip_ids.push(clip.id.clone());
             }
@@ -1635,10 +1608,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_export(crate::export_vm::open_later);
     // The format pill opens Auto-reframe, a copy of the project in another ratio (#53).
     state.on_format_clicked(crate::reframe::open_later);
-    state.on_tool_changed(|tool| {
-        with_ui(|ui| ui.window.global::<EditorState>().set_tool(tool));
-        with_editor(|e, ui| e.refresh_library(ui));
-    });
+    state.on_tool_changed(|tool| with_editor(|e, ui| e.show_tool(ui, tool)));
     state.on_media_source_changed(|source| {
         with_editor(|e, ui| {
             // Files opens the native dialog; the library keeps showing the project's media.
@@ -1747,79 +1717,9 @@ fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
         .map(|c| c.id.clone())
 }
 
-/// Whether an entry of the clip menu, picked on clip `clicked`, leaves the selection as it is
-/// (#45). Cut, Copy, Paste and Delete work on the whole selection, so a selection that holds
-/// the clip stays. The other entries work on one clip, the first selected: they select the clip
-/// that was right-clicked alone, so that they act on it and the timeline and the inspector show
-/// the clip they act on. Without the clip in the selection, every entry selects it alone, as a
-/// click does. Mobile keeps one selected clip; only desktop selects several (Ctrl+A, an agent's
-/// `select_clips`).
-fn menu_keeps_selection(selection: &[String], clicked: &str, action: ClipMenu) -> bool {
-    match action {
-        ClipMenu::Cut | ClipMenu::Copy | ClipMenu::Paste | ClipMenu::Delete => {
-            selection.iter().any(|id| id == clicked)
-        }
-        ClipMenu::Split
-        | ClipMenu::Duplicate
-        | ClipMenu::Freeze
-        | ClipMenu::DetachAudio
-        | ClipMenu::Linked
-        | ClipMenu::Mask
-        | ClipMenu::Cutout
-        | ClipMenu::Replace => matches!(selection, [only] if only == clicked),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ONE_CLIP_ENTRIES: [ClipMenu; 8] = [
-        ClipMenu::Split,
-        ClipMenu::Duplicate,
-        ClipMenu::Freeze,
-        ClipMenu::DetachAudio,
-        ClipMenu::Linked,
-        ClipMenu::Mask,
-        ClipMenu::Cutout,
-        ClipMenu::Replace,
-    ];
-    const SELECTION_ENTRIES: [ClipMenu; 4] = [
-        ClipMenu::Cut,
-        ClipMenu::Copy,
-        ClipMenu::Paste,
-        ClipMenu::Delete,
-    ];
-
-    fn ids(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|id| id.to_string()).collect()
-    }
-
-    /// After Ctrl+A, Split, Replace and the other one-clip entries picked on a clip further
-    /// along act on that clip, not on the first selected one (#45).
-    #[test]
-    fn one_clip_entries_select_the_right_clicked_clip_alone() {
-        let (all, a, c) = (ids(&["a", "b", "c"]), ids(&["a"]), ids(&["c"]));
-        for action in ONE_CLIP_ENTRIES {
-            assert!(!menu_keeps_selection(&all, "c", action), "{action:?}");
-            assert!(!menu_keeps_selection(&all, "a", action), "{action:?}");
-            assert!(!menu_keeps_selection(&a, "c", action), "{action:?}");
-            // Already the only one selected: nothing to change.
-            assert!(menu_keeps_selection(&c, "c", action), "{action:?}");
-        }
-    }
-
-    #[test]
-    fn cut_copy_paste_and_delete_keep_the_selection_that_holds_the_clip() {
-        let (all, ab, c) = (ids(&["a", "b", "c"]), ids(&["a", "b"]), ids(&["c"]));
-        for action in SELECTION_ENTRIES {
-            assert!(menu_keeps_selection(&all, "c", action), "{action:?}");
-            assert!(menu_keeps_selection(&c, "c", action), "{action:?}");
-            // A clip outside the selection is selected alone, as a click does.
-            assert!(!menu_keeps_selection(&ab, "c", action), "{action:?}");
-            assert!(!menu_keeps_selection(&[], "c", action), "{action:?}");
-        }
-    }
 
     #[test]
     fn a_caption_is_labelled_with_its_words() {

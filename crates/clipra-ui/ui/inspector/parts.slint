@@ -96,6 +96,7 @@ export component SliderRow inherits HorizontalLayout {
 
     spacing: Theme.space-4;
     cross-axis-alignment: center;
+    forward-focus: slider;
 
     changed value => {
         slider.value = root.value;

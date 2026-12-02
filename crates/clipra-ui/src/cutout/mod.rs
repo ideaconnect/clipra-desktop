@@ -283,7 +283,7 @@ fn asset_of<'p>(project: &'p Project, clip: &Clip) -> Option<&'p MediaAsset> {
 }
 
 /// Clips the Cutout panel opens on: videos and photos, with a picture of their own.
-fn takes_cutout(clip: &Clip) -> bool {
+pub(crate) fn takes_cutout(clip: &Clip) -> bool {
     clip.takes_filters() && clip.source.is_some()
 }
 
