@@ -15,7 +15,9 @@ workspace = true
 [dependencies]
 clipra-media-sys.workspace = true
 clipra-gpu.workspace = true
+clipra-platform.workspace = true
 ash.workspace = true
+libloading.workspace = true
 log.workspace = true
 thiserror.workspace = true
 sha2.workspace = true

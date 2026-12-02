@@ -1,7 +1,8 @@
 //! From a rendered frame to an encoder's input (ADR 0004): a compute pass converts the RGBA
 //! picture to NV12 (BT.709, limited range, the format every export encoder takes) in a buffer,
 //! then, for Vulkan encoders, a raw copy puts the planes into FFmpeg's encoder image on the same
-//! device; for software encoders the NV12 is read back into the frame's memory.
+//! device; for VA-API and software encoders the NV12 is read back into the frame's memory (as it
+//! is for VA-API, which uploads it; planar 4:2:0 for software encoders).
 //!
 //! As for decoding (docs/spikes/m1-shared-device.md), no semaphore goes to the shared queue:
 //! the copy is waited for on the CPU before FFmpeg encodes the frame.
@@ -253,7 +254,7 @@ impl EncodeBridge {
             })
             .map_err(|e| EncodeBridgeError::Gpu(e.to_string()))?;
         if !on_gpu {
-            write_yuv420p(&readback, device, width, height, frame)?;
+            write_into_memory(&readback, device, width, height, frame)?;
         }
         Ok(())
     }
@@ -377,8 +378,10 @@ impl EncodeBridge {
     }
 }
 
-/// Writes NV12 from the readback buffer into a YUV 4:2:0 frame in memory.
-fn write_yuv420p(
+/// Writes NV12 from the readback buffer into a frame in memory: NV12 frames (VA-API encoders)
+/// take it as it is, row by row; YUV 4:2:0 frames (software encoders) get the chroma split into
+/// its two planes.
+fn write_into_memory(
     readback: &wgpu::Buffer,
     device: &wgpu::Device,
     width: u32,
@@ -395,6 +398,7 @@ fn write_yuv420p(
             .get_mapped_range()
             .map_err(|e| EncodeBridgeError::Gpu(e.to_string()))?;
         let (w, h) = (width as usize, height as usize);
+        let nv12 = frame.format() == sys::AVPixelFormat::AV_PIX_FMT_NV12;
         unsafe {
             let f = frame.raw();
             for row in 0..h {
@@ -403,6 +407,11 @@ fn write_yuv420p(
             }
             let uv = &data[w * h..];
             for row in 0..h / 2 {
+                if nv12 {
+                    let dst = (*f).data[1].add(row * (*f).linesize[1] as usize);
+                    std::ptr::copy_nonoverlapping(uv[row * w..].as_ptr(), dst, w);
+                    continue;
+                }
                 let u = (*f).data[1].add(row * (*f).linesize[1] as usize);
                 let v = (*f).data[2].add(row * (*f).linesize[2] as usize);
                 for col in 0..w / 2 {

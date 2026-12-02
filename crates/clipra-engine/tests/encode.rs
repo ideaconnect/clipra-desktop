@@ -1,15 +1,17 @@
 //! Export path: GPU pictures through the NV12 bridge into each allowed encoder, with AAC sound,
 //! muxed to MP4, then decoded back and checked.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use clipra_engine::encode_frame::EncodeBridge;
 use clipra_engine::{read_rgba, upload_frame};
 use clipra_gpu::SharedDevice;
 use clipra_media::{
-    AudioDecoder, AudioEncoder, Demuxer, EncoderBackend, HwDevice, MediaError, Muxer, StreamKind,
-    VideoCodecKind, VideoDecoder, VideoEncoder, VideoEncoderConfig,
+    AudioDecoder, AudioEncoder, Demuxer, EncoderBackend, Frame, HwDevice, MediaError, Muxer,
+    StreamKind, VideoCodecKind, VideoDecoder, VideoEncoder, VideoEncoderConfig, sys,
 };
+use wgpu::util::DeviceExt;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -26,11 +28,13 @@ fn colour(i: i64) -> [f64; 3] {
     }
 }
 
+/// Encodes the test clip into `path` with the encoder `open` gives for its configuration;
+/// `None` when it gives none.
 fn export(
     gpu: &Arc<SharedDevice>,
-    hw: Option<&HwDevice>,
     codec: VideoCodecKind,
     path: &std::path::Path,
+    open: impl FnOnce(VideoEncoderConfig) -> Result<VideoEncoder, MediaError>,
 ) -> Option<EncoderBackend> {
     let config = VideoEncoderConfig {
         codec,
@@ -40,7 +44,7 @@ fn export(
         bitrate: 4_000_000,
         gop: FPS,
     };
-    let mut video = match VideoEncoder::open(config, hw) {
+    let mut video = match open(config) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{codec:?}: no encoder here ({e})");
@@ -241,7 +245,9 @@ fn every_codec_round_trips() {
         VideoCodecKind::Av1,
     ] {
         let path = dir.join(format!("{codec:?}.mp4"));
-        if let Some(backend) = export(&gpu, hw.as_ref(), codec, &path) {
+        if let Some(backend) = export(&gpu, codec, &path, |config| {
+            VideoEncoder::open(config, hw.as_ref())
+        }) {
             println!(
                 "{codec:?}: encoded with {backend:?}, {} bytes",
                 std::fs::metadata(&path).unwrap().len()
@@ -254,4 +260,129 @@ fn every_codec_round_trips() {
         std::fs::remove_dir_all(&dir).ok();
     }
     assert!(done > 0, "no encoder at all");
+}
+
+/// #22: a short clip through each VA-API encoder this machine has, uploaded from NV12 in
+/// memory, muxed, then decoded back and checked. Skipped without VA-API on the GPU (no render
+/// node, as on lavapipe in CI), as the other hardware tests are.
+#[test]
+fn vaapi_encoders_round_trip() {
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => return eprintln!("no GPU to test on: {e}"),
+    };
+    let Ok(hw) = HwDevice::vulkan(gpu.clone()) else {
+        return eprintln!("skipped: no FFmpeg device on the GPU");
+    };
+    let Some(va) = hw.vaapi() else {
+        return eprintln!("skipped: no VA-API on this GPU");
+    };
+    println!("VA-API on {}: {:?}", va.node.display(), va.encode);
+    let dir = std::env::temp_dir().join(format!("clipra-vaapi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for codec in [
+        VideoCodecKind::H264,
+        VideoCodecKind::Hevc,
+        VideoCodecKind::Av1,
+    ] {
+        let Some(encoder) = VideoEncoder::available(codec, Some(&hw))
+            .into_iter()
+            .find(|e| e.backend == EncoderBackend::Vaapi)
+        else {
+            println!("{codec:?}: VA-API doesn't encode it here");
+            continue;
+        };
+        let path = dir.join(format!("{codec:?}.mp4"));
+        let backend = export(&gpu, codec, &path, |config| {
+            VideoEncoder::open_with(encoder, config, Some(&hw))
+        });
+        assert_eq!(backend, Some(EncoderBackend::Vaapi), "{codec:?}");
+        println!(
+            "{codec:?}: encoded with {}, {} bytes",
+            encoder.name,
+            std::fs::metadata(&path).unwrap().len()
+        );
+        check_file(&gpu, &path, codec);
+    }
+    if std::env::var_os("KEEP_ENCODED").is_none() {
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// #22: `fill` into an NV12 frame in memory (a VA-API encoder's input) gives the samples it
+/// gives a planar frame (a software encoder's), the chroma interleaved, each row to the frame's
+/// own line size.
+#[test]
+fn nv12_frames_in_memory_get_the_planar_samples_interleaved() {
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => return eprintln!("no GPU to test on: {e}"),
+    };
+    // 100 is no multiple of FFmpeg's line alignment, so both frames' rows are padded.
+    let (w, h) = (100u32, 36u32);
+    let pixels: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [
+                (x * 255 / w) as u8,
+                (y * 255 / h) as u8,
+                ((x * 7 + y * 13) % 256) as u8,
+                255,
+            ]
+        })
+        .collect();
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &pixels,
+    );
+    let view = texture.create_view(&Default::default());
+    let mut bridge = EncodeBridge::new(gpu.clone()).unwrap();
+    let planar =
+        Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_YUV420P, w as i32, h as i32).unwrap();
+    let nv12 = Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_NV12, w as i32, h as i32).unwrap();
+    bridge.fill(&view, (w, h), &planar).unwrap();
+    bridge.fill(&view, (w, h), &nv12).unwrap();
+
+    let (w, h) = (w as usize, h as usize);
+    let rows = |frame: &Frame, plane: usize, width: usize, height: usize| -> Vec<Vec<u8>> {
+        let (data, stride) = frame.plane(plane).unwrap();
+        assert!(stride > width, "plane {plane}: rows of {stride} bytes");
+        (0..height)
+            .map(|row| data[row * stride..row * stride + width].to_vec())
+            .collect()
+    };
+    assert_eq!(rows(&nv12, 0, w, h), rows(&planar, 0, w, h));
+    let (u, v) = (
+        rows(&planar, 1, w / 2, h / 2),
+        rows(&planar, 2, w / 2, h / 2),
+    );
+    let uv = rows(&nv12, 1, w, h / 2);
+    for row in 0..h / 2 {
+        let interleaved: Vec<u8> = u[row]
+            .iter()
+            .zip(&v[row])
+            .flat_map(|(&cb, &cr)| [cb, cr])
+            .collect();
+        assert_eq!(uv[row], interleaved, "chroma row {row}");
+    }
+    // The picture varies, so swapped or shifted samples would show.
+    for plane in [&u, &v] {
+        let values: HashSet<u8> = plane.iter().flatten().copied().collect();
+        assert!(values.len() > 8, "{} chroma values", values.len());
+    }
 }

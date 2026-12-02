@@ -126,7 +126,7 @@ fn cisco_s_binary_installs_loads_and_encodes() {
     assert!(
         VideoEncoder::available(VideoCodecKind::H264, None)
             .iter()
-            .all(|(name, _)| *name != openh264::ENCODER)
+            .all(|e| e.name != openh264::ENCODER)
     );
     assert!(VideoEncoder::open(config(), None).is_err());
     if runtime && let Some(mapped) = openh264_mapped() {

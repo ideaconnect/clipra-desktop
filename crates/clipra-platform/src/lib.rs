@@ -1,12 +1,13 @@
-//! OS integration: directories, file dialogs, opening files and folders, notifications
-//! (docs/architecture.md, section 10). Everything OS-specific lives here, behind portable
-//! functions, so the rest of the app builds and runs unchanged on Windows later (CLAUDE.md,
-//! coding rules).
+//! OS integration: directories, file dialogs, opening files and folders, notifications, the
+//! GPU's render node (docs/architecture.md, section 10). Everything OS-specific lives here, behind
+//! portable functions, so the rest of the app builds and runs unchanged on Windows later
+//! (CLAUDE.md, coding rules).
 
 mod about;
 mod control;
 mod dialogs;
 mod dirs_;
+mod drm;
 mod network;
 mod notify;
 mod uri;
@@ -17,6 +18,7 @@ pub use control::{
 };
 pub use dialogs::{FileKind, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
+pub use drm::render_node_path;
 pub use network::network_is_metered;
 pub use notify::notify;
 pub use uri::{file_uri, uri_path};
