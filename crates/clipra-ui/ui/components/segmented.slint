@@ -7,7 +7,8 @@ import { Pressable } from "base.slint";
 
 export struct SegmentItem {
     label: string,
-    // An optional second line in Geist Mono ("2160p" under "4K").
+    // An optional second line, in Geist Mono unless the strip says otherwise ("2160p" under
+    // "4K").
     detail: string,
 }
 
@@ -17,12 +18,14 @@ component Segment inherits Pressable {
     in property <bool> on;
     in property <bool> light;
     in property <bool> mono;
+    in property <bool> detail-mono: true;
     in property <length> font-size;
     in property <int> font-weight;
     private property <color> foreground: !root.on ? (root.hovered ? Theme.text-primary : Theme.text-secondary-alt) : root.light ? Theme.background : Theme.on-accent;
 
     background: !root.on ? transparent : root.light ? Theme.text-primary : Theme.accent;
     accessible-label: root.item.label;
+    accessible-description: root.item.detail;
     accessible-item-selectable: true;
     accessible-item-selected: root.on;
 
@@ -42,9 +45,10 @@ component Segment inherits Pressable {
         if root.item.detail != "": Text {
             text: root.item.detail;
             color: !root.on ? Theme.text-secondary : root.light ? Theme.background.with-alpha(0.78) : Theme.on-accent.with-alpha(0.78);
-            font-family: Theme.meta-family;
+            font-family: root.detail-mono ? Theme.meta-family : Theme.body-family;
             font-size: Theme.meta-size;
             horizontal-alignment: center;
+            overflow: elide;
             accessible-role: none;
         }
     }
@@ -65,6 +69,9 @@ component SegmentFrame inherits Rectangle {
     in property <[SegmentItem]> items;
     in-out property <int> current;
     in property <bool> mono;
+    // The detail lines in Geist Mono; off, in the body font under a mono label (the loudness
+    // targets: "-14 LUFS" over "Social, YouTube").
+    in property <bool> detail-mono: true;
     in property <length> segment-height: Theme.size-segment-height;
     // Space between the container's edge and the segments.
     in property <length> inset: Theme.space-1;
@@ -109,6 +116,7 @@ export component TabStrip inherits SegmentFrame {
         on: i == root.current;
         light: true;
         mono: root.mono;
+        detail-mono: root.detail-mono;
         font-size: root.font-size;
         font-weight: root.font-weight;
         accessible-item-index: i;
@@ -132,6 +140,7 @@ export component SegmentedControl inherits SegmentFrame {
         item: item;
         on: i == root.current;
         mono: root.mono;
+        detail-mono: root.detail-mono;
         font-size: root.font-size;
         font-weight: root.font-weight;
         accessible-item-index: i;

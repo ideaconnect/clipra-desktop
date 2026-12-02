@@ -1243,6 +1243,84 @@ fn replace_is_offered_for_media_clips_only() {
     slint::select_bundled_translation("").unwrap();
 }
 
+/// Normalize (#19) offers its three loudness targets as a radio group once it is on: each says
+/// its level and what it is for, the clip's own is checked, and a pick reaches `target-picked`.
+#[test]
+fn loudness_targets_are_a_choice_of_one() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_tab(InspectorTab::Audio);
+    let targets = [
+        ("-14 LUFS", "Social, YouTube"),
+        ("-16 LUFS", "Podcast, voice"),
+        ("-23 LUFS", "Broadcast R128"),
+    ];
+    let audio = |normalize: bool, index: i32| AudioTabView {
+        normalize,
+        target: targets[index as usize].0.into(),
+        targets: model(
+            targets
+                .map(|(label, detail)| SegmentItem {
+                    label: label.into(),
+                    detail: detail.into(),
+                })
+                .to_vec(),
+        ),
+        target_index: index,
+        ..Default::default()
+    };
+    let named = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .filter(|e| e.accessible_role() != Some(AccessibleRole::Text))
+            .collect::<Vec<_>>()
+    };
+    let target = |label: &str| {
+        named(label)
+            .into_iter()
+            .find(|e| e.accessible_role() == Some(AccessibleRole::RadioButton))
+            .unwrap_or_else(|| panic!("no target {label:?}"))
+    };
+
+    // Off, the tab says where it would go and offers no targets.
+    i.set_audio(audio(false, 0));
+    settle(&app);
+    assert!(named("Loudness target").is_empty());
+
+    i.set_audio(audio(true, 1));
+    settle(&app);
+    let group = named("Loudness target");
+    assert_eq!(group.len(), 1);
+    assert_eq!(group[0].accessible_role(), Some(AccessibleRole::RadioGroup));
+    for (index, (label, detail)) in targets.iter().enumerate() {
+        let segment = target(label);
+        assert_eq!(segment.accessible_description().as_deref(), Some(*detail));
+        assert_eq!(segment.accessible_checked(), Some(index == 1), "{label}");
+    }
+    let mut problems = Vec::new();
+    audit(&app, "Inspector, Audio, normalized", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    // A pick asks for the target; the clip's own stays checked until the view says otherwise.
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    i.on_target_picked(move |index| log.borrow_mut().push(index));
+    target("-23 LUFS").invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(*picked.borrow(), [2]);
+    assert_eq!(target("-16 LUFS").accessible_checked(), Some(true));
+    i.set_audio(audio(true, 2));
+    settle(&app);
+    assert_eq!(target("-23 LUFS").accessible_checked(), Some(true));
+    assert_eq!(target("-16 LUFS").accessible_checked(), Some(false));
+
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    assert_eq!(named("Docelowa głośność").len(), 1);
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// From the focus a dialog opened with, the stops Tab goes round, and whether each showed a
 /// ring; panics when Tab leaves the dialog for a control behind it (`behind`).
 fn dialog_stops(app: &AppWindow, behind: &[&str]) -> Vec<(Focus, bool)> {

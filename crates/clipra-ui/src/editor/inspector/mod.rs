@@ -56,6 +56,9 @@ pub(super) struct InspectorVm {
     unmuted: HashMap<String, f32>,
     /// Clips whose loudness is being measured.
     measuring: HashSet<String>,
+    /// The loudness target each clip had when Normalize was turned off: turned on again, it
+    /// goes back to it (mobile `lastTarget`).
+    targets: HashMap<String, i32>,
     /// Auto is looking at a frame.
     auto_busy: bool,
     /// The imported LUTs: id and name.
@@ -83,6 +86,7 @@ impl InspectorVm {
             gesture: None,
             unmuted: HashMap::new(),
             measuring: HashSet::new(),
+            targets: HashMap::new(),
             auto_busy: false,
             luts: imported_luts(&ui.ctx.dirs.luts()),
             revision: 0,
@@ -463,6 +467,7 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_noise_toggled(|on| with_editor(|e, ui| e.noise_toggled(ui, on)));
     state.on_ducking_toggled(|on| with_editor(|e, ui| e.ducking_toggled(ui, on)));
     state.on_beats_toggled(|on| with_editor(|e, ui| e.beats_toggled(ui, on)));
+    state.on_target_picked(|i| with_editor(|e, ui| e.target_picked(ui, i)));
     state.on_engine_picked(|i| with_editor(|e, ui| e.engine_picked(ui, i)));
     state.on_cleanup_to_all(|| with_editor(|e, ui| e.cleanup_to_all(ui)));
     state.on_detach_audio(|| with_editor(|e, ui| e.detach_audio(ui)));

@@ -1,6 +1,6 @@
 // The Audio tab (TabletEditor--audio-tab; mobile `AudioTab`, with the TabletAudio board's
-// controls; spec section 11): volume in dB and mute, fades, normalize to -14 LUFS, noise
-// reduction, AI voice cleanup, ducking, beat markers, and detach to a free layer.
+// controls; spec section 11): volume in dB and mute, fades, normalize to -14, -16 or -23 LUFS,
+// noise reduction, AI voice cleanup, ducking, beat markers, and detach to a free layer.
 
 import { Theme } from "../theme.slint";
 import { Icons } from "../components/base.slint";
@@ -81,13 +81,41 @@ export component AudioTab inherits VerticalLayout {
         }
     }
 
-    SwitchRow {
-        title: @tr("Normalize this clip");
-        detail: InspectorState.audio.measuring ? @tr("Measuring…") : InspectorState.audio.target;
-        checked: InspectorState.audio.normalize;
-        enabled: !InspectorState.audio.measuring;
-        toggled(on) => {
-            InspectorState.normalize-toggled(on);
+    // Normalize, with its three loudness targets (#19; TabletAudio's Normalize loudness card).
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SwitchRow {
+            title: @tr("Normalize this clip");
+            detail: InspectorState.audio.measuring ? @tr("Measuring…") : InspectorState.audio.target;
+            checked: InspectorState.audio.normalize;
+            enabled: !InspectorState.audio.measuring;
+            toggled(on) => {
+                InspectorState.normalize-toggled(on);
+            }
+        }
+        if InspectorState.audio.normalize: SegmentedControl {
+            // The clip's target; a click asks for another.
+            property <int> chosen: InspectorState.audio.target-index;
+            property <int> revision: InspectorState.revision;
+            items: InspectorState.audio.targets;
+            current: self.chosen;
+            mono: true;
+            detail-mono: false;
+            segment-height: 38px;
+            inset: 3px;
+            gap: 4px;
+            container-radius: Theme.radius-segment;
+            label: @tr("Loudness target");
+            changed chosen => {
+                self.current = self.chosen;
+            }
+            changed revision => {
+                self.current = self.chosen;
+            }
+            changed(i) => {
+                InspectorState.target-picked(i);
+                self.current = self.chosen;
+            }
         }
     }
 
