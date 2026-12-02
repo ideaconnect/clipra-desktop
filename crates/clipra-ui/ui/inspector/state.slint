@@ -20,6 +20,10 @@ export enum InspectorSlider {
     temperature,
     tint,
     vignette,
+    // The picked hue range's HSL shift.
+    hsl-hue,
+    hsl-saturation,
+    hsl-luminance,
     lut-strength,
     volume,
     cleanup-strength,
@@ -84,6 +88,14 @@ export struct ClipInspectorView {
     cropping: bool,
 }
 
+// One of the eight hue ranges of HSL, as a swatch of its centre hue.
+export struct HueRangeView {
+    // "Oranges".
+    name: string,
+    swatch: color,
+    selected: bool,
+}
+
 export struct ColorTabView {
     // -100..100, and "+10".
     exposure: float,
@@ -98,6 +110,16 @@ export struct ColorTabView {
     tint-text: string,
     vignette: float,
     vignette-text: string,
+    // HSL: the eight hue ranges, one picked, and the picked one's shift (-100..100, "+10").
+    hues: [HueRangeView],
+    // "Adjusting oranges only, for example skin tones or sky".
+    hsl-hint: string,
+    hsl-hue: float,
+    hsl-hue-text: string,
+    hsl-saturation: float,
+    hsl-saturation-text: string,
+    hsl-luminance: float,
+    hsl-luminance-text: string,
     // None, the built-in LUTs, then the imported ones.
     luts: [ChoiceView],
     has-lut: bool,
@@ -257,6 +279,8 @@ export global InspectorState {
     in property <ColorTabView> color;
     callback auto-color();
     callback reset-color();
+    // The hue range HSL changes, by its place in `color.hues`.
+    callback hue-range-picked(index: int);
     callback lut-picked(index: int);
     callback import-lut();
     callback paste-color();

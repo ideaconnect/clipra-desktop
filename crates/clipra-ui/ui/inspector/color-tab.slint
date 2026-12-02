@@ -1,12 +1,13 @@
 // The Color tab (TabletEditor--color-tab; mobile `ColorTab`; spec section 9): Auto and Reset,
-// the six main sliders, the LUT with imported .cube files and its strength, and paste to the
-// other clips.
+// the six main sliders, HSL (Color--hsl; mobile `HslTab`), the LUT with imported .cube files
+// and its strength, and paste to the other clips.
 
 import { Theme } from "../theme.slint";
 import { SecondaryButton } from "../components/buttons.slint";
 import { AddChip, Chip, ChipLook } from "../components/chips.slint";
+import { Pressable } from "../components/base.slint";
 import { SectionLabel } from "../components/controls.slint";
-import { InspectorSlider, InspectorState } from "state.slint";
+import { HueRangeView, InspectorSlider, InspectorState } from "state.slint";
 import { SliderRow, SmallButton } from "parts.slint";
 
 // A grade slider, -100 to +100.
@@ -28,6 +29,29 @@ component GradeRow inherits SliderRow {
     }
     typed(t) => {
         InspectorState.slider-typed(root.slider, t);
+    }
+}
+
+// A hue range of HSL, as a round swatch of its centre hue; the picked one is ringed in the
+// accent (mobile `HslTab`: 40 with a 2 ring around a 30 swatch).
+component HueSwatch inherits Pressable {
+    in property <HueRangeView> range;
+
+    width: 30px;
+    height: 30px;
+    border-radius: self.width / 2;
+    border-width: 2px;
+    border-color: root.range.selected ? Theme.accent : root.hovered ? Theme.border-strong : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.range.name;
+    accessible-checkable: true;
+    accessible-checked: root.range.selected;
+
+    Rectangle {
+        width: parent.width - 8px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.range.swatch;
     }
 }
 
@@ -97,6 +121,52 @@ export component ColorTab inherits VerticalLayout {
             label: @tr("Vignette");
             value: InspectorState.color.vignette;
             text: InspectorState.color.vignette-text;
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-2;
+        SectionLabel {
+            text: @tr("HSL");
+            small: true;
+        }
+        HorizontalLayout {
+            alignment: space-between;
+            accessible-role: radio-group;
+            accessible-label: @tr("Hue range");
+            for range[i] in InspectorState.color.hues: HueSwatch {
+                range: range;
+                clicked => {
+                    InspectorState.hue-range-picked(i);
+                }
+            }
+        }
+        Text {
+            text: InspectorState.color.hsl-hint;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            spacing: Theme.space-1;
+            GradeRow {
+                slider: InspectorSlider.hsl-hue;
+                label: @tr("Hue");
+                value: InspectorState.color.hsl-hue;
+                text: InspectorState.color.hsl-hue-text;
+            }
+            GradeRow {
+                slider: InspectorSlider.hsl-saturation;
+                label: @tr("Saturation");
+                value: InspectorState.color.hsl-saturation;
+                text: InspectorState.color.hsl-saturation-text;
+            }
+            GradeRow {
+                slider: InspectorSlider.hsl-luminance;
+                label: @tr("Luminance");
+                value: InspectorState.color.hsl-luminance;
+                text: InspectorState.color.hsl-luminance-text;
+            }
         }
     }
 

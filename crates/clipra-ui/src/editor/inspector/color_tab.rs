@@ -1,6 +1,7 @@
-//! The Color tab (mobile tablet `ColorTab` and the Color board's Auto and LUT import; spec
-//! section 9): the six main sliders (-100 to +100) shown live, Auto, Reset, the LUT with
-//! imported `.cube` files and its strength, and paste to the other clips.
+//! The Color tab (mobile tablet `ColorTab` and the Color board's Auto, HSL and LUT import; spec
+//! section 9): the six main sliders (-100 to +100) shown live, Auto, Reset, HSL for one of the
+//! eight hue ranges at a time, the LUT with imported `.cube` files and its strength, and paste to
+//! the other clips.
 
 use std::rc::Rc;
 
@@ -9,20 +10,49 @@ use clipra_engine::jobs::Priority;
 use clipra_engine::render::live_edits::LiveColor;
 use clipra_engine::render::project_render::MediaResolver;
 use clipra_engine::resolver::{DesktopResolver, import_lut};
-use clipra_model::color_math::{AutoColor, ColorStats};
+use clipra_model::color_math::{AutoColor, ColorMath, ColorStats};
 use clipra_model::cube_lut::{CubeLut, Luts};
-use clipra_model::{Clip, ColorGrade, PasteColor, Project, SetColor};
+use clipra_model::{Clip, ColorGrade, HueRange, PasteColor, Project, SetColor};
 use clipra_platform::{FileKind, pick_files};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{EditorVm, format, imported_luts};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
-use crate::tr::{tr, tr_n};
-use crate::{ChoiceView, ColorTabView, EditorMessage, InspectorSlider, InspectorState};
+use crate::tr::{tr, tr_n, trf};
+use crate::{
+    ChoiceView, ColorTabView, EditorMessage, HueRangeView, InspectorSlider, InspectorState,
+};
 
 /// Auto looks at the frame this small (mobile `AUTO_SIDE`).
 const AUTO_SIDE: u32 = 256;
+
+/// The HSL swatches show each range's centre hue this saturated and light (mobile).
+const SWATCH_SATURATION: f32 = 0.75;
+const SWATCH_LIGHTNESS: f32 = 0.55;
+
+/// The hue range HSL changes when the editor opens (mobile `initialRange`).
+pub(super) const FIRST_HUE_RANGE: HueRange = HueRange::Oranges;
+
+fn hue_name(range: HueRange) -> String {
+    match range {
+        HueRange::Reds => tr("Reds"),
+        HueRange::Oranges => tr("Oranges"),
+        HueRange::Yellows => tr("Yellows"),
+        HueRange::Greens => tr("Greens"),
+        HueRange::Aquas => tr("Aquas"),
+        HueRange::Blues => tr("Blues"),
+        HueRange::Purples => tr("Purples"),
+        HueRange::Magentas => tr("Magentas"),
+    }
+}
+
+/// The swatch of `range`: its centre hue.
+fn swatch(range: HueRange) -> slint::Color {
+    let [r, g, b] = ColorMath::hsl_to_rgb(range.degrees(), SWATCH_SATURATION, SWATCH_LIGHTNESS)
+        .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+    slint::Color::from_rgb_u8(r, g, b)
+}
 
 fn lut_label(name: &str) -> String {
     match name {
@@ -34,10 +64,17 @@ fn lut_label(name: &str) -> String {
     }
 }
 
-/// `grade` with the slider's value: grades in whole steps, the LUT's strength 0 to 1.
-pub(super) fn with_slider(grade: &ColorGrade, slider: InspectorSlider, value: f32) -> ColorGrade {
+/// `grade` with the slider's value: grades in whole steps, the HSL sliders in `range`'s shift,
+/// the LUT's strength 0 to 1. A range shifted back to nothing leaves the grade.
+pub(super) fn with_slider(
+    grade: &ColorGrade,
+    range: HueRange,
+    slider: InspectorSlider,
+    value: f32,
+) -> ColorGrade {
     let step = value.clamp(-100.0, 100.0).round();
     let mut grade = grade.clone();
+    let mut shift = grade.hsl.get(&range).copied().unwrap_or_default();
     match slider {
         InspectorSlider::Exposure => grade.exposure = step,
         InspectorSlider::Contrast => grade.contrast = step,
@@ -45,10 +82,53 @@ pub(super) fn with_slider(grade: &ColorGrade, slider: InspectorSlider, value: f3
         InspectorSlider::Temperature => grade.temperature = step,
         InspectorSlider::Tint => grade.tint = step,
         InspectorSlider::Vignette => grade.vignette = step,
+        InspectorSlider::HslHue => shift.hue = step,
+        InspectorSlider::HslSaturation => shift.saturation = step,
+        InspectorSlider::HslLuminance => shift.luminance = step,
         InspectorSlider::LutStrength => grade.lut_strength = value.clamp(0.0, 1.0),
-        _ => {}
+        _ => return grade,
+    }
+    if matches!(
+        slider,
+        InspectorSlider::HslHue | InspectorSlider::HslSaturation | InspectorSlider::HslLuminance
+    ) {
+        if shift.is_neutral() {
+            grade.hsl.remove(&range);
+        } else {
+            grade.hsl.insert(range, shift);
+        }
     }
     grade
+}
+
+/// The HSL part of the tab for `grade` with `picked` chosen (mobile `HslTab`): the eight ranges,
+/// the hint and the picked range's shift.
+pub(super) fn with_hsl(view: ColorTabView, grade: &ColorGrade, picked: HueRange) -> ColorTabView {
+    let hues: Vec<HueRangeView> = HueRange::ALL
+        .iter()
+        .map(|&range| HueRangeView {
+            name: hue_name(range).into(),
+            swatch: swatch(range),
+            selected: range == picked,
+        })
+        .collect();
+    let shift = grade.hsl.get(&picked).copied().unwrap_or_default();
+    let text = |v: f32| format::signed(v.round() as i32).into();
+    ColorTabView {
+        hues: ModelRc::new(VecModel::from(hues)),
+        hsl_hint: trf(
+            "Adjusting {} only, for example skin tones or sky",
+            &[&hue_name(picked).to_lowercase()],
+        )
+        .into(),
+        hsl_hue: shift.hue,
+        hsl_hue_text: text(shift.hue),
+        hsl_saturation: shift.saturation,
+        hsl_saturation_text: text(shift.saturation),
+        hsl_luminance: shift.luminance,
+        hsl_luminance_text: text(shift.luminance),
+        ..view
+    }
 }
 
 /// Auto's grade over `current` (mobile `autoColor`): exposure, contrast, saturation and the
@@ -79,7 +159,7 @@ impl EditorVm {
     fn shown_grade(&self, clip: &Clip) -> ColorGrade {
         let grade = clip.color.clone().unwrap_or_default();
         match self.inspector.slider {
-            Some((slider, value)) => with_slider(&grade, slider, value),
+            Some((slider, value)) => with_slider(&grade, self.inspector.hue_range, slider, value),
             None => grade,
         }
     }
@@ -108,7 +188,7 @@ impl EditorVm {
         let (temperature, temperature_text) = value(grade.temperature);
         let (tint, tint_text) = value(grade.tint);
         let (vignette, vignette_text) = value(grade.vignette);
-        ColorTabView {
+        let view = ColorTabView {
             exposure,
             exposure_text,
             contrast,
@@ -136,7 +216,9 @@ impl EditorVm {
                 Default::default()
             },
             busy: self.inspector.auto_busy,
-        }
+            ..Default::default()
+        };
+        with_hsl(view, &grade, self.inspector.hue_range)
     }
 
     /// A grade slider moved (`inspector.slider`): the preview shows the grade, the tab its
@@ -159,7 +241,7 @@ impl EditorVm {
             return;
         };
         let current = clip.color.clone().unwrap_or_default();
-        let grade = with_slider(&current, slider, value);
+        let grade = with_slider(&current, self.inspector.hue_range, slider, value);
         if grade != current {
             self.set_grade(ui, &clip.id, grade);
         }
@@ -168,6 +250,17 @@ impl EditorVm {
     /// Commits `grade`; a neutral one takes the grade away.
     fn set_grade(&mut self, ui: &Rc<Ui>, clip_id: &str, grade: ColorGrade) {
         self.edit(ui, SetColor::new(clip_id, Some(grade)));
+    }
+
+    /// HSL changes the range at `index` of [`HueRange::ALL`] from now on.
+    pub(super) fn hue_range_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        if let Some(&range) = usize::try_from(index)
+            .ok()
+            .and_then(|i| HueRange::ALL.get(i))
+        {
+            self.inspector.hue_range = range;
+            self.refresh_inspector(ui);
+        }
     }
 
     pub(super) fn reset_color(&mut self, ui: &Rc<Ui>) {
@@ -317,28 +410,148 @@ impl EditorVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_model::HslShift;
+    use slint::Model;
+
+    const ORANGES: HueRange = HueRange::Oranges;
 
     #[test]
     fn sliders_set_whole_steps_and_the_lut_strength() {
         let grade = ColorGrade::default();
+        let with = |slider, value| with_slider(&grade, ORANGES, slider, value);
+        assert_eq!(with(InspectorSlider::Exposure, 10.4).exposure, 10.0);
         assert_eq!(
-            with_slider(&grade, InspectorSlider::Exposure, 10.4).exposure,
-            10.0
-        );
-        assert_eq!(
-            with_slider(&grade, InspectorSlider::Temperature, -130.0).temperature,
+            with(InspectorSlider::Temperature, -130.0).temperature,
             -100.0
         );
-        assert_eq!(with_slider(&grade, InspectorSlider::Tint, 10.4).tint, 10.0);
+        assert_eq!(with(InspectorSlider::Tint, 10.4).tint, 10.0);
+        assert_eq!(with(InspectorSlider::Vignette, -130.0).vignette, -100.0);
+        assert_eq!(with(InspectorSlider::LutStrength, 0.42).lut_strength, 0.42);
+        assert_eq!(with(InspectorSlider::Volume, 1.0), grade);
+    }
+
+    /// The design's grade (mobile `ColorScreenTest`), with the blues shifted too.
+    fn design() -> ColorGrade {
+        ColorGrade {
+            exposure: 10.0,
+            hsl: [
+                (
+                    HueRange::Oranges,
+                    HslShift {
+                        hue: -8.0,
+                        saturation: 12.0,
+                        luminance: 5.0,
+                    },
+                ),
+                (
+                    HueRange::Blues,
+                    HslShift {
+                        saturation: -30.0,
+                        ..HslShift::default()
+                    },
+                ),
+            ]
+            .into(),
+            ..ColorGrade::default()
+        }
+    }
+
+    #[test]
+    fn hsl_sliders_shift_the_picked_range_in_whole_steps() {
+        let grade = ColorGrade::default();
+        let reds = with_slider(&grade, HueRange::Reds, InspectorSlider::HslHue, 10.4);
         assert_eq!(
-            with_slider(&grade, InspectorSlider::Vignette, -130.0).vignette,
-            -100.0
+            reds.hsl,
+            [(
+                HueRange::Reds,
+                HslShift {
+                    hue: 10.0,
+                    ..HslShift::default()
+                }
+            )]
+            .into()
+        );
+        let shift = |slider, value| with_slider(&design(), ORANGES, slider, value).hsl[&ORANGES];
+        assert_eq!(shift(InspectorSlider::HslHue, 20.0).hue, 20.0);
+        assert_eq!(
+            shift(InspectorSlider::HslSaturation, 130.0),
+            HslShift {
+                hue: -8.0,
+                saturation: 100.0,
+                luminance: 5.0,
+            }
+        );
+        assert_eq!(shift(InspectorSlider::HslLuminance, -4.6).luminance, -5.0);
+        // The other ranges and the rest of the grade stay.
+        let moved = with_slider(&design(), ORANGES, InspectorSlider::HslHue, 20.0);
+        assert_eq!(moved.hsl[&HueRange::Blues], design().hsl[&HueRange::Blues]);
+        assert_eq!(moved.exposure, 10.0);
+    }
+
+    #[test]
+    fn a_range_shifted_back_to_nothing_leaves_the_grade() {
+        let blues = |slider, value| with_slider(&design(), HueRange::Blues, slider, value);
+        let back = blues(InspectorSlider::HslSaturation, 0.0);
+        assert!(!back.hsl.contains_key(&HueRange::Blues));
+        assert!(back.hsl.contains_key(&ORANGES));
+        // Moved and brought back, the grade is the clip's: no undo step for nothing.
+        let grade = ColorGrade::default();
+        let there = with_slider(&grade, HueRange::Greens, InspectorSlider::HslHue, 30.0);
+        let again = with_slider(&there, HueRange::Greens, InspectorSlider::HslHue, 0.2);
+        assert_eq!(again, grade);
+    }
+
+    #[test]
+    fn hsl_shows_the_picked_range() {
+        let view = with_hsl(ColorTabView::default(), &design(), ORANGES);
+        let names: Vec<String> = view.hues.iter().map(|h| h.name.to_string()).collect();
+        assert_eq!(
+            names,
+            [
+                "Reds", "Oranges", "Yellows", "Greens", "Aquas", "Blues", "Purples", "Magentas"
+            ]
+        );
+        let picked: Vec<bool> = view.hues.iter().map(|h| h.selected).collect();
+        assert_eq!(
+            picked,
+            [false, true, false, false, false, false, false, false]
         );
         assert_eq!(
-            with_slider(&grade, InspectorSlider::LutStrength, 0.42).lut_strength,
-            0.42
+            view.hsl_hint,
+            "Adjusting oranges only, for example skin tones or sky"
         );
-        assert_eq!(with_slider(&grade, InspectorSlider::Volume, 1.0), grade);
+        assert_eq!((view.hsl_hue, view.hsl_hue_text.as_str()), (-8.0, "-8"));
+        assert_eq!(
+            (view.hsl_saturation, view.hsl_saturation_text.as_str()),
+            (12.0, "+12")
+        );
+        assert_eq!(
+            (view.hsl_luminance, view.hsl_luminance_text.as_str()),
+            (5.0, "+5")
+        );
+
+        // A range without a shift shows zeros.
+        let reds = with_hsl(ColorTabView::default(), &design(), HueRange::Reds);
+        assert!(reds.hues.row_data(0).unwrap().selected);
+        assert_eq!(
+            reds.hsl_hint,
+            "Adjusting reds only, for example skin tones or sky"
+        );
+        assert_eq!((reds.hsl_hue, reds.hsl_hue_text.as_str()), (0.0, "0"));
+        assert_eq!(reds.hsl_luminance_text, "0");
+    }
+
+    #[test]
+    fn swatches_show_each_ranges_centre_hue() {
+        // Mobile's swatch of the reds: hue 0, saturation 0.75, lightness 0.55.
+        assert_eq!(
+            swatch(HueRange::Reds),
+            slint::Color::from_rgb_u8(226, 54, 54)
+        );
+        let blues = swatch(HueRange::Blues);
+        assert!(blues.blue() > blues.red() && blues.blue() > blues.green());
+        let greens = swatch(HueRange::Greens);
+        assert!(greens.green() > greens.red() && greens.green() > greens.blue());
     }
 
     #[test]

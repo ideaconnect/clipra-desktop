@@ -1357,6 +1357,42 @@ msgstr "Temperatura"
 msgid "Tint"
 msgstr "Odcień"
 
+msgid "HSL"
+msgstr "HSL"
+
+msgid "Hue range"
+msgstr "Zakres barw"
+
+msgid "Luminance"
+msgstr "Jasność"
+
+msgid "Reds"
+msgstr "Czerwienie"
+
+msgid "Oranges"
+msgstr "Pomarańcze"
+
+msgid "Yellows"
+msgstr "Żółcie"
+
+msgid "Greens"
+msgstr "Zielenie"
+
+msgid "Aquas"
+msgstr "Turkusy"
+
+msgid "Blues"
+msgstr "Błękity"
+
+msgid "Purples"
+msgstr "Fiolety"
+
+msgid "Magentas"
+msgstr "Purpury"
+
+msgid "Adjusting {} only, for example skin tones or sky"
+msgstr "Zmieniasz tylko: {}, np. odcienie skóry lub nieba"
+
 msgid "LUT"
 msgstr "LUT"
 
