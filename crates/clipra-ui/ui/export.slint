@@ -56,6 +56,10 @@ export global ExportState {
     // The settings.
     in property <[SegmentItem]> resolutions;
     in property <int> resolution;
+    // The resolutions whose frame the chosen codec's encoders can't encode, by index: shown,
+    // disabled, with the reason in `resolution-notice` (#21).
+    in property <[bool]> resolutions-off;
+    in property <string> resolution-notice;
     in property <int> frame-rate;
     in property <[ExportCodecView]> codecs;
     in property <int> codec;
@@ -622,6 +626,7 @@ component SettingsPage inherits Rectangle {
                     SegmentedControl {
                         items: ExportState.resolutions;
                         current: ExportState.resolution;
+                        disabled: ExportState.resolutions-off;
                         segment-height: 52px;
                         gap: Theme.space-1;
                         container-radius: Theme.radius-card;
@@ -631,6 +636,12 @@ component SettingsPage inherits Rectangle {
                         changed(i) => {
                             ExportState.resolution-changed(i);
                         }
+                    }
+                    if ExportState.resolution-notice != "": Text {
+                        text: ExportState.resolution-notice;
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        wrap: word-wrap;
                     }
                 }
                 VerticalLayout {

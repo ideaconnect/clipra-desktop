@@ -16,14 +16,16 @@ use std::time::{Duration, Instant};
 
 use clipra_engine::export::{ExportControl, ExportError, ExportResult};
 use clipra_engine::resolver::DesktopResolver;
-use clipra_gpu::VideoCodecOps;
-use clipra_media::{EncoderBackend, VideoCodecKind, VideoEncoder, openh264};
+use clipra_gpu::{EncodeExtent, VideoCodecOps, VideoEncodeExtents};
+use clipra_media::{EncoderBackend, SoftwareLimit, VideoCodecKind, VideoEncoder, openh264};
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::export::work::{ExportWork, TimeLeft};
 use clipra_model::export::{
     CaptionMode, ExportExtra, ExportQuality, ExportSettings, VideoCodec, format_estimate,
 };
-use clipra_model::{ClipType, FrameRate, Project, Resolution, SetExportSettings, Size, Srt};
+use clipra_model::{
+    ClipType, Format, FrameRate, Project, Resolution, SetExportSettings, Size, Srt,
+};
 use clipra_platform::pick_save_path;
 use slint::platform::Key;
 use slint::winit_030::WinitWindowAccessor;
@@ -78,6 +80,23 @@ impl Encoding {
     }
 }
 
+/// The GPU's video encode operation for `codec` ([`VideoCodecOps`]).
+fn encode_op(codec: VideoCodec) -> u32 {
+    match codec {
+        VideoCodec::H264 => VideoCodecOps::ENCODE_H264,
+        VideoCodec::Hevc => VideoCodecOps::ENCODE_H265,
+        VideoCodec::Av1 => VideoCodecOps::ENCODE_AV1,
+    }
+}
+
+fn codec_kind(codec: VideoCodec) -> VideoCodecKind {
+    match codec {
+        VideoCodec::H264 => VideoCodecKind::H264,
+        VideoCodec::Hevc => VideoCodecKind::Hevc,
+        VideoCodec::Av1 => VideoCodecKind::Av1,
+    }
+}
+
 /// How `codec` encodes, from the allowed encoders FFmpeg has (`backends`, where OpenH264 counts
 /// only when the user allows it and it opens), the GPU's video encode operations (`ops`), and
 /// whether OpenH264 could be downloaded for this machine (`openh264`). A Vulkan encoder needs
@@ -88,12 +107,7 @@ pub fn encoding(
     ops: VideoCodecOps,
     openh264: bool,
 ) -> Encoding {
-    let op = match codec {
-        VideoCodec::H264 => VideoCodecOps::ENCODE_H264,
-        VideoCodec::Hevc => VideoCodecOps::ENCODE_H265,
-        VideoCodec::Av1 => VideoCodecOps::ENCODE_AV1,
-    };
-    if backends.contains(&EncoderBackend::Vulkan) && ops.has(op) {
+    if backends.contains(&EncoderBackend::Vulkan) && ops.has(encode_op(codec)) {
         Encoding::Hardware
     } else if backends.contains(&EncoderBackend::Software) {
         Encoding::Software
@@ -104,23 +118,161 @@ pub fn encoding(
     }
 }
 
-/// How each of [`VideoCodec::ALL`] encodes here.
-fn encodings(ui: &Rc<Ui>) -> [Encoding; 3] {
+/// The largest frames a codec's encoders take here (#21).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameLimits {
+    /// The GPU's encoder, from Vulkan Video's maximum coded extent; `None` when the GPU doesn't
+    /// encode the codec or the driver gave no extent (every size is offered then, as before).
+    pub gpu: Option<EncodeExtent>,
+    /// The software encoder's, when one encodes the codec here or will once OpenH264 is there.
+    pub software: Option<SoftwareLimit>,
+}
+
+/// The frame limits of `codec`'s encoders: the GPU's extent (`extents`, read at start-up), and
+/// the software encoder's when it is among the allowed encoders (`backends`), or when H.264
+/// waits for OpenH264 (`encoding`).
+pub fn frame_limits(
+    codec: VideoCodec,
+    encoding: Encoding,
+    backends: &[EncoderBackend],
+    extents: &VideoEncodeExtents,
+) -> FrameLimits {
+    let software =
+        backends.contains(&EncoderBackend::Software) || encoding == Encoding::NeedsOpenH264;
+    FrameLimits {
+        gpu: extents.of(encode_op(codec)),
+        software: if software {
+            codec_kind(codec).software_limit()
+        } else {
+            None
+        },
+    }
+}
+
+/// Why a frame size is off for a codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooLarge {
+    /// Larger than the GPU's encoder takes (its extent), with no software encoder here that
+    /// takes it.
+    ForGpu(EncodeExtent),
+    /// Larger than the software encoder takes.
+    ForSoftware,
+}
+
+/// How a codec that encodes as `encoding` encodes a frame of `size` with its encoders'
+/// `limits`: as it does; in software where the GPU can't take the frame and the software
+/// encoder can (the export opens the encoders in that order); or not, and why. A codec that is
+/// `Missing` stays so.
+pub fn encoding_at(
+    encoding: Encoding,
+    limits: FrameLimits,
+    size: Size,
+) -> Result<Encoding, TooLarge> {
+    let (width, height) = (size.width.max(0) as u32, size.height.max(0) as u32);
+    let software = limits.software.is_none_or(|l| l.takes(width, height));
+    match encoding {
+        Encoding::Hardware => match limits.gpu {
+            Some(gpu) if !gpu.takes(width, height) => {
+                if limits.software.is_some() && software {
+                    Ok(Encoding::Software)
+                } else {
+                    Err(TooLarge::ForGpu(gpu))
+                }
+            }
+            _ => Ok(Encoding::Hardware),
+        },
+        Encoding::Software | Encoding::NeedsOpenH264 if !software => Err(TooLarge::ForSoftware),
+        _ => Ok(encoding),
+    }
+}
+
+/// The output size of `resolution` in the project's format: its ratio, at that short side.
+fn size_at(format: &Format, resolution: Resolution) -> Size {
+    Format {
+        resolution,
+        ..*format
+    }
+    .output_size()
+}
+
+/// [`encoding_at`] of every resolution, in [`Resolution::ALL`] order, for `settings`' codec in
+/// the project's `format`, with the output size it checked: the Resolution row enables the `Ok`
+/// ones.
+pub fn resolutions_at(
+    settings: &ExportSettings,
+    encodings: &[Encoding; 3],
+    limits: &[FrameLimits; 3],
+    format: &Format,
+) -> [(Size, Result<Encoding, TooLarge>); 4] {
+    let codec = codec_index(settings.codec);
+    Resolution::ALL.map(|resolution| {
+        let size = size_at(format, resolution);
+        (size, encoding_at(encodings[codec], limits[codec], size))
+    })
+}
+
+/// Why resolutions of the row are off: the reason of the smallest one (#21), or nothing while
+/// every one is on.
+pub fn resolution_notice(codec: VideoCodec, rows: &[(Size, Result<Encoding, TooLarge>)]) -> String {
+    match rows
+        .iter()
+        .find_map(|(size, at)| at.err().map(|e| (size, e)))
+    {
+        Some((_, TooLarge::ForGpu(gpu))) => trf(
+            "This GPU encodes {} up to {} × {}.",
+            &[&codec_label(codec), &gpu.max_width, &gpu.max_height],
+        ),
+        Some((size, TooLarge::ForSoftware)) => trf(
+            "The software {} encoder can't encode {} × {}.",
+            &[&codec_label(codec), &size.width, &size.height],
+        ),
+        None => String::new(),
+    }
+}
+
+/// The note under the codecs: that the chosen codec (`encoding` here, `at` at the chosen
+/// `size`) encodes in software, which is slower; at this size only, where the GPU encodes the
+/// codec but not a frame this large (#21).
+pub fn codec_notice(
+    codec: VideoCodec,
+    encoding: Encoding,
+    at: Result<Encoding, TooLarge>,
+    size: Size,
+) -> String {
+    match (encoding, at) {
+        (Encoding::Software, _) => trf(
+            "This GPU can't encode {}: Clipra uses a slower software encoder.",
+            &[&codec_label(codec)],
+        ),
+        (Encoding::Hardware, Ok(Encoding::Software)) => trf(
+            "This GPU can't encode {} at {} × {}: Clipra uses a slower software encoder.",
+            &[&codec_label(codec), &size.width, &size.height],
+        ),
+        _ => String::new(),
+    }
+}
+
+/// How each of [`VideoCodec::ALL`] encodes here, and its encoders' frame limits.
+fn encodings(ui: &Rc<Ui>) -> ([Encoding; 3], [FrameLimits; 3]) {
     let hw = ui.ctx.hw.as_deref();
+    let caps = &ui.ctx.gpu.caps;
     // FFmpeg has the OpenH264 encoder and Clipra a download of Cisco's binary for this system.
     let openh264 = openh264::supported() && clipra_ml::codecs::openh264().is_some();
-    VideoCodec::ALL.map(|codec| {
-        let kind = match codec {
-            VideoCodec::H264 => VideoCodecKind::H264,
-            VideoCodec::Hevc => VideoCodecKind::Hevc,
-            VideoCodec::Av1 => VideoCodecKind::Av1,
-        };
-        let backends: Vec<EncoderBackend> = VideoEncoder::available(kind, hw)
+    let each = VideoCodec::ALL.map(|codec| {
+        let backends: Vec<EncoderBackend> = VideoEncoder::available(codec_kind(codec), hw)
             .into_iter()
             .map(|(_, backend)| backend)
             .collect();
-        encoding(codec, &backends, ui.ctx.gpu.caps.video, openh264)
-    })
+        let encoding = encoding(codec, &backends, caps.video, openh264);
+        (
+            encoding,
+            frame_limits(codec, encoding, &backends, &caps.encode_extents),
+        )
+    });
+    (
+        each.map(|(encoding, _)| encoding),
+        each.map(|(_, limits)| limits),
+    )
 }
 
 fn codec_index(codec: VideoCodec) -> usize {
@@ -130,16 +282,44 @@ fn codec_index(codec: VideoCodec) -> usize {
         .unwrap_or(0)
 }
 
-/// `settings` with a codec this machine encodes: H.264 instead of one it can't (mobile `fit`).
-pub fn fit(settings: ExportSettings, encodings: &[Encoding; 3]) -> ExportSettings {
-    if encodings[codec_index(settings.codec)] == Encoding::Missing {
+fn resolution_index(resolution: Resolution) -> usize {
+    Resolution::ALL
+        .iter()
+        .position(|r| *r == resolution)
+        .unwrap_or(0)
+}
+
+/// `settings` that this machine encodes (mobile `fit`): H.264 instead of a codec it can't
+/// encode, then the largest resolution up to the chosen one whose frame, in the project's
+/// `format`, the codec's encoders take (#21). 720p stays when nothing fits.
+pub fn fit(
+    settings: ExportSettings,
+    encodings: &[Encoding; 3],
+    limits: &[FrameLimits; 3],
+    format: &Format,
+) -> ExportSettings {
+    let mut fitted = if encodings[codec_index(settings.codec)] == Encoding::Missing {
         ExportSettings {
             codec: VideoCodec::H264,
             ..settings
         }
     } else {
         settings
+    };
+    let codec = codec_index(fitted.codec);
+    let mut at = resolution_index(fitted.resolution);
+    while at > 0
+        && encoding_at(
+            encodings[codec],
+            limits[codec],
+            size_at(format, Resolution::ALL[at]),
+        )
+        .is_err()
+    {
+        at -= 1;
     }
+    fitted.resolution = Resolution::ALL[at];
+    fitted
 }
 
 /// The Quality row the settings show: their preset, or Custom.
@@ -431,6 +611,8 @@ pub struct ExportVm {
     project: Option<Arc<Project>>,
     settings: ExportSettings,
     encodings: [Encoding; 3],
+    /// The frame limits of each codec's encoders (#21).
+    limits: [FrameLimits; 3],
     /// Where the video goes.
     out: PathBuf,
     /// The folder last chosen in the Save dialog, for the next export.
@@ -469,6 +651,7 @@ impl ExportVm {
             project: None,
             settings: ExportSettings::default(),
             encodings: [Encoding::Missing; 3],
+            limits: [FrameLimits::default(); 3],
             out: PathBuf::new(),
             folder: None,
             left_out: Vec::new(),
@@ -498,7 +681,7 @@ impl ExportVm {
             return;
         }
         self.outcome = None;
-        self.encodings = encodings(ui);
+        (self.encodings, self.limits) = encodings(ui);
         let wanted = project
             .export_settings
             .clone()
@@ -510,6 +693,8 @@ impl ExportVm {
                 ..wanted
             },
             &self.encodings,
+            &self.limits,
+            &project.format,
         );
         let folder = self.folder.clone().unwrap_or_else(|| ui.ctx.dirs.exports());
         self.out = free_path(&folder, &file_name(&project.name), Path::exists);
@@ -573,9 +758,15 @@ impl ExportVm {
     fn change(&mut self, ui: &Rc<Ui>, edit: impl FnOnce(&mut ExportSettings)) {
         let mut settings = self.settings.clone();
         edit(&mut settings);
-        self.settings = fit(settings, &self.encodings);
+        self.settings = self.fitted(settings);
         self.show_settings(ui);
         self.update_cover(ui);
+    }
+
+    /// [`fit`] with this machine's encoders, in the project's format.
+    fn fitted(&self, settings: ExportSettings) -> ExportSettings {
+        let format = self.project.as_ref().map(|p| p.format).unwrap_or_default();
+        fit(settings, &self.encodings, &self.limits, &format)
     }
 
     fn extra_toggled(&mut self, ui: &Rc<Ui>, index: i32) {
@@ -851,17 +1042,17 @@ impl ExportVm {
         let state = ui.window.global::<ExportState>();
         let settings = &self.settings;
         let decimal = decimal();
-        state.set_resolutions(model(Resolution::ALL.iter().map(|&resolution| {
-            let size = ExportSettings {
-                resolution,
-                ..settings.clone()
-            }
-            .output_size(project);
-            SegmentItem {
+        // The resolutions the chosen codec's encoders take, in the project's ratio (#21).
+        let rows = resolutions_at(settings, &self.encodings, &self.limits, &project.format);
+        state.set_resolutions(model(Resolution::ALL.iter().zip(rows).map(
+            |(&resolution, (size, _))| SegmentItem {
                 label: resolution_label(resolution).into(),
                 detail: format!("{}×{}", size.width, size.height).into(),
-            }
-        })));
+            },
+        )));
+        state.set_resolutions_off(model(rows.iter().map(|(_, at)| at.is_err())));
+        state.set_resolution_notice(resolution_notice(settings.codec, &rows).into());
+        let (size, at) = rows[resolution_index(settings.resolution)];
         let index = |found: Option<usize>| found.unwrap_or(0) as i32;
         state.set_resolution(index(
             Resolution::ALL
@@ -882,16 +1073,8 @@ impl ExportVm {
         )));
         let codec = codec_index(settings.codec);
         state.set_codec(codec as i32);
-        state.set_codec_notice(
-            match self.encodings[codec] {
-                Encoding::Software => trf(
-                    "This GPU can't encode {}: Clipra uses a slower software encoder.",
-                    &[&codec_label(settings.codec)],
-                ),
-                _ => String::new(),
-            }
-            .into(),
-        );
+        state
+            .set_codec_notice(codec_notice(settings.codec, self.encodings[codec], at, size).into());
         state.set_codec_needs_openh264(self.encodings[codec] == Encoding::NeedsOpenH264);
         state.set_quality(quality_row(settings) as i32);
         state.set_custom_mbps(one_decimal(settings.video_mbps(), decimal).into());
@@ -922,7 +1105,7 @@ impl ExportVm {
         );
         state.set_estimate(estimate_text(settings, duration, decimal).into());
         state.set_rate(rate_text(settings, decimal).into());
-        state.set_can_export(duration > 0 && self.encodings[codec].encodes() && self.run.is_none());
+        state.set_can_export(duration > 0 && at.is_ok_and(Encoding::encodes) && self.run.is_none());
         state.set_left_out(model(self.left_out.iter().map(|clip| LeftOutView {
             title: left_out_title(clip).into(),
             file: clip.file_name.clone().into(),
@@ -1182,8 +1365,8 @@ pub fn codecs_changed(ui: &Rc<Ui>) {
         {
             return;
         }
-        x.encodings = encodings(ui);
-        x.settings = fit(x.settings.clone(), &x.encodings);
+        (x.encodings, x.limits) = encodings(ui);
+        x.settings = x.fitted(x.settings.clone());
         x.show_settings(ui);
     });
 }
@@ -1499,7 +1682,13 @@ mod tests {
             Encoding::Software,
         ];
         assert_eq!(
-            fit(ExportSettings::default(), &encodings).codec,
+            fit(
+                ExportSettings::default(),
+                &encodings,
+                &NO_LIMITS,
+                &Format::default()
+            )
+            .codec,
             VideoCodec::H264
         );
     }
@@ -1511,12 +1700,364 @@ mod tests {
             codec: VideoCodec::Hevc,
             ..ExportSettings::default()
         };
-        assert_eq!(fit(hevc, &encodings).codec, VideoCodec::H264);
+        let format = Format::default();
+        assert_eq!(
+            fit(hevc, &encodings, &NO_LIMITS, &format).codec,
+            VideoCodec::H264
+        );
         let av1 = ExportSettings {
             codec: VideoCodec::Av1,
             ..ExportSettings::default()
         };
-        assert_eq!(fit(av1.clone(), &encodings), av1);
+        assert_eq!(fit(av1.clone(), &encodings, &NO_LIMITS, &format), av1);
+    }
+
+    const NO_LIMITS: [FrameLimits; 3] = [FrameLimits {
+        gpu: None,
+        software: None,
+    }; 3];
+
+    /// A GPU encoder's largest picture, in 16 x 16 blocks.
+    fn gpu(max_width: u32, max_height: u32) -> Option<EncodeExtent> {
+        Some(EncodeExtent {
+            max_width,
+            max_height,
+            granularity_width: 16,
+            granularity_height: 16,
+        })
+    }
+
+    fn format(ratio: AspectRatio) -> Format {
+        Format {
+            ratio,
+            ..Format::default()
+        }
+    }
+
+    /// Each resolution's check for `codec` in `ratio`.
+    fn row(
+        codec: VideoCodec,
+        encodings: [Encoding; 3],
+        limits: [FrameLimits; 3],
+        ratio: AspectRatio,
+    ) -> [Result<Encoding, TooLarge>; 4] {
+        let settings = ExportSettings {
+            codec,
+            ..ExportSettings::default()
+        };
+        resolutions_at(&settings, &encodings, &limits, &format(ratio)).map(|(_, at)| at)
+    }
+
+    /// The limits of the software encoders, as `frame_limits` gives them.
+    const OPENH264: Option<SoftwareLimit> = Some(SoftwareLimit::Macroblocks(36_864));
+    const SVT_AV1: Option<SoftwareLimit> = Some(SoftwareLimit::Extent {
+        width: 16_384,
+        height: 8_704,
+    });
+
+    /// #21: the Resolution row offers the resolutions whose real output frame (the project's
+    /// ratio) the chosen codec's encoder takes, width and height each.
+    #[test]
+    fn resolutions_follow_the_largest_frame_of_the_codecs_encoder() {
+        use AspectRatio::{Cinema21x9, Landscape16x9, Portrait9x16, Square1x1};
+        use Encoding::{Hardware, NeedsOpenH264, Software};
+        // A GPU that encodes HEVC up to 4096 x 2304: 16:9 4K fits, 9:16 2K (1440 x 2560) and
+        // 4K (2160 x 3840) are too tall, a 1:1 4K (2160 x 2160) fits. No software HEVC.
+        let hevc_4096 = FrameLimits {
+            gpu: gpu(4096, 2304),
+            software: None,
+        };
+        let encodings = [Hardware, Hardware, Hardware];
+        let limits = [FrameLimits::default(), hevc_4096, FrameLimits::default()];
+        let too_tall = Err(TooLarge::ForGpu(gpu(4096, 2304).unwrap()));
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, limits, Landscape16x9),
+            [Ok(Hardware); 4]
+        );
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, limits, Portrait9x16),
+            [Ok(Hardware), Ok(Hardware), too_tall, too_tall]
+        );
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, limits, Square1x1),
+            [Ok(Hardware); 4]
+        );
+        // The GPU's H.264 up to 4096 x 4096 refuses 21:9 4K (5040 x 2160), and so does
+        // OpenH264 (42525 macroblocks).
+        let h264 = FrameLimits {
+            gpu: gpu(4096, 4096),
+            software: OPENH264,
+        };
+        assert_eq!(
+            row(VideoCodec::H264, encodings, [h264; 3], Cinema21x9),
+            [
+                Ok(Hardware),
+                Ok(Hardware),
+                Ok(Hardware),
+                Err(TooLarge::ForGpu(gpu(4096, 4096).unwrap()))
+            ]
+        );
+        // A GPU that encodes H.264 only up to 1920 x 1088: OpenH264 takes the larger frames,
+        // in software; without it they are off.
+        let small_gpu = FrameLimits {
+            gpu: gpu(1920, 1088),
+            software: OPENH264,
+        };
+        assert_eq!(
+            row(VideoCodec::H264, encodings, [small_gpu; 3], Landscape16x9),
+            [Ok(Hardware), Ok(Hardware), Ok(Software), Ok(Software)]
+        );
+        let alone = FrameLimits {
+            software: None,
+            ..small_gpu
+        };
+        assert_eq!(
+            row(VideoCodec::H264, encodings, [alone; 3], Landscape16x9),
+            [
+                Ok(Hardware),
+                Ok(Hardware),
+                Err(TooLarge::ForGpu(gpu(1920, 1088).unwrap())),
+                Err(TooLarge::ForGpu(gpu(1920, 1088).unwrap()))
+            ]
+        );
+        // Software encoders: OpenH264 takes 4K in 16:9 and 9:16 but not 21:9; it is the
+        // limit while H.264 waits for the download too. SVT-AV1 takes every size.
+        let software = [Software, Software, Software];
+        let openh264 = FrameLimits {
+            gpu: None,
+            software: OPENH264,
+        };
+        assert_eq!(
+            row(VideoCodec::H264, software, [openh264; 3], Portrait9x16),
+            [Ok(Software); 4]
+        );
+        assert_eq!(
+            row(VideoCodec::H264, software, [openh264; 3], Cinema21x9),
+            [
+                Ok(Software),
+                Ok(Software),
+                Ok(Software),
+                Err(TooLarge::ForSoftware)
+            ]
+        );
+        assert_eq!(
+            row(
+                VideoCodec::H264,
+                [NeedsOpenH264, Software, Software],
+                [openh264; 3],
+                Cinema21x9
+            )[3],
+            Err(TooLarge::ForSoftware)
+        );
+        let svt_av1 = FrameLimits {
+            gpu: None,
+            software: SVT_AV1,
+        };
+        assert_eq!(
+            row(VideoCodec::Av1, software, [svt_av1; 3], Cinema21x9),
+            [Ok(Software); 4]
+        );
+        // A driver that gave no extent: every size, as before.
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, NO_LIMITS, Portrait9x16),
+            [Ok(Hardware); 4]
+        );
+    }
+
+    /// #21: a saved or default 4K that the codec's encoder can't take moves down to the largest
+    /// resolution that fits; one that fits stays.
+    #[test]
+    fn fit_moves_the_resolution_down_to_the_largest_that_fits() {
+        use Encoding::{Hardware, Missing, Software};
+        let hevc_4k = ExportSettings {
+            resolution: Resolution::Uhd,
+            codec: VideoCodec::Hevc,
+            ..ExportSettings::default()
+        };
+        let encodings = [Hardware, Hardware, Missing];
+        let limits = [
+            FrameLimits {
+                gpu: gpu(4096, 4096),
+                software: OPENH264,
+            },
+            FrameLimits {
+                gpu: gpu(4096, 2304),
+                software: None,
+            },
+            FrameLimits::default(),
+        ];
+        let portrait = format(AspectRatio::Portrait9x16);
+        assert_eq!(
+            fit(hevc_4k.clone(), &encodings, &limits, &portrait),
+            ExportSettings {
+                resolution: Resolution::Fhd,
+                ..hevc_4k.clone()
+            }
+        );
+        let landscape = format(AspectRatio::Landscape16x9);
+        assert_eq!(
+            fit(hevc_4k.clone(), &encodings, &limits, &landscape),
+            hevc_4k
+        );
+        // An AV1 choice this machine can't encode becomes H.264, then 21:9 4K goes to 2K.
+        let av1_4k = ExportSettings {
+            codec: VideoCodec::Av1,
+            ..hevc_4k.clone()
+        };
+        let cinema = format(AspectRatio::Cinema21x9);
+        let fitted = fit(av1_4k, &encodings, &limits, &cinema);
+        assert_eq!(
+            (fitted.codec, fitted.resolution),
+            (VideoCodec::H264, Resolution::Qhd)
+        );
+        // Lower resolutions never move up, and 720p stays when nothing fits.
+        let hd = ExportSettings {
+            resolution: Resolution::Hd,
+            ..hevc_4k.clone()
+        };
+        assert_eq!(fit(hd.clone(), &encodings, &limits, &portrait), hd);
+        let tiny = [FrameLimits {
+            gpu: gpu(640, 480),
+            software: None,
+        }; 3];
+        assert_eq!(
+            fit(hevc_4k.clone(), &[Hardware; 3], &tiny, &landscape).resolution,
+            Resolution::Hd
+        );
+        // Software only: OpenH264 moves 21:9 4K down too.
+        let openh264 = [FrameLimits {
+            gpu: None,
+            software: OPENH264,
+        }; 3];
+        let h264_4k = ExportSettings {
+            codec: VideoCodec::H264,
+            ..hevc_4k
+        };
+        assert_eq!(
+            fit(h264_4k, &[Software; 3], &openh264, &cinema).resolution,
+            Resolution::Qhd
+        );
+    }
+
+    /// #21: the reason under the Resolution row, and the software notice when the GPU encodes
+    /// the codec but not the chosen size.
+    #[test]
+    fn the_reason_names_the_encoders_largest_frame() {
+        let hevc = FrameLimits {
+            gpu: gpu(4096, 2304),
+            software: None,
+        };
+        let settings = ExportSettings {
+            codec: VideoCodec::Hevc,
+            ..ExportSettings::default()
+        };
+        let encodings = [Encoding::Hardware; 3];
+        let portrait = resolutions_at(
+            &settings,
+            &encodings,
+            &[hevc; 3],
+            &format(AspectRatio::Portrait9x16),
+        );
+        assert_eq!(
+            resolution_notice(VideoCodec::Hevc, &portrait),
+            "This GPU encodes HEVC up to 4096 × 2304."
+        );
+        let landscape = resolutions_at(
+            &settings,
+            &encodings,
+            &[hevc; 3],
+            &format(AspectRatio::Landscape16x9),
+        );
+        assert_eq!(resolution_notice(VideoCodec::Hevc, &landscape), "");
+        let openh264 = FrameLimits {
+            gpu: None,
+            software: OPENH264,
+        };
+        let cinema = resolutions_at(
+            &ExportSettings::default(),
+            &[Encoding::Software; 3],
+            &[openh264; 3],
+            &format(AspectRatio::Cinema21x9),
+        );
+        assert_eq!(
+            resolution_notice(VideoCodec::H264, &cinema),
+            "The software H.264 encoder can't encode 5040 × 2160."
+        );
+
+        let qhd = Size::new(2560, 1440);
+        assert_eq!(
+            codec_notice(
+                VideoCodec::H264,
+                Encoding::Hardware,
+                Ok(Encoding::Software),
+                qhd
+            ),
+            "This GPU can't encode H.264 at 2560 × 1440: Clipra uses a slower software encoder."
+        );
+        assert_eq!(
+            codec_notice(
+                VideoCodec::Av1,
+                Encoding::Software,
+                Ok(Encoding::Software),
+                qhd
+            ),
+            "This GPU can't encode AV1: Clipra uses a slower software encoder."
+        );
+        assert_eq!(
+            codec_notice(
+                VideoCodec::Hevc,
+                Encoding::Hardware,
+                Ok(Encoding::Hardware),
+                qhd
+            ),
+            ""
+        );
+    }
+
+    /// #21: the GPU's extent comes from the start-up query; the software encoder's limit only
+    /// when FFmpeg has it allowed, or H.264 waits for OpenH264.
+    #[test]
+    fn frame_limits_come_from_the_gpu_and_the_software_encoder_here() {
+        use EncoderBackend::{Software, Vulkan};
+        let extents = VideoEncodeExtents {
+            h264: gpu(4096, 4096),
+            h265: gpu(8192, 4352),
+            av1: None,
+        };
+        assert_eq!(
+            frame_limits(
+                VideoCodec::H264,
+                Encoding::Hardware,
+                &[Vulkan, Software],
+                &extents
+            ),
+            FrameLimits {
+                gpu: gpu(4096, 4096),
+                software: OPENH264,
+            }
+        );
+        assert_eq!(
+            frame_limits(VideoCodec::Hevc, Encoding::Hardware, &[Vulkan], &extents),
+            FrameLimits {
+                gpu: gpu(8192, 4352),
+                software: None,
+            }
+        );
+        assert_eq!(
+            frame_limits(VideoCodec::H264, Encoding::NeedsOpenH264, &[], &extents).software,
+            OPENH264
+        );
+        assert_eq!(
+            frame_limits(VideoCodec::H264, Encoding::Hardware, &[Vulkan], &extents).software,
+            None
+        );
+        assert_eq!(
+            frame_limits(VideoCodec::Av1, Encoding::Software, &[Software], &extents),
+            FrameLimits {
+                gpu: None,
+                software: SVT_AV1,
+            }
+        );
     }
 
     #[test]
