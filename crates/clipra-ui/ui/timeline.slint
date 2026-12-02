@@ -131,6 +131,12 @@ export component Timeline inherits Rectangle {
     callback clip-menu(index: int, action: ClipMenu);
     // An entry of a layer's menu.
     callback layer-menu(layer: int, action: LayerMenu);
+    // A layer header was dragged up or down and released: move layer `layer` to index `to`
+    // (0 = L1). Only sent when the layer would move.
+    callback layer-moved(layer: int, to: int);
+    // While a layer header is dragged: the index the layer would land at (0 = L1), with a line
+    // between lanes there; -1 with no drag.
+    out property <int> layer-landing: root.layer-drag < 0 ? -1 : root.layer-gap > root.layer-drag ? root.layer-gap - 1 : root.layer-gap;
     // The "Missing media" label of a clip whose file is gone.
     callback missing-clicked(index: int);
     // A keyframe marker of the selected clip: clicked (go to it), or dragged by `dx`.
@@ -152,6 +158,15 @@ export component Timeline inherits Rectangle {
     private property <length> reference-height: Theme.lane-l1-top + Theme.lane-l1-height + 9px;
     private property <length> lane-offset: max(0px, root.height - root.reference-height);
     private property <length> lanes-width: root.width - Theme.timeline-header-width - 1px;
+
+    // A layer header being dragged: its layer (-1: none) and the pointer's height in the
+    // timeline. `layer-drag-cancelled`: Esc ended the drag, so nothing more happens until the
+    // button is released.
+    private property <int> layer-drag: -1;
+    private property <length> layer-drag-y;
+    private property <bool> layer-drag-cancelled;
+    // The gap the dragged layer would go into: 0 below L1, `n` above layer Ln.
+    private property <int> layer-gap: root.layer-drag < 0 ? -1 : root.layer-gap-at(root.layer-drag-y);
 
     background: Theme.timeline-background;
     clip: true;
@@ -176,6 +191,25 @@ export component Timeline inherits Rectangle {
         if y >= root.lane-top(4) - 3px { return 4; }
         if y >= root.lane-top(5) - 3px { return 5; }
         5 + ceil((root.lane-top(5) - 3px - y) / (Theme.lane-l6-height + Theme.space-2))
+    }
+    // The gap between layers a dragged layer header points at, at `y`: over the upper half of
+    // a lane the gap above it, over the lower half the gap below it (0: below L1). Past the top
+    // layer of the project, the gap above it.
+    pure function layer-gap-at(y: length) -> int {
+        let lane = root.lane-at(y);
+        let gap = y < root.lane-top(lane) + root.lane-height(lane) / 2 ? lane + 1 : lane;
+        max(0, min(root.layers.length, gap))
+    }
+    // The middle of gap `gap` (see `layer-gap-at`): between the lanes, or just below L1.
+    pure function layer-gap-y(gap: int) -> length {
+        gap <= 0 ? root.lane-top(0) + root.lane-height(0) + 3px : (root.lane-top(gap - 1) + root.lane-top(gap) + root.lane-height(gap)) / 2
+    }
+    // Ends a layer header drag, moved or not, and gives the keyboard back to the shortcuts.
+    function end-layer-drag() {
+        if root.layer-drag >= 0 {
+            KeyboardFocus.to-shortcuts();
+        }
+        root.layer-drag = -1;
     }
     pure function clip-color(kind: ClipKind) -> color {
         if kind == ClipKind.photo { return Theme.clip-photo; }
@@ -266,9 +300,11 @@ export component Timeline inherits Rectangle {
             property <string> name: "L" + (i + 1);
             y: root.lane-top(i);
             height: root.lane-height(i);
-            background: self.current ? Theme.accent.with-alpha(0.07) : transparent;
+            background: root.layer-drag == i ? Theme.surface-raised : self.current ? Theme.accent.with-alpha(0.07) : transparent;
 
-            // Right click on the header: the layer's menu.
+            // Right click on the header: the layer's menu. A drag up or down moves the layer: past
+            // 4 px the header lights up and a line shows where the layer would land, the release
+            // moves it there; Esc cancels. The toggles keep their clicks.
             ContextMenuArea {
                 Menu {
                     MenuItem {
@@ -293,6 +329,41 @@ export component Timeline inherits Rectangle {
                         title: @tr("Move layer down");
                         enabled: i > 0 && i < root.layers.length;
                         activated => { root.layer-menu(i, LayerMenu.move-down); }
+                    }
+                }
+
+                TouchArea {
+                    enabled: i < root.layers.length;
+                    mouse-cursor: root.layer-drag == i ? MouseCursor.grabbing : MouseCursor.default;
+                    pointer-event(event) => {
+                        // A lost grab comes as `cancel` with no button.
+                        if event.kind == PointerEventKind.cancel {
+                            root.end-layer-drag();
+                            root.layer-drag-cancelled = false;
+                            return;
+                        }
+                        if event.button != PointerEventButton.left || event.kind != PointerEventKind.up {
+                            return;
+                        }
+                        let dragged = root.layer-drag == i;
+                        let to = root.layer-landing;
+                        root.end-layer-drag();
+                        root.layer-drag-cancelled = false;
+                        if dragged && to != i {
+                            root.layer-moved(i, to);
+                        }
+                    }
+                    moved => {
+                        if !self.pressed || root.layer-drag-cancelled {
+                            return;
+                        }
+                        if root.layer-drag != i && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
+                            root.layer-drag = i;
+                            layer-drag-keys.focus();
+                        }
+                        if root.layer-drag == i {
+                            root.layer-drag-y = root.lane-top(i) + self.mouse-y;
+                        }
                     }
                 }
             }
@@ -989,6 +1060,34 @@ export component Timeline inherits Rectangle {
             border-bottom-left-radius: 6px;
             border-bottom-right-radius: 6px;
             background: Theme.accent;
+        }
+    }
+
+    // Where a dragged layer would land: a line between lanes, across the headers and the lanes.
+    // None while the release would leave the layer where it is.
+    if root.layer-drag >= 0 && root.layer-landing != root.layer-drag: layer-landing-mark := Rectangle {
+        x: 0;
+        y: root.layer-gap-y(root.layer-gap) - 1px;
+        width: root.width;
+        height: 2px;
+        background: Theme.accent;
+    }
+
+    // The keyboard while a layer header is dragged: Esc cancels the drag.
+    layer-drag-keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && root.layer-drag >= 0 {
+                root.end-layer-drag();
+                root.layer-drag-cancelled = true;
+                return accept;
+            }
+            reject
         }
     }
 }

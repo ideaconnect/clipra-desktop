@@ -250,6 +250,9 @@ export component TimelineTestWindow inherits Window {
     callback zoomed(steps: float, at: length);
     callback keyframe-clicked(index: int, keyframe: int);
     callback keyframe-moved(index: int, keyframe: int, dx: length);
+    callback layer-moved(layer: int, to: int);
+    callback layer-visibility-toggled(layer: int);
+    out property <int> layer-landing: timeline.layer-landing;
     in property <bool> probe;
     in property <length> probe-x;
     in property <length> probe-y;
@@ -272,5 +275,7 @@ export component TimelineTestWindow inherits Window {
         zoomed(steps, at) => { root.zoomed(steps, at); }
         keyframe-clicked(i, k) => { root.keyframe-clicked(i, k); }
         keyframe-moved(i, k, dx) => { root.keyframe-moved(i, k, dx); }
+        layer-moved(l, to) => { root.layer-moved(l, to); }
+        layer-visibility-toggled(l) => { root.layer-visibility-toggled(l); }
     }
 }
