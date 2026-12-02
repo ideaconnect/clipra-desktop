@@ -1,4 +1,4 @@
-//! The scan J and L start above 1x (spec 3.1, "press again to speed up"): seeking by hand on
+//! The scan J starts, and L above 1x (spec 3.1, "press again to speed up"): seeking by hand on
 //! every tick instead of playing, because the player has no rate
 //! ([`clipra_engine::player::Player`]); silent, because the player stays paused while it runs.
 
@@ -11,7 +11,7 @@ enum Direction {
     Backward,
 }
 
-/// The fastest a press reaches (spec: "press again to speed up", 2x, 4x, 8x).
+/// The fastest a press reaches (spec 3.1: "press again to speed up: 2x, 4x, 8x").
 const MAX_SPEED: f64 = 8.0;
 
 /// A scan under way: which way, how many times real time, and when it last moved (to measure
@@ -91,6 +91,11 @@ impl Shuttle {
     pub(crate) fn since(self) -> Instant {
         self.since
     }
+
+    /// J's way: the timeline turns its pages the other way to keep up.
+    pub(crate) fn is_backward(self) -> bool {
+        self.direction == Direction::Backward
+    }
 }
 
 #[cfg(test)]
@@ -138,6 +143,7 @@ mod tests {
         let shuttle = Some(Shuttle::pressed_j(shuttle));
         assert_eq!(Some(1.0), speed(shuttle));
         assert_eq!(Some(false), is_forward(shuttle));
+        assert!(shuttle.is_some_and(Shuttle::is_backward));
     }
 
     #[test]
@@ -151,9 +157,9 @@ mod tests {
     }
 
     #[test]
-    fn k_resets_to_a_stop() {
-        // K drops to `None` wherever the scan was (spec: "stop the shuttle at the frame shown
-        // and leave the next play at 1x"); from there, L plays normally and J starts fresh.
+    fn after_k_l_plays_normally_and_j_starts_at_1x() {
+        // K drops the scan wherever it was (#10: "stop the shuttle at the frame shown and leave
+        // the next play at 1x"); from there, L plays normally and J starts fresh.
         let after_k: Option<Shuttle> = None;
         assert_eq!(None, Shuttle::pressed_l(after_k, false));
         assert_eq!(Some(1.0), speed(Some(Shuttle::pressed_j(after_k))));
