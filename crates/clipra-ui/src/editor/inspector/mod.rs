@@ -56,8 +56,8 @@ pub(super) struct InspectorVm {
     unmuted: HashMap<String, f32>,
     /// Clips whose loudness is being measured.
     measuring: HashSet<String>,
-    /// The loudness target picked last, by clip: Normalize turned on again goes back to it
-    /// (mobile `lastTarget`).
+    /// The loudness target each clip had when Normalize was turned off: turned on again, it
+    /// goes back to it (mobile `lastTarget`).
     targets: HashMap<String, i32>,
     /// Auto is looking at a frame.
     auto_busy: bool,
