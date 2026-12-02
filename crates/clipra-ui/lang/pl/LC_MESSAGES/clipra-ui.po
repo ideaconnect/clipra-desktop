@@ -2466,6 +2466,19 @@ msgstr "Gotowe"
 # M7-ducking-beats). The words follow the mobile feature/audio values-pl.
 # ---------------------------------------------------------------------------------------------
 
+# Normalize: the three loudness targets (#19; mobile audio_target_*).
+msgid "Loudness target"
+msgstr "Docelowa głośność"
+
+msgid "Social, YouTube"
+msgstr "Sieci, YouTube"
+
+msgid "Podcast, voice"
+msgstr "Podcast, głos"
+
+msgid "Broadcast R128"
+msgstr "Telewizja, R128"
+
 msgid "Noise reduction"
 msgstr "Redukcja szumów"
 
