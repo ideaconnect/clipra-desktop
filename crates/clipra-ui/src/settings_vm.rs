@@ -98,6 +98,45 @@ pub fn version() -> &'static str {
     option_env!("CLIPRA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// Mobile's website and feedback links (About, `about_website_url`, `about_report_address`).
+const WEBSITE_URL: &str = "https://idct.tech/";
+const REPORT_ADDRESS: &str = "clipra@idct.tech";
+
+/// The privacy policy's URL for `locale` (mobile's `settings_privacy_policy_url`, which has its
+/// own Polish page; every other locale gets the English one).
+fn privacy_policy_url(locale: &str) -> &'static str {
+    if locale == "pl" {
+        "https://idct.tech/clipra/prywatnosc"
+    } else {
+        "https://idct.tech/clipra/privacy"
+    }
+}
+
+/// The `mailto:` link for "Ideas and bugs" (mobile `emailIntent`): the subject names the
+/// running version and is URL-encoded, since a version can hold a space or a dot.
+fn report_mailto(version: &str) -> String {
+    let subject = trf("Clipra {}: feature or bug", &[&version]);
+    format!(
+        "mailto:{REPORT_ADDRESS}?subject={}",
+        percent_encode(&subject)
+    )
+}
+
+/// Percent-encodes `text` for a URL: RFC 3986's unreserved characters (letters, digits,
+/// `-_.~`) stay as they are; everything else, spaces included, is escaped.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// The segments of the language and proxies controls.
 fn language_index(language: Language) -> i32 {
     match language {
@@ -319,6 +358,12 @@ fn open_url(url: &str) {
     }
 }
 
+fn open_mailto(link: &str) {
+    if let Err(e) = clipra_platform::open_mailto(link) {
+        log::warn!("can't open the mail program: {e}");
+    }
+}
+
 /// Keys of Settings and the screens over it: Ctrl+, opens Settings (spec 3.1), Esc goes back.
 /// Returns whether the key was taken.
 pub fn key(ui: &Rc<Ui>, text: &str, control: bool, alt: bool) -> bool {
@@ -362,6 +407,9 @@ pub fn bind(ui: &Rc<Ui>) {
             ui.window.set_screen(Screen::Licenses);
         })
     });
+    state.on_website(|| open_url(WEBSITE_URL));
+    state.on_report(|| open_mailto(&report_mailto(version())));
+    state.on_privacy_policy(|| open_url(privacy_policy_url(crate::tr::locale())));
     state.on_back(|| with_ui(back));
 }
 
@@ -458,5 +506,26 @@ mod tests {
             assert_eq!(proxies_at(proxies_index(mode)), mode);
         }
         assert_eq!(language_at(7), Language::System);
+    }
+
+    #[test]
+    fn the_feedback_subject_is_url_encoded() {
+        // A version can hold a space (a development build) or a dot (a release); both need
+        // escaping or must survive the round trip untouched.
+        assert_eq!(
+            report_mailto("1.2.0 dev"),
+            "mailto:clipra@idct.tech?subject=Clipra%201.2.0%20dev%3A%20feature%20or%20bug"
+        );
+    }
+
+    #[test]
+    fn the_privacy_policy_follows_the_locale() {
+        assert_eq!(
+            privacy_policy_url("pl"),
+            "https://idct.tech/clipra/prywatnosc"
+        );
+        assert_eq!(privacy_policy_url("en"), "https://idct.tech/clipra/privacy");
+        // Mobile's English page is the fallback for every locale without its own.
+        assert_eq!(privacy_policy_url("de"), "https://idct.tech/clipra/privacy");
     }
 }

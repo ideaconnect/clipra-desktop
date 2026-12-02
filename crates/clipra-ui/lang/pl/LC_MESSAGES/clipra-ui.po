@@ -1160,6 +1160,9 @@ msgstr "Twoje nagrania, transkrypcje i zmiany nigdy nie opuszczają tego kompute
 msgid "No account and no telemetry. Clipra goes online only to download AI models and OpenH264 when you ask, and when you click Check for updates."
 msgstr "Bez konta i bez telemetrii. Clipra łączy się z internetem tylko po to, by na Twoją prośbę pobrać modele AI i OpenH264, i wtedy, gdy klikniesz Sprawdź aktualizacje."
 
+msgid "Privacy policy"
+msgstr "Polityka prywatności"
+
 msgid "About"
 msgstr "O aplikacji"
 
@@ -1187,6 +1190,19 @@ msgstr "FFmpeg, Slint, czcionki, modele i wszystkie biblioteki Rust, z ofertą k
 msgid "Releases on GitHub"
 msgstr "Wydania na GitHubie"
 
+# Who makes Clipra (mobile About's company card).
+msgid "Made by IDCT"
+msgstr "Stworzone przez IDCT"
+
+msgid "AI-first software studio from Szczecin, Poland"
+msgstr "Studio oprogramowania stawiające na AI, ze Szczecina"
+
+msgid "ul. Kaszubska 12/8C, 70-403 Szczecin, Poland"
+msgstr "ul. Kaszubska 12/8C, 70-403 Szczecin"
+
+msgid "Visit idct.tech"
+msgstr "Odwiedź idct.tech"
+
 # Support Clipra (Home, Settings' About, the end of the first run; mobile About)
 msgid "Support Clipra"
 msgstr "Wesprzyj Cliprę"
@@ -1199,6 +1215,19 @@ msgstr "Postaw mi kawę"
 
 msgid "Sponsor on GitHub"
 msgstr "Wesprzyj na GitHubie"
+
+# Ideas and bugs (mobile About's feedback card): a report opens the mail program.
+msgid "Ideas and bugs"
+msgstr "Pomysły i błędy"
+
+msgid "Missing a feature, or something doesn't work? Write to us."
+msgstr "Brakuje Ci funkcji albo coś nie działa? Napisz do nas."
+
+msgid "Report a feature/bug"
+msgstr "Zgłoś pomysł/błąd"
+
+msgid "Clipra {}: feature or bug"
+msgstr "Clipra {}: pomysł lub błąd"
 
 msgid "Free software runs on coffee"
 msgstr "Wolne oprogramowanie napędza kawa"
