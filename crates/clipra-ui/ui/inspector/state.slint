@@ -123,6 +123,10 @@ export struct AudioTabView {
     measuring: bool,
     // "-14 LUFS"
     target: string,
+    // The three loudness targets, "-14 LUFS" with its name ("Social, YouTube"), and the one
+    // chosen among them.
+    targets: [SegmentItem],
+    target-index: int,
     cleanup: bool,
     // 0: DeepFilterNet 3, 1: RNNoise.
     engine: int,
@@ -264,6 +268,7 @@ export global InspectorState {
     // The typed seconds of Fade in (`out` false) or Fade out.
     callback fade-edited(out: bool, text: string);
     callback normalize-toggled(on: bool);
+    callback target-picked(index: int);
     callback cleanup-toggled(on: bool);
     callback noise-toggled(on: bool);
     callback ducking-toggled(on: bool);

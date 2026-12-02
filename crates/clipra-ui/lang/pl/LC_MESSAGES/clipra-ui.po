@@ -2502,6 +2502,18 @@ msgstr "Zaznacza uderzenia; cięcia się do nich przyciągają"
 msgid "{} BPM · cuts snap"
 msgstr "{} BPM · cięcia się przyciągają"
 
+msgid "Loudness target"
+msgstr "Docelowa głośność"
+
+msgid "Social, YouTube"
+msgstr "Sieci, YouTube"
+
+msgid "Podcast, voice"
+msgstr "Podcast, głos"
+
+msgid "Broadcast R128"
+msgstr "Telewizja, R128"
+
 # ---------------------------------------------------------------------------------------------
 # Follow face and the mask in the effect stack, and Auto-reframe (ui/library/mask.slint,
 # ui/reframe.slint, src/reframe/; M9-face-reframe). The words follow the mobile feature/effects

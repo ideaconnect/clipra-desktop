@@ -597,6 +597,19 @@ fn inspector_sample(app: &AppWindow) {
         fade_out: "1.0".into(),
         normalize: true,
         target: "-14 LUFS".into(),
+        targets: ModelRc::new(VecModel::from(
+            [
+                ("-14 LUFS", "Social, YouTube"),
+                ("-16 LUFS", "Podcast, voice"),
+                ("-23 LUFS", "Broadcast R128"),
+            ]
+            .map(|(label, detail)| SegmentItem {
+                label: label.into(),
+                detail: detail.into(),
+            })
+            .to_vec(),
+        )),
+        target_index: 0,
         cleanup_strength: 0.7,
         cleanup_strength_text: "70".into(),
         noise_strength: 0.4,

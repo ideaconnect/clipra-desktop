@@ -13,13 +13,13 @@ use clipra_model::{
     ApplyVoiceCleanupToAll, AudioSettings, Clip, ClipType, Ducking, ExtractAudio, LoudnessTargets,
     NoiseReduction, Project, SetAudio, VoiceCleanup, VoiceEngine,
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{EditorVm, format};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
 use crate::tr::{tr, trf};
-use crate::{AudioTabView, EditorMessage, InspectorSlider, InspectorState};
+use crate::{AudioTabView, EditorMessage, InspectorSlider, InspectorState, SegmentItem};
 
 /// The volume Mute goes back to when nothing else is remembered: as recorded.
 const UNMUTED: f32 = 1.0;
@@ -112,6 +112,31 @@ pub(super) fn with_fade(
     Some(audio)
 }
 
+/// The name of a loudness target, as mobile's `audio_target_*` strings (spec section 11).
+fn target_name(lufs: i32) -> String {
+    match lufs {
+        LoudnessTargets::PODCAST => tr("Podcast, voice"),
+        LoudnessTargets::BROADCAST => tr("Broadcast R128"),
+        _ => tr("Social, YouTube"),
+    }
+}
+
+/// The loudness target normalize uses for a clip (mobile `lastTarget`): its own target when it
+/// has one, else the one last picked for it while the tab stayed open, else Social.
+fn target_for(loudness_target: Option<i32>, last_target: Option<i32>) -> i32 {
+    loudness_target
+        .or(last_target)
+        .unwrap_or(LoudnessTargets::SOCIAL)
+}
+
+/// `target`'s index among `LoudnessTargets::ALL`, for the Audio tab's segmented control.
+fn target_index_of(target: i32) -> i32 {
+    LoudnessTargets::ALL
+        .iter()
+        .position(|&t| t == target)
+        .unwrap_or(0) as i32
+}
+
 impl EditorVm {
     fn shown_audio(&self, clip: &Clip, music: bool) -> AudioSettings {
         match self.inspector.slider {
@@ -164,6 +189,9 @@ impl EditorVm {
             Some(bpm) => trf("{} BPM · cuts snap", &[&(bpm.round() as i32)]),
             None => tr("Marks the beat; cuts snap to it"),
         };
+        let last_target = self.inspector.last_target.get(&clip.id).copied();
+        let target_value = target_for(audio.loudness_target, last_target);
+        let target_index = target_index_of(target_value);
         AudioTabView {
             volume: audio.volume,
             volume_text: format::decibels(audio.volume).into(),
@@ -172,7 +200,17 @@ impl EditorVm {
             fade_out: format::seconds(audio.fade_out_us).into(),
             normalize: audio.loudness_target.is_some(),
             measuring: self.inspector.measuring.contains(&clip.id),
-            target: format!("{} LUFS", LoudnessTargets::SOCIAL).into(),
+            target: format!("{target_value} LUFS").into(),
+            targets: ModelRc::new(VecModel::from(
+                LoudnessTargets::ALL
+                    .iter()
+                    .map(|&t| SegmentItem {
+                        label: format!("{t} LUFS").into(),
+                        detail: target_name(t).into(),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+            target_index,
             cleanup: cleanup.is_some(),
             engine: i32::from(cleanup.is_some_and(|c| c.engine == VoiceEngine::RnNoise)),
             cleanup_strength: strength,
@@ -249,8 +287,8 @@ impl EditorVm {
     }
 
     /// Normalize (mobile `setNormalize`): on, the clip's loudness is measured on a job thread,
-    /// on what it plays (its cleaned voice once that is ready), and the clip goes to -14 LUFS;
-    /// off leaves the level alone.
+    /// on what it plays (its cleaned voice once that is ready), and the clip goes to the chosen
+    /// loudness target (Social, or the one last picked for it); off leaves the level alone.
     pub(super) fn normalize_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
         let Some((_, clip)) = self.selected_clip() else {
             return;
@@ -287,10 +325,14 @@ impl EditorVm {
                         let now = e.project().find_clip(&clip_id).map(|(_, c)| c.clone());
                         match (measured, now) {
                             (Some((lufs, peak)), Some(clip)) => {
+                                let target = target_for(
+                                    None,
+                                    e.inspector.last_target.get(&clip_id).copied(),
+                                );
                                 let audio = AudioSettings {
                                     measured_lufs: Some(lufs),
                                     true_peak_db: Some(peak),
-                                    loudness_target: Some(LoudnessTargets::SOCIAL),
+                                    loudness_target: Some(target),
                                     ..clip.audio.clone()
                                 };
                                 e.set_audio_of(ui, &clip, audio);
@@ -302,6 +344,23 @@ impl EditorVm {
                     })
                 });
             });
+    }
+
+    /// A loudness target picked from the Audio tab's three choices (mobile `onTarget`): the
+    /// clip's measurement stays, only the target it is normalized to changes.
+    pub(super) fn target_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        let Some(&target) = LoudnessTargets::ALL.get(index as usize) else {
+            return;
+        };
+        self.inspector.last_target.insert(clip.id.clone(), target);
+        let audio = AudioSettings {
+            loudness_target: Some(target),
+            ..clip.audio.clone()
+        };
+        self.set_audio_of(ui, &clip, audio);
     }
 
     /// AI voice cleanup on at 70% (DeepFilterNet 3 when it is downloaded, else RNNoise; mobile
@@ -528,5 +587,52 @@ mod tests {
             0
         );
         assert_eq!(with_fade(&audio, true, "slow", 9_200_000), None);
+    }
+
+    #[test]
+    fn each_target_has_its_mobile_name_and_lufs_text() {
+        assert_eq!(target_name(LoudnessTargets::SOCIAL), "Social, YouTube");
+        assert_eq!(target_name(LoudnessTargets::PODCAST), "Podcast, voice");
+        assert_eq!(target_name(LoudnessTargets::BROADCAST), "Broadcast R128");
+        assert_eq!(
+            LoudnessTargets::ALL.map(|t| format!("{t} LUFS")),
+            ["-14 LUFS", "-16 LUFS", "-23 LUFS"]
+        );
+    }
+
+    #[test]
+    fn the_shown_target_is_the_clips_own_one_above_the_last_picked_one() {
+        // Nothing stored yet: Social, first in the list.
+        assert_eq!(target_for(None, None), LoudnessTargets::SOCIAL);
+        assert_eq!(target_index_of(target_for(None, None)), 0);
+        // Normalize turned on starts at the one last picked for this clip.
+        assert_eq!(
+            target_for(None, Some(LoudnessTargets::BROADCAST)),
+            LoudnessTargets::BROADCAST
+        );
+        assert_eq!(
+            target_index_of(target_for(None, Some(LoudnessTargets::BROADCAST))),
+            2
+        );
+        // The clip's own target wins over whatever was last picked for another clip.
+        assert_eq!(
+            target_for(
+                Some(LoudnessTargets::PODCAST),
+                Some(LoudnessTargets::BROADCAST)
+            ),
+            LoudnessTargets::PODCAST
+        );
+    }
+
+    #[test]
+    fn a_finished_measurement_keeps_a_non_default_target_instead_of_resetting_to_social() {
+        // The measurement path (normalize_toggled's job) asks with no target of its own yet,
+        // same as `target_for` here: a stored choice survives the first-ever measurement.
+        assert_eq!(
+            target_for(None, Some(LoudnessTargets::PODCAST)),
+            LoudnessTargets::PODCAST
+        );
+        // No choice stored for this clip: it starts at Social, not left unset.
+        assert_eq!(target_for(None, None), LoudnessTargets::SOCIAL);
     }
 }

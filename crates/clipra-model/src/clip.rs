@@ -701,6 +701,8 @@ impl LoudnessTargets {
     pub const BROADCAST: i32 = -23;
     /// The ceiling for true peaks, in dBTP.
     pub const PEAK_CEILING_DB: f32 = -1.0;
+    /// The three targets offered, in the Audio tab's order.
+    pub const ALL: [i32; 3] = [Self::SOCIAL, Self::PODCAST, Self::BROADCAST];
 }
 
 fn default_font() -> String {

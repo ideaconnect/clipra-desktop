@@ -56,6 +56,9 @@ pub(super) struct InspectorVm {
     unmuted: HashMap<String, f32>,
     /// Clips whose loudness is being measured.
     measuring: HashSet<String>,
+    /// The loudness target last picked for a clip, kept while the editor session runs (mobile
+    /// `lastTarget`); a clip without an entry starts at `LoudnessTargets::SOCIAL`.
+    last_target: HashMap<String, i32>,
     /// Auto is looking at a frame.
     auto_busy: bool,
     /// The imported LUTs: id and name.
@@ -83,6 +86,7 @@ impl InspectorVm {
             gesture: None,
             unmuted: HashMap::new(),
             measuring: HashSet::new(),
+            last_target: HashMap::new(),
             auto_busy: false,
             luts: imported_luts(&ui.ctx.dirs.luts()),
             revision: 0,
@@ -459,6 +463,7 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_mute_toggled(|| with_editor(|e, ui| e.mute_toggled(ui)));
     state.on_fade_edited(|out, t| with_editor(|e, ui| e.fade_edited(ui, out, &t)));
     state.on_normalize_toggled(|on| with_editor(|e, ui| e.normalize_toggled(ui, on)));
+    state.on_target_picked(|i| with_editor(|e, ui| e.target_picked(ui, i)));
     state.on_cleanup_toggled(|on| with_editor(|e, ui| e.cleanup_toggled(ui, on)));
     state.on_noise_toggled(|on| with_editor(|e, ui| e.noise_toggled(ui, on)));
     state.on_ducking_toggled(|on| with_editor(|e, ui| e.ducking_toggled(ui, on)));
