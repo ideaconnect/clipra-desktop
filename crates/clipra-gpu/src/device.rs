@@ -11,7 +11,7 @@ use std::ffi::{CStr, CString, c_char};
 use ash::vk;
 use wgpu_hal::vulkan as hal_vk;
 
-use crate::caps::{GpuCaps, VideoCodecOps};
+use crate::caps::{EncodeExtent, GpuCaps, VideoCodecOps, VideoEncodeExtents};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SharedDeviceError {
@@ -145,6 +145,7 @@ impl SharedDevice {
         let hal_adapter = unsafe { adapter.as_hal::<hal_vk::Api>() }
             .ok_or_else(|| SharedDeviceError::Open("not a Vulkan adapter".into()))?;
         let raw_instance = hal_adapter.shared_instance().raw_instance().clone();
+        let entry = hal_adapter.shared_instance().entry().clone();
         let get_instance_proc_addr = hal_adapter
             .shared_instance()
             .entry()
@@ -410,6 +411,11 @@ impl SharedDevice {
                 .filter(|q| q.video_ops != 0)
                 .fold(0, |a, q| a | q.video_ops),
         );
+        let encode_extents = if enabled(c"VK_KHR_video_encode_queue") {
+            encode_extents(&entry, &raw_instance, pdev, video, &enabled)
+        } else {
+            VideoEncodeExtents::default()
+        };
 
         let mut storage = Box::new(FeatureChain {
             f2: vk::PhysicalDeviceFeatures2::default(),
@@ -432,17 +438,19 @@ impl SharedDevice {
             is_software,
             api_version: (major, minor),
             video,
+            encode_extents,
             nv12: features.contains(wgpu::Features::TEXTURE_FORMAT_NV12),
             p010: features.contains(wgpu::Features::TEXTURE_FORMAT_P010),
         };
         log::info!(
-            "GPU {} ({} {}), Vulkan {}.{}, video: {:?}",
+            "GPU {} ({} {}), Vulkan {}.{}, video: {:?}, encode extents: {:?}",
             caps.adapter_name,
             caps.driver,
             caps.driver_info,
             major,
             minor,
-            caps.video.names()
+            caps.video.names(),
+            caps.encode_extents
         );
 
         Ok(Self {
@@ -503,6 +511,109 @@ fn extra_families_order(families: &[(vk::QueueFamilyProperties, u32)]) -> Vec<(u
         .collect()
 }
 
+/// The largest pictures the GPU's video encoders take, per codec it encodes (`ops`) with its
+/// extension enabled. Each codec is asked for the 8-bit 4:2:0 profile that FFmpeg's Vulkan
+/// encoder picks for NV12 input (libavcodec/vulkan_encode_*.c, `init_profile`): H.264 High, else
+/// Main, else Baseline; HEVC Main; AV1 Main.
+fn encode_extents(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    ops: VideoCodecOps,
+    enabled: &dyn Fn(&CStr) -> bool,
+) -> VideoEncodeExtents {
+    let queue = ash::khr::video_queue::Instance::new(entry, instance);
+    let wants = |op: u32, extension: &CStr| ops.has(op) && enabled(extension);
+    let h264 = if wants(VideoCodecOps::ENCODE_H264, c"VK_KHR_video_encode_h264") {
+        [
+            vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH,
+            vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_MAIN,
+            vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_BASELINE,
+        ]
+        .into_iter()
+        .find_map(|idc| {
+            encode_extent(
+                &queue,
+                pdev,
+                vk::VideoCodecOperationFlagsKHR::ENCODE_H264,
+                &mut vk::VideoEncodeH264ProfileInfoKHR::default().std_profile_idc(idc),
+                &mut vk::VideoEncodeH264CapabilitiesKHR::default(),
+            )
+        })
+    } else {
+        None
+    };
+    let h265 = if wants(VideoCodecOps::ENCODE_H265, c"VK_KHR_video_encode_h265") {
+        encode_extent(
+            &queue,
+            pdev,
+            vk::VideoCodecOperationFlagsKHR::ENCODE_H265,
+            &mut vk::VideoEncodeH265ProfileInfoKHR::default().std_profile_idc(
+                vk::native::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN,
+            ),
+            &mut vk::VideoEncodeH265CapabilitiesKHR::default(),
+        )
+    } else {
+        None
+    };
+    let av1 = if wants(VideoCodecOps::ENCODE_AV1, c"VK_KHR_video_encode_av1") {
+        encode_extent(
+            &queue,
+            pdev,
+            vk::VideoCodecOperationFlagsKHR::from_raw(VideoCodecOps::ENCODE_AV1),
+            &mut VideoEncodeAv1ProfileInfo::default(),
+            &mut VideoEncodeAv1Capabilities::default(),
+        )
+    } else {
+        None
+    };
+    VideoEncodeExtents { h264, h265, av1 }
+}
+
+/// One codec's [`EncodeExtent`] for an 8-bit 4:2:0 profile. `codec_profile` and `codec_caps`
+/// are the codec's `VkVideoEncode*ProfileInfoKHR` and `VkVideoEncode*CapabilitiesKHR`, which
+/// the query needs in its chains. `None` when the driver doesn't take the profile.
+fn encode_extent<P, C>(
+    queue: &ash::khr::video_queue::Instance,
+    pdev: vk::PhysicalDevice,
+    op: vk::VideoCodecOperationFlagsKHR,
+    codec_profile: &mut P,
+    codec_caps: &mut C,
+) -> Option<EncodeExtent>
+where
+    P: vk::ExtendsVideoProfileInfoKHR,
+    C: vk::ExtendsVideoCapabilitiesKHR,
+{
+    let profile = vk::VideoProfileInfoKHR::default()
+        .video_codec_operation(op)
+        .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
+        .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+        .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+        .push_next(codec_profile);
+    let mut encode = vk::VideoEncodeCapabilitiesKHR::default();
+    let mut caps = vk::VideoCapabilitiesKHR::default()
+        .push_next(&mut encode)
+        .push_next(codec_caps);
+    // SAFETY: a valid physical device with the codec's encode extension; the profile chain has
+    // the codec's profile struct and the capabilities chain the encode and codec structs that
+    // an encode operation needs.
+    let result = unsafe {
+        (queue.fp().get_physical_device_video_capabilities_khr)(pdev, &profile, &mut caps)
+    };
+    let max = caps.max_coded_extent;
+    if result != vk::Result::SUCCESS {
+        log::debug!("no video encode capabilities for {op:?}: {result}");
+        return None;
+    }
+    let granularity = encode.encode_input_picture_granularity;
+    Some(EncodeExtent {
+        max_width: max.width,
+        max_height: max.height,
+        granularity_width: granularity.width,
+        granularity_height: granularity.height,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,3 +658,56 @@ impl Default for VideoMaintenance2Features {
 // specification allows it in both chains.
 unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for VideoMaintenance2Features {}
 unsafe impl vk::ExtendsDeviceCreateInfo for VideoMaintenance2Features {}
+
+/// `VkVideoEncodeAV1ProfileInfoKHR` (VK_KHR_video_encode_av1), which ash 0.38 predates.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct VideoEncodeAv1ProfileInfo {
+    s_type: vk::StructureType,
+    p_next: *const std::ffi::c_void,
+    /// `StdVideoAV1Profile`.
+    std_profile: u32,
+}
+
+impl Default for VideoEncodeAv1ProfileInfo {
+    fn default() -> Self {
+        Self {
+            // VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PROFILE_INFO_KHR
+            s_type: vk::StructureType::from_raw(1_000_513_005),
+            p_next: std::ptr::null(),
+            // STD_VIDEO_AV1_PROFILE_MAIN
+            std_profile: 0,
+        }
+    }
+}
+
+/// `VkVideoEncodeAV1CapabilitiesKHR`, which ash 0.38 predates. The query fills it and needs it
+/// in the chain; nothing here reads it, so its 28 32-bit members after `pNext` (`flags` to
+/// `stdSyntaxFlags`) are kept as one block.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct VideoEncodeAv1Capabilities {
+    s_type: vk::StructureType,
+    p_next: *mut std::ffi::c_void,
+    members: [u32; 28],
+}
+
+impl Default for VideoEncodeAv1Capabilities {
+    fn default() -> Self {
+        Self {
+            // VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_CAPABILITIES_KHR
+            s_type: vk::StructureType::from_raw(1_000_513_000),
+            p_next: std::ptr::null_mut(),
+            members: [0; 28],
+        }
+    }
+}
+
+// The size of `VkVideoEncodeAV1CapabilitiesKHR` in vulkan_core.h on 64-bit targets.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<VideoEncodeAv1Capabilities>() == 128);
+
+// SAFETY: both start with `sType` and `pNext` like every Vulkan structure, and the specification
+// allows them in these chains (VK_KHR_video_encode_av1).
+unsafe impl vk::ExtendsVideoProfileInfoKHR for VideoEncodeAv1ProfileInfo {}
+unsafe impl vk::ExtendsVideoCapabilitiesKHR for VideoEncodeAv1Capabilities {}

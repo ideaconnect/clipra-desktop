@@ -21,7 +21,7 @@ component Segment inherits Pressable {
     in property <bool> detail-mono: true;
     in property <length> font-size;
     in property <int> font-weight;
-    private property <color> foreground: !root.on ? (root.hovered ? Theme.text-primary : Theme.text-secondary-alt) : root.light ? Theme.background : Theme.on-accent;
+    private property <color> foreground: !root.enabled ? Theme.text-disabled : !root.on ? (root.hovered ? Theme.text-primary : Theme.text-secondary-alt) : root.light ? Theme.background : Theme.on-accent;
 
     background: !root.on ? transparent : root.light ? Theme.text-primary : Theme.accent;
     accessible-label: root.item.label;
@@ -44,7 +44,7 @@ component Segment inherits Pressable {
         }
         if root.item.detail != "": Text {
             text: root.item.detail;
-            color: !root.on ? Theme.text-secondary : root.light ? Theme.background.with-alpha(0.78) : Theme.on-accent.with-alpha(0.78);
+            color: !root.enabled ? Theme.text-disabled : !root.on ? Theme.text-secondary : root.light ? Theme.background.with-alpha(0.78) : Theme.on-accent.with-alpha(0.78);
             font-family: root.detail-mono ? Theme.meta-family : Theme.body-family;
             font-size: Theme.meta-size;
             horizontal-alignment: center;
@@ -68,6 +68,10 @@ component RadioSegment inherits Segment {
 component SegmentFrame inherits Rectangle {
     in property <[SegmentItem]> items;
     in-out property <int> current;
+    // A choice of one (`SegmentedControl`): the segments that can't be picked, by index, shown
+    // dimmed and announced as unavailable; an index past the end is enabled. The reason goes
+    // next to the strip (the export resolutions).
+    in property <[bool]> disabled;
     in property <bool> mono;
     // The detail lines in Geist Mono; off, in the body font under a mono label (the loudness
     // targets: "-14 LUFS" over "Social, YouTube").
@@ -139,6 +143,7 @@ export component SegmentedControl inherits SegmentFrame {
         border-radius: root.segment-radius;
         item: item;
         on: i == root.current;
+        enabled: !root.disabled[i];
         mono: root.mono;
         detail-mono: root.detail-mono;
         font-size: root.font-size;

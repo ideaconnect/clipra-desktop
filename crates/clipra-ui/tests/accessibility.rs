@@ -1334,6 +1334,59 @@ fn loudness_targets_are_a_choice_of_one() {
     slint::select_bundled_translation("").unwrap();
 }
 
+/// #21: a resolution the chosen codec's encoder can't encode stays in the row, announced as
+/// unavailable, with the reason under the row; neither a click nor the screen reader's action
+/// picks it. The frame rates, which disable nothing, stay as they were.
+#[test]
+fn resolutions_the_encoder_cant_take_are_disabled_with_the_reason() {
+    let (app, _) = window();
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    let reason = "This GPU encodes HEVC up to 4096 × 2304.";
+    x.set_resolutions_off(model(vec![false, true]));
+    x.set_resolution_notice(reason.into());
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    x.on_resolution_changed(move |index| log.borrow_mut().push(index));
+    settle(&app);
+    let segment = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::RadioButton))
+            .unwrap_or_else(|| panic!("no segment {label:?}"))
+    };
+    assert_eq!(segment("1080p").accessible_enabled(), Some(true));
+    assert_eq!(segment("4K").accessible_enabled(), Some(false));
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, reason).count(),
+        1
+    );
+    for fps in ["24", "25", "30", "50", "60"] {
+        assert_eq!(segment(fps).accessible_enabled(), Some(true), "{fps} fps");
+    }
+    let mut problems = Vec::new();
+    audit(&app, "Export settings, 4K off", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    segment("4K").invoke_accessible_default_action();
+    segment("4K").mock_single_click(PointerEventButton::Left);
+    settle(&app);
+    assert!(picked.borrow().is_empty());
+
+    // On again, it is picked as before.
+    x.set_resolutions_off(model(vec![false, false]));
+    x.set_resolution_notice("".into());
+    settle(&app);
+    assert_eq!(segment("4K").accessible_enabled(), Some(true));
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, reason).count(),
+        0
+    );
+    segment("4K").invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(*picked.borrow(), [1]);
+}
+
 /// From the focus a dialog opened with, the stops Tab goes round, and whether each showed a
 /// ring; panics when Tab leaves the dialog for a control behind it (`behind`).
 fn dialog_stops(app: &AppWindow, behind: &[&str]) -> Vec<(Focus, bool)> {

@@ -20,8 +20,8 @@ pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
 pub use decode::{DecodePath, VideoDecoder};
 pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
 pub use encode::{
-    AudioEncoder, EncoderBackend, Muxer, VideoCodecKind, VideoEncoder, VideoEncoderConfig,
-    copy_sound,
+    AudioEncoder, EncoderBackend, Muxer, SoftwareLimit, VideoCodecKind, VideoEncoder,
+    VideoEncoderConfig, copy_sound,
 };
 pub use error::MediaError;
 pub use fingerprint::{fingerprint, fingerprint_reader};

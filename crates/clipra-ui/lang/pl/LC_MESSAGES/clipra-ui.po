@@ -979,6 +979,16 @@ msgstr "Niedostępny"
 msgid "This GPU can't encode {}: Clipra uses a slower software encoder."
 msgstr "Ta karta graficzna nie koduje {}: Clipra użyje wolniejszego kodera programowego."
 
+# The resolutions the chosen codec's encoder can't encode (#21): the encoder's largest frame.
+msgid "This GPU encodes {} up to {} × {}."
+msgstr "Ta karta graficzna koduje {} najwyżej w rozdzielczości {} × {}."
+
+msgid "The software {} encoder can't encode {} × {}."
+msgstr "Programowy koder {} nie koduje rozdzielczości {} × {}."
+
+msgid "This GPU can't encode {} at {} × {}: Clipra uses a slower software encoder."
+msgstr "Ta karta graficzna nie koduje {} w rozdzielczości {} × {}: Clipra użyje wolniejszego kodera programowego."
+
 # OpenH264 (openh264.slint, openh264_vm.rs): Cisco's sentence stays as it is, as Cisco's license
 # asks.
 msgid "Needs OpenH264"
