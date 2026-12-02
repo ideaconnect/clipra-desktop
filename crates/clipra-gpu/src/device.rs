@@ -11,7 +11,9 @@ use std::ffi::{CStr, CString, c_char};
 use ash::vk;
 use wgpu_hal::vulkan as hal_vk;
 
-use crate::caps::{EncodeExtent, GpuCaps, HIDE_VULKAN_VIDEO, VideoCodecOps, VideoEncodeExtents};
+use crate::caps::{
+    EncodeExtent, GpuCaps, HIDE_VULKAN_VIDEO, VideoCodecOps, VideoEncodeExtents, hides_dmabufs,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SharedDeviceError {
@@ -417,9 +419,8 @@ impl SharedDevice {
             VideoEncodeExtents::default()
         };
         // The developer switch: the app sees the GPU without what it hides (FFmpeg's queues stay).
-        let hidden = std::env::var(HIDE_VULKAN_VIDEO)
-            .map(|v| VideoCodecOps::hidden_by(&v))
-            .unwrap_or(0);
+        let switch = std::env::var(HIDE_VULKAN_VIDEO).unwrap_or_default();
+        let hidden = VideoCodecOps::hidden_by(&switch);
         if video.0 & hidden != 0 {
             log::warn!(
                 "{HIDE_VULKAN_VIDEO}: Vulkan Video hidden from the app: {:?}",
@@ -433,6 +434,18 @@ impl SharedDevice {
         } else {
             None
         };
+        let mut nv12_dmabuf_modifiers = if enabled(c"VK_EXT_image_drm_format_modifier")
+            && enabled(c"VK_KHR_external_memory_fd")
+            && enabled(c"VK_EXT_external_memory_dma_buf")
+        {
+            nv12_dmabuf_modifiers(&raw_instance, pdev)
+        } else {
+            Vec::new()
+        };
+        if hides_dmabufs(&switch) && !nv12_dmabuf_modifiers.is_empty() {
+            log::warn!("{HIDE_VULKAN_VIDEO}: NV12 dma-buf sharing hidden from the app");
+            nv12_dmabuf_modifiers.clear();
+        }
 
         let mut storage = Box::new(FeatureChain {
             f2: vk::PhysicalDeviceFeatures2::default(),
@@ -457,11 +470,13 @@ impl SharedDevice {
             video,
             encode_extents,
             render_node,
+            nv12_dmabuf_modifiers,
             nv12: features.contains(wgpu::Features::TEXTURE_FORMAT_NV12),
             p010: features.contains(wgpu::Features::TEXTURE_FORMAT_P010),
         };
         log::info!(
-            "GPU {} ({} {}), Vulkan {}.{}, video: {:?}, encode extents: {:?}, render node: {:?}",
+            "GPU {} ({} {}), Vulkan {}.{}, video: {:?}, encode extents: {:?}, render node: {:?}, \
+             NV12 dma-buf modifiers: {:x?}",
             caps.adapter_name,
             caps.driver,
             caps.driver_info,
@@ -469,7 +484,8 @@ impl SharedDevice {
             minor,
             caps.video.names(),
             caps.encode_extents,
-            caps.render_node
+            caps.render_node,
+            caps.nv12_dmabuf_modifiers
         );
 
         Ok(Self {
@@ -549,6 +565,70 @@ fn render_node(instance: &ash::Instance, pdev: vk::PhysicalDevice) -> Option<(u3
         u32::try_from(drm.render_major).ok()?,
         u32::try_from(drm.render_minor).ok()?,
     ))
+}
+
+/// The DRM format modifiers of NV12 (`VK_FORMAT_G8_B8R8_2PLANE_420_UNORM`) that an image can be
+/// created with, copied into and exported as a dma-buf ([`GpuCaps::nv12_dmabuf_modifiers`]):
+/// those with exactly the format's two memory planes (a third or fourth plane holds compression
+/// metadata, which another API may not read), transfer-destination support, and an exportable
+/// dma-buf for a copy destination. The device must have `VK_EXT_image_drm_format_modifier`,
+/// `VK_KHR_external_memory_fd` and `VK_EXT_external_memory_dma_buf` enabled.
+fn nv12_dmabuf_modifiers(instance: &ash::Instance, pdev: vk::PhysicalDevice) -> Vec<u64> {
+    let format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+    let modifiers = {
+        let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+        let mut props = vk::FormatProperties2::default().push_next(&mut list);
+        // SAFETY: a valid physical device with the extension enabled; the first call only
+        // counts.
+        unsafe { instance.get_physical_device_format_properties2(pdev, format, &mut props) };
+        let mut all = vec![
+            vk::DrmFormatModifierPropertiesEXT::default();
+            list.drm_format_modifier_count as usize
+        ];
+        let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
+            .drm_format_modifier_properties(&mut all);
+        let mut props = vk::FormatProperties2::default().push_next(&mut list);
+        // SAFETY: as above, with room for as many as the first call counted.
+        unsafe { instance.get_physical_device_format_properties2(pdev, format, &mut props) };
+        let count = list.drm_format_modifier_count as usize;
+        all.truncate(count);
+        all
+    };
+    modifiers
+        .iter()
+        .filter(|m| {
+            m.drm_format_modifier_plane_count == 2
+                && m.drm_format_modifier_tiling_features
+                    .contains(vk::FormatFeatureFlags::TRANSFER_DST)
+        })
+        .map(|m| m.drm_format_modifier)
+        .filter(|&modifier| {
+            let mut modifier_info = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+                .drm_format_modifier(modifier)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let info = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(format)
+                .ty(vk::ImageType::TYPE_2D)
+                .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                .usage(vk::ImageUsageFlags::TRANSFER_DST)
+                .push_next(&mut modifier_info)
+                .push_next(&mut external);
+            let mut exported = vk::ExternalImageFormatProperties::default();
+            let mut props = vk::ImageFormatProperties2::default().push_next(&mut exported);
+            // SAFETY: a valid physical device and a well-formed query chain.
+            let supported = unsafe {
+                instance.get_physical_device_image_format_properties2(pdev, &info, &mut props)
+            }
+            .is_ok();
+            supported
+                && exported
+                    .external_memory_properties
+                    .external_memory_features
+                    .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
+        })
+        .collect()
 }
 
 /// The largest pictures the GPU's video encoders take, per codec it encodes (`ops`) with its

@@ -1,5 +1,6 @@
 //! Export path: GPU pictures through the NV12 bridge into each allowed encoder, with AAC sound,
-//! muxed to MP4, then decoded back and checked.
+//! muxed to MP4, then decoded back and checked quarter by quarter (a picture laid out wrong on
+//! the way, in tiles or rows, mixes the quarters' colours).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,6 +29,34 @@ fn colour(i: i64) -> [f64; 3] {
     }
 }
 
+/// The colour of quarter `q` (0 top left, 1 top right, 2 bottom left, 3 bottom right) of frame
+/// `i`: the four colours, each quarter a step on from the one before.
+fn quarter_colour(i: i64, q: i64) -> [f64; 3] {
+    colour(i + q * 15)
+}
+
+/// Frame `i` as 8-bit RGBA, W x H.
+fn picture(i: i64) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            let q = i64::from(x >= W / 2) + 2 * i64::from(y >= H / 2);
+            let [r, g, b] = quarter_colour(i, q);
+            pixels.extend([r, g, b].map(|c| (c * 255.0).round() as u8));
+            pixels.push(255);
+        }
+    }
+    pixels
+}
+
+/// What an export used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Encoded {
+    backend: EncoderBackend,
+    /// The encoder's input frames were on the GPU (Vulkan images), not in memory.
+    input_on_gpu: bool,
+}
+
 /// Encodes the test clip into `path` with the encoder `open` gives for its configuration;
 /// `None` when it gives none.
 fn export(
@@ -35,7 +64,7 @@ fn export(
     codec: VideoCodecKind,
     path: &std::path::Path,
     open: impl FnOnce(VideoEncoderConfig) -> Result<VideoEncoder, MediaError>,
-) -> Option<EncoderBackend> {
+) -> Option<Encoded> {
     let config = VideoEncoderConfig {
         codec,
         width: W as i32,
@@ -67,11 +96,12 @@ fn export(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
+    let mut input_on_gpu = true;
     let tone: Vec<f32> = (0..48_000 * 2)
         .flat_map(|n| {
             let s = (n as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.3;
@@ -81,26 +111,18 @@ fn export(
     audio.push(&tone).unwrap();
     audio.finish().unwrap();
     for i in 0..FRAMES {
-        let [r, g, b] = colour(i);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        gpu.queue.submit([encoder.finish()]);
+        gpu.queue.write_texture(
+            target.as_image_copy(),
+            &picture(i),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 4),
+                rows_per_image: None,
+            },
+            target.size(),
+        );
         let frame = video.input_frame().unwrap();
+        input_on_gpu &= frame.is_vulkan();
         bridge.fill(&view, (W, H), &frame).unwrap();
         video.send(Some((&frame, i))).unwrap();
         while let Ok(Some(p)) = video.receive() {
@@ -124,7 +146,10 @@ fn export(
         }
     }
     muxer.finish().unwrap();
-    Some(video.backend)
+    Some(Encoded {
+        backend: video.backend,
+        input_on_gpu,
+    })
 }
 
 fn check_file(gpu: &SharedDevice, path: &std::path::Path, codec: VideoCodecKind) {
@@ -162,26 +187,33 @@ fn check_file(gpu: &SharedDevice, path: &std::path::Path, codec: VideoCodecKind)
         match decoder.receive() {
             Ok(Some(frame)) => {
                 if frames % 15 == 7 {
-                    // The middle of each colour: compare the picture's mean with what was drawn.
+                    // The middle of each colour: compare each quarter's mean, away from its
+                    // edges, with what was drawn.
                     let up = upload_frame(gpu, &frame).unwrap();
                     let rgb = to_rgb(gpu, up);
-                    let n = (rgb.len() / 4) as f64;
-                    let mean = |c: usize| {
-                        rgb.iter()
-                            .skip(c)
-                            .step_by(4)
-                            .map(|&v| v as f64)
-                            .sum::<f64>()
-                            / n
-                            / 255.0
-                    };
-                    let want = colour(frames);
-                    for (c, want) in want.iter().enumerate() {
-                        assert!(
-                            (mean(c) - want).abs() < 0.04,
-                            "{codec:?} frame {frames} channel {c}: {} vs {want}",
-                            mean(c),
-                        );
+                    let (w, h) = (W as usize, H as usize);
+                    let margin = 16;
+                    for q in 0..4 {
+                        let (x0, y0) = ((q % 2) * w / 2, (q / 2) * h / 2);
+                        let xs = x0 + margin..x0 + w / 2 - margin;
+                        let ys = y0 + margin..y0 + h / 2 - margin;
+                        let n = (xs.len() * ys.len()) as f64;
+                        let mean = |c: usize| {
+                            ys.clone()
+                                .flat_map(|y| xs.clone().map(move |x| (y * w + x) * 4 + c))
+                                .map(|i| rgb[i] as f64)
+                                .sum::<f64>()
+                                / n
+                                / 255.0
+                        };
+                        let want = quarter_colour(frames, q as i64);
+                        for (c, want) in want.iter().enumerate() {
+                            assert!(
+                                (mean(c) - want).abs() < 0.04,
+                                "{codec:?} frame {frames} quarter {q} channel {c}: {} vs {want}",
+                                mean(c),
+                            );
+                        }
                     }
                 }
                 frames += 1;
@@ -245,11 +277,11 @@ fn every_codec_round_trips() {
         VideoCodecKind::Av1,
     ] {
         let path = dir.join(format!("{codec:?}.mp4"));
-        if let Some(backend) = export(&gpu, codec, &path, |config| {
+        if let Some(encoded) = export(&gpu, codec, &path, |config| {
             VideoEncoder::open(config, hw.as_ref())
         }) {
             println!(
-                "{codec:?}: encoded with {backend:?}, {} bytes",
+                "{codec:?}: encoded with {encoded:?}, {} bytes",
                 std::fs::metadata(&path).unwrap().len()
             );
             check_file(&gpu, &path, codec);
@@ -262,15 +294,29 @@ fn every_codec_round_trips() {
     assert!(done > 0, "no encoder at all");
 }
 
-/// #22: a short clip through each VA-API encoder this machine has, uploaded from NV12 in
-/// memory, muxed, then decoded back and checked. Skipped without VA-API on the GPU (no render
-/// node, as on lavapipe in CI), as the other hardware tests are.
+/// #22 and #53: a short clip through each VA-API encoder this machine has, muxed, then decoded
+/// back and checked. Where the GPU shares NV12 images as dma-bufs, the encoder takes Vulkan
+/// images mapped to its surfaces (#53, nothing read back); then the same again on a device that
+/// shares none, which takes NV12 frames in memory and uploads them (#22, the fallback). 360 lines
+/// are no whole number of any codec's blocks, so the mapped images are larger than the picture.
+/// Skipped without VA-API on the GPU (no render node, as on lavapipe in CI), as the other
+/// hardware tests are.
 #[test]
 fn vaapi_encoders_round_trip() {
     let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
-        Ok(g) => Arc::new(g),
+        Ok(g) => g,
         Err(e) => return eprintln!("no GPU to test on: {e}"),
     };
+    let shares_dmabufs = !gpu.caps.nv12_dmabuf_modifiers.is_empty();
+    vaapi_round_trip(Arc::new(gpu), shares_dmabufs);
+    let mut in_memory = SharedDevice::create(SharedDevice::software_allowed_by_env()).unwrap();
+    in_memory.caps.nv12_dmabuf_modifiers.clear();
+    vaapi_round_trip(Arc::new(in_memory), false);
+}
+
+/// Each VA-API encoder of `gpu` round trips, with its input on the GPU or in memory as
+/// `on_gpu` says.
+fn vaapi_round_trip(gpu: Arc<SharedDevice>, on_gpu: bool) {
     let Ok(hw) = HwDevice::vulkan(gpu.clone()) else {
         return eprintln!("skipped: no FFmpeg device on the GPU");
     };
@@ -278,7 +324,7 @@ fn vaapi_encoders_round_trip() {
         return eprintln!("skipped: no VA-API on this GPU");
     };
     println!("VA-API on {}: {:?}", va.node.display(), va.encode);
-    let dir = std::env::temp_dir().join(format!("clipra-vaapi-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("clipra-vaapi-{}-{on_gpu}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for codec in [
         VideoCodecKind::H264,
@@ -293,12 +339,21 @@ fn vaapi_encoders_round_trip() {
             continue;
         };
         let path = dir.join(format!("{codec:?}.mp4"));
-        let backend = export(&gpu, codec, &path, |config| {
+        let encoded = export(&gpu, codec, &path, |config| {
             VideoEncoder::open_with(encoder, config, Some(&hw))
         });
-        assert_eq!(backend, Some(EncoderBackend::Vaapi), "{codec:?}");
+        assert_eq!(
+            encoded,
+            Some(Encoded {
+                backend: EncoderBackend::Vaapi,
+                input_on_gpu: on_gpu,
+            }),
+            "{codec:?}: VA-API's input on the GPU should be {on_gpu}, the GPU sharing NV12 \
+             images as dma-bufs with the modifiers {:x?} (the log says why not)",
+            gpu.caps.nv12_dmabuf_modifiers
+        );
         println!(
-            "{codec:?}: encoded with {}, {} bytes",
+            "{codec:?}: encoded with {}, input on the GPU: {on_gpu}, {} bytes",
             encoder.name,
             std::fs::metadata(&path).unwrap().len()
         );

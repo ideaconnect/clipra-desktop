@@ -1,4 +1,5 @@
-//! The GPU's DRM render node, for the APIs that open a GPU by its device file (VA-API, ADR 0004).
+//! The GPU's DRM render node, for the APIs that open a GPU by its device file (VA-API, ADR 0004),
+//! and the dma-bufs the GPU's drivers share buffers with.
 //!
 //! Vulkan names the node by its device numbers (`VK_EXT_physical_device_drm`); Linux has it as a
 //! character device under `/dev/dri`. Other systems have no render nodes, so it is `None` there.
@@ -9,6 +10,28 @@ use std::path::PathBuf;
 /// Linux systems `/dev/dri/renderD128` for 226 and 128); `None` when there is none, or off Linux.
 pub fn render_node_path(major: u32, minor: u32) -> Option<PathBuf> {
     imp::render_node_path(major, minor)
+}
+
+/// A dma-buf: the file descriptor a GPU driver gives for a buffer it shares with another driver
+/// (Vulkan's `vkGetMemoryFdKHR`, #53), closed when dropped. Only Linux has dma-bufs; elsewhere no
+/// driver gives one, and dropping one closes nothing.
+#[derive(Debug)]
+pub struct Dmabuf(imp::Fd);
+
+impl Dmabuf {
+    /// Owns the file descriptor `fd`.
+    ///
+    /// # Safety
+    /// `fd` must be an open file descriptor that nothing else closes.
+    pub unsafe fn from_raw(fd: i32) -> Self {
+        // SAFETY: the caller's promise.
+        Self(unsafe { imp::Fd::from_raw(fd) })
+    }
+
+    /// The file descriptor, which stays open as long as `self` lives.
+    pub fn raw(&self) -> i32 {
+        self.0.raw()
+    }
 }
 
 /// A Linux device number (`dev_t`) split into its major and minor numbers, as glibc's
@@ -22,8 +45,26 @@ fn major_minor(dev: u64) -> (u32, u32) {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::path::{Path, PathBuf};
+
+    /// An owned file descriptor.
+    #[derive(Debug)]
+    pub struct Fd(OwnedFd);
+
+    impl Fd {
+        /// # Safety
+        /// `fd` must be open and owned by nobody else.
+        pub unsafe fn from_raw(fd: i32) -> Self {
+            // SAFETY: the caller's promise.
+            Self(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+
+        pub fn raw(&self) -> i32 {
+            self.0.as_raw_fd()
+        }
+    }
 
     /// The character device in `/dev/dri` with these numbers (the Flatpak sees `/dev/dri` with
     /// `--device=dri`).
@@ -46,6 +87,22 @@ mod imp {
 #[cfg(not(target_os = "linux"))]
 mod imp {
     use std::path::PathBuf;
+
+    /// No dma-bufs off Linux: a number nothing closes.
+    #[derive(Debug)]
+    pub struct Fd(i32);
+
+    impl Fd {
+        /// # Safety
+        /// None off Linux; kept for the same signature.
+        pub unsafe fn from_raw(fd: i32) -> Self {
+            Self(fd)
+        }
+
+        pub fn raw(&self) -> i32 {
+            self.0
+        }
+    }
 
     /// No DRM render nodes off Linux.
     pub fn render_node_path(_major: u32, _minor: u32) -> Option<PathBuf> {

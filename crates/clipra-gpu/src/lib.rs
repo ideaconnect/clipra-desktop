@@ -14,7 +14,9 @@ pub mod filter_recipes;
 pub mod nv12;
 pub mod passes;
 
-pub use caps::{EncodeExtent, GpuCaps, HIDE_VULKAN_VIDEO, VideoCodecOps, VideoEncodeExtents};
+pub use caps::{
+    EncodeExtent, GpuCaps, HIDE_VULKAN_VIDEO, VideoCodecOps, VideoEncodeExtents, hides_dmabufs,
+};
 pub use compositor::Compositor;
 pub use device::{QueueFamilyUse, SharedDevice, SharedDeviceError, VulkanHandles};
 pub use wgpu;

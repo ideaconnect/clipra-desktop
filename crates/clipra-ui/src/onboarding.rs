@@ -264,6 +264,7 @@ mod tests {
             video: VideoCodecOps(video),
             encode_extents: clipra_gpu::VideoEncodeExtents::default(),
             render_node: None,
+            nv12_dmabuf_modifiers: Vec::new(),
             nv12: true,
             p010: true,
         }

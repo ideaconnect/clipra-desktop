@@ -9,6 +9,7 @@ mod audio;
 pub mod av1;
 mod decode;
 mod demux;
+mod dmabuf;
 mod encode;
 mod error;
 mod fingerprint;

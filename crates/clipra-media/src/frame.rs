@@ -206,6 +206,18 @@ impl VkFrameRef<'_> {
         }
     }
 
+    /// The frame's image has a DRM format modifier: it is shared outside Vulkan as a dma-buf (a
+    /// VA-API encoder's input, #53). Whoever writes it takes it from the external queue family
+    /// (`VK_QUEUE_FAMILY_EXTERNAL`) when the frame's `queue_family` says it is there, and releases
+    /// it back to it in the general layout after writing, so the other driver sees the writes.
+    pub fn is_dmabuf(&self) -> bool {
+        unsafe {
+            let fc = (*(*self.frame.ptr).hw_frames_ctx).data as *mut sys::AVHWFramesContext;
+            let vkfc = (*fc).hwctx as *mut sys::AVVulkanFramesContext;
+            (*vkfc).tiling == sys::VkImageTiling::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+        }
+    }
+
     /// The image usage flags the frames were created with.
     pub fn usage(&self) -> u32 {
         unsafe {

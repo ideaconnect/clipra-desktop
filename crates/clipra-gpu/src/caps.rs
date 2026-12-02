@@ -109,8 +109,16 @@ impl VideoEncodeExtents {
 /// The developer switch that hides Vulkan Video from the app, so that the fallbacks can be tried
 /// on a machine that has it (CLAUDE.md, Build): `encode` hides the encode operations and their
 /// extents from [`GpuCaps`], so the export screen and the encoders both see a GPU without Vulkan
-/// Video encode. FFmpeg's device keeps its queues.
+/// Video encode. FFmpeg's device keeps its queues. `dmabuf` hides
+/// [`GpuCaps::nv12_dmabuf_modifiers`], so VA-API encoders take their frames in memory (#22)
+/// rather than as Vulkan images (#53).
 pub const HIDE_VULKAN_VIDEO: &str = "CLIPRA_HIDE_VULKAN_VIDEO";
+
+/// Whether a value of [`HIDE_VULKAN_VIDEO`] hides the NV12 images shared as dma-bufs: it lists
+/// `dmabuf`.
+pub fn hides_dmabufs(value: &str) -> bool {
+    value.split(',').any(|word| word.trim() == "dmabuf")
+}
 
 /// The device as the app sees it.
 #[derive(Clone, Debug)]
@@ -131,6 +139,13 @@ pub struct GpuCaps {
     /// `VK_EXT_physical_device_drm`; `None` without the extension or a render node (lavapipe).
     /// VA-API is opened on it (ADR 0004).
     pub render_node: Option<(u32, u32)>,
+    /// The DRM format modifiers (`VK_EXT_image_drm_format_modifier`) an NV12 image can be
+    /// created with and exported as a dma-buf (`VK_KHR_external_memory_fd`,
+    /// `VK_EXT_external_memory_dma_buf`) for copying into and handing to another API: VA-API's
+    /// encoders take the export's frames this way (#53). Only modifiers whose memory planes are
+    /// the format's two (no compression metadata), in the driver's order. Empty without the
+    /// extensions.
+    pub nv12_dmabuf_modifiers: Vec<u64>,
     /// NV12 and P010 textures can be sampled plane by plane.
     pub nv12: bool,
     pub p010: bool,
@@ -211,6 +226,16 @@ mod tests {
         assert_eq!(VideoCodecOps::hidden_by(""), 0);
         assert_eq!(VideoCodecOps::hidden_by("1"), 0);
         assert_eq!(VideoCodecOps::hidden_by("Encode"), 0);
+        // `dmabuf` (#53) is a word of its own: it hides no codec, and `encode` no dma-bufs.
+        assert_eq!(VideoCodecOps::hidden_by("dmabuf"), 0);
+        assert_eq!(
+            VideoCodecOps::hidden_by("encode,dmabuf"),
+            VideoCodecOps::ENCODE
+        );
+        assert!(hides_dmabufs("encode, dmabuf"));
+        assert!(hides_dmabufs("dmabuf"));
+        assert!(!hides_dmabufs("encode"));
+        assert!(!hides_dmabufs("dmabufs"));
 
         let all = VideoCodecOps(
             VideoCodecOps::DECODE_H264

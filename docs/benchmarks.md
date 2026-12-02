@@ -121,6 +121,17 @@ Why the exact frame takes longer: a seek decodes each layer from the key frame b
 
 Nothing misses. Earlier runs while the reference machine was loaded by other builds (load average 50 to 85) once measured the Cutout preview at 1080p at 28.2 fps with frames of up to 57 ms; it measured 30.0 fps in every run since, so that was the load, not the app.
 
+## The VA-API encode fallback
+
+VA-API encodes where Vulkan Video can't encode the codec or the size (#22). Since #53 it takes the export's frames as Vulkan images shared as dma-bufs, so nothing is read back (`docs/architecture.md`, section 4). Measured on Suseł on 2026-12-02 with the same bundle, run back to back at a load average of about 1, through the developer switch (CLAUDE.md, Build): `encode` hides Vulkan Video encode, and `encode,dmabuf` also hides the dma-bufs, which gives #22's frames in memory.
+
+| Export 42 s, 3 layers, HEVC | `hevc_vulkan` | `hevc_vaapi`, Vulkan images (#53) | `hevc_vaapi`, frames in memory (#22) |
+|---|---|---|---|
+| 4K30 | 41.81 s, 41.73 s (30 fps) | 46.05 s, 46.13 s (27 fps) | 47.84 s, 47.58 s (26 fps) |
+| 1080p30 from 4K | 21.25 s, 21.29 s (59 fps) | 22.39 s, 22.40 s (56 fps) | - |
+
+The minimum machine's budgeted export (1080p30 from 4K, < 42 s) passes on VA-API. At 4K, VA-API stays about 4.4 s (10%) slower than Vulkan Video, which meets 42 s on the same GPU. Without the read back, the export's own work for a frame costs the same on both encoders: converting to NV12 and copying it into the encoder's image took 2.4 to 2.5 s over the 1260 frames either way, and handing the frame to the encoder about 0.2 ms more per frame on VA-API. The rest is the wait for the frame's compositing on the GPU, about 4 s more over the export: compositing waits for the three 4K sources, which Vulkan Video decodes on the 760M's one video engine, and the VA driver's encode work shares that engine. At 1080p the encode is a quarter of the size and the gap 1.1 s. VA-API's preset is not the cause: Mesa's default is its fastest (`-compression_level` 1, 7 and 31 were slower on the reference machine), and both encoders keep two frames in flight. The image's DRM modifier doesn't matter either: linear images measured 46.80 s and 49.06 s, against 46.40 s and 46.21 s with the tiled modifier the driver picks.
+
 ## Fixes made
 
 All in `crates/clipra-engine/src/source.rs` (the video source behind the preview, the stills and the export) and `crates/clipra-media/src/decode.rs`, with `crates/clipra-engine/tests/video_source.rs` testing each on the H.264 and HEVC test clips (hardware and lavapipe):
