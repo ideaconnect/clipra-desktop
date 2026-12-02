@@ -54,7 +54,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Shortcut | Action |
 |---|---|
 | Space | Play or pause |
-| J, K, L | Play backwards, pause, play forwards (press again to speed up) |
+| J, K, L | Play backwards, pause, play forwards (press again to speed up: 2x, 4x, 8x; sound only at 1x) |
 | Left, Right | Previous, next frame |
 | Shift+Left, Shift+Right | One second back, forward |
 | Home, End | Start, end of the project |
