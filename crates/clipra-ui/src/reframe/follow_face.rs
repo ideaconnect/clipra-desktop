@@ -76,20 +76,40 @@ enum Answer {
 
 impl FollowState {
     /// How Follow face stands for `clip_id`; `progress` asks the face tracker how far its job
-    /// is, and only while the clip is tracked.
+    /// is, and only while the clip is tracked. A queued job is at 0; none while the clip is
+    /// tracked means the job is done and its answer waits for the next look, so it shows as
+    /// complete.
     fn status(&self, clip_id: &str, progress: impl FnOnce() -> Option<f32>) -> FollowStatus {
         let mine = |id: &Option<String>| id.as_deref() == Some(clip_id);
         let tracking = self.tracking.as_ref().is_some_and(|t| t.clip_id == clip_id);
         FollowStatus {
-            progress: tracking.then(|| progress().unwrap_or(0.0)),
+            progress: tracking.then(|| progress().unwrap_or(1.0)),
             no_face: mine(&self.no_face),
             failed: mine(&self.failed),
         }
     }
 
-    /// Off: forgets the tracking and what the last one found. The clip whose job is to be
+    /// Off for `clip_id`: forgets its tracking and what its last one found; another clip's
+    /// tracking and note stay (mobile cancels only its own clip's job). Whether a job of
+    /// `clip_id` is to be cancelled.
+    fn stop(&mut self, clip_id: &str) -> bool {
+        let mine = |id: &Option<String>| id.as_deref() == Some(clip_id);
+        if mine(&self.no_face) {
+            self.no_face = None;
+        }
+        if mine(&self.failed) {
+            self.failed = None;
+        }
+        let tracked = self.tracking.as_ref().is_some_and(|t| t.clip_id == clip_id);
+        if tracked {
+            self.tracking = None;
+        }
+        tracked
+    }
+
+    /// The editor is gone: forgets every tracking and note. The clip whose job is to be
     /// cancelled, if one was tracked.
-    fn stop(&mut self) -> Option<String> {
+    fn stop_all(&mut self) -> Option<String> {
         self.no_face = None;
         self.failed = None;
         self.tracking.take().map(|t| t.clip_id)
@@ -329,8 +349,8 @@ impl EditorVm {
     pub(crate) fn set_follow_face(&mut self, ui: &Rc<Ui>, clip: Clip, on: bool) {
         let playhead = self.playhead();
         if !on {
-            if let Some(clip_id) = STATE.with(|s| s.borrow_mut().stop()) {
-                ui_faces(ui).cancel(&clip_id);
+            if STATE.with(|s| s.borrow_mut().stop(&clip.id)) {
+                ui_faces(ui).cancel(&clip.id);
             }
             if clip.mask.as_ref().is_some_and(|m| m.follow_face) {
                 self.edit(ui, FollowFace::new(clip.id, None, playhead));
@@ -396,7 +416,7 @@ fn ui_faces(ui: &Rc<Ui>) -> std::sync::Arc<clipra_engine::face_tracks::FaceTrack
 
 /// The editor is gone: a running Follow face stops.
 fn stop_without_editor(ui: &Rc<Ui>) {
-    if let Some(clip_id) = STATE.with(|s| s.borrow_mut().stop()) {
+    if let Some(clip_id) = STATE.with(|s| s.borrow_mut().stop_all()) {
         ui_faces(ui).cancel(&clip_id);
     }
 }
@@ -548,8 +568,10 @@ mod tests {
             ),
             mask_panel(&state, Some(0.4))
         );
-        // Queued: no progress yet.
-        assert_eq!("Tracking face 0%", mask_panel(&state, None).0);
+        // Queued: the face tracker says 0.
+        assert_eq!("Tracking face 0%", mask_panel(&state, Some(0.0)).0);
+        // Done, its answer waiting for the next look: complete, not back to 0.
+        assert_eq!("Tracking face 100%", mask_panel(&state, None).0);
         // Another clip at work leaves this one's panel as it is.
         assert_eq!(None, tracked("d").status("c", || Some(0.4)).progress);
 
@@ -567,7 +589,7 @@ mod tests {
         );
 
         // Off: nothing to cancel any more, and the note is back to what Follow face does.
-        assert_eq!(None, state.stop());
+        assert!(!state.stop("c"));
         assert_eq!(
             (
                 "Inside oval · feather 43".to_string(),
@@ -594,7 +616,7 @@ mod tests {
     #[test]
     fn an_answer_after_off_leaves_follow_face_off() {
         let mut state = tracked("c");
-        assert_eq!(Some("c".to_string()), state.stop());
+        assert!(state.stop("c"));
         assert_eq!(FollowStatus::default(), state.status("c", || Some(1.0)));
         let mut asked = false;
         let answer = state.answer(|_| {
@@ -603,7 +625,7 @@ mod tests {
         });
         assert_eq!(Answer::Pending, answer);
         assert!(!asked);
-        assert_eq!(None, state.stop());
+        assert!(!state.stop("c"));
 
         let mut state = tracked("c");
         let Answer::Follow(edit) = state.answer(|id| {
@@ -617,5 +639,40 @@ mod tests {
         assert_eq!(Some("mosaic".to_string()), edit.add_if_missing);
         assert_eq!(5, edit.path.map_or(0, |p| p.len()));
         assert_eq!(FollowStatus::default(), state.status("c", || None));
+    }
+
+    /// #24: off for one clip leaves another clip's tracking alone (mobile cancels only its own
+    /// clip's job): its progress still shows and the face it finds is still followed. Off for
+    /// the tracked clip then cancels it. The editor going away stops whatever runs.
+    #[test]
+    fn off_for_another_clip_leaves_the_tracking_alone() {
+        let mut state = tracked("a");
+        assert!(!state.stop("c"));
+        assert_eq!(Some(0.4), state.status("a", || Some(0.4)).progress);
+        let Answer::Follow(edit) = state.answer(|id| {
+            assert_eq!("a", id);
+            Some(found(true))
+        }) else {
+            panic!("a face found for \"a\" is still followed");
+        };
+        assert_eq!("a", edit.clip_id);
+
+        // A note stays with its clip: off for another clip keeps it, off for its own clears it.
+        let mut state = tracked("a");
+        assert_eq!(Answer::Ended, state.answer(|_| Some(found(false))));
+        assert!(!state.stop("c"));
+        assert!(state.status("a", || None).no_face);
+        assert!(!state.stop("a"));
+        assert!(!state.status("a", || None).no_face);
+
+        let mut state = tracked("a");
+        assert!(state.stop("a"));
+        assert_eq!(FollowStatus::default(), state.status("a", || Some(0.4)));
+
+        let mut state = tracked("a");
+        state.failed = Some("b".into());
+        assert_eq!(Some("a".to_string()), state.stop_all());
+        assert_eq!(FollowStatus::default(), state.status("b", || None));
+        assert_eq!(None, state.stop_all());
     }
 }
