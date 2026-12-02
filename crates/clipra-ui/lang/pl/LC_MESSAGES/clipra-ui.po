@@ -144,6 +144,15 @@ msgstr "Animacja"
 msgid "Transform"
 msgstr "Przekształcenie"
 
+msgid "Cell"
+msgstr "Pole"
+
+msgid "Whole frame"
+msgstr "Cały kadr"
+
+msgid "Cell {}"
+msgstr "Pole {}"
+
 msgid "Add keyframe"
 msgstr "Dodaj klatkę kluczową"
 

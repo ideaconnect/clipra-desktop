@@ -18,6 +18,9 @@ export component Chip inherits Pressable {
     in property <image> icon;
     in property <bool> selected;
     in property <ChipLook> look: ChipLook.filled;
+    // The accessible name, when it must say more than the visible text (a bare number chip
+    // named "Cell 2").
+    in property <string> accessible-name: root.text;
     private property <color> foreground: !root.enabled ? Theme.text-disabled : !root.selected ? Theme.text-primary : root.look == ChipLook.tinted ? Theme.accent : Theme.on-accent;
 
     height: Theme.size-chip-height;
@@ -26,7 +29,7 @@ export component Chip inherits Pressable {
     border-width: root.selected && root.look == ChipLook.tinted ? 1px : 0;
     border-color: Theme.accent-selected-border;
     accessible-role: radio-button;
-    accessible-label: root.text;
+    accessible-label: root.accessible-name;
     accessible-checkable: true;
     accessible-checked: root.selected;
 

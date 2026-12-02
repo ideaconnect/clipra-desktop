@@ -40,6 +40,14 @@ export struct ChoiceView {
     selected: bool,
 }
 
+// One choice of the mosaic cell picker (#17): the chip's visible text ("Whole frame", "2") and
+// its accessible name, which says more when the text alone would not ("Cell 2").
+export struct CellChoiceView {
+    label: string,
+    accessible-name: string,
+    selected: bool,
+}
+
 // A keyframe on the clip strip: where it is (0 at the clip's start, 1 at its end) and whether
 // the playhead is on it.
 export struct KeyframeMarkView {
@@ -86,6 +94,10 @@ export struct ClipInspectorView {
     fitted: bool,
     // The preview's handles crop instead of moving.
     cropping: bool,
+    // The mosaic cell picker (#17): shown only in a project whose layout is not Single. Whole
+    // frame, then one choice per cell of the layout, the clip's own marked.
+    shows-cells: bool,
+    cells: [CellChoiceView],
 }
 
 // One of the eight hue ranges of HSL, as a swatch of its centre hue.
@@ -292,6 +304,8 @@ export global InspectorState {
     in property <[string]> blends;
     // The typed text of a transform field, on Enter or when focus leaves it.
     callback transform-edited(field: TransformField, text: string);
+    // A pick of `clip.cells`, by its place there (0 is Whole frame).
+    callback cell-picked(index: int);
     callback blend-picked(index: int);
     callback crop();
     callback flip();

@@ -1443,6 +1443,93 @@ fn loudness_targets_are_a_choice_of_one() {
     slint::select_bundled_translation("").unwrap();
 }
 
+/// #17: the mosaic cell picker, under Transform in the Clip tab. Hidden outside a mosaic
+/// layout; each choice is reachable by Tab and named ("Cell 2"), the clip's own is checked, and
+/// a pick reaches `cell-picked` by its place in the row.
+#[test]
+fn mosaic_cells_are_a_choice_of_one() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_tab(InspectorTab::Clip);
+    let named = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .filter(|e| e.accessible_role() != Some(AccessibleRole::Text))
+            .collect::<Vec<_>>()
+    };
+    let cell = |label: &str| {
+        named(label)
+            .into_iter()
+            .find(|e| e.accessible_role() == Some(AccessibleRole::RadioButton))
+            .unwrap_or_else(|| panic!("no cell {label:?}"))
+    };
+    // Whole frame, then cells 1 to 4 (a Grid2x2 project), the clip's own marked.
+    let choices = |marked: i32| {
+        model(
+            (0..5)
+                .map(|n| CellChoiceView {
+                    label: if n == 0 {
+                        "Whole frame".into()
+                    } else {
+                        n.to_string().into()
+                    },
+                    accessible_name: if n == 0 {
+                        "Whole frame".into()
+                    } else {
+                        format!("Cell {n}").into()
+                    },
+                    selected: n == marked,
+                })
+                .collect(),
+        )
+    };
+
+    // A clip not in a mosaic project: the row is hidden.
+    i.set_clip(ClipInspectorView {
+        shows_cells: false,
+        cells: choices(0),
+        ..Default::default()
+    });
+    settle(&app);
+    assert!(named("Cell").is_empty());
+
+    // In the mosaic project, cell 2 marked.
+    i.set_clip(ClipInspectorView {
+        shows_cells: true,
+        cells: choices(2),
+        ..Default::default()
+    });
+    settle(&app);
+    let group = named("Cell");
+    assert_eq!(group.len(), 1);
+    assert_eq!(group[0].accessible_role(), Some(AccessibleRole::RadioGroup));
+    for n in 0..5 {
+        let label = if n == 0 {
+            "Whole frame".to_string()
+        } else {
+            format!("Cell {n}")
+        };
+        assert_eq!(cell(&label).accessible_checked(), Some(n == 2), "{label}");
+    }
+    let mut problems = Vec::new();
+    audit(&app, "Inspector, Clip, mosaic", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    // A pick asks for it, by its place in the row.
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    i.on_cell_picked(move |index| log.borrow_mut().push(index));
+    cell("Cell 3").invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(*picked.borrow(), [3]);
+
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    assert_eq!(named("Pole").len(), 1);
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// #21: a resolution the chosen codec's encoder can't encode stays in the row, announced as
 /// unavailable, with the reason under the row; neither a click nor the screen reader's action
 /// picks it. The frame rates, which disable nothing, stay as they were.

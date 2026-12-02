@@ -127,6 +127,30 @@ export component ClipTab inherits VerticalLayout {
         }
     }
 
+    // The mosaic cell picker (#17; mobile `CellPicker`): Whole frame, then one chip per cell,
+    // the clip's own marked. Hidden in a Single project.
+    if InspectorState.clip.shows-cells: VerticalLayout {
+        spacing: Theme.space-2;
+        SectionLabel {
+            text: @tr("Cell");
+            small: true;
+        }
+        FlexboxLayout {
+            spacing: Theme.space-2;
+            accessible-role: radio-group;
+            accessible-label: @tr("Cell");
+            for choice[i] in InspectorState.clip.cells: Chip {
+                height: 32px;
+                text: choice.label;
+                accessible-name: choice.accessible-name;
+                selected: choice.selected;
+                clicked => {
+                    InspectorState.cell-picked(i);
+                }
+            }
+        }
+    }
+
     if InspectorState.clip.keyframes.length > 0: HorizontalLayout {
         spacing: Theme.space-1;
         cross-axis-alignment: center;

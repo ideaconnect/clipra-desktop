@@ -4,14 +4,18 @@
 use std::rc::Rc;
 
 use clipra_model::{
-    BlendMode, Clip, Easing, Fit, KeyframeTarget, Keyframes, MoveKeyframe, Project, SetBlend,
-    SetKeyframeEasing, ToggleKeyframe, Transform,
+    BlendMode, Clip, Easing, Fit, KeyframeTarget, Keyframes, Layout, MoveKeyframe, Project,
+    SetBlend, SetCell, SetKeyframeEasing, ToggleKeyframe, Transform,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{EditorVm, blend_name, effect_name, format, normalize_degrees, strings};
 use crate::app::Ui;
-use crate::{ClipInspectorView, InspectorSlider, InspectorState, KeyframeMarkView, TransformField};
+use crate::tr::{tr, trf};
+use crate::{
+    CellChoiceView, ClipInspectorView, InspectorSlider, InspectorState, KeyframeMarkView,
+    TransformField,
+};
 
 /// The clip's keyframe times within it, in order (the markers).
 fn keyframes(clip: &Clip) -> Vec<i64> {
@@ -80,6 +84,31 @@ pub(super) fn fit_swapped(t: Transform) -> Transform {
         scale: 1.0,
         ..t
     }
+}
+
+/// The mosaic cell picker's choices (#17, mobile `CellPicker`): Whole frame, then one per cell
+/// of `layout`, the clip's own `cell` marked. Empty in a Single layout, where the row is hidden.
+fn cell_choices(layout: Layout, cell: Option<i32>) -> Vec<CellChoiceView> {
+    if layout == Layout::Single {
+        return Vec::new();
+    }
+    let whole_frame = tr("Whole frame");
+    let mut choices = vec![CellChoiceView {
+        label: whole_frame.clone().into(),
+        accessible_name: whole_frame.into(),
+        selected: cell.is_none(),
+    }];
+    choices.extend((0..layout.cells()).map(|i| CellChoiceView {
+        label: (i + 1).to_string().into(),
+        accessible_name: trf("Cell {}", &[&(i + 1)]).into(),
+        selected: cell == Some(i),
+    }));
+    choices
+}
+
+/// The cell a pick of `cell_choices` at `index` puts the clip in (`None`: Whole frame, index 0).
+fn cell_for_choice(index: i32) -> Option<i32> {
+    (index > 0).then(|| index - 1)
 }
 
 impl EditorVm {
@@ -158,6 +187,11 @@ impl EditorVm {
             flipped: transform.flip_horizontal,
             fitted: transform.fit == Fit::Fit,
             cropping: self.inspector.cropping,
+            shows_cells: project.format.layout != Layout::Single,
+            cells: ModelRc::new(VecModel::from(cell_choices(
+                project.format.layout,
+                clip.cell,
+            ))),
         }
     }
 
@@ -232,6 +266,20 @@ impl EditorVm {
             }
         }
         self.refresh_inspector(ui);
+    }
+
+    // Mosaic cell (#17).
+
+    /// A pick of the cell row: puts the clip in that cell, or back over the whole frame, as one
+    /// undo step; a locked layer says why in a toast (`EditorVm::edit`).
+    pub(super) fn cell_picked(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        let cell = cell_for_choice(index);
+        if cell != clip.cell {
+            self.edit(ui, SetCell::new(clip.id.clone(), cell));
+        }
     }
 
     // Opacity and blend (#20).
@@ -468,5 +516,67 @@ mod tests {
                 .keyframe_times()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_cell_row_is_hidden_outside_a_mosaic() {
+        assert!(cell_choices(Layout::Single, None).is_empty());
+        assert!(cell_choices(Layout::Single, Some(2)).is_empty());
+    }
+
+    #[test]
+    fn the_cell_choices_are_whole_frame_then_one_per_cell() {
+        let choices = cell_choices(Layout::Grid2x2, Some(1));
+        // Whole frame, then cells 1 to 4.
+        assert_eq!(
+            choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            ["Whole frame", "1", "2", "3", "4"]
+        );
+        // Named "Cell 2", not just "2", for the screen reader.
+        assert_eq!(choices[2].accessible_name, "Cell 2");
+        // The clip's own cell is marked, and only it.
+        assert_eq!(
+            choices.iter().map(|c| c.selected).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn no_cell_marks_whole_frame() {
+        let choices = cell_choices(Layout::Split2, None);
+        assert_eq!(
+            choices.iter().map(|c| c.selected).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_pick_maps_to_a_cell_or_back_to_the_whole_frame() {
+        assert_eq!(cell_for_choice(0), None);
+        assert_eq!(cell_for_choice(1), Some(0));
+        assert_eq!(cell_for_choice(4), Some(3));
+    }
+
+    #[test]
+    fn a_pick_goes_through_set_cell() {
+        let mut project = Project::new("p", "Mosaic");
+        project.format.layout = Layout::Split2;
+        let mut layer = clipra_model::Layer::new("L1");
+        layer
+            .clips
+            .push(Clip::new("a", clipra_model::ClipType::Video, 0, 1_000_000));
+        project.layers.push(layer);
+
+        // The chip for cell 2 (index 2: Whole frame is 0, cell 1 is 1).
+        let in_cell = SetCell::new("a", cell_for_choice(2))
+            .apply(&project)
+            .unwrap();
+        assert_eq!(in_cell.find_clip("a").unwrap().1.cell, Some(1));
+
+        // Whole frame (index 0) takes it back out.
+        let whole_frame = SetCell::new("a", cell_for_choice(0))
+            .apply(&in_cell)
+            .unwrap();
+        assert_eq!(whole_frame.find_clip("a").unwrap().1.cell, None);
     }
 }
