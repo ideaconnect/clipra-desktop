@@ -407,7 +407,6 @@ export component SettingsScreen inherits Rectangle {
                                 font-size: Theme.body-size;
                                 font-weight: Theme.chip-weight;
                                 horizontal-alignment: center;
-                                accessible-role: none;
                             }
                             Text {
                                 text: @tr("AI-first software studio from Szczecin, Poland");
@@ -415,7 +414,6 @@ export component SettingsScreen inherits Rectangle {
                                 font-size: Theme.caption-size;
                                 horizontal-alignment: center;
                                 wrap: word-wrap;
-                                accessible-role: none;
                             }
                             Text {
                                 text: @tr("ul. Kaszubska 12/8C, 70-403 Szczecin, Poland");
@@ -423,7 +421,6 @@ export component SettingsScreen inherits Rectangle {
                                 font-size: Theme.caption-size;
                                 horizontal-alignment: center;
                                 wrap: word-wrap;
-                                accessible-role: none;
                             }
                             SecondaryButton {
                                 text: @tr("Visit idct.tech");
@@ -497,6 +494,11 @@ export component SettingsScreen inherits Rectangle {
                                 clicked => {
                                     SettingsState.report();
                                 }
+                            }
+                            Text {
+                                text: "clipra@idct.tech";
+                                color: Theme.text-secondary;
+                                font-size: Theme.caption-size;
                             }
                         }
                     }

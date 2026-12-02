@@ -98,11 +98,19 @@ pub fn version() -> &'static str {
     option_env!("CLIPRA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-/// Mobile's website and feedback links (About, `about_website_url`, `about_report_address`;
-/// Settings, `settings_privacy_policy_url`).
+/// Mobile's website and feedback links (About, `about_website_url`, `about_report_address`).
 const WEBSITE_URL: &str = "https://idct.tech/";
-const PRIVACY_POLICY_URL: &str = "https://idct.tech/clipra/privacy";
 const REPORT_ADDRESS: &str = "clipra@idct.tech";
+
+/// The privacy policy's URL for `locale` (mobile's `settings_privacy_policy_url`, which has its
+/// own Polish page; every other locale gets the English one).
+fn privacy_policy_url(locale: &str) -> &'static str {
+    if locale == "pl" {
+        "https://idct.tech/clipra/prywatnosc"
+    } else {
+        "https://idct.tech/clipra/privacy"
+    }
+}
 
 /// The `mailto:` link for "Ideas and bugs" (mobile `emailIntent`): the subject names the
 /// running version and is URL-encoded, since a version can hold a space or a dot.
@@ -401,7 +409,7 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_website(|| open_url(WEBSITE_URL));
     state.on_report(|| open_mailto(&report_mailto(version())));
-    state.on_privacy_policy(|| open_url(PRIVACY_POLICY_URL));
+    state.on_privacy_policy(|| open_url(privacy_policy_url(crate::tr::locale())));
     state.on_back(|| with_ui(back));
 }
 
@@ -508,5 +516,16 @@ mod tests {
             report_mailto("1.2.0 dev"),
             "mailto:clipra@idct.tech?subject=Clipra%201.2.0%20dev%3A%20feature%20or%20bug"
         );
+    }
+
+    #[test]
+    fn the_privacy_policy_follows_the_locale() {
+        assert_eq!(
+            privacy_policy_url("pl"),
+            "https://idct.tech/clipra/prywatnosc"
+        );
+        assert_eq!(privacy_policy_url("en"), "https://idct.tech/clipra/privacy");
+        // Mobile's English page is the fallback for every locale without its own.
+        assert_eq!(privacy_policy_url("de"), "https://idct.tech/clipra/privacy");
     }
 }
