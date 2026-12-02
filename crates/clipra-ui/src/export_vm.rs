@@ -16,8 +16,11 @@ use std::time::{Duration, Instant};
 
 use clipra_engine::export::{ExportControl, ExportError, ExportResult};
 use clipra_engine::resolver::DesktopResolver;
-use clipra_gpu::{EncodeExtent, VideoCodecOps, VideoEncodeExtents};
-use clipra_media::{EncoderBackend, SoftwareLimit, VideoCodecKind, VideoEncoder, openh264};
+use clipra_gpu::EncodeExtent;
+use clipra_media::{
+    EncoderBackend, EncoderChoice, FrameLimit, SoftwareLimit, VideoCodecKind, VideoEncoder,
+    openh264,
+};
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::export::work::{ExportWork, TimeLeft};
 use clipra_model::export::{
@@ -62,7 +65,7 @@ const CAPTION_MODES: [CaptionMode; 3] = [CaptionMode::BurnIn, CaptionMode::Srt, 
 /// How this machine encodes a codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
-    /// On the GPU (Vulkan Video).
+    /// On the GPU (Vulkan Video, or VA-API where Vulkan Video can't).
     Hardware,
     /// With an allowed software encoder: slower, so the screen says so.
     Software,
@@ -80,15 +83,6 @@ impl Encoding {
     }
 }
 
-/// The GPU's video encode operation for `codec` ([`VideoCodecOps`]).
-fn encode_op(codec: VideoCodec) -> u32 {
-    match codec {
-        VideoCodec::H264 => VideoCodecOps::ENCODE_H264,
-        VideoCodec::Hevc => VideoCodecOps::ENCODE_H265,
-        VideoCodec::Av1 => VideoCodecOps::ENCODE_AV1,
-    }
-}
-
 fn codec_kind(codec: VideoCodec) -> VideoCodecKind {
     match codec {
         VideoCodec::H264 => VideoCodecKind::H264,
@@ -97,17 +91,13 @@ fn codec_kind(codec: VideoCodec) -> VideoCodecKind {
     }
 }
 
-/// How `codec` encodes, from the allowed encoders FFmpeg has (`backends`, where OpenH264 counts
-/// only when the user allows it and it opens), the GPU's video encode operations (`ops`), and
-/// whether OpenH264 could be downloaded for this machine (`openh264`). A Vulkan encoder needs
-/// the GPU to encode that very codec. OpenH264 is never offered when the GPU encodes H.264.
-pub fn encoding(
-    codec: VideoCodec,
-    backends: &[EncoderBackend],
-    ops: VideoCodecOps,
-    openh264: bool,
-) -> Encoding {
-    if backends.contains(&EncoderBackend::Vulkan) && ops.has(encode_op(codec)) {
+/// How `codec` encodes, from the backends of the encoders this machine may use for it
+/// (`backends`, from [`VideoEncoder::available`], which lists a GPU encoder only when the GPU
+/// encodes that very codec, and OpenH264 only when the user allows it and it opens), and whether
+/// OpenH264 could be downloaded for this machine (`openh264`). OpenH264 is never offered when the
+/// GPU encodes H.264, through Vulkan Video or VA-API.
+pub fn encoding(codec: VideoCodec, backends: &[EncoderBackend], openh264: bool) -> Encoding {
+    if backends.iter().any(|b| b.is_hardware()) {
         Encoding::Hardware
     } else if backends.contains(&EncoderBackend::Software) {
         Encoding::Software
@@ -118,29 +108,48 @@ pub fn encoding(
     }
 }
 
-/// The largest frames a codec's encoders take here (#21).
+/// The largest frames a codec's encoders take here (#21, #22).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameLimits {
-    /// The GPU's encoder, from Vulkan Video's maximum coded extent; `None` when the GPU doesn't
-    /// encode the codec or the driver gave no extent (every size is offered then, as before).
+    /// The GPU's encoder through Vulkan Video, from its maximum coded extent; `None` when Vulkan
+    /// Video doesn't encode the codec here or the driver gave no extent (with no VA-API limit
+    /// either, every size is offered then, as before).
     pub gpu: Option<EncodeExtent>,
+    /// The GPU's encoder through VA-API, from its surfaces, which the export tries after Vulkan
+    /// Video; `None` when VA-API doesn't encode the codec here, or when Vulkan Video, tried
+    /// first, takes every size.
+    pub vaapi: Option<EncodeExtent>,
     /// The software encoder's, when one encodes the codec here or will once OpenH264 is there.
     pub software: Option<SoftwareLimit>,
 }
 
-/// The frame limits of `codec`'s encoders: the GPU's extent (`extents`, read at start-up), and
-/// the software encoder's when it is among the allowed encoders (`backends`), or when H.264
-/// waits for OpenH264 (`encoding`).
+/// The frame limits of `codec`'s encoders (`encoders`, from [`VideoEncoder::available`]): the
+/// GPU's through Vulkan Video and VA-API, and the software encoder's when it is among them, or
+/// when H.264 waits for OpenH264 (`encoding`).
 pub fn frame_limits(
     codec: VideoCodec,
     encoding: Encoding,
-    backends: &[EncoderBackend],
-    extents: &VideoEncodeExtents,
+    encoders: &[EncoderChoice],
 ) -> FrameLimits {
-    let software =
-        backends.contains(&EncoderBackend::Software) || encoding == Encoding::NeedsOpenH264;
+    let limit = |backend| {
+        encoders
+            .iter()
+            .find(|e| e.backend == backend)
+            .map(|e| e.limit)
+    };
+    let gpu = |limit: Option<FrameLimit>| match limit {
+        Some(FrameLimit::Gpu(extent)) => Some(extent),
+        _ => None,
+    };
+    let vulkan = limit(EncoderBackend::Vulkan);
+    let software = limit(EncoderBackend::Software).is_some() || encoding == Encoding::NeedsOpenH264;
     FrameLimits {
-        gpu: extents.of(encode_op(codec)),
+        gpu: gpu(vulkan),
+        vaapi: if vulkan == Some(FrameLimit::Unknown) {
+            None
+        } else {
+            gpu(limit(EncoderBackend::Vaapi))
+        },
         software: if software {
             codec_kind(codec).software_limit()
         } else {
@@ -152,17 +161,18 @@ pub fn frame_limits(
 /// Why a frame size is off for a codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TooLarge {
-    /// Larger than the GPU's encoder takes (its extent), with no software encoder here that
-    /// takes it.
+    /// Larger than the GPU's encoders take, with no software encoder here that takes it: the
+    /// limit of the last one the export tries (VA-API's where it encodes the codec, else Vulkan
+    /// Video's).
     ForGpu(EncodeExtent),
     /// Larger than the software encoder takes.
     ForSoftware,
 }
 
 /// How a codec that encodes as `encoding` encodes a frame of `size` with its encoders'
-/// `limits`: as it does; in software where the GPU can't take the frame and the software
-/// encoder can (the export opens the encoders in that order); or not, and why. A codec that is
-/// `Missing` stays so.
+/// `limits`, in the order the export opens them: on the GPU where Vulkan Video or VA-API takes
+/// the frame; in software where neither does and the software encoder can; or not, and why. A
+/// codec that is `Missing` stays so.
 pub fn encoding_at(
     encoding: Encoding,
     limits: FrameLimits,
@@ -171,12 +181,17 @@ pub fn encoding_at(
     let (width, height) = (size.width.max(0) as u32, size.height.max(0) as u32);
     let software = limits.software.is_none_or(|l| l.takes(width, height));
     match encoding {
-        Encoding::Hardware => match limits.gpu {
-            Some(gpu) if !gpu.takes(width, height) => {
+        Encoding::Hardware => match limits.vaapi.or(limits.gpu) {
+            Some(last)
+                if ![limits.gpu, limits.vaapi]
+                    .iter()
+                    .flatten()
+                    .any(|gpu| gpu.takes(width, height)) =>
+            {
                 if limits.software.is_some() && software {
                     Ok(Encoding::Software)
                 } else {
-                    Err(TooLarge::ForGpu(gpu))
+                    Err(TooLarge::ForGpu(last))
                 }
             }
             _ => Ok(Encoding::Hardware),
@@ -252,22 +267,17 @@ pub fn codec_notice(
     }
 }
 
-/// How each of [`VideoCodec::ALL`] encodes here, and its encoders' frame limits.
+/// How each of [`VideoCodec::ALL`] encodes here, and its encoders' frame limits: what
+/// [`VideoEncoder::available`] lists, the encoders the export opens in that order.
 fn encodings(ui: &Rc<Ui>) -> ([Encoding; 3], [FrameLimits; 3]) {
     let hw = ui.ctx.hw.as_deref();
-    let caps = &ui.ctx.gpu.caps;
     // FFmpeg has the OpenH264 encoder and Clipra a download of Cisco's binary for this system.
     let openh264 = openh264::supported() && clipra_ml::codecs::openh264().is_some();
     let each = VideoCodec::ALL.map(|codec| {
-        let backends: Vec<EncoderBackend> = VideoEncoder::available(codec_kind(codec), hw)
-            .into_iter()
-            .map(|(_, backend)| backend)
-            .collect();
-        let encoding = encoding(codec, &backends, caps.video, openh264);
-        (
-            encoding,
-            frame_limits(codec, encoding, &backends, &caps.encode_extents),
-        )
+        let encoders = VideoEncoder::available(codec_kind(codec), hw);
+        let backends: Vec<EncoderBackend> = encoders.iter().map(|e| e.backend).collect();
+        let encoding = encoding(codec, &backends, openh264);
+        (encoding, frame_limits(codec, encoding, &encoders))
     });
     (
         each.map(|(encoding, _)| encoding),
@@ -1597,77 +1607,71 @@ mod tests {
         assert_eq!(as_mp4(dir.join("trip v1.2")), dir.join("trip v1.2.mp4"));
     }
 
+    /// The backends come from `VideoEncoder::available`, which lists a GPU encoder only for a
+    /// codec the GPU encodes (`clipra_media::choose_encoders`).
     #[test]
     fn codecs_encode_on_the_gpu_in_software_or_not_at_all() {
-        use EncoderBackend::{Software, Vulkan};
-        let h264_hevc = VideoCodecOps(VideoCodecOps::ENCODE_H264 | VideoCodecOps::ENCODE_H265);
-        let none = VideoCodecOps::default();
+        use EncoderBackend::{Software, Vaapi, Vulkan};
         assert_eq!(
-            encoding(VideoCodec::H264, &[Vulkan, Software], h264_hevc, true),
+            encoding(VideoCodec::H264, &[Vulkan, Software], true),
             Encoding::Hardware
         );
         assert_eq!(
-            encoding(VideoCodec::Hevc, &[Vulkan], h264_hevc, true),
+            encoding(VideoCodec::Hevc, &[Vulkan], true),
+            Encoding::Hardware
+        );
+        // VA-API on the same GPU is the GPU too (#22): no software notice.
+        assert_eq!(
+            encoding(VideoCodec::Hevc, &[Vaapi], true),
+            Encoding::Hardware
+        );
+        assert_eq!(
+            encoding(VideoCodec::Av1, &[Vaapi, Software], true),
             Encoding::Hardware
         );
         // The GPU encodes video, but not AV1: SVT-AV1 does, slower.
         assert_eq!(
-            encoding(VideoCodec::Av1, &[Vulkan, Software], h264_hevc, true),
+            encoding(VideoCodec::Av1, &[Software], true),
             Encoding::Software
         );
-        // No Vulkan Video: H.264 falls back to OpenH264, HEVC has no allowed software encoder.
+        // No GPU encoder: H.264 falls back to OpenH264, HEVC has no allowed software encoder.
         assert_eq!(
-            encoding(VideoCodec::H264, &[Software], none, true),
+            encoding(VideoCodec::H264, &[Software], true),
             Encoding::Software
         );
-        assert_eq!(
-            encoding(VideoCodec::Hevc, &[], none, true),
-            Encoding::Missing
-        );
-        assert_eq!(
-            encoding(VideoCodec::Hevc, &[Vulkan], none, true),
-            Encoding::Missing
-        );
+        assert_eq!(encoding(VideoCodec::Hevc, &[], true), Encoding::Missing);
     }
 
     /// H.264 and OpenH264 (ADR 0002): the download is offered only when the GPU can't encode
     /// H.264 and no OpenH264 that the user allows opens.
     #[test]
     fn h264_needs_openh264_only_without_the_gpu_and_a_working_openh264() {
-        use EncoderBackend::{Software, Vulkan};
-        let h264 = VideoCodecOps(VideoCodecOps::ENCODE_H264);
-        let none = VideoCodecOps::default();
+        use EncoderBackend::{Software, Vaapi, Vulkan};
         // The GPU encodes H.264: no download, even with OpenH264 missing or off.
         assert_eq!(
-            encoding(VideoCodec::H264, &[Vulkan], h264, true),
+            encoding(VideoCodec::H264, &[Vulkan], true),
+            Encoding::Hardware
+        );
+        // Through VA-API too (#22).
+        assert_eq!(
+            encoding(VideoCodec::H264, &[Vaapi], true),
             Encoding::Hardware
         );
         // No GPU encoder; OpenH264 on, downloaded (or the system's) and it opens: software.
         assert_eq!(
-            encoding(VideoCodec::H264, &[Software], none, true),
+            encoding(VideoCodec::H264, &[Software], true),
             Encoding::Software
         );
         // No GPU encoder and no OpenH264: the download is offered.
         assert_eq!(
-            encoding(VideoCodec::H264, &[], none, true),
-            Encoding::NeedsOpenH264
-        );
-        // A Vulkan encoder that does not do H.264 is no help either.
-        assert_eq!(
-            encoding(VideoCodec::H264, &[Vulkan], none, true),
+            encoding(VideoCodec::H264, &[], true),
             Encoding::NeedsOpenH264
         );
         // Turned off, OpenH264 is not among the encoders: it needs OpenH264 again, or is
         // missing where FFmpeg has no OpenH264 encoder or Clipra no download for the system.
-        assert_eq!(
-            encoding(VideoCodec::H264, &[], none, false),
-            Encoding::Missing
-        );
+        assert_eq!(encoding(VideoCodec::H264, &[], false), Encoding::Missing);
         // Only H.264 is offered OpenH264.
-        assert_eq!(
-            encoding(VideoCodec::Av1, &[], none, true),
-            Encoding::Missing
-        );
+        assert_eq!(encoding(VideoCodec::Av1, &[], true), Encoding::Missing);
         assert!(!Encoding::NeedsOpenH264.encodes());
         assert!(!Encoding::Missing.encodes());
         assert!(Encoding::Software.encodes() && Encoding::Hardware.encodes());
@@ -1714,6 +1718,7 @@ mod tests {
 
     const NO_LIMITS: [FrameLimits; 3] = [FrameLimits {
         gpu: None,
+        vaapi: None,
         software: None,
     }; 3];
 
@@ -1765,6 +1770,7 @@ mod tests {
         // 4K (2160 x 3840) are too tall, a 1:1 4K (2160 x 2160) fits. No software HEVC.
         let hevc_4096 = FrameLimits {
             gpu: gpu(4096, 2304),
+            vaapi: None,
             software: None,
         };
         let encodings = [Hardware, Hardware, Hardware];
@@ -1786,6 +1792,7 @@ mod tests {
         // OpenH264 (42525 macroblocks).
         let h264 = FrameLimits {
             gpu: gpu(4096, 4096),
+            vaapi: None,
             software: OPENH264,
         };
         assert_eq!(
@@ -1801,6 +1808,7 @@ mod tests {
         // in software; without it they are off.
         let small_gpu = FrameLimits {
             gpu: gpu(1920, 1088),
+            vaapi: None,
             software: OPENH264,
         };
         assert_eq!(
@@ -1825,6 +1833,7 @@ mod tests {
         let software = [Software, Software, Software];
         let openh264 = FrameLimits {
             gpu: None,
+            vaapi: None,
             software: OPENH264,
         };
         assert_eq!(
@@ -1851,6 +1860,7 @@ mod tests {
         );
         let svt_av1 = FrameLimits {
             gpu: None,
+            vaapi: None,
             software: SVT_AV1,
         };
         assert_eq!(
@@ -1878,10 +1888,12 @@ mod tests {
         let limits = [
             FrameLimits {
                 gpu: gpu(4096, 4096),
+                vaapi: None,
                 software: OPENH264,
             },
             FrameLimits {
                 gpu: gpu(4096, 2304),
+                vaapi: None,
                 software: None,
             },
             FrameLimits::default(),
@@ -1918,6 +1930,7 @@ mod tests {
         assert_eq!(fit(hd.clone(), &encodings, &limits, &portrait), hd);
         let tiny = [FrameLimits {
             gpu: gpu(640, 480),
+            vaapi: None,
             software: None,
         }; 3];
         assert_eq!(
@@ -1927,6 +1940,7 @@ mod tests {
         // Software only: OpenH264 moves 21:9 4K down too.
         let openh264 = [FrameLimits {
             gpu: None,
+            vaapi: None,
             software: OPENH264,
         }; 3];
         let h264_4k = ExportSettings {
@@ -1945,6 +1959,7 @@ mod tests {
     fn the_reason_names_the_encoders_largest_frame() {
         let hevc = FrameLimits {
             gpu: gpu(4096, 2304),
+            vaapi: None,
             software: None,
         };
         let settings = ExportSettings {
@@ -1971,6 +1986,7 @@ mod tests {
         assert_eq!(resolution_notice(VideoCodec::Hevc, &landscape), "");
         let openh264 = FrameLimits {
             gpu: None,
+            vaapi: None,
             software: OPENH264,
         };
         let cinema = resolutions_at(
@@ -2014,49 +2030,212 @@ mod tests {
         );
     }
 
-    /// #21: the GPU's extent comes from the start-up query; the software encoder's limit only
-    /// when FFmpeg has it allowed, or H.264 waits for OpenH264.
+    /// An encoder of `VideoEncoder::available`'s list.
+    fn on(name: &'static str, backend: EncoderBackend, limit: FrameLimit) -> EncoderChoice {
+        EncoderChoice {
+            name,
+            backend,
+            limit,
+        }
+    }
+
+    /// #21, #22: the GPU's limits come from its encoders, Vulkan Video's and VA-API's; the
+    /// software encoder's only when FFmpeg has it allowed, or H.264 waits for OpenH264.
     #[test]
-    fn frame_limits_come_from_the_gpu_and_the_software_encoder_here() {
-        use EncoderBackend::{Software, Vulkan};
-        let extents = VideoEncodeExtents {
-            h264: gpu(4096, 4096),
-            h265: gpu(8192, 4352),
-            av1: None,
-        };
-        assert_eq!(
-            frame_limits(
-                VideoCodec::H264,
-                Encoding::Hardware,
-                &[Vulkan, Software],
-                &extents
+    fn frame_limits_come_from_the_encoders_here() {
+        use EncoderBackend::{Software, Vaapi, Vulkan};
+        let at = |w, h| FrameLimit::Gpu(gpu(w, h).unwrap());
+        let h264 = [
+            on("h264_vulkan", Vulkan, at(4096, 4096)),
+            on("h264_vaapi", Vaapi, at(4096, 2304)),
+            on(
+                "libopenh264",
+                Software,
+                FrameLimit::Software(OPENH264.unwrap()),
             ),
+        ];
+        assert_eq!(
+            frame_limits(VideoCodec::H264, Encoding::Hardware, &h264),
             FrameLimits {
                 gpu: gpu(4096, 4096),
+                vaapi: gpu(4096, 2304),
                 software: OPENH264,
             }
         );
         assert_eq!(
-            frame_limits(VideoCodec::Hevc, Encoding::Hardware, &[Vulkan], &extents),
+            frame_limits(
+                VideoCodec::Hevc,
+                Encoding::Hardware,
+                &[on("hevc_vulkan", Vulkan, at(8192, 4352))]
+            ),
             FrameLimits {
                 gpu: gpu(8192, 4352),
+                vaapi: None,
                 software: None,
             }
         );
+        let hevc_vaapi = on("hevc_vaapi", Vaapi, at(4096, 2304));
         assert_eq!(
-            frame_limits(VideoCodec::H264, Encoding::NeedsOpenH264, &[], &extents).software,
+            frame_limits(VideoCodec::Hevc, Encoding::Hardware, &[hevc_vaapi]),
+            FrameLimits {
+                gpu: None,
+                vaapi: gpu(4096, 2304),
+                software: None,
+            }
+        );
+        // A Vulkan driver that gave no extent takes every size first: VA-API's limit never
+        // applies then.
+        assert_eq!(
+            frame_limits(
+                VideoCodec::Hevc,
+                Encoding::Hardware,
+                &[on("hevc_vulkan", Vulkan, FrameLimit::Unknown), hevc_vaapi]
+            ),
+            FrameLimits::default()
+        );
+        assert_eq!(
+            frame_limits(VideoCodec::H264, Encoding::NeedsOpenH264, &[]).software,
             OPENH264
         );
         assert_eq!(
-            frame_limits(VideoCodec::H264, Encoding::Hardware, &[Vulkan], &extents).software,
+            frame_limits(VideoCodec::H264, Encoding::Hardware, &h264[..2]).software,
             None
         );
         assert_eq!(
-            frame_limits(VideoCodec::Av1, Encoding::Software, &[Software], &extents),
+            frame_limits(
+                VideoCodec::Av1,
+                Encoding::Software,
+                &[on(
+                    "libsvtav1",
+                    Software,
+                    FrameLimit::Software(SVT_AV1.unwrap())
+                )]
+            ),
             FrameLimits {
                 gpu: None,
+                vaapi: None,
                 software: SVT_AV1,
             }
+        );
+    }
+
+    /// #22: VA-API's limit joins the Resolution row after Vulkan Video's, in the order the
+    /// export opens the encoders, before the software encoder; the reason names the last GPU
+    /// encoder tried.
+    #[test]
+    fn vaapi_takes_the_sizes_vulkan_video_refuses() {
+        use AspectRatio::{Landscape16x9, Portrait9x16};
+        use Encoding::{Hardware, Software};
+        let encodings = [Hardware; 3];
+        // VA-API only (a GPU without Vulkan Video HEVC encode): on the GPU, up to its surfaces.
+        let vaapi_only = FrameLimits {
+            gpu: None,
+            vaapi: gpu(4096, 2304),
+            software: None,
+        };
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, [vaapi_only; 3], Landscape16x9),
+            [Ok(Hardware); 4]
+        );
+        let too_tall = Err(TooLarge::ForGpu(gpu(4096, 2304).unwrap()));
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, [vaapi_only; 3], Portrait9x16),
+            [Ok(Hardware), Ok(Hardware), too_tall, too_tall]
+        );
+        // Both: a size Vulkan Video refuses and VA-API takes stays on the GPU, before OpenH264.
+        let both = FrameLimits {
+            gpu: gpu(1920, 1088),
+            vaapi: gpu(4096, 4096),
+            software: None,
+        };
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, [both; 3], Landscape16x9),
+            [Ok(Hardware); 4]
+        );
+        let h264_both = FrameLimits {
+            software: OPENH264,
+            ..both
+        };
+        assert_eq!(
+            row(VideoCodec::H264, encodings, [h264_both; 3], Landscape16x9),
+            [Ok(Hardware); 4]
+        );
+        // Neither takes 4K: software where it can, else the reason is VA-API's limit.
+        let small = FrameLimits {
+            gpu: gpu(1920, 1088),
+            vaapi: gpu(2560, 1600),
+            software: None,
+        };
+        assert_eq!(
+            row(VideoCodec::Hevc, encodings, [small; 3], Landscape16x9),
+            [
+                Ok(Hardware),
+                Ok(Hardware),
+                Ok(Hardware),
+                Err(TooLarge::ForGpu(gpu(2560, 1600).unwrap()))
+            ]
+        );
+        let small_h264 = FrameLimits {
+            software: OPENH264,
+            ..small
+        };
+        assert_eq!(
+            row(VideoCodec::H264, encodings, [small_h264; 3], Landscape16x9)[3],
+            Ok(Software)
+        );
+
+        // The reason under the Resolution row, and the software notice.
+        let hevc = ExportSettings {
+            codec: VideoCodec::Hevc,
+            ..ExportSettings::default()
+        };
+        let rows = resolutions_at(&hevc, &encodings, &[small; 3], &format(Landscape16x9));
+        assert_eq!(
+            resolution_notice(VideoCodec::Hevc, &rows),
+            "This GPU encodes HEVC up to 2560 × 1600."
+        );
+        let rows = resolutions_at(&hevc, &encodings, &[vaapi_only; 3], &format(Portrait9x16));
+        assert_eq!(
+            resolution_notice(VideoCodec::Hevc, &rows),
+            "This GPU encodes HEVC up to 4096 × 2304."
+        );
+        let uhd = Size::new(3840, 2160);
+        assert_eq!(
+            codec_notice(
+                VideoCodec::H264,
+                Hardware,
+                encoding_at(Hardware, h264_both, uhd),
+                uhd
+            ),
+            ""
+        );
+        assert_eq!(
+            codec_notice(
+                VideoCodec::H264,
+                Hardware,
+                encoding_at(Hardware, small_h264, uhd),
+                uhd
+            ),
+            "This GPU can't encode H.264 at 3840 × 2160: Clipra uses a slower software encoder."
+        );
+
+        // A saved 4K stays where VA-API takes it, and moves down where neither does.
+        let hevc_4k = ExportSettings {
+            resolution: Resolution::Uhd,
+            ..hevc
+        };
+        let landscape = format(Landscape16x9);
+        assert_eq!(
+            fit(hevc_4k.clone(), &encodings, &[both; 3], &landscape),
+            hevc_4k
+        );
+        assert_eq!(
+            fit(hevc_4k.clone(), &encodings, &[small; 3], &landscape).resolution,
+            Resolution::Qhd
+        );
+        assert_eq!(
+            fit(hevc_4k, &encodings, &[vaapi_only; 3], &format(Portrait9x16)).resolution,
+            Resolution::Fhd
         );
     }
 

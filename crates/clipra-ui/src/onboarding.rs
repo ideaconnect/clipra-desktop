@@ -247,6 +247,7 @@ mod tests {
             api_version: api,
             video: VideoCodecOps(video),
             encode_extents: clipra_gpu::VideoEncodeExtents::default(),
+            render_node: None,
             nv12: true,
             p010: true,
         }

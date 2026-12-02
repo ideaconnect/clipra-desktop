@@ -19,7 +19,7 @@ crates/
   clipra-audio     mixing, time stretch, DSP, audio I/O
   clipra-engine    render graph, preview player, export, proxies, caches, jobs
   clipra-ml        whisper.cpp, ONNX Runtime, Marian; model catalog and downloads
-  clipra-platform  directories, portals, notifications, network state, the agents' socket
+  clipra-platform  directories, portals, notifications, network state, the agents' socket, the GPU's render node
   clipra-control   AI agents: the MCP server (clipra --mcp), its tools, the link to the window
   clipra-ui        Slint UI and view models
   clipra           the binary
@@ -38,6 +38,7 @@ Rules:
 
 - `clipra-control` never depends on the UI: the window implements its `Host` seam (`clipra-ui`'s `control.rs`).
 - `clipra-ml` uses `clipra-audio` for the libDF signal processing around DeepFilterNet 3 (`DeepFilterModel`); `clipra-audio` knows nothing of the AI runtimes.
+- `clipra-media` uses `clipra-platform` for one thing: the device file of the GPU's render node, which VA-API is opened on.
 - `clipra-model` has no I/O, no threads and no GPU. Everything in it is a pure function of its inputs and is unit tested; it is the port of the mobile `core:model`.
 - Only `clipra-ui` depends on Slint. Only `clipra-platform` contains `cfg(target_os)` code. `clipra-engine` never depends on the UI.
 - GPU features (video queues, codecs, formats, limits) are queried at run time and described by a `GpuCaps` value; no code checks a vendor name to decide behaviour.
@@ -52,13 +53,16 @@ Rules:
 ## 4. Media (`clipra-media`)
 
 - `clipra-media-sys`: `bindgen` bindings to FFmpeg 9.x (`libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libswscale`), including `hwcontext_vulkan.h`. Linked dynamically. Development builds use the system FFmpeg; release builds use the one `xtask ffmpeg` builds (LGPL only).
-- A safe wrapper: `Demuxer`, `VideoDecoder`, `AudioDecoder`, `VideoEncoder`, `AudioEncoder`, `Muxer`, `Frame` (CPU or `AVVkFrame`), `HwDevice` (FFmpeg's Vulkan context built from our device).
+- A safe wrapper: `Demuxer`, `VideoDecoder`, `AudioDecoder`, `VideoEncoder`, `AudioEncoder`, `Muxer`, `Frame` (CPU or `AVVkFrame`), `HwDevice` (FFmpeg's Vulkan context built from our device, and VA-API on the same GPU: `HwDevice::vaapi`, opened on first use).
+- VA-API (`vaapi.rs`): FFmpeg can't derive a VA-API device from a Vulkan one, so it is opened (`av_hwdevice_ctx_create`) on the render node of the shared device, `GpuCaps::render_node` (from `VK_EXT_physical_device_drm`), whose device file `clipra-platform` finds; never the first node. What its encoders take is asked from libva, loaded at run time (FFmpeg built with VA-API links it already; nothing is linked at build time, so the Windows build is unchanged): per codec, the profile and entry point FFmpeg's encoder takes, and the largest surface of that configuration (FFmpeg's `av_hwdevice_get_hwframe_constraints`) with the alignment FFmpeg rounds a picture up to first (16 for H.264, 64 for AV1, HEVC's smallest coding block or the surfaces' alignment). No render node (lavapipe), no driver or off Linux: no VA-API.
+- Encoder selection per codec (`choose_encoders`): Vulkan Video when the GPU encodes that codec, then VA-API when it does, then the allowed software encoder (OpenH264, SVT-AV1; none for HEVC). `VideoEncoder::available` lists them with their largest frame, the export screen's rules read the same list, and `VideoEncoder::open` tries them in that order, skipping one whose limit refuses the size. VA-API encoders get NV12 frames in memory (the bridge's readback, as for software encoders), uploaded into their surfaces with `av_hwframe_transfer_data`; a copy per frame, no Vulkan to VA-API interop.
 - `probe(path)` returns duration, streams, size, rotation, colour space and transfer (for HDR detection), and whether audio is present. `fingerprint(path)` computes the media id.
 - Decoder selection per stream: Vulkan Video if the device supports the codec and profile, else VA-API, else software (ADR 0004).
 
 ## 5. GPU (`clipra-gpu`)
 
 - `SharedDevice::create()` picks the adapter, creates the Vulkan device through `wgpu-hal` with the graphics, compute, transfer, video decode and video encode queues and the needed extensions, and wraps it as a `wgpu::Device` and `wgpu::Queue`. The same device is handed to FFmpeg (filling `AVVulkanDeviceContext`, with queue locking) and to Slint (`WGPUConfiguration::Manual`).
+- `GpuCaps` also has the device numbers of the GPU's DRM render node, read from `VK_EXT_physical_device_drm` when the device lists it (without enabling it), for VA-API. `CLIPRA_HIDE_VULKAN_VIDEO=encode` (a developer switch, CLAUDE.md) leaves the encode operations and their extents out of `GpuCaps`, so the export screen and the encoders both see a GPU without Vulkan Video encode.
 - `import_vk_frame(&AVVkFrame)` wraps the decoded `VkImage` planes as wgpu textures with their current layout and registers the frame's timeline semaphore as a wait on the next submission.
 - Passes (WGSL, ported from the mobile `Shaders.kt`, `crates/clipra-gpu/src/shaders/`): `yuv_to_rgb` (NV12, P010, BT.601/709/2020, full or limited range; HLG and PQ tone-mapped to SDR BT.709 on the way, see below), `clip` (draw a transformed, cropped quad), `blend` (16 modes), `grade` (adjust, HSL, LUT as a 3D half-float texture), `filter` (24 filters; the rectangle or oval mask with feather and invert is applied inside it, as on mobile), `blur` (25-tap Gaussian, a fragment pass as on mobile), `transition` (24), `cutout` (person mask and chroma key), `copy`.
 - HDR sources (HLG, PQ) are tone-mapped to SDR BT.709 inside `yuv_to_rgb` (`crates/clipra-gpu/src/nv12.rs`, ADR 0004, point 7), so the preview, the export and proxies draw the same SDR picture: the signal becomes display light (PQ's EOTF, or HLG's inverse OETF and its OOTF on the nominal 1000 cd/m² display), BT.2020 primaries become BT.709 (colours outside it come onto its edge toward their own luminance's grey), and the brightest channel goes through BT.2390's EETF from the source's assumed 1000 cd/m² peak to SDR white, which stands for BT.2408's reference white (203 cd/m²), before BT.1886's gamma. The goldens are `tests/golden/hdr/`, made by `scripts/goldens/hdr_tone_map.py`. Thumbnails, filmstrips and the analysis passes still read HDR frames untoned through swscale.
@@ -132,6 +136,7 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 
 - Directories: data (`projects/`, `models/`, `luts/`, `recordings/`, `templates.json`, `settings.json`), cache, default export folder (`~/Videos/Clipra`).
 - File chooser, notifications and network status (metered) through XDG desktop portals (`ashpd`) on Linux; Windows implementations come with the port.
+- `render_node_path`: the device file of a DRM render node by its device numbers (Linux: the character device in `/dev/dri`; elsewhere none), for VA-API.
 - "Show in file manager" and "Open" through the OpenURI portal.
 - The app id `tech.idct.Clipra` (`APP_ID`), the name of the desktop file in `packaging/linux`. The window sets it before it shows (`slint::set_xdg_app_id`): Wayland has no window icon of its own, so the desktop finds the window's name and icon through that desktop file. The window also carries the logo as its icon for X11 and Windows. A build run from the tree has no installed desktop file; `cargo xtask desktop` adds one, with the icons, to `~/.local/share` (`--remove` takes them out).
 

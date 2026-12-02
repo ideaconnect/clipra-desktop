@@ -62,6 +62,32 @@ impl Drop for Frame {
 }
 
 impl Frame {
+    /// A blank frame of `format` in memory, `width` x `height` (FFmpeg pads its rows).
+    pub fn in_memory(
+        format: sys::AVPixelFormat,
+        width: i32,
+        height: i32,
+    ) -> Result<Self, crate::MediaError> {
+        unsafe {
+            let mut f = sys::av_frame_alloc();
+            if f.is_null() {
+                return Err(crate::MediaError::Unsupported("out of memory".into()));
+            }
+            (*f).format = format.0;
+            (*f).width = width;
+            (*f).height = height;
+            let r = sys::av_frame_get_buffer(f, 0);
+            if r < 0 {
+                sys::av_frame_free(&mut f);
+                return Err(crate::MediaError::ffmpeg("frame", r));
+            }
+            Ok(Self {
+                ptr: f,
+                time_base: sys::AVRational { num: 0, den: 1 },
+            })
+        }
+    }
+
     pub fn width(&self) -> i32 {
         unsafe { (*self.ptr).width }
     }

@@ -2,7 +2,8 @@
 //! (docs/architecture.md, section 4).
 //!
 //! Video is decoded on the app's shared Vulkan device ([`HwDevice::vulkan`]) when the device
-//! has a hardware decoder for the stream, and in software otherwise (ADR 0004).
+//! has a hardware decoder for the stream, and in software otherwise (ADR 0004). It is encoded
+//! with Vulkan Video, else VA-API on the same GPU ([`HwDevice::vaapi`]), else in software.
 
 mod audio;
 pub mod av1;
@@ -15,19 +16,21 @@ mod frame;
 mod hw;
 pub mod openh264;
 mod scale;
+mod vaapi;
 
 pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
 pub use decode::{DecodePath, VideoDecoder};
 pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
 pub use encode::{
-    AudioEncoder, EncoderBackend, Muxer, SoftwareLimit, VideoCodecKind, VideoEncoder,
-    VideoEncoderConfig, copy_sound,
+    AudioEncoder, EncodeSupport, EncoderBackend, EncoderChoice, FrameLimit, Muxer, SoftwareLimit,
+    VideoCodecKind, VideoEncoder, VideoEncoderConfig, choose_encoders, copy_sound,
 };
 pub use error::MediaError;
 pub use fingerprint::{fingerprint, fingerprint_reader};
 pub use frame::{ColorInfo, Frame, VkFrameRef};
 pub use hw::HwDevice;
 pub use scale::{RgbaImage, fit, to_nv12, to_rgba};
+pub use vaapi::VaapiDevice;
 
 /// Raw bindings, for the few places (GPU import) that need FFmpeg's structs directly.
 pub use clipra_media_sys as sys;

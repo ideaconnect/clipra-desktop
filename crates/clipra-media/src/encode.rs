@@ -2,13 +2,16 @@
 //!
 //! Encoders are chosen by name from an allowlist, never by codec id, so a GPL encoder present in
 //! a system FFmpeg (libx264, libx265) or a non-free one (libfdk_aac) is never used (ADR 0002).
-//! Hardware first: Vulkan Video on the shared device; software only where an allowed encoder
-//! exists (OpenH264 for H.264, when the user allows it and it opens, see [`crate::openh264`];
-//! SVT-AV1 for AV1; none for HEVC).
+//! Hardware first: Vulkan Video on the shared device, then VA-API on the same GPU where Vulkan
+//! Video can't encode the codec or the size (see [`choose_encoders`]); software only where an
+//! allowed encoder exists (OpenH264 for H.264, when the user allows it and it opens, see
+//! [`crate::openh264`]; SVT-AV1 for AV1; none for HEVC).
 
 use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
+
+use clipra_gpu::{EncodeExtent, VideoCodecOps, VideoEncodeExtents};
 
 use crate::audio::{CHANNELS, SAMPLE_RATE};
 use crate::demux::Packet;
@@ -31,8 +34,18 @@ pub enum VideoCodecKind {
 pub enum EncoderBackend {
     /// Vulkan Video on the shared device: input frames are `AVVkFrame`s from [`VideoEncoder::input_frame`].
     Vulkan,
-    /// Software: input frames are NV12 (or YUV 4:2:0) in memory.
+    /// VA-API on the same GPU: input frames are NV12 in memory, which [`VideoEncoder::send`]
+    /// uploads into the encoder's VA surfaces.
+    Vaapi,
+    /// Software: input frames are YUV 4:2:0 in memory.
     Software,
+}
+
+impl EncoderBackend {
+    /// On the GPU (Vulkan Video or VA-API).
+    pub fn is_hardware(self) -> bool {
+        matches!(self, Self::Vulkan | Self::Vaapi)
+    }
 }
 
 impl VideoCodecKind {
@@ -41,13 +54,27 @@ impl VideoCodecKind {
         match self {
             Self::H264 => &[
                 ("h264_vulkan", EncoderBackend::Vulkan),
+                ("h264_vaapi", EncoderBackend::Vaapi),
                 ("libopenh264", EncoderBackend::Software),
             ],
-            Self::Hevc => &[("hevc_vulkan", EncoderBackend::Vulkan)],
+            Self::Hevc => &[
+                ("hevc_vulkan", EncoderBackend::Vulkan),
+                ("hevc_vaapi", EncoderBackend::Vaapi),
+            ],
             Self::Av1 => &[
                 ("av1_vulkan", EncoderBackend::Vulkan),
+                ("av1_vaapi", EncoderBackend::Vaapi),
                 ("libsvtav1", EncoderBackend::Software),
             ],
+        }
+    }
+
+    /// The GPU's encode operation for the codec ([`VideoCodecOps`]).
+    pub fn encode_op(self) -> u32 {
+        match self {
+            Self::H264 => VideoCodecOps::ENCODE_H264,
+            Self::Hevc => VideoCodecOps::ENCODE_H265,
+            Self::Av1 => VideoCodecOps::ENCODE_AV1,
         }
     }
 
@@ -94,6 +121,85 @@ impl SoftwareLimit {
     }
 }
 
+/// The largest frame one encoder takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameLimit {
+    /// A GPU encoder's: the size rounded up to the granularity, up to the maximum (Vulkan
+    /// Video's extent; VA-API's surfaces, see `crate::vaapi`).
+    Gpu(EncodeExtent),
+    /// A software encoder's documented limit.
+    Software(SoftwareLimit),
+    /// Not known: a Vulkan driver that gave no extent. Every size is tried, as before #21.
+    Unknown,
+}
+
+impl FrameLimit {
+    /// Whether a `width` x `height` frame is within the limit.
+    pub fn takes(self, width: u32, height: u32) -> bool {
+        match self {
+            Self::Gpu(extent) => extent.takes(width, height),
+            Self::Software(limit) => limit.takes(width, height),
+            Self::Unknown => true,
+        }
+    }
+}
+
+/// What the GPU encodes, as [`choose_encoders`] reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EncodeSupport {
+    /// Vulkan Video's encode operations (`GpuCaps::video`, without what the developer switch
+    /// `CLIPRA_HIDE_VULKAN_VIDEO` hides)...
+    pub vulkan: VideoCodecOps,
+    /// ...and the largest pictures it takes (`GpuCaps::encode_extents`).
+    pub vulkan_extents: VideoEncodeExtents,
+    /// The codecs VA-API encodes on the same GPU, with the largest pictures
+    /// ([`crate::VaapiDevice::encode`]).
+    pub vaapi: VideoEncodeExtents,
+}
+
+/// One encoder that a machine may use for a codec, and the largest frame it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncoderChoice {
+    pub name: &'static str,
+    pub backend: EncoderBackend,
+    pub limit: FrameLimit,
+}
+
+/// The encoders of `codec` that a machine with `support` may use, in the order
+/// [`VideoEncoder::open`] tries them (hardware first, ADR 0004): Vulkan Video when the GPU
+/// encodes that very codec, then VA-API when it encodes the codec, then the codec's allowed
+/// software encoder when `software` says it is there (FFmpeg has it, and OpenH264 is allowed and
+/// opens). HEVC has no software encoder. The export screen shows what this list encodes.
+pub fn choose_encoders(
+    codec: VideoCodecKind,
+    support: &EncodeSupport,
+    software: bool,
+) -> Vec<EncoderChoice> {
+    let op = codec.encode_op();
+    codec
+        .encoders()
+        .iter()
+        .filter_map(|&(name, backend)| {
+            let limit = match backend {
+                EncoderBackend::Vulkan if support.vulkan.has(op) => support
+                    .vulkan_extents
+                    .of(op)
+                    .map_or(FrameLimit::Unknown, FrameLimit::Gpu),
+                EncoderBackend::Vaapi => FrameLimit::Gpu(support.vaapi.of(op)?),
+                EncoderBackend::Software if software => {
+                    FrameLimit::Software(codec.software_limit()?)
+                }
+                _ => return None,
+            };
+            Some(EncoderChoice {
+                name,
+                backend,
+                limit,
+            })
+        })
+        .collect()
+}
+
 /// What to encode.
 #[derive(Clone, Copy, Debug)]
 pub struct VideoEncoderConfig {
@@ -117,49 +223,71 @@ pub struct VideoEncoder {
 unsafe impl Send for VideoEncoder {}
 
 impl VideoEncoder {
-    /// The encoders this machine could use for `codec`. Only OpenH264 is opened to find out
-    /// (once, see [`openh264::library`]): it counts only when the user allows it and it opens.
-    pub fn available(
-        codec: VideoCodecKind,
-        hw: Option<&HwDevice>,
-    ) -> Vec<(&'static str, EncoderBackend)> {
-        codec
-            .encoders()
-            .iter()
-            .copied()
-            .filter(|(name, backend)| {
-                let c = CString::new(*name).unwrap();
-                let found = unsafe { !sys::avcodec_find_encoder_by_name(c.as_ptr()).is_null() };
-                found
-                    && match backend {
-                        EncoderBackend::Vulkan => hw.is_some_and(|h| h.gpu.caps.has_video_encode()),
-                        EncoderBackend::Software if *name == openh264::ENCODER => {
-                            openh264::library().is_some()
-                        }
-                        EncoderBackend::Software => true,
-                    }
-            })
+    /// The encoders this machine may use for `codec`, in the order [`VideoEncoder::open`] tries
+    /// them ([`choose_encoders`], which the export screen uses too), each that FFmpeg has. Only
+    /// OpenH264 is opened to find out (once, see [`openh264::library`]): it counts only when the
+    /// user allows it and it opens. VA-API is opened on first use ([`HwDevice::vaapi`]).
+    pub fn available(codec: VideoCodecKind, hw: Option<&HwDevice>) -> Vec<EncoderChoice> {
+        let found = |name: &str| {
+            let c = CString::new(name).unwrap();
+            unsafe { !sys::avcodec_find_encoder_by_name(c.as_ptr()).is_null() }
+        };
+        let support = hw.map_or_else(EncodeSupport::default, |h| EncodeSupport {
+            vulkan: h.gpu.caps.video,
+            vulkan_extents: h.gpu.caps.encode_extents,
+            vaapi: h.vaapi().map(|va| va.encode).unwrap_or_default(),
+        });
+        let software = codec.encoders().iter().any(|&(name, backend)| {
+            backend == EncoderBackend::Software
+                && found(name)
+                && (name != openh264::ENCODER || openh264::library().is_some())
+        });
+        choose_encoders(codec, &support, software)
+            .into_iter()
+            .filter(|e| found(e.name))
             .collect()
     }
 
-    /// Opens the best encoder for `config` that works here.
+    /// Opens the best encoder for `config` that works here: the first of
+    /// [`VideoEncoder::available`] that takes the frame's size and opens.
     pub fn open(config: VideoEncoderConfig, hw: Option<&HwDevice>) -> Result<Self, MediaError> {
+        let (width, height) = (config.width.max(0) as u32, config.height.max(0) as u32);
         let mut last = MediaError::Unsupported(format!("no allowed {:?} encoder", config.codec));
-        for (name, backend) in Self::available(config.codec, hw) {
-            let library = if name == openh264::ENCODER {
-                openh264::library()
-            } else {
-                None
-            };
-            match Self::open_one(name, backend, config, hw, library.as_ref()) {
+        for encoder in Self::available(config.codec, hw) {
+            if !encoder.limit.takes(width, height) {
+                log::info!(
+                    "encoder {} skipped: {width}x{height} is larger than it takes",
+                    encoder.name
+                );
+                last = MediaError::Unsupported(format!(
+                    "{} can't encode {width}x{height}",
+                    encoder.name
+                ));
+                continue;
+            }
+            match Self::open_with(encoder, config, hw) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
-                    log::warn!("encoder {name} did not open: {e}");
+                    log::warn!("encoder {} did not open: {e}", encoder.name);
                     last = e;
                 }
             }
         }
         Err(last)
+    }
+
+    /// Opens `encoder`, one of [`VideoEncoder::available`], whatever the size.
+    pub fn open_with(
+        encoder: EncoderChoice,
+        config: VideoEncoderConfig,
+        hw: Option<&HwDevice>,
+    ) -> Result<Self, MediaError> {
+        let library = if encoder.name == openh264::ENCODER {
+            openh264::library()
+        } else {
+            None
+        };
+        Self::open_one(encoder.name, encoder.backend, config, hw, library.as_ref())
     }
 
     /// Opens the encoder `name`; `openh264` is the library OpenH264 loads.
@@ -194,8 +322,9 @@ impl VideoEncoder {
                 den: 1,
             };
             (*ctx).bit_rate = config.bitrate;
-            if backend == EncoderBackend::Vulkan {
-                // A capped variable bitrate; SVT-AV1 and openh264 refuse these settings.
+            if backend.is_hardware() {
+                // A capped variable bitrate; SVT-AV1 and openh264 refuse these settings. FFmpeg's
+                // VA-API encoders take it as VBR where the driver has it, else CBR.
                 (*ctx).rc_max_rate = config.bitrate * 3 / 2;
                 (*ctx).rc_buffer_size = (config.bitrate * 2) as i32;
             }
@@ -230,6 +359,28 @@ impl VideoEncoder {
                             | sys::VkImageUsageFlagBits::VK_IMAGE_USAGE_SAMPLED_BIT.0
                             | sys::VkImageUsageFlagBits::VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR.0,
                     );
+                    check("encoder frames", sys::av_hwframe_ctx_init(frames))?;
+                    (*ctx).hw_frames_ctx = sys::av_buffer_ref(frames);
+                }
+                EncoderBackend::Vaapi => {
+                    let va = hw
+                        .and_then(HwDevice::vaapi)
+                        .ok_or_else(|| MediaError::Unsupported("no VA-API".into()))?;
+                    (*ctx).pix_fmt = sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                    (*ctx).sw_pix_fmt = sys::AVPixelFormat::AV_PIX_FMT_NV12;
+                    // NV12 surfaces, which `send` fills from an NV12 frame in memory: FFmpeg maps
+                    // a surface in the source frame's format to upload it (hwcontext_vaapi.c), so
+                    // planar 4:2:0 would need the driver to convert.
+                    let frames = sys::av_hwframe_ctx_alloc(va.buf);
+                    if frames.is_null() {
+                        return Err(MediaError::Unsupported("out of memory".into()));
+                    }
+                    enc.frames = frames;
+                    let fc = (*frames).data as *mut sys::AVHWFramesContext;
+                    (*fc).format = sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                    (*fc).sw_format = sys::AVPixelFormat::AV_PIX_FMT_NV12;
+                    (*fc).width = config.width;
+                    (*fc).height = config.height;
                     check("encoder frames", sys::av_hwframe_ctx_init(frames))?;
                     (*ctx).hw_frames_ctx = sys::av_buffer_ref(frames);
                 }
@@ -269,44 +420,84 @@ impl VideoEncoder {
     }
 
     /// An empty frame for the next picture: on the GPU for Vulkan encoders (fill it with the
-    /// engine's NV12 copy), in memory (YUV 4:2:0) for software ones.
+    /// engine's NV12 copy); in memory for the others, NV12 for VA-API (uploaded by `send`) and
+    /// YUV 4:2:0 for software ones.
     pub fn input_frame(&self) -> Result<Frame, MediaError> {
-        unsafe {
-            let mut f = sys::av_frame_alloc();
-            let r = if self.frames.is_null() {
-                (*f).format = sys::AVPixelFormat::AV_PIX_FMT_YUV420P.0;
-                (*f).width = (*self.ctx).width;
-                (*f).height = (*self.ctx).height;
-                sys::av_frame_get_buffer(f, 0)
-            } else {
-                sys::av_hwframe_get_buffer(self.frames, f, 0)
-            };
-            if r < 0 {
-                sys::av_frame_free(&mut f);
-                return Err(MediaError::ffmpeg("encoder frame", r));
+        let (width, height) = unsafe { ((*self.ctx).width, (*self.ctx).height) };
+        let mut frame = match self.backend {
+            EncoderBackend::Vulkan => unsafe {
+                let mut f = sys::av_frame_alloc();
+                let r = sys::av_hwframe_get_buffer(self.frames, f, 0);
+                if r < 0 {
+                    sys::av_frame_free(&mut f);
+                    return Err(MediaError::ffmpeg("encoder frame", r));
+                }
+                Frame {
+                    ptr: f,
+                    time_base: sys::AVRational { num: 0, den: 1 },
+                }
+            },
+            EncoderBackend::Vaapi => {
+                Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_NV12, width, height)?
             }
-            Ok(Frame {
-                ptr: f,
-                time_base: (*self.ctx).time_base,
-            })
-        }
+            EncoderBackend::Software => {
+                Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_YUV420P, width, height)?
+            }
+        };
+        frame.time_base = unsafe { (*self.ctx).time_base };
+        Ok(frame)
     }
 
-    /// Sends frame number `index` (its time is `index / fps`), or `None` to drain.
+    /// Sends frame number `index` (its time is `index / fps`), or `None` to drain. A VA-API
+    /// encoder's frame is uploaded into one of its surfaces first.
     pub fn send(&mut self, frame: Option<(&Frame, i64)>) -> Result<(), MediaError> {
         unsafe {
+            let mut upload = ptr::null_mut();
             let ptr = match frame {
                 Some((f, index)) => {
                     (*f.ptr).pts = index;
-                    f.ptr as *const _
+                    if self.backend == EncoderBackend::Vaapi {
+                        upload = self.upload(f)?;
+                        upload as *const _
+                    } else {
+                        f.ptr as *const _
+                    }
                 }
                 None => ptr::null(),
             };
             let r = sys::avcodec_send_frame(self.ctx, ptr);
+            // The encoder took its own reference.
+            sys::av_frame_free(&mut upload);
             if r == sys::AVERROR_EOF {
                 return Ok(());
             }
             check("encode", r).map(|_| ())
+        }
+    }
+
+    /// `frame` (NV12 in memory) copied into a new surface of the encoder's frames, with its
+    /// time and properties.
+    ///
+    /// # Safety
+    /// The encoder must be a VA-API one (its `frames` are VA-API frames).
+    unsafe fn upload(&self, frame: &Frame) -> Result<*mut sys::AVFrame, MediaError> {
+        unsafe {
+            let mut surface = sys::av_frame_alloc();
+            if surface.is_null() {
+                return Err(MediaError::Unsupported("out of memory".into()));
+            }
+            let mut r = sys::av_hwframe_get_buffer(self.frames, surface, 0);
+            if r >= 0 {
+                r = sys::av_hwframe_transfer_data(surface, frame.ptr, 0);
+            }
+            if r >= 0 {
+                r = sys::av_frame_copy_props(surface, frame.ptr);
+            }
+            if r < 0 {
+                sys::av_frame_free(&mut surface);
+                return Err(MediaError::ffmpeg("upload to VA-API", r));
+            }
+            Ok(surface)
         }
     }
 
@@ -728,5 +919,146 @@ mod tests {
         assert!(!svt_av1.takes(720, 8_705));
 
         assert_eq!(VideoCodecKind::Hevc.software_limit(), None);
+    }
+
+    fn extent(max_width: u32, max_height: u32, granularity: u32) -> EncodeExtent {
+        EncodeExtent {
+            max_width,
+            max_height,
+            granularity_width: granularity,
+            granularity_height: granularity,
+        }
+    }
+
+    /// The encoders' names and backends, in order.
+    fn names(encoders: &[EncoderChoice]) -> Vec<(&'static str, EncoderBackend)> {
+        encoders.iter().map(|e| (e.name, e.backend)).collect()
+    }
+
+    /// #22: per codec, Vulkan Video when the GPU encodes that very codec, then VA-API when it
+    /// encodes the codec, then the software encoder; HEVC has none of its own.
+    #[test]
+    fn encoders_are_chosen_per_codec_hardware_first() {
+        use EncoderBackend::{Software, Vaapi, Vulkan};
+        use VideoCodecKind::{Av1, H264, Hevc};
+        let h264 = VideoCodecOps(VideoCodecOps::ENCODE_H264);
+        let vulkan_4096 = extent(4096, 4096, 16);
+        let vaapi_4096 = extent(4096, 2304, 16);
+        let vulkan_only = EncodeSupport {
+            vulkan: h264,
+            vulkan_extents: VideoEncodeExtents {
+                h264: Some(vulkan_4096),
+                ..Default::default()
+            },
+            vaapi: VideoEncodeExtents::default(),
+        };
+        // Vulkan only: H.264 on the GPU, then OpenH264; the GPU's H.264 is no HEVC or AV1
+        // encoder (before #22 any encode operation let all three Vulkan encoders in).
+        assert_eq!(
+            choose_encoders(H264, &vulkan_only, true),
+            [
+                EncoderChoice {
+                    name: "h264_vulkan",
+                    backend: Vulkan,
+                    limit: FrameLimit::Gpu(vulkan_4096),
+                },
+                EncoderChoice {
+                    name: "libopenh264",
+                    backend: Software,
+                    limit: FrameLimit::Software(SoftwareLimit::Macroblocks(36_864)),
+                },
+            ]
+        );
+        assert!(choose_encoders(Hevc, &vulkan_only, true).is_empty());
+        assert_eq!(
+            names(&choose_encoders(Av1, &vulkan_only, true)),
+            [("libsvtav1", Software)]
+        );
+
+        // VA-API only: each codec it encodes, with its limit, before software.
+        let all = VideoEncodeExtents {
+            h264: Some(vaapi_4096),
+            h265: Some(vaapi_4096),
+            av1: Some(extent(8192, 4352, 64)),
+        };
+        let vaapi_only = EncodeSupport {
+            vaapi: all,
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_encoders(Hevc, &vaapi_only, false),
+            [EncoderChoice {
+                name: "hevc_vaapi",
+                backend: Vaapi,
+                limit: FrameLimit::Gpu(vaapi_4096),
+            }]
+        );
+        assert_eq!(
+            names(&choose_encoders(Av1, &vaapi_only, true)),
+            [("av1_vaapi", Vaapi), ("libsvtav1", Software)]
+        );
+
+        // Both: Vulkan Video first, VA-API after it (for sizes Vulkan Video refuses).
+        let both = EncodeSupport {
+            vaapi: all,
+            ..vulkan_only
+        };
+        assert_eq!(
+            names(&choose_encoders(H264, &both, true)),
+            [
+                ("h264_vulkan", Vulkan),
+                ("h264_vaapi", Vaapi),
+                ("libopenh264", Software)
+            ]
+        );
+        assert_eq!(
+            names(&choose_encoders(Hevc, &both, true)),
+            [("hevc_vaapi", Vaapi)]
+        );
+
+        // Neither: software, and nothing at all for HEVC.
+        let neither = EncodeSupport::default();
+        assert_eq!(
+            names(&choose_encoders(H264, &neither, true)),
+            [("libopenh264", Software)]
+        );
+        assert!(choose_encoders(H264, &neither, false).is_empty());
+        assert!(choose_encoders(Hevc, &neither, true).is_empty());
+
+        // A Vulkan driver that gave no extent: every size is tried.
+        let no_extent = EncodeSupport {
+            vulkan: h264,
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_encoders(H264, &no_extent, false)[0].limit,
+            FrameLimit::Unknown
+        );
+        assert!(FrameLimit::Unknown.takes(16_384, 16_384));
+
+        // The developer switch on: Vulkan Video encode is hidden from `GpuCaps`, so VA-API is
+        // first.
+        let hidden = VideoCodecOps::hidden_by("encode");
+        let ops = VideoCodecOps(h264.0 | VideoCodecOps::DECODE_H264);
+        let switched = EncodeSupport {
+            vulkan: VideoCodecOps(ops.0 & !hidden),
+            vulkan_extents: both.vulkan_extents.only(VideoCodecOps(ops.0 & !hidden)),
+            vaapi: all,
+        };
+        assert_eq!(
+            names(&choose_encoders(H264, &switched, true)),
+            [("h264_vaapi", Vaapi), ("libopenh264", Software)]
+        );
+    }
+
+    /// `open` skips an encoder whose limit refuses the frame, as the export screen does.
+    #[test]
+    fn frame_limits_take_what_the_encoder_takes() {
+        let vaapi_av1 = FrameLimit::Gpu(extent(4096, 2160, 64));
+        assert!(vaapi_av1.takes(3840, 2112));
+        assert!(!vaapi_av1.takes(3840, 2160));
+        let openh264 = FrameLimit::Software(SoftwareLimit::Macroblocks(36_864));
+        assert!(openh264.takes(3840, 2160));
+        assert!(!openh264.takes(5040, 2160));
     }
 }

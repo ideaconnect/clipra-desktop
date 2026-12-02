@@ -43,6 +43,9 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 # ONNX Runtime (ADR 0005), loaded at run time from the shared library `cargo xtask onnxruntime`
 # builds (no download or link at build time): the WebGPU execution provider and the CPU.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "webgpu", "api-31"] }
+# libva, loaded at run time for VA-API's encoder capabilities (clipra-media): nothing of it is
+# linked at build time (ISC; already in the tree through ash and others).
+libloading = "0.8"
 cpal = "0.18"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 open = "5"

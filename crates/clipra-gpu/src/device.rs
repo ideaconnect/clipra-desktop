@@ -11,7 +11,7 @@ use std::ffi::{CStr, CString, c_char};
 use ash::vk;
 use wgpu_hal::vulkan as hal_vk;
 
-use crate::caps::{EncodeExtent, GpuCaps, VideoCodecOps, VideoEncodeExtents};
+use crate::caps::{EncodeExtent, GpuCaps, HIDE_VULKAN_VIDEO, VideoCodecOps, VideoEncodeExtents};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SharedDeviceError {
@@ -416,6 +416,23 @@ impl SharedDevice {
         } else {
             VideoEncodeExtents::default()
         };
+        // The developer switch: the app sees the GPU without what it hides (FFmpeg's queues stay).
+        let hidden = std::env::var(HIDE_VULKAN_VIDEO)
+            .map(|v| VideoCodecOps::hidden_by(&v))
+            .unwrap_or(0);
+        if video.0 & hidden != 0 {
+            log::warn!(
+                "{HIDE_VULKAN_VIDEO}: Vulkan Video hidden from the app: {:?}",
+                VideoCodecOps(video.0 & hidden).names()
+            );
+        }
+        let video = VideoCodecOps(video.0 & !hidden);
+        let encode_extents = encode_extents.only(video);
+        let render_node = if has_ext(c"VK_EXT_physical_device_drm") {
+            render_node(&raw_instance, pdev)
+        } else {
+            None
+        };
 
         let mut storage = Box::new(FeatureChain {
             f2: vk::PhysicalDeviceFeatures2::default(),
@@ -439,18 +456,20 @@ impl SharedDevice {
             api_version: (major, minor),
             video,
             encode_extents,
+            render_node,
             nv12: features.contains(wgpu::Features::TEXTURE_FORMAT_NV12),
             p010: features.contains(wgpu::Features::TEXTURE_FORMAT_P010),
         };
         log::info!(
-            "GPU {} ({} {}), Vulkan {}.{}, video: {:?}, encode extents: {:?}",
+            "GPU {} ({} {}), Vulkan {}.{}, video: {:?}, encode extents: {:?}, render node: {:?}",
             caps.adapter_name,
             caps.driver,
             caps.driver_info,
             major,
             minor,
             caps.video.names(),
-            caps.encode_extents
+            caps.encode_extents,
+            caps.render_node
         );
 
         Ok(Self {
@@ -509,6 +528,27 @@ fn extra_families_order(families: &[(vk::QueueFamilyProperties, u32)]) -> Vec<(u
         .filter(|(_, (p, _))| p.queue_count > 0)
         .map(|(i, (p, _))| (i as u32, p.queue_count))
         .collect()
+}
+
+/// The device numbers of the GPU's DRM render node (`VkPhysicalDeviceDrmPropertiesEXT`); `None`
+/// when it has none. A listed extension's properties can be read without enabling it (the Vulkan
+/// specification, "Extending Physical Device From Device Extensions"), so only call it when the
+/// device lists `VK_EXT_physical_device_drm`, as FFmpeg's Vulkan code checks first.
+fn render_node(instance: &ash::Instance, pdev: vk::PhysicalDevice) -> Option<(u32, u32)> {
+    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+    {
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+        // SAFETY: a valid physical device that lists VK_EXT_physical_device_drm, so its
+        // properties struct may be chained.
+        unsafe { instance.get_physical_device_properties2(pdev, &mut props) };
+    }
+    if drm.has_render != vk::TRUE {
+        return None;
+    }
+    Some((
+        u32::try_from(drm.render_major).ok()?,
+        u32::try_from(drm.render_minor).ok()?,
+    ))
 }
 
 /// The largest pictures the GPU's video encoders take, per codec it encodes (`ops`) with its

@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipra_engine::settings::Settings;
-use clipra_gpu::VideoCodecOps;
 use clipra_media::openh264::{self, Library, OpenH264Config};
+use clipra_media::{VideoCodecKind, VideoEncoder};
 use clipra_ml::{
     AiModel, DownloadFailure, HttpFetcher, ModelManager, ModelStatus, ModelStore, codecs,
 };
@@ -128,9 +128,12 @@ pub fn view(
     }
 }
 
-/// Whether the GPU encodes H.264 itself (Vulkan Video), so that no export needs OpenH264.
+/// Whether the GPU encodes H.264 itself (Vulkan Video, or VA-API where Vulkan Video can't), so
+/// that no export needs OpenH264: the export screen's own rule.
 fn gpu_encodes_h264(ctx: &AppContext) -> bool {
-    ctx.hw.is_some() && ctx.gpu.caps.video.has(VideoCodecOps::ENCODE_H264)
+    VideoEncoder::available(VideoCodecKind::H264, ctx.hw.as_deref())
+        .iter()
+        .any(|e| e.backend.is_hardware())
 }
 
 /// OpenH264's switch, download and prompt, for as long as the app runs.

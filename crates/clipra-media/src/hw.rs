@@ -1,14 +1,16 @@
-//! FFmpeg's Vulkan hardware context, built from the app's shared device.
+//! FFmpeg's hardware contexts on the app's GPU: Vulkan, built from the app's shared device, and
+//! VA-API on the same GPU (opened on first use, see [`crate::vaapi`]).
 
 use std::ffi::c_char;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ash::vk::Handle;
 use clipra_gpu::SharedDevice;
 
 use crate::error::{MediaError, check};
 use crate::sys;
+use crate::vaapi::VaapiDevice;
 
 /// FFmpeg's view of the shared Vulkan device (`AVHWDeviceContext` of type Vulkan).
 pub struct HwDevice {
@@ -16,6 +18,7 @@ pub struct HwDevice {
     pub gpu: Arc<SharedDevice>,
     _instance_extensions: Vec<*const c_char>,
     _device_extensions: Vec<*const c_char>,
+    vaapi: OnceLock<Option<VaapiDevice>>,
 }
 
 unsafe impl Send for HwDevice {}
@@ -73,8 +76,34 @@ impl HwDevice {
                 gpu,
                 _instance_extensions: instance_extensions,
                 _device_extensions: device_extensions,
+                vaapi: OnceLock::new(),
             })
         }
+    }
+
+    /// VA-API on the same GPU, opened the first time it is asked for: `None` without a render
+    /// node (a device without `VK_EXT_physical_device_drm`, a software rasterizer, off Linux),
+    /// or without VA-API on it.
+    pub fn vaapi(&self) -> Option<&VaapiDevice> {
+        self.vaapi
+            .get_or_init(|| {
+                let (major, minor) = self.gpu.caps.render_node?;
+                let Some(node) = clipra_platform::render_node_path(major, minor) else {
+                    log::info!("VA-API: no device file for the render node {major}:{minor}");
+                    return None;
+                };
+                match VaapiDevice::open(&node) {
+                    Ok(device) => {
+                        log::info!("VA-API on {}: encodes {:?}", node.display(), device.encode);
+                        Some(device)
+                    }
+                    Err(e) => {
+                        log::info!("VA-API: none on {}: {e}", node.display());
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 }
 
