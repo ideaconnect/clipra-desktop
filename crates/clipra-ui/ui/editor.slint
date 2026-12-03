@@ -117,6 +117,12 @@ export global EditorState {
     in-out property <int> drop-lane: -1;
     in-out property <length> drop-x;
     callback media-dropped(index: int);
+    // Files dragged in from another app (the file manager) over the window at `drag-x`,
+    // `drag-y`: the timeline shows where they would land. Each drop counts in `file-drops`, and
+    // the timeline answers it with the lane and time under the pointer, -1 off the lanes.
+    in-out property <bool> file-drag;
+    in-out property <int> file-drops;
+    callback files-dropped(lane: int, x: length);
 
     // Preview.
     in property <image> frame;
@@ -1115,6 +1121,12 @@ export component EditorScreen inherits Rectangle {
     private property <bool> tool-panel: !root.captions && (MaskState.open || CutoutState.open);
     // Stabilize takes the inspector's place too, so nothing under it can be reached with Tab.
     private property <bool> stabilizing: StabilizeState.shown;
+    // A drop of files from another app: the lane and time under the pointer, read once the
+    // pointer's place is set.
+    private property <int> file-drops: EditorState.file-drops;
+    changed file-drops => {
+        EditorState.files-dropped(timeline.drop-lane, timeline.drop-x);
+    }
 
     background: Theme.background;
 
@@ -1206,7 +1218,7 @@ export component EditorScreen inherits Rectangle {
                     }
                 }
                 if root.edit-by-text: EditByTextToolbar { }
-                Timeline {
+                timeline := Timeline {
                     vertical-stretch: 1;
                     clips: EditorState.clips;
                     layers: EditorState.layers;
@@ -1266,7 +1278,7 @@ export component EditorScreen inherits Rectangle {
                     changed view-width => {
                         EditorState.timeline-view-width = self.view-width;
                     }
-                    probe: EditorState.drag-media >= 0;
+                    probe: EditorState.drag-media >= 0 || EditorState.file-drag;
                     probe-x: EditorState.drag-x;
                     probe-y: EditorState.drag-y;
                     changed drop-lane => {

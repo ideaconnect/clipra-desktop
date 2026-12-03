@@ -571,6 +571,9 @@ pub fn document(
             "supplier": "NOASSERTION",
             "downloadLocation": if c.workspace {
                 format!("git+{HOMEPAGE}.git@v{version}")
+            } else if c.dir.components().any(|p| p.as_os_str() == "third_party") {
+                // Clipra's copy of a crates.io crate, patched in (ADR 0007).
+                format!("git+{HOMEPAGE}.git@v{version}#third_party/{}", c.name)
             } else {
                 format!("https://crates.io/api/v1/crates/{}/{}/download", c.name, c.version)
             },

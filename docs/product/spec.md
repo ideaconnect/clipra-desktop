@@ -26,7 +26,7 @@ Screens: `TabletHome`, `NewProject`, `Main`.
 - Frame rate: 24, 25, 30, 50, 60.
 - Background: Black, White, Yellow, Blur. Fills empty space and is the default colour of text cards.
 - Projects autosave continuously. The project format is the mobile one, versioned (ADR 0003).
-- Desktop: media is added with the file dialog, or with "Import" on Home; dragging files from the file manager waits for drop support in winit's Wayland backend, which Slint uses (section 3.1).
+- Desktop: media is added with the file dialog, with "Import" on Home, or by dragging files from the file manager onto the media library, the preview or the timeline (section 3.1).
 
 ## 3. Editor and timeline
 
@@ -48,7 +48,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 ### 3.1 Desktop window and input
 
 - One window, one project open at a time. Minimum size 1280 × 720; the design's 1280 × 800 is the reference size. The splitters between library, preview, inspector and timeline can be dragged; sizes are remembered. No floating or dockable panels in v1.
-- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. On a clip among several selected ones (Ctrl+A), the clip menu's Cut, Copy and Delete act on the whole selection; its other clip tools (Split, Replace and the rest) select that clip alone and act on it. A touchpad pinch to zoom, and drag and drop from the file manager, wait for gesture and drop support in winit's Wayland backend, which Slint uses.
+- Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. On a clip among several selected ones (Ctrl+A), the clip menu's Cut, Copy and Delete act on the whole selection; its other clip tools (Split, Replace and the rest) select that clip alone and act on it. A touchpad pinch to zoom waits for gesture support in winit's Wayland backend, which Slint uses.
 - Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts:
 
 | Shortcut | Action |
@@ -77,7 +77,13 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 - Dialogs keep the keyboard while they are open: their first control takes the focus, Tab goes round their controls only, Esc closes them, and the focus goes back where it was. A dropdown opens onto its first entry.
 
 - Files open with native dialogs (the file chooser portal on Linux). Touchscreens are not a v1 target.
-- Videos, photos and sounds open in Clipra from the file manager ("Open with", `clipra <files>`): a new project with them. Dragging files in from the file manager waits for drop support in winit's Wayland backend, which Slint uses; media already in the library drags onto any layer.
+- Videos, photos and sounds open in Clipra from the file manager ("Open with", `clipra <files>`): a new project with them. Files dragged in from the file manager (or any app that drags files) are taken on Home and in the editor, and refused on the other screens:
+  - On Home: a new project with them, as with "Open with".
+  - On the timeline's lanes: a marker shows where they land while they are dragged. Dropped, they are imported and placed one after another from the time under the pointer (snapped, as a clip being moved), on that lane, or on a new layer when dropped above the top one. If they don't fit there (an overlap, a locked layer), the editor says why and they go to the media library only. One undo step.
+  - Anywhere else in the editor (the media library, the preview): imported as Import media does.
+  - Files that can't be read are left out, and the editor says "Couldn't read that file".
+  - On Wayland the drop comes with the pointer's place. Elsewhere (X11; later Windows) winit gives the files without one, so they are imported as Import media does wherever they are dropped. In the Flatpak, files offered through the file transfer portal (GNOME's Files, for one) are taken that way, so files outside the home folder and removable media can be dropped too.
+- Media already in the library drags onto any layer.
 
 ## 4. Layers, transform and blending
 

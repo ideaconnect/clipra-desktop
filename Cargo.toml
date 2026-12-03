@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["crates/*", "xtask"]
 default-members = ["crates/*"]
+# Copies of crates from crates.io that Clipra changes (`[patch.crates-io]` below), with their own
+# code style and lints.
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -67,6 +70,17 @@ clipra-text = { path = "crates/clipra-text" }
 clipra-ml = { path = "crates/clipra-ml" }
 vello = { version = "0.12", default-features = false, features = ["wgpu"] }
 parley = { version = "0.13", default-features = false, features = ["std"] }
+# The window's handle, for the drags from other apps (clipra-platform); the version winit 0.30
+# and Slint use.
+raw-window-handle = "0.6"
+# The Wayland clipboard Slint uses, in Clipra's copy that also takes drags from other apps
+# (`[patch.crates-io]` below, ADR 0007).
+smithay-clipboard = { version = "=0.7.3", default-features = false }
+
+# Clipra's copy of smithay-clipboard, in place of the crates.io one: it hands the drags that reach
+# the clipboard's data device to the app (third_party/smithay-clipboard/README.md, ADR 0007).
+[patch.crates-io]
+smithay-clipboard = { path = "third_party/smithay-clipboard" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -9,7 +9,8 @@
 //!   copyright lines are the crate's. A crate without one gets the standard text from
 //!   `xtask/licenses`.
 //! - Every other registry package of `Cargo.lock` is listed as not shipped, so a test can see
-//!   that the file is in step with `Cargo.lock`.
+//!   that the file is in step with `Cargo.lock`. The crates.io crates Clipra patches in from its
+//!   copies in `third_party` (ADR 0007) count as registry packages.
 //!
 //! `cargo xtask licenses --check` fails when the committed file is out of date.
 
@@ -191,7 +192,9 @@ fn shipped_crates(root: &Path) -> Vec<(String, String, String)> {
         let (Some(name), Some(version)) = (words.next(), words.next()) else {
             continue;
         };
-        if package.contains("(/") || package.contains("(\\") || package.contains(":\\") {
+        // Workspace crates are Clipra's own; the copies in third_party ship as the others do.
+        let path = package.contains("(/") || package.contains("(\\") || package.contains(":\\");
+        if path && !package.contains("third_party") {
             continue;
         }
         let version = version.trim_start_matches('v');
@@ -227,8 +230,10 @@ fn package_dirs(root: &Path) -> BTreeMap<(String, String), PathBuf> {
         .collect()
 }
 
-/// "name version" of the registry packages in Cargo.lock.
+/// "name version" of the registry packages in Cargo.lock, and of the crates.io crates Clipra
+/// patches in from its copies in `third_party` (ADR 0007).
 pub fn locked_packages(lock: &Path) -> BTreeSet<String> {
+    let third_party = lock.with_file_name("third_party");
     let text = std::fs::read_to_string(lock).expect("read Cargo.lock");
     let mut out = BTreeSet::new();
     for block in text.split("[[package]]").skip(1) {
@@ -240,8 +245,8 @@ pub fn locked_packages(lock: &Path) -> BTreeSet<String> {
                     .map(|v| v.trim().trim_matches('"').to_string())
             })
         };
-        if let (Some(name), Some(version), Some(_source)) =
-            (field("name"), field("version"), field("source"))
+        if let (Some(name), Some(version)) = (field("name"), field("version"))
+            && (field("source").is_some() || third_party.join(&name).is_dir())
         {
             out.insert(format!("{name} {version}"));
         }
