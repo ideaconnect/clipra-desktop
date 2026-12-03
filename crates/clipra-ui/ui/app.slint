@@ -40,8 +40,10 @@ export enum Screen { home, editor, models, settings, licenses, onboarding, expor
 export { StabilizeState, StabilizeAnalysis }
 import { SupportDialog, SupportState } from "components/support.slint";
 export { SupportState }
-import { EditorPanes } from "components/base.slint";
+import { Disabled, EditorPanes } from "components/base.slint";
 export { EditorPanes }
+// The tokens and a disabled option's reason colour, for the contrast test (tests/contrast.rs).
+export { Theme, Disabled }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
@@ -61,6 +63,15 @@ export component AppWindow inherits Window {
 
     // Keyboard shortcuts (spec 3.1): keys no focused control takes come here.
     callback key-pressed(text: string, control: bool, shift: bool, alt: bool) -> bool;
+
+    // Whether files dragged in from another app do something on the screen on show (spec
+    // section 2): Home makes a project of them, the editor imports them. Elsewhere the drag is
+    // refused.
+    out property <bool> takes-files: root.screen == Screen.home || root.screen == Screen.editor;
+    callback takes-files-changed(takes: bool);
+    changed takes-files => {
+        root.takes-files-changed(self.takes-files);
+    }
 
     // A control asked to give the keyboard back to the shortcuts (`KeyboardFocus`).
     private property <int> shortcuts-requests: KeyboardFocus.shortcuts-requests;

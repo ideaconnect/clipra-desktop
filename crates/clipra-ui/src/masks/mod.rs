@@ -13,6 +13,7 @@ mod space;
 use std::rc::Rc;
 use std::time::Duration;
 
+use clipra_ml::onnx::OnnxRuntime;
 use clipra_model::{
     Cells, Clip, Filters, KeyframeTarget, Mask, MaskShape, Point, Project, SetEffectParam,
     SetEffectStrength, SetMask, Size, ToggleKeyframe,
@@ -22,7 +23,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::app::Ui;
 use crate::editor::{EditorVm, with_editor};
 use crate::library::{clip_name, filter_name};
-use crate::reframe::{FollowStatus, follow_status};
+use crate::reframe::{FollowStatus, follow_note, follow_status};
 use crate::tr::{tr, trf};
 use crate::{
     EditorMessage, EditorState, MaskCursor, MaskOverlayView, MaskPanelView, MaskSlider, MaskState,
@@ -156,24 +157,27 @@ pub(crate) fn chip_text(mask: &Mask, short_side: i32, tracking: Option<f32>) -> 
     trf("{} · feather {}", &[&place, &feather])
 }
 
-/// What Follow face says under its name (mobile `FollowFace`): how far the tracking is, that
-/// no face was found or it failed (with `true`: in the danger colour), or what it does.
-pub(crate) fn follow_note(follow: FollowStatus) -> (String, bool) {
-    match follow.progress {
-        Some(done) => (
-            trf("Tracking face {}%", &[&((done * 100.0).round() as i32)]),
-            false,
-        ),
-        None if follow.failed => (tr("Couldn't track the face in this clip"), true),
-        None if follow.no_face => (tr("No face found in this clip"), true),
-        None => (tr("Tracked on this computer, frame by frame"), false),
+/// Follow face's part of the panel (#52, #37), as the effect stack shows it: it shows for a
+/// clip with a picture from media (where faces are looked for), or to turn off a mask that
+/// follows a face; without ONNX Runtime (`available`) the card takes no click and its note says
+/// why. The other fields are left at their defaults.
+pub(crate) fn follow_view(
+    available: bool,
+    clip: &Clip,
+    mask: Option<&Mask>,
+    follow: FollowStatus,
+) -> MaskPanelView {
+    let following = mask.is_some_and(|m| m.follow_face) || follow.progress.is_some();
+    let (note, warning) = follow_note(available, follow);
+    MaskPanelView {
+        show_follow: clip.source.is_some() || following,
+        follow_available: available,
+        following,
+        follow_note: note.into(),
+        warning,
+        ..MaskPanelView::default()
     }
 }
-
-/// Whether Follow face can find a face along a clip on this machine. Finding it is Follow
-/// face's own job (#52, `M9-face-reframe`): [`EditorVm::start_following`] is where it starts.
-/// Until then the switch shows only to turn off a mask that follows a face (a mobile project).
-const CAN_FOLLOW: bool = true;
 
 /// The output's shorter side in pixels: masks measure their feather and radius in it.
 fn short_side(project: &Project) -> i32 {
@@ -308,8 +312,6 @@ impl EditorVm {
             .mask_keyframed()
             .is_some_and(|k| k.keyframe_at(time).is_some());
         let at = crate::labels::timecode(self.playhead());
-        let following = mask.is_some_and(|m| m.follow_face) || follow.progress.is_some();
-        let (follow_note, warning) = follow_note(follow);
         MaskPanelView {
             subtitle: trf(
                 "{} · {}",
@@ -334,10 +336,6 @@ impl EditorVm {
             feather: mask.map_or(0.0, |m| m.feather),
             radius: mask.map_or(0.0, |m| m.corner_radius),
             short_side: short_side(project) as f32,
-            show_follow: CAN_FOLLOW || following,
-            following,
-            follow_note: follow_note.into(),
-            warning,
             keyed,
             can_key: (0..=clip.duration_us).contains(&time),
             keyframe_label: if keyed {
@@ -346,6 +344,7 @@ impl EditorVm {
                 trf("Add mask keyframe at {}", &[&at])
             }
             .into(),
+            ..follow_view(OnnxRuntime::is_available(), clip, mask, follow)
         }
     }
 
@@ -884,7 +883,7 @@ mod tests {
                 "Tracked on this computer, frame by frame".to_string(),
                 false
             ),
-            follow_note(FollowStatus::default())
+            follow_note(true, FollowStatus::default())
         );
         let tracking = FollowStatus {
             progress: Some(0.4),
@@ -893,7 +892,7 @@ mod tests {
         assert_eq!("Tracking face 40%", chip_text(&following, 1080, Some(0.4)));
         assert_eq!(
             ("Tracking face 40%".to_string(), false),
-            follow_note(tracking)
+            follow_note(true, tracking)
         );
         let no_face = FollowStatus {
             no_face: true,
@@ -901,7 +900,7 @@ mod tests {
         };
         assert_eq!(
             ("No face found in this clip".to_string(), true),
-            follow_note(no_face)
+            follow_note(true, no_face)
         );
         let failed = FollowStatus {
             failed: true,
@@ -909,8 +908,55 @@ mod tests {
         };
         assert_eq!(
             ("Couldn't track the face in this clip".to_string(), true),
-            follow_note(failed)
+            follow_note(true, failed)
         );
+    }
+
+    /// #37: without ONNX Runtime the panel's Follow face is the effect stack's: shown, but it
+    /// takes no click, and its note says why in the danger colour.
+    #[test]
+    fn follow_face_without_onnx_runtime() {
+        let clip = sunset(Some(oval()), vec![Effect::new("mosaic", 1.0)]);
+        let view = follow_view(false, &clip, Some(&oval()), FollowStatus::default());
+        assert!(view.show_follow);
+        assert!(!view.follow_available);
+        assert!(!view.following);
+        assert_eq!(view.follow_note, "Not available: ONNX Runtime is missing");
+        assert!(view.warning);
+
+        let view = follow_view(true, &clip, Some(&oval()), FollowStatus::default());
+        assert!(view.show_follow);
+        assert!(view.follow_available);
+        assert_eq!(view.follow_note, "Tracked on this computer, frame by frame");
+        assert!(!view.warning);
+    }
+
+    /// Follow face looks for faces in the clip's media: an adjustment clip has none, so it
+    /// shows only to turn off a mask that follows a face, as in the effect stack. Following
+    /// is the mask's, or a tracking under way.
+    #[test]
+    fn follow_face_shows_where_it_can_follow() {
+        let mut adjustment = Clip::new("fx", ClipType::Adjustment, 0, 3_000_000);
+        assert!(
+            !follow_view(true, &adjustment, Some(&oval()), FollowStatus::default()).show_follow
+        );
+        let followed = Mask {
+            follow_face: true,
+            ..oval()
+        };
+        adjustment.mask = Some(followed.clone());
+        let view = follow_view(true, &adjustment, Some(&followed), FollowStatus::default());
+        assert!(view.show_follow);
+        assert!(view.following);
+
+        let tracking = FollowStatus {
+            progress: Some(0.4),
+            ..FollowStatus::default()
+        };
+        let clip = sunset(Some(oval()), vec![]);
+        let view = follow_view(true, &clip, Some(&oval()), tracking);
+        assert!(view.following);
+        assert_eq!(view.follow_note, "Tracking face 40%");
     }
 
     /// The effect the mask limits: the one it names, else the one the panel was opened for,

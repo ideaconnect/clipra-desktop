@@ -12,5 +12,6 @@ The decisions come from the design review held on 2026-11-30 (the "grilling" ses
 | [0004](0004-media-engine.md) | Media engine: FFmpeg with Vulkan Video, 16-bit float compositor, SDR output |
 | [0005](0005-ai-runtimes.md) | AI runtimes: GPU first, measured |
 | [0006](0006-support-tiers-and-packaging.md) | Linux first, support tiers, Flathub and GitHub Releases |
+| [0007](0007-wayland-drops-through-the-clipboard.md) | Files dropped on Wayland come through the clipboard's data device (a patched smithay-clipboard) |
 
 The mobile app's records (`ideaconnect/clipra`, `docs/adr/`) still explain the product rules this app inherits. Where a desktop record differs from a mobile one, the desktop record says so.

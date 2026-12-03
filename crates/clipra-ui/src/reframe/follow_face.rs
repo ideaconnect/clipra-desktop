@@ -186,19 +186,21 @@ fn near(mask: Option<&Mask>) -> Option<FaceBox> {
         .map(|m| FaceBox::new(m.x, m.y, m.width, m.height))
 }
 
-/// Follow face's line under its title: how far the tracking is, that no face was found or it
-/// failed, or what it does.
-fn note(available: bool, progress: Option<f32>, no_face: bool, failed: bool) -> (String, bool) {
+/// Follow face's line under its title, in the effect stack and the Mask panel alike (mobile
+/// `FollowFace`): that it can't run without ONNX Runtime (`available`), how far the tracking
+/// is, that no face was found or it failed, or what it does. With `true` it warns, in the
+/// danger colour.
+pub(crate) fn follow_note(available: bool, follow: FollowStatus) -> (String, bool) {
     if !available {
         return (tr("Not available: ONNX Runtime is missing"), true);
     }
-    match progress {
-        Some(p) => (
-            trf("Tracking face {}%", &[&((p * 100.0).round() as i32)]),
+    match follow.progress {
+        Some(done) => (
+            trf("Tracking face {}%", &[&((done * 100.0).round() as i32)]),
             false,
         ),
-        None if failed => (tr("Couldn't track the face in this clip"), true),
-        None if no_face => (tr("No face found in this clip"), true),
+        None if follow.failed => (tr("Couldn't track the face in this clip"), true),
+        None if follow.no_face => (tr("No face found in this clip"), true),
         None => (tr("Tracked on this computer, frame by frame"), false),
     }
 }
@@ -244,16 +246,13 @@ impl EditorVm {
         state.set_short_side(size.width.min(size.height));
 
         let available = OnnxRuntime::is_available();
-        let FollowStatus {
-            progress,
-            no_face,
-            failed,
-        } = follow_status(ui, &clip.id);
+        let follow = follow_status(ui, &clip.id);
         state.set_can_follow(clip.source.is_some());
         state.set_available(available);
-        state
-            .set_following(progress.is_some() || clip.mask.as_ref().is_some_and(|m| m.follow_face));
-        let (text, warning) = note(available, progress, no_face, failed);
+        state.set_following(
+            follow.progress.is_some() || clip.mask.as_ref().is_some_and(|m| m.follow_face),
+        );
+        let (text, warning) = follow_note(available, follow);
         state.set_note(text.into());
         state.set_warning(warning);
         let keyed = clip
@@ -497,23 +496,38 @@ mod tests {
     /// desktop's own words when it can't run.
     #[test]
     fn the_note_says_how_follow_face_stands() {
+        let status = |progress, no_face, failed| FollowStatus {
+            progress,
+            no_face,
+            failed,
+        };
         assert_eq!(
             ("Tracking face 42%".to_string(), false),
-            note(true, Some(0.42), true, false)
+            follow_note(true, status(Some(0.42), true, false))
         );
         assert_eq!(
             ("No face found in this clip".to_string(), true),
-            note(true, None, true, false)
+            follow_note(true, status(None, true, false))
         );
         assert_eq!(
             (
                 "Tracked on this computer, frame by frame".to_string(),
                 false
             ),
-            note(true, None, false, false)
+            follow_note(true, status(None, false, false))
         );
-        assert!(note(false, None, false, false).1);
-        assert!(note(true, None, false, true).1);
+        assert!(follow_note(true, status(None, false, true)).1);
+        // #37: without ONNX Runtime it says so, whatever the last tracking found.
+        for follow in [
+            status(None, false, false),
+            status(Some(0.42), false, false),
+            status(None, true, true),
+        ] {
+            assert_eq!(
+                ("Not available: ONNX Runtime is missing".to_string(), true),
+                follow_note(false, follow)
+            );
+        }
     }
 
     /// Follow face at work on `clip_id`, started with the playhead at 1 s.
@@ -547,7 +561,7 @@ mod tests {
             ..Mask::default()
         };
         let follow = state.status("c", || progress);
-        let (note, warning) = crate::masks::follow_note(follow);
+        let (note, warning) = follow_note(true, follow);
         (
             crate::masks::chip_text(&oval, 1080, follow.progress),
             note,

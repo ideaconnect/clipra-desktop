@@ -482,23 +482,66 @@ impl EditorVm {
         let Some(asset) = project.asset(&id) else {
             return;
         };
-        let wanted = (state.get_drop_x() / pixels_per_second(self.zoom) * 1e6) as i64;
-        let mut clip = clip_of(asset, wanted.max(0));
-        let targets = Snapping::targets(&project, self.playhead(), None, &[]);
-        clip.start_us = Snapping::snap_move(
-            clip.start_us,
-            clip.duration_us,
-            &targets,
-            self.snap_threshold(ui),
-        )
-        .max(0);
-        let target = match project.layers.get(lane) {
-            Some(layer) => LayerTarget::existing(layer.id.clone()),
-            None => LayerTarget::new_on_top(random_id()),
-        };
+        let mut clip = clip_of(asset, 0);
+        clip.start_us = self.drop_start(ui, &project, state.get_drop_x(), clip.duration_us);
+        let target = lane_target(&project, lane);
         let clip_id = clip.id.clone();
         if self.edit(ui, AddClip::new(clip, target)) {
             self.select(ui, clip_id);
+        }
+    }
+
+    /// Where something `duration_us` long dropped at timeline pixel `x` starts: the time there,
+    /// snapped.
+    fn drop_start(&self, ui: &Rc<Ui>, project: &Project, x: f32, duration_us: i64) -> i64 {
+        let wanted = ((x / pixels_per_second(self.zoom) * 1e6) as i64).max(0);
+        let targets = Snapping::targets(project, self.playhead(), None, &[]);
+        Snapping::snap_move(wanted, duration_us, &targets, self.snap_threshold(ui)).max(0)
+    }
+
+    /// Files dropped on the timeline from another app (spec section 2): imported on a job
+    /// thread, then placed one after another from the snapped time under the pointer at timeline
+    /// pixel `x`, on `lane` or on a new layer past the top one.
+    pub(crate) fn import_dropped(&mut self, ui: &Rc<Ui>, files: Vec<PathBuf>, lane: usize, x: f32) {
+        let Some(first) = files.first() else {
+            return;
+        };
+        let key = format!("drop {}", first.display());
+        ui.ctx.jobs.add(key, Priority::Now, move || {
+            let assets: Vec<_> = files.into_iter().map(|f| (inspect(&f), f)).collect();
+            post(move |_| {
+                with_editor(|e, ui| {
+                    let mut imported = Vec::new();
+                    for (asset, file) in assets {
+                        match asset {
+                            Ok(asset) => imported.push(asset),
+                            Err(err) => {
+                                log::warn!("can't import {}: {err}", file.display());
+                                e.say(ui, EditorMessage::ImportFailed);
+                            }
+                        }
+                    }
+                    e.place_dropped(ui, imported, lane, x);
+                })
+            });
+        });
+    }
+
+    /// Adds dropped `assets` to the project, their clips end to end from timeline pixel `x` on
+    /// `lane`, as one edit. Clips that don't fit there leave the media in the library.
+    fn place_dropped(&mut self, ui: &Rc<Ui>, assets: Vec<MediaAsset>, lane: usize, x: f32) {
+        let Some(first) = assets.first() else {
+            return;
+        };
+        let project = self.project();
+        let start = self.drop_start(ui, &project, x, clip_of(first, 0).duration_us);
+        let placed = PlaceDropped::new(assets.clone(), start, lane_target(&project, lane));
+        let first = placed.clips[0].id.clone();
+        if self.edit(ui, placed) {
+            self.select(ui, first);
+        } else {
+            // Refused (it says why): the media still goes to the library.
+            self.edit(ui, PlaceDropped::media_only(assets));
         }
     }
 
@@ -1536,6 +1579,69 @@ fn clip_of(asset: &MediaAsset, start_us: i64) -> Clip {
     asset.clip_at(random_id(), start_us)
 }
 
+/// Files dropped on the timeline (spec section 2): their media added to the project and their
+/// clips end to end on one layer, as one edit.
+struct PlaceDropped {
+    assets: Vec<MediaAsset>,
+    clips: Vec<Clip>,
+    layer: LayerTarget,
+}
+
+impl PlaceDropped {
+    /// The clips of `assets` one after another from `start_us` on `layer`.
+    fn new(assets: Vec<MediaAsset>, start_us: i64, layer: LayerTarget) -> Self {
+        let mut start_us = start_us;
+        let clips = assets
+            .iter()
+            .map(|asset| {
+                let clip = clip_of(asset, start_us);
+                start_us = clip.end_us();
+                clip
+            })
+            .collect();
+        Self {
+            assets,
+            clips,
+            layer,
+        }
+    }
+
+    /// The media alone, in the library, for clips that didn't fit.
+    fn media_only(assets: Vec<MediaAsset>) -> Self {
+        Self {
+            assets,
+            clips: Vec::new(),
+            layer: LayerTarget::existing(""),
+        }
+    }
+}
+
+impl EditCommand for PlaceDropped {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let mut placed = self
+            .assets
+            .iter()
+            .fold(project.clone(), |p, asset| p.with_asset(asset.clone()));
+        let mut layer = self.layer.clone();
+        for clip in &self.clips {
+            placed = AddClip::new(clip.clone(), layer).apply(&placed)?;
+            // A new layer is made once; the next clips go on it.
+            layer = LayerTarget::existing(match &self.layer {
+                LayerTarget::Existing(id) | LayerTarget::NewOnTop(id) => id.clone(),
+            });
+        }
+        Ok(placed)
+    }
+}
+
+/// The layer of timeline lane `lane` (0 = L1), or a new one on top past the top layer.
+fn lane_target(project: &Project, lane: usize) -> LayerTarget {
+    match project.layers.get(lane) {
+        Some(layer) => LayerTarget::existing(layer.id.clone()),
+        None => LayerTarget::new_on_top(random_id()),
+    }
+}
+
 fn kind_of(clip: &Clip, asset: Option<&MediaAsset>) -> ClipKind {
     match clip.r#type {
         ClipType::Video => ClipKind::Video,
@@ -1762,6 +1868,53 @@ mod tests {
             .unwrap();
         let next = right_part(&again, &right, 7_000_000).unwrap();
         assert_eq!(7_000_000, again.find_clip(&next).unwrap().1.start_us);
+    }
+
+    fn photo(id: &str) -> MediaAsset {
+        MediaAsset::new(id, format!("file:///home/me/{id}.jpg"), MediaKind::Photo)
+    }
+
+    fn one_video() -> Project {
+        let mut layer = clipra_model::Layer::new("l1");
+        layer.clips = vec![Clip::new("v", ClipType::Video, 0, 4_000_000)];
+        let mut project = Project::new("p", "Drops");
+        project.layers = vec![layer];
+        project
+    }
+
+    #[test]
+    fn dropped_files_go_end_to_end_on_a_new_layer_above_the_top() {
+        let assets = vec![photo("a"), photo("b")];
+        let placed = PlaceDropped::new(assets, 2_000_000, LayerTarget::new_on_top("l2"))
+            .apply(&one_video())
+            .unwrap();
+        assert_eq!(2, placed.media.len());
+        assert_eq!(2, placed.layers.len());
+        let clips: Vec<_> = placed.layers[1]
+            .clips
+            .iter()
+            .map(|c| (c.start_us, c.end_us()))
+            .collect();
+        // Photos last 3 s.
+        assert_eq!(vec![(2_000_000, 5_000_000), (5_000_000, 8_000_000)], clips);
+    }
+
+    #[test]
+    fn dropped_files_that_dont_fit_leave_their_media_in_the_library() {
+        let project = one_video();
+        let over_the_video =
+            PlaceDropped::new(vec![photo("a")], 1_000_000, LayerTarget::existing("l1"));
+        assert!(over_the_video.apply(&project).is_err());
+        let media = PlaceDropped::media_only(vec![photo("a")])
+            .apply(&project)
+            .unwrap();
+        assert_eq!(1, media.media.len());
+        assert_eq!(project.layers, media.layers);
+        // After the video they fit on its layer.
+        let after = PlaceDropped::new(vec![photo("a")], 4_000_000, LayerTarget::existing("l1"))
+            .apply(&project)
+            .unwrap();
+        assert_eq!(2, after.layers[0].clips.len());
     }
 
     #[test]

@@ -1228,3 +1228,87 @@ fn captions_in_polish_fit() {
     app.show().unwrap();
     check_snapshot("captions-transcribe-pl", &render(&window));
 }
+
+// Export (TabletExport).
+
+/// The Export settings of the TabletExport board on a GPU that encodes HEVC up to 2560 × 1440
+/// and no AV1 (#21, #34): 4K and the AV1 card stay, disabled, and say why in
+/// `Disabled.reason`, which reads at 4.5:1 or more (tests/contrast.rs).
+fn export_sample(app: &AppWindow) {
+    use clipra_ui::{ExportCodecView, ExportExtraView, ExportPage, ExportState};
+
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    x.set_project_name("Lisbon weekend".into());
+    x.set_project_line("0:42 · 16:9 · 6 layers".into());
+    let resolution = |label: &str, detail: &str| SegmentItem {
+        label: label.into(),
+        detail: detail.into(),
+    };
+    x.set_resolutions(ModelRc::new(VecModel::from(vec![
+        resolution("720p", "1280×720"),
+        resolution("1080p", "1920×1080"),
+        resolution("2K", "2560×1440"),
+        resolution("4K", "3840×2160"),
+    ])));
+    x.set_resolution(2);
+    x.set_resolutions_off(ModelRc::new(VecModel::from(vec![
+        false, false, false, true,
+    ])));
+    x.set_resolution_notice("This GPU encodes HEVC up to 2560 × 1440.".into());
+    x.set_frame_rate(2);
+    let codec = |name: &str, note: &str, available| ExportCodecView {
+        name: name.into(),
+        note: note.into(),
+        available,
+    };
+    x.set_codecs(ModelRc::new(VecModel::from(vec![
+        codec("H.264", "Plays everywhere", true),
+        codec("HEVC", "Smaller files", true),
+        codec("AV1", "Not on this GPU", false),
+    ])));
+    x.set_codec(1);
+    x.set_quality(1);
+    x.set_custom_mbps("14.4".into());
+    x.set_captions(0);
+    let extra = |label: &str, checked| ExportExtraView {
+        label: label.into(),
+        checked,
+        fixed: false,
+    };
+    x.set_extras(ModelRc::new(VecModel::from(vec![
+        extra("Captions .srt", true),
+        extra("Audio-only .m4a", false),
+        extra("Cover .jpg", true),
+        extra("Project .otio", false),
+    ])));
+    x.set_cover(preview_frame());
+    x.set_cover_aspect(16.0 / 9.0);
+    x.set_cover_label("2560 × 1440 · 30 fps".into());
+    let strip = [SUNSET, TRAM, SINTRA, BEACH, ALFAMA, NIGHT, SUNSET, BEACH];
+    x.set_strip(ModelRc::new(VecModel::from(
+        strip.map(|stops| frame_tile(40, stops)).to_vec(),
+    )));
+    x.set_cover_position(7.12 / 42.0);
+    x.set_cover_seconds(7.12);
+    x.set_duration_seconds(42.0);
+    x.set_start_time("00:00.00".into());
+    x.set_cover_time("00:07.12".into());
+    x.set_end_time("00:42.00".into());
+    x.set_file_name("Lisbon weekend.mp4".into());
+    x.set_folder("Videos".into());
+    x.set_estimate("~77 MB".into());
+    x.set_rate("14.4 Mbps · HEVC".into());
+    x.set_can_export(true);
+}
+
+#[test]
+fn export_says_why_an_option_is_off() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    export_sample(&app);
+    app.set_screen(Screen::Export);
+    app.show().unwrap();
+    check_snapshot("export-options-off", &render(&window));
+}

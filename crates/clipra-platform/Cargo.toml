@@ -16,8 +16,13 @@ workspace = true
 rfd.workspace = true
 open.workspace = true
 log.workspace = true
+# The window's handle, for the drags of files from other apps.
+raw-window-handle.workspace = true
 
 # D-Bus on the session and system bus: desktop notifications, and whether the connection is
 # metered (zbus is already in the build through Slint and AccessKit).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus.workspace = true
+# Drags of files from other apps on Wayland, through the clipboard's data device (Clipra's copy
+# in third_party, ADR 0007).
+smithay-clipboard.workspace = true

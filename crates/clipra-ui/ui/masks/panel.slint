@@ -100,11 +100,13 @@ component AppliesTo inherits Pressable {
     }
 }
 
-// Follow face (#52): the whole card is the switch, with how it stands under its name.
+// Follow face (#52): the whole card is the switch, with how it stands under its name. Without
+// ONNX Runtime it takes no click and its name is greyed, as in the effect stack (#37).
 component FollowFace inherits Pressable {
     height: 52px;
     border-radius: Theme.radius-button;
-    background: root.hovered ? Theme.surface-raised : Theme.surface;
+    background: root.hovered && root.enabled ? Theme.surface-raised : Theme.surface;
+    enabled: MaskState.panel.follow-available;
     accessible-role: switch;
     accessible-label: @tr("Follow face");
     accessible-description: MaskState.panel.follow-note;
@@ -123,7 +125,7 @@ component FollowFace inherits Pressable {
             alignment: center;
             Text {
                 text: @tr("Follow face");
-                color: Theme.text-primary;
+                color: root.enabled ? Theme.text-primary : Theme.text-disabled;
                 font-size: Theme.body-size;
                 font-weight: Theme.button-weight;
                 overflow: elide;
@@ -133,6 +135,9 @@ component FollowFace inherits Pressable {
                 text: MaskState.panel.follow-note;
                 color: MaskState.panel.warning ? Theme.danger : Theme.text-secondary;
                 font-size: Theme.meta-size;
+                // A warning says why in full, on a second line if it must; what Follow face
+                // does stays on one line, as on the board.
+                wrap: MaskState.panel.warning ? TextWrap.word-wrap : TextWrap.no-wrap;
                 overflow: elide;
                 accessible-role: none;
             }

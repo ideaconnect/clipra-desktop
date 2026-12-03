@@ -38,7 +38,9 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | image (PNG and JPEG only) | Thumbnails, filmstrips, photos (`clipra-engine`) | MIT or Apache-2.0 |
 | rfd (XDG portal backend) | Native file dialogs (`clipra-platform`) | MIT |
 | open | Opening files and folders with the system's apps, and web pages (the release page) with the browser (`clipra-platform`) | MIT |
-| zbus 5 (with zvariant, zbus_names and zbus_macros; already in the tree through Slint and AccessKit) | Over D-Bus: whether the connection is metered (the network monitor portal or NetworkManager) and desktop notifications (`org.freedesktop.Notifications` or the notification portal) (`clipra-platform`, Linux) | MIT |
+| smithay-clipboard 0.7.3 (Smithay/smithay-clipboard), as Clipra's copy in `third_party/smithay-clipboard` that the workspace patches in for the crates.io one (ADR 0007): the published crate plus a module that hands drags from other apps to the app; with smithay-client-toolkit, wayland-client and calloop (already in the tree through Slint and winit) | Slint's Wayland clipboard; the files dragged onto the window on Wayland (`clipra-platform`, Linux) | MIT |
+| raw-window-handle 0.6 (already in the tree through winit) | The window's Wayland surface, for the drags (`clipra-platform`) | MIT, Apache-2.0 or Zlib |
+| zbus 5 (with zvariant, zbus_names and zbus_macros; already in the tree through Slint and AccessKit) | Over D-Bus: whether the connection is metered (the network monitor portal or NetworkManager), desktop notifications (`org.freedesktop.Notifications` or the notification portal), and the files a drop shares through the file transfer portal in the Flatpak (`clipra-platform`, Linux) | MIT |
 | jiff | Local calendar days and dates for "Edited yesterday" on Home, and the time in a saved `.srt` file's name (`clipra-ui`) | MIT or Unlicense |
 | sys-locale | The system language, so the view models' words follow it as Slint's do (`clipra-ui`) | MIT or Apache-2.0 |
 | sha2 | Media fingerprints and model checksums (`clipra-media`) | MIT or Apache-2.0 |
