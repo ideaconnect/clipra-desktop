@@ -542,6 +542,13 @@ export component Timeline inherits Rectangle {
             // The clip's current length while it is trimmed, in seconds: tracks the trim
             // handles live, before the release commits a new duration.
             property <float> duration-seconds: max(0px, c.width - self.trim-start + self.trim-end) / 1px / root.pixels-per-second;
+            // The Missing media label's chip, in clip coordinates: it sits at the label inset,
+            // 3 px above the bottom edge, and is never wider than the clip less 22 px. Kept here,
+            // outside the label's own `if c.missing` branch, so the duration badge can keep
+            // clear of it (#74) from the same numbers the chip is laid out by.
+            property <length> missing-width: min(missing-probe.preferred-width + 10px, max(0px, self.width - 22px));
+            property <length> missing-height: missing-probe.preferred-height + 2px;
+            property <length> missing-y: self.height - self.missing-height - 3px;
 
             // The marks along the top right, each placed here once so the label below can end
             // before them: the link mark, the "fx N" badge and the selected clip's duration
@@ -562,9 +569,23 @@ export component Timeline inherits Rectangle {
             property <length> duration-x: self.view-end - self.duration-width - 16px - (self.tall-lane ? 0px
                 : self.fx ? self.fx-width + (c.linked ? 15px : 0px) + 4px
                 : c.linked ? 15px : 0px);
+            // Its height and row: at the bottom on L3, clear of the audio strip when the clip has
+            // one; along the top on a shorter lane.
+            property <length> duration-height: duration-probe.preferred-height + 4px;
+            property <length> duration-y: self.tall-lane
+                ? max(0px, self.height - self.duration-height - (self.strip ? 16px : 3px))
+                : 4px;
+            // On a missing clip, whether the badge would paint over the Missing media label's
+            // chip (#74), the clip's only way to find the file.
+            property <bool> duration-covers-missing: c.missing
+                && self.duration-x < self.label-left + self.missing-width && self.duration-x + self.duration-width > self.label-left
+                && self.duration-y < self.missing-y + self.missing-height && self.duration-y + self.duration-height > self.missing-y;
             // Hidden, rather than cropped, when it would start left of the visible part or
-            // inside the left trim handle's reach (see the badge below).
-            property <bool> duration-shown: c.selected && self.duration-x >= max(self.view-start, 16px);
+            // inside the left trim handle's reach (see the badge below). Hidden, rather than
+            // moved, where it would cover the Missing media label: on a clip this narrow no
+            // other spot is free on every lane (the name label and the top-right marks hold the
+            // top row), and the clip's spoken accessible label gives the duration either way.
+            property <bool> duration-shown: c.selected && self.duration-x >= max(self.view-start, 16px) && !self.duration-covers-missing;
             // Where the marks along the top begin (the clip's width when there are none). The
             // label ends 4 px before it, so a long name elides instead of covering the link mark
             // or running under a badge: the label gives up the room, as mobile's label row does
@@ -604,6 +625,17 @@ export component Timeline inherits Rectangle {
             accessible-item-index: i;
             accessible-item-count: root.clips.length;
             accessible-action-default => { root.clicked(i); }
+
+            // The Missing media label's text, measured for `missing-width` and `missing-height`
+            // and never drawn; only a missing clip reads them.
+            missing-probe := Text {
+                visible: false;
+                accessible-role: none;
+                text: @tr("Clip" => "Missing media");
+                font-family: Theme.clip-label-family;
+                font-size: Theme.clip-label-size;
+                font-weight: Theme.clip-label-weight;
+            }
 
             // Only the part of the clip in view, and 16 px past it so the cut corners stay out
             // of sight, is drawn: a rounded clip renders into a layer of its own size, and a
@@ -886,9 +918,9 @@ export component Timeline inherits Rectangle {
                     if c.missing: Rectangle {
                         missing := Rectangle {
                             x: clip.label-left;
-                            y: clip.height - self.height - 3px;
-                            width: min(missing-text.preferred-width + 10px, max(0px, clip.width - 22px));
-                            height: missing-text.preferred-height + 2px;
+                            y: clip.missing-y;
+                            width: clip.missing-width;
+                            height: clip.missing-height;
                             border-radius: Theme.radius-clip - 2px;
                             // As on mobile: danger words on the dark label chip, which keeps them legible
                             // (8:1; white on the danger fill is under 3:1).
@@ -961,14 +993,14 @@ export component Timeline inherits Rectangle {
                     // Drawn here, above the keyframe markers and the trim handles below, so both
                     // stay on top of it rather than it covering them; kept off the left trim
                     // handle's reach by the same 16 px floor it already keeps from the right edge.
-                    // Its place and the room it leaves the fx badge are `duration-x` above.
+                    // Its place, its row and the room it leaves the fx badge are `duration-x` and
+                    // `duration-y` above; `duration-shown` also hides it on a missing clip
+                    // wherever it would cover the Missing media label (#74).
                     if c.selected: duration-badge := Rectangle {
                         width: clip.duration-width;
-                        height: duration-text.preferred-height + 4px;
+                        height: clip.duration-height;
                         x: clip.duration-x;
-                        y: clip.tall-lane
-                            ? max(0px, clip.height - self.height - (clip.strip ? 16px : 3px))
-                            : 4px;
+                        y: clip.duration-y;
                         // Stays inside the clip's visible span, and off the left trim handle's
                         // 16 px reach (`trim-reach` can go up to 24 px, but the handle's own bar
                         // is 12 px; 16 px leaves the badge clear of the bar with a small margin).
