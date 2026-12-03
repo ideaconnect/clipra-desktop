@@ -190,23 +190,65 @@ fn hevc_10_bit_vaapi_matches_software() {
     compare(&media("small-hevc10.mp4"));
 }
 
+/// The H.264 clip made into `name` with the ffmpeg CLI's `args`, for `check`; skipped without
+/// the CLI or its encoder.
+fn made_with(name: &str, args: &[&str], check: impl FnOnce(&Path)) {
+    // A directory per clip: tests run side by side.
+    let dir =
+        std::env::temp_dir().join(format!("clipra-vaapi-decode-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join(name);
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(media("small-h264.mp4"))
+        .arg("-an")
+        .args(args)
+        .arg(&clip)
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        check(&clip);
+    } else {
+        eprintln!("{name}: skipped, no ffmpeg CLI with {args:?} to make it");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// VP9, which Vulkan Video decodes on fewer GPUs than the other codecs, so VA-API is its usual
 /// fallback: made from the H.264 clip with the ffmpeg CLI's libvpx (skipped without them).
 #[test]
 fn vp9_vaapi_matches_software() {
-    let dir = std::env::temp_dir().join(format!("clipra-vaapi-decode-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let vp9 = dir.join("small-vp9.webm");
-    let status = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-i"])
-        .arg(media("small-h264.mp4"))
-        .args(["-an", "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0"])
-        .arg(&vp9)
-        .status();
-    if status.is_ok_and(|s| s.success()) {
-        compare(&vp9);
-    } else {
-        eprintln!("skipped: no ffmpeg CLI with libvpx to make the VP9 clip");
-    }
-    std::fs::remove_dir_all(&dir).ok();
+    made_with(
+        "small-vp9.webm",
+        &["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0"],
+        compare,
+    );
+}
+
+/// #73: AV1 decodes on VA-API with FFmpeg's `av1`, not dav1d, the software decoder it is
+/// compared with. Made with the ffmpeg CLI's SVT-AV1.
+#[test]
+fn av1_vaapi_matches_software() {
+    made_with(
+        "small-av1.mp4",
+        &["-c:v", "libsvtav1", "-preset", "10", "-crf", "35"],
+        compare,
+    );
+}
+
+#[test]
+fn av1_10_bit_vaapi_matches_software() {
+    made_with(
+        "small-av1-10.mp4",
+        &[
+            "-c:v",
+            "libsvtav1",
+            "-preset",
+            "10",
+            "-crf",
+            "35",
+            "-pix_fmt",
+            "yuv420p10le",
+        ],
+        compare,
+    );
 }

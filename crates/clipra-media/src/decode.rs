@@ -1,6 +1,7 @@
 //! Video decoding: Vulkan Video on the shared device for the codecs its video queues decode, else
 //! VA-API on the same GPU (#33), else in software ([`choose_decoder`], ADR 0004).
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 
@@ -105,8 +106,9 @@ pub struct DecodeSupport {
 /// bits, decode in software. [`VideoDecoder::new`] opens what this says; proxies (Auto) and the
 /// first-run notice read it too.
 ///
-/// Vulkan Video is taken by codec, as `GpuCaps::video` lists it: a profile its driver refuses
-/// (10 bits on a GPU that decodes 8) decodes in software, as FFmpeg falls back.
+/// Vulkan Video is taken by codec, as `GpuCaps::video` lists it ([`vulkan_decodes`]): a profile
+/// its driver refuses (10 bits on a GPU that decodes 8) decodes in software, as FFmpeg falls
+/// back, and for AV1 as [`VideoDecoder`] opens the stream again with dav1d (#73).
 pub fn choose_decoder(op: Option<u32>, picture: Picture, support: &DecodeSupport) -> DecodePath {
     let ten_bit = match picture {
         Picture::Yuv420 => false,
@@ -120,13 +122,148 @@ pub fn choose_decoder(op: Option<u32>, picture: Picture, support: &DecodeSupport
     }
 }
 
+/// libavcodec of FFmpeg 9.1 (63.24.100), the one the app ships.
+const AVCODEC_9_1: u32 = (63 << 16) | (24 << 8) | 100;
+
+/// What Vulkan Video decodes through the FFmpeg the app runs on, of the GPU's decode operations
+/// `video` (`GpuCaps::video`): all of them, but AV1 only from FFmpeg 9.1. Before it, FFmpeg's
+/// Vulkan AV1 decoder keeps its session through a sequence header that changes the pictures'
+/// format (4:2:0 to 4:4:4, 8 bits to 10) and the GPU decodes them as the old ones until it
+/// faults; VA-API's asks again and refuses what it doesn't decode, so AV1 takes VA-API or dav1d
+/// there (#73).
+pub(crate) fn vulkan_decodes(video: VideoCodecOps) -> VideoCodecOps {
+    // SAFETY: reads a constant.
+    vulkan_decodes_on(video, unsafe { sys::avcodec_version() })
+}
+
+/// [`vulkan_decodes`] on libavcodec `avcodec` (`avcodec_version`).
+fn vulkan_decodes_on(video: VideoCodecOps, avcodec: u32) -> VideoCodecOps {
+    if avcodec < AVCODEC_9_1 {
+        VideoCodecOps(video.0 & !VideoCodecOps::DECODE_AV1)
+    } else {
+        video
+    }
+}
+
 pub struct VideoDecoder {
-    ctx: *mut sys::AVCodecContext,
+    ctx: Context,
     time_base: sys::AVRational,
     path: DecodePath,
+    /// For a decoder that decodes only on the GPU (FFmpeg's `av1`): what the default decoder
+    /// needs to take over where the GPU refuses the stream ([`Self::fall_back`]).
+    fallback: Option<Fallback>,
+    /// After a fallback, the packets kept (`None`: the end of the stream) and those sent since,
+    /// handed to the software decoder as it takes them...
+    replay: VecDeque<Option<Packet>>,
+    /// ...and the time of the last frame the GPU put out (the stream's time base): the software
+    /// decoder's frames up to it came out already, so they are left out.
+    skip_through: Option<i64>,
 }
 
 unsafe impl Send for VideoDecoder {}
+
+/// An FFmpeg decoder, freed when dropped.
+struct Context(*mut sys::AVCodecContext);
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        unsafe { sys::avcodec_free_context(&mut self.0) };
+    }
+}
+
+/// What the default decoder of a codec (dav1d for AV1) needs to take over from a decoder that
+/// decodes only on the GPU (FFmpeg's `av1`), whose hwaccel refuses a stream (a profile the GPU
+/// doesn't decode) when it sees its first frame, or a later key frame that changes the profile.
+struct Fallback {
+    /// The default decoder.
+    software: *const sys::AVCodec,
+    /// The stream's parameters, to open it with.
+    params: *mut sys::AVCodecParameters,
+    /// The packets sent since the last key packet (`None`: the end of the stream), kept until
+    /// the GPU puts out a frame of them: what the software decoder decodes again.
+    sent: Vec<Option<Packet>>,
+    /// Whether packets are kept: from the start, a flush or a key packet, until a frame of them
+    /// comes out.
+    keeping: bool,
+    /// The time of the last key packet (the stream's time base), when known.
+    key_pts: Option<i64>,
+    /// The time of the last frame put out, when known.
+    shown: Option<i64>,
+}
+
+impl Fallback {
+    /// # Safety
+    /// `software` is one of FFmpeg's decoders and `par` valid parameters.
+    unsafe fn new(
+        software: *const sys::AVCodec,
+        par: *const sys::AVCodecParameters,
+    ) -> Result<Self, MediaError> {
+        let params = unsafe { sys::avcodec_parameters_alloc() };
+        if params.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        // Owns the copy from here on, so an early return frees it.
+        let fallback = Self {
+            software,
+            params,
+            sent: Vec::new(),
+            keeping: true,
+            key_pts: None,
+            shown: None,
+        };
+        check("decoder parameters", unsafe {
+            sys::avcodec_parameters_copy(params, par)
+        })?;
+        Ok(fallback)
+    }
+
+    /// Keeps `packet`, about to be sent, while the GPU hasn't put out a frame since the last key
+    /// packet.
+    fn keep(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
+        if let Some(p) = packet.filter(|p| p.is_key()) {
+            self.sent.clear();
+            self.keeping = true;
+            self.key_pts = (p.pts() != sys::AV_NOPTS_VALUE).then_some(p.pts());
+        }
+        if self.keeping {
+            self.sent.push(packet.map(Packet::share).transpose()?);
+        }
+        Ok(())
+    }
+
+    /// The GPU put out a frame at `pts`: once it is one of the last key packet's or after, the
+    /// GPU decodes the stream from there and the packets kept are let go. Without both times
+    /// any frame counts: callers take every frame out (until `Ok(None)`) before they send
+    /// again, and `av1` puts a packet's frame out as it takes the packet, so a frame that comes
+    /// out after the key packet was sent is its own or a later one.
+    fn put_out(&mut self, pts: Option<i64>) {
+        if pts.is_some() {
+            self.shown = pts;
+        }
+        let since_key = match (pts, self.key_pts) {
+            (Some(pts), Some(key)) => pts >= key,
+            _ => true,
+        };
+        if self.keeping && since_key {
+            self.keeping = false;
+            self.sent.clear();
+        }
+    }
+
+    /// After a flush: what is sent next starts anew.
+    fn restart(&mut self) {
+        self.sent.clear();
+        self.keeping = true;
+        self.key_pts = None;
+        self.shown = None;
+    }
+}
+
+impl Drop for Fallback {
+    fn drop(&mut self) {
+        unsafe { sys::avcodec_parameters_free(&mut self.params) };
+    }
+}
 
 /// Picks the hardware format the decoder asked for (its value is the context's `opaque`, 0 for
 /// none) when FFmpeg offers it, which it does only with a working hwaccel; otherwise FFmpeg's
@@ -163,7 +300,7 @@ impl VideoDecoder {
                 let info = demuxer.stream_info(stream);
                 let (op, picture) = (decode_op(&info.codec), Picture::of(&info.pixel_format));
                 let vulkan = DecodeSupport {
-                    vulkan: hw.gpu.caps.video,
+                    vulkan: vulkan_decodes(hw.gpu.caps.video),
                     ..DecodeSupport::default()
                 };
                 match choose_decoder(op, picture, &vulkan) {
@@ -182,6 +319,10 @@ impl VideoDecoder {
     /// A decoder for `stream` on `path`, whatever [`choose_decoder`] says. A hardware path
     /// without its device (no `hw`, or no VA-API on it) or without FFmpeg's hwaccel for the codec
     /// decodes in software.
+    ///
+    /// The hardware paths take FFmpeg's first decoder of the codec with the hwaccel: its default
+    /// decoder, but for AV1 its own `av1`, as the default, libdav1d, has none. `av1` decodes only
+    /// on the GPU, so where the GPU refuses the stream dav1d takes over ([`Self::path`]).
     pub fn open_with(
         demuxer: &Demuxer,
         stream: usize,
@@ -191,28 +332,8 @@ impl VideoDecoder {
         unsafe {
             let st = demuxer.stream(stream);
             let par = (*st).codecpar;
-            let codec = sys::avcodec_find_decoder((*par).codec_id);
-            if codec.is_null() {
-                return Err(MediaError::Unsupported(format!(
-                    "no decoder for {}",
-                    crate::demux::cstr(sys::avcodec_get_name((*par).codec_id))
-                )));
-            }
-            let ctx = sys::avcodec_alloc_context3(codec);
-            if ctx.is_null() {
-                return Err(MediaError::Unsupported("out of memory".into()));
-            }
-            // Owns the context from here on, so every early return frees it.
-            let mut decoder = Self {
-                ctx,
-                time_base: (*st).time_base,
-                path: DecodePath::Software,
-            };
-            check(
-                "decoder parameters",
-                sys::avcodec_parameters_to_context(ctx, par),
-            )?;
-            (*ctx).pkt_timebase = (*st).time_base;
+            let id = (*par).codec_id;
+            let software = sys::avcodec_find_decoder(id);
             use sys::AVHWDeviceType as D;
             use sys::AVPixelFormat as F;
             let device = match (path, hw) {
@@ -224,69 +345,149 @@ impl VideoDecoder {
                     .map(|va| (va.buf, D::AV_HWDEVICE_TYPE_VAAPI, F::AV_PIX_FMT_VAAPI)),
                 _ => None,
             }
-            .filter(|&(_, kind, _)| has_hw_config(codec, kind));
-            if let Some((buf, _, format)) = device {
-                (*ctx).hw_device_ctx = sys::av_buffer_ref(buf);
-                // Room for the frames ahead and on screen (docs/architecture.md, section 6).
-                (*ctx).extra_hw_frames = 8;
-                (*ctx).opaque = ptr::without_provenance_mut::<c_void>(format.0 as usize);
-                (*ctx).get_format = Some(get_format);
-            } else {
-                (*ctx).thread_count = 0;
+            .and_then(|(buf, kind, format)| {
+                let codec = hw_decoder(id, kind);
+                (!codec.is_null()).then_some((codec, buf, format))
+            });
+            let codec = device.map_or(software, |(codec, ..)| codec);
+            if codec.is_null() {
+                return Err(MediaError::Unsupported(format!(
+                    "no decoder for {}",
+                    crate::demux::cstr(sys::avcodec_get_name(id))
+                )));
             }
-            check(
-                "open the decoder",
-                sys::avcodec_open2(ctx, codec, ptr::null_mut()),
+            let ctx = open_codec(
+                codec,
+                par,
+                (*st).time_base,
+                device.map(|(_, buf, format)| (buf, format)),
             )?;
-            decoder.path = if device.is_some() {
-                path
+            let fallback = if device.is_some() && codec != software && !software.is_null() {
+                Some(Fallback::new(software, par)?)
             } else {
-                DecodePath::Software
+                None
             };
-            Ok(decoder)
+            Ok(Self {
+                ctx,
+                time_base: (*st).time_base,
+                path: if device.is_some() {
+                    path
+                } else {
+                    DecodePath::Software
+                },
+                fallback,
+                replay: VecDeque::new(),
+                skip_through: None,
+            })
         }
     }
 
     /// Where this decoder asked for its frames to be decoded. FFmpeg decodes in software when
     /// the hardware decoder refuses the stream's profile; frames say where they were decoded
-    /// ([`Frame::is_hardware`]).
+    /// ([`Frame::is_hardware`]). For AV1, whose decoder on the GPU decodes nothing in software,
+    /// the stream is opened again with dav1d then, and this says `Software` from there on.
     pub fn path(&self) -> DecodePath {
         self.path
     }
 
     /// Sends a packet, or `None` to drain the decoder at the end of the stream.
     pub fn send(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
-        let pkt = packet.map_or(ptr::null(), |p| p.ptr as *const _);
-        let r = unsafe { sys::avcodec_send_packet(self.ctx, pkt) };
-        if r == sys::AVERROR_EAGAIN || r == sys::AVERROR_EOF {
+        if !self.replay.is_empty() {
+            // After a fallback: behind the packets the software decoder hasn't taken yet.
+            self.replay
+                .push_back(packet.map(Packet::share).transpose()?);
             return Ok(());
         }
-        check("decode", r).map(|_| ())
+        if let Some(fallback) = &mut self.fallback {
+            fallback.keep(packet)?;
+        }
+        self.send_now(packet)
+    }
+
+    /// Hands `packet` to FFmpeg.
+    fn send_now(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
+        let pkt = packet.map_or(ptr::null(), |p| p.ptr as *const _);
+        let r = unsafe { sys::avcodec_send_packet(self.ctx.0, pkt) };
+        if r == sys::AVERROR_EAGAIN || r == sys::AVERROR_EOF || r >= 0 {
+            return Ok(());
+        }
+        self.failed(r)
     }
 
     /// The next decoded frame, `Ok(None)` when the decoder needs more packets, or
     /// `Err(MediaError::Eof)` when it is drained.
     pub fn receive(&mut self) -> Result<Option<Frame>, MediaError> {
-        unsafe {
-            let mut frame = sys::av_frame_alloc();
-            let r = sys::avcodec_receive_frame(self.ctx, frame);
-            if r == sys::AVERROR_EAGAIN {
-                sys::av_frame_free(&mut frame);
-                return Ok(None);
-            }
-            if r == sys::AVERROR_EOF {
-                sys::av_frame_free(&mut frame);
-                return Err(MediaError::Eof);
-            }
+        loop {
+            let mut frame = unsafe { sys::av_frame_alloc() };
+            let r = unsafe { sys::avcodec_receive_frame(self.ctx.0, frame) };
             if r < 0 {
-                sys::av_frame_free(&mut frame);
-                return Err(MediaError::ffmpeg("decode", r));
+                unsafe { sys::av_frame_free(&mut frame) };
+                match r {
+                    // After a fallback the software decoder wants the packets kept, and those
+                    // sent since, before the caller's next one.
+                    sys::AVERROR_EAGAIN => match self.replay.pop_front() {
+                        Some(packet) => self.send_now(packet.as_ref())?,
+                        None => return Ok(None),
+                    },
+                    sys::AVERROR_EOF => return Err(MediaError::Eof),
+                    r => self.failed(r)?,
+                }
+                continue;
             }
-            Ok(Some(Frame {
+            let pts = unsafe { (*frame).best_effort_timestamp };
+            let pts = (pts != sys::AV_NOPTS_VALUE).then_some(pts);
+            if let Some(fallback) = &mut self.fallback {
+                fallback.put_out(pts);
+            }
+            match (pts, self.skip_through) {
+                // The GPU put it out before the fallback.
+                (Some(pts), Some(through)) if pts <= through => {
+                    unsafe { sys::av_frame_free(&mut frame) };
+                    continue;
+                }
+                (Some(_), Some(_)) => self.skip_through = None,
+                _ => {}
+            }
+            return Ok(Some(Frame {
                 ptr: frame,
                 time_base: self.time_base,
-            }))
+            }));
         }
+    }
+
+    /// FFmpeg failed with `r`. A decoder that decodes only on the GPU fails without a hwaccel
+    /// when the GPU refuses the stream (`AVERROR(ENOSYS)` from `av1`), or on a packet it can't
+    /// read before it has one: the default decoder takes over, and has its own go at the
+    /// packets. Any other failure is the error. (The error code alone doesn't tell: ENOSYS is
+    /// 38 on Linux and 40 in Windows' C runtime.)
+    fn failed(&mut self, r: i32) -> Result<(), MediaError> {
+        let error = MediaError::ffmpeg("decode", r);
+        // SAFETY: the context is open; FFmpeg clears `hwaccel` when it gives one up.
+        if self.fallback.is_some() && unsafe { (*self.ctx.0).hwaccel.is_null() } {
+            log::info!("decoding in software: the decoder on the GPU failed ({error})");
+            self.fall_back()
+        } else {
+            Err(error)
+        }
+    }
+
+    /// The default decoder (dav1d for AV1) takes over from one that decodes only on the GPU: it
+    /// decodes the packets kept since the last key packet again, and the frames the GPU put out
+    /// already are left out.
+    fn fall_back(&mut self) -> Result<(), MediaError> {
+        let Some(mut fallback) = self.fallback.take() else {
+            return Ok(());
+        };
+        unsafe {
+            let skip = (*self.ctx.0).skip_frame;
+            // dav1d reads what to skip only as it opens, so it opens skipping nothing.
+            self.ctx = open_codec(fallback.software, fallback.params, self.time_base, None)?;
+            (*self.ctx.0).skip_frame = skip;
+        }
+        self.path = DecodePath::Software;
+        self.replay = std::mem::take(&mut fallback.sent).into();
+        self.skip_through = fallback.shown;
+        Ok(())
     }
 
     /// While `skip` is set, the packets sent are not decoded when no other frame refers to
@@ -299,7 +500,7 @@ impl VideoDecoder {
         } else {
             sys::AVDiscard::AVDISCARD_DEFAULT
         };
-        unsafe { (*self.ctx).skip_frame = discard };
+        unsafe { (*self.ctx.0).skip_frame = discard };
     }
 
     /// The media time `packet` shows from and until, in microseconds, when the container says
@@ -319,19 +520,83 @@ impl VideoDecoder {
     /// too.
     pub fn flush(&mut self) {
         unsafe {
-            sys::avcodec_flush_buffers(self.ctx);
+            sys::avcodec_flush_buffers(self.ctx.0);
             let mut frame = sys::av_frame_alloc();
-            while sys::avcodec_receive_frame(self.ctx, frame) >= 0 {
+            while sys::avcodec_receive_frame(self.ctx.0, frame) >= 0 {
                 sys::av_frame_unref(frame);
             }
             sys::av_frame_free(&mut frame);
         }
+        self.replay.clear();
+        self.skip_through = None;
+        if let Some(fallback) = &mut self.fallback {
+            fallback.restart();
+        }
     }
 }
 
-impl Drop for VideoDecoder {
-    fn drop(&mut self) {
-        unsafe { sys::avcodec_free_context(&mut self.ctx) };
+/// Opens `codec` for a stream with parameters `par` in time base `time_base`: on a device (its
+/// buffer and the format of its frames), or in software on every core.
+///
+/// # Safety
+/// `codec` is one of FFmpeg's decoders, `par` valid parameters and a device's buffer an FFmpeg
+/// device context.
+unsafe fn open_codec(
+    codec: *const sys::AVCodec,
+    par: *const sys::AVCodecParameters,
+    time_base: sys::AVRational,
+    device: Option<(*mut sys::AVBufferRef, sys::AVPixelFormat)>,
+) -> Result<Context, MediaError> {
+    unsafe {
+        let ctx = sys::avcodec_alloc_context3(codec);
+        if ctx.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        // Owns the context from here on, so every early return frees it.
+        let ctx = Context(ctx);
+        check(
+            "decoder parameters",
+            sys::avcodec_parameters_to_context(ctx.0, par),
+        )?;
+        (*ctx.0).pkt_timebase = time_base;
+        if let Some((buf, format)) = device {
+            (*ctx.0).hw_device_ctx = sys::av_buffer_ref(buf);
+            // Room for the frames ahead and on screen (docs/architecture.md, section 6).
+            (*ctx.0).extra_hw_frames = 8;
+            (*ctx.0).opaque = ptr::without_provenance_mut::<c_void>(format.0 as usize);
+            (*ctx.0).get_format = Some(get_format);
+        } else {
+            (*ctx.0).thread_count = 0;
+        }
+        check(
+            "open the decoder",
+            sys::avcodec_open2(ctx.0, codec, ptr::null_mut()),
+        )?;
+        Ok(ctx)
+    }
+}
+
+/// FFmpeg's first decoder of codec `id` with a hwaccel on a device of type `kind`, null for
+/// none: the codec's default decoder, but for AV1 FFmpeg's own `av1`, listed after libdav1d,
+/// which has no hwaccel.
+fn hw_decoder(id: sys::AVCodecID, kind: sys::AVHWDeviceType) -> *const sys::AVCodec {
+    let mut cursor = ptr::null_mut();
+    loop {
+        // SAFETY: walks FFmpeg's list of codecs with its own cursor.
+        let codec = unsafe { sys::av_codec_iterate(&mut cursor) };
+        if codec.is_null() {
+            return codec;
+        }
+        // SAFETY: codec is one of FFmpeg's codecs.
+        let found = unsafe {
+            sys::av_codec_is_decoder(codec) != 0
+                && (*codec).id == id
+                && (*codec).capabilities & sys::AV_CODEC_CAP_EXPERIMENTAL as i32 == 0
+                && has_hw_config(codec, kind)
+        };
+        if found {
+            return codec;
+        }
     }
 }
 
@@ -414,6 +679,71 @@ mod tests {
         };
         assert_eq!(choose("h264", Yuv420, &switched), Vaapi);
         assert_eq!(choose("av1", Yuv420TenBit, &switched), Software);
+    }
+
+    /// #73: FFmpeg's Vulkan AV1 decoder before 9.1 decodes a stream that changes its pictures'
+    /// format on the way as the old one, so AV1 isn't taken to Vulkan Video on it.
+    #[test]
+    fn vulkan_video_decodes_av1_from_ffmpeg_9_1() {
+        let all = VideoCodecOps(H264 | HEVC | AV1 | VP9 | VideoCodecOps::ENCODE_AV1);
+        let ffmpeg_9_0_2 = (63 << 16) | (1 << 8) | 102;
+        let without_av1 = VideoCodecOps(all.0 & !AV1);
+        assert_eq!(vulkan_decodes_on(all, ffmpeg_9_0_2), without_av1);
+        assert_eq!(vulkan_decodes_on(all, AVCODEC_9_1), all);
+        assert_eq!(vulkan_decodes_on(all, (64 << 16) | 100), all);
+        // Then VA-API decodes it, where it does.
+        let support = DecodeSupport {
+            vulkan: vulkan_decodes_on(all, ffmpeg_9_0_2),
+            vaapi: VaapiDecode {
+                eight_bit: VideoCodecOps(AV1),
+                ten_bit: VideoCodecOps(0),
+            },
+        };
+        let av1 = |picture| choose_decoder(Some(AV1), picture, &support);
+        assert_eq!(av1(Picture::Yuv420), DecodePath::Vaapi);
+        assert_eq!(av1(Picture::Yuv420TenBit), DecodePath::Software);
+        assert_eq!(
+            choose_decoder(Some(HEVC), Picture::Yuv420, &support),
+            DecodePath::Vulkan
+        );
+    }
+
+    fn name(codec: *const sys::AVCodec) -> String {
+        // SAFETY: one of FFmpeg's codecs, whose name is a static string.
+        unsafe { crate::demux::cstr((*codec).name) }
+    }
+
+    /// #73: AV1 decodes on the GPU with FFmpeg's own `av1`, as its default decoder, libdav1d, has
+    /// no hwaccel; the other codecs with their default decoder.
+    #[test]
+    fn decoders_on_the_gpu_are_ffmpegs_first_with_the_hwaccel() {
+        use sys::AVCodecID as C;
+        use sys::AVHWDeviceType as D;
+        for kind in [D::AV_HWDEVICE_TYPE_VULKAN, D::AV_HWDEVICE_TYPE_VAAPI] {
+            let av1 = hw_decoder(C::AV_CODEC_ID_AV1, kind);
+            if av1.is_null() {
+                eprintln!("{kind:?}: skipped, FFmpeg has no AV1 hwaccel on it");
+                continue;
+            }
+            assert_eq!(name(av1), "av1", "{kind:?}");
+            // SAFETY: FFmpeg's lookup of its default decoder.
+            let default = unsafe { sys::avcodec_find_decoder(C::AV_CODEC_ID_AV1) };
+            if name(default) == "libdav1d" {
+                assert_ne!(av1, default, "dav1d decodes in software only");
+            }
+            for id in [C::AV_CODEC_ID_H264, C::AV_CODEC_ID_HEVC, C::AV_CODEC_ID_VP9] {
+                let codec = hw_decoder(id, kind);
+                // SAFETY: as above.
+                let default = unsafe { sys::avcodec_find_decoder(id) };
+                assert!(
+                    codec.is_null() || codec == default,
+                    "{kind:?}: {}",
+                    name(codec)
+                );
+            }
+        }
+        // No device FFmpeg's decoders take.
+        assert!(hw_decoder(C::AV_CODEC_ID_AV1, D::AV_HWDEVICE_TYPE_NONE).is_null());
     }
 
     #[test]

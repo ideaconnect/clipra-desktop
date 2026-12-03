@@ -1,5 +1,6 @@
 //! M1 acceptance: a frame decoded by Vulkan Video and imported without a copy looks the same as
-//! the same frame decoded in software and uploaded, through the same YUV to RGB pass.
+//! the same frame decoded in software and uploaded, through the same YUV to RGB pass. Skipped
+//! for a codec the GPU's video queues don't decode.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,7 +8,9 @@ use std::sync::Arc;
 use clipra_engine::{FrameImporter, GpuFrame, read_rgba, upload_frame};
 use clipra_gpu::SharedDevice;
 use clipra_gpu::nv12::YuvToRgb;
-use clipra_media::{Demuxer, Frame, HwDevice, MediaError, StreamKind, VideoDecoder};
+use clipra_media::{
+    Demuxer, Frame, HwDevice, MediaError, Picture, StreamKind, VideoDecoder, decode_op,
+};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -92,10 +95,10 @@ fn to_rgba(gpu: &SharedDevice, importer: Option<&FrameImporter>, mut frame: GpuF
     pixels
 }
 
-fn compare(name: &str) {
+fn compare(path: &Path) {
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
     let Some(gpu) = gpu() else { return };
-    let path = media(name);
-    let software = decode_nth(&path, 10, None);
+    let software = decode_nth(path, 10, None);
     let sw = to_rgba(&gpu, None, upload_frame(&gpu, &software).unwrap());
 
     // The software picture is a real picture, not a blank.
@@ -103,16 +106,32 @@ fn compare(name: &str) {
     let var = sw.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / sw.len() as f64;
     assert!(var > 1000.0, "{name}: the picture is flat (variance {var})");
 
-    if !gpu.caps.has_video_decode() {
+    let info = {
+        let demuxer = Demuxer::open(path).unwrap();
+        demuxer.stream_info(demuxer.best_stream(StreamKind::Video).unwrap())
+    };
+    let op = decode_op(&info.codec).expect("a codec GPUs decode");
+    let Ok(hw) = HwDevice::vulkan(gpu.clone()) else {
+        return eprintln!("{name}: no FFmpeg device on the GPU, software path checked only");
+    };
+    // What the app takes to Vulkan Video here (not AV1 with an FFmpeg before 9.1).
+    if !hw.decode_support().vulkan.has(op) {
         eprintln!(
-            "{name}: no Vulkan Video on {}, software path checked only",
-            gpu.caps.adapter_name
+            "{name}: no {} on Vulkan Video on {}, software path checked only",
+            info.codec, gpu.caps.adapter_name
         );
         return;
     }
-    let hw = HwDevice::vulkan(gpu.clone()).unwrap();
     let importer = FrameImporter::new(gpu.clone()).unwrap();
-    let decoded = decode_nth(&path, 10, Some(&hw));
+    let decoded = decode_nth(path, 10, Some(&hw));
+    // Vulkan Video is taken by codec; a GPU that decodes it at 8 bits only refuses 10.
+    if !decoded.is_vulkan() && Picture::of(&info.pixel_format) == Picture::Yuv420TenBit {
+        eprintln!(
+            "{name}: {} decodes {} at 8 bits only, software path checked only",
+            gpu.caps.adapter_name, info.codec
+        );
+        return;
+    }
     assert!(
         decoded.is_vulkan(),
         "{name}: expected a hardware-decoded frame"
@@ -133,17 +152,71 @@ fn compare(name: &str) {
     assert!(average < 1.0, "{name}: average difference {average}");
 }
 
+/// The H.264 clip made into `name` with the ffmpeg CLI's `args`, for `check`; skipped without
+/// the CLI or its encoder.
+fn made_with(name: &str, args: &[&str], check: impl FnOnce(&Path)) {
+    // A directory per clip: tests run side by side.
+    let dir = std::env::temp_dir().join(format!(
+        "clipra-decode-parity-{}-{name}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join(name);
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(media("small-h264.mp4"))
+        .arg("-an")
+        .args(args)
+        .arg(&clip)
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        check(&clip);
+    } else {
+        eprintln!("{name}: skipped, no ffmpeg CLI with {args:?} to make it");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn h264_hardware_matches_software() {
-    compare("small-h264.mp4");
+    compare(&media("small-h264.mp4"));
 }
 
 #[test]
 fn hevc_hardware_matches_software() {
-    compare("small-hevc.mp4");
+    compare(&media("small-hevc.mp4"));
 }
 
 #[test]
 fn hevc_10_bit_hardware_matches_software() {
-    compare("small-hevc10.mp4");
+    compare(&media("small-hevc10.mp4"));
+}
+
+/// #73: AV1 decodes on the GPU with FFmpeg's `av1`, not dav1d, the software decoder it is
+/// compared with. Made with the ffmpeg CLI's SVT-AV1.
+#[test]
+fn av1_hardware_matches_software() {
+    made_with(
+        "small-av1.mp4",
+        &["-c:v", "libsvtav1", "-preset", "10", "-crf", "35"],
+        compare,
+    );
+}
+
+#[test]
+fn av1_10_bit_hardware_matches_software() {
+    made_with(
+        "small-av1-10.mp4",
+        &[
+            "-c:v",
+            "libsvtav1",
+            "-preset",
+            "10",
+            "-crf",
+            "35",
+            "-pix_fmt",
+            "yuv420p10le",
+        ],
+        compare,
+    );
 }
