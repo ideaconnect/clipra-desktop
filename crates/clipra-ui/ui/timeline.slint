@@ -1011,22 +1011,46 @@ export component Timeline inherits Rectangle {
                     }
 
                     // The selected clip's duration ("9.2s"): sticks to the clip's visible right
-                    // edge, not its end (the same trick the "fx N" badge above already uses via
-                    // `view-end`), so it stays on screen while the clip runs past either edge of
-                    // the lanes. Lifted clear of the audio strip when the clip has one (clamped
-                    // to the top so a lane too short for that clearance never pushes it above
-                    // the clip; on a short lane with both the fx badge and the link mark also at
-                    // the top right, that clamp can still meet them, not solved here). On a clip
-                    // too narrow for the badge's own width plus margins, it is still shown
-                    // rather than hidden: `x` is clamped so it never runs past the clip's own
-                    // left edge, so the leading digit is never cut off; a very narrow clip may
-                    // instead crop the trailing "s", which reads far better than a misread
-                    // number.
+                    // edge (`clip.view-end`, the same trick the "fx N" badge above uses), and
+                    // tracks the clip's live width during a trim rather than the model's
+                    // pre-trim `c.width`, which used to leave the badge behind an outward drag
+                    // (round 2, finding 3). On L3 (56 px tall, the only lane with room on both
+                    // rows) it sits at the bottom, clear of the audio strip when the clip has
+                    // one. A shorter lane has no room for that next to the "fx N" badge and the
+                    // link mark at the top (round 2, finding 1), so there it moves up next to
+                    // them instead, clear of both - mobile's own shape for a short lane
+                    // (Timeline.kt:710, :731). Hidden entirely, rather than shown with a cropped
+                    // number, when the clip's visible part is narrower than the badge itself
+                    // (round 2, finding 2): the clip's spoken accessible label gives the
+                    // duration either way.
                     if c.selected: duration-badge := Rectangle {
+                        property <bool> tall-lane: clip.height >= Theme.lane-l3-height;
+                        // A copy of the fx badge's text, measured only to know how much room it
+                        // takes on a short lane (`fx-text` lives in a separate, sibling `if`
+                        // branch, which Slint does not let another branch's binding reach into).
+                        fx-width-probe := Text {
+                            visible: false;
+                            accessible-role: none;
+                            text: "fx " + c.effect-count;
+                            font-family: Theme.clip-label-family;
+                            font-size: Theme.clip-label-size;
+                            font-weight: Theme.clip-label-weight;
+                        }
+                        // Room the top-right badges take on a short lane: the fx badge's own
+                        // width and margin (plus its own link-mark offset when linked), or, when
+                        // there is no fx badge, just the link mark's width and margin; plus a
+                        // 4 px gap to this badge. Irrelevant on L3.
+                        property <length> top-clearance: self.tall-lane ? 0px
+                            : (c.effect-count > 0 && c.width >= 90px)
+                                ? fx-width-probe.preferred-width + 10px + (c.linked ? 15px : 0px) + 4px
+                                : c.linked ? 15px : 0px;
                         width: duration-text.preferred-width + 10px;
                         height: duration-text.preferred-height + 4px;
-                        x: max(0px, min(clip.view-end - self.width - 16px, c.width - self.width));
-                        y: max(0px, clip.height - self.height - (clip.strip ? 16px : 3px));
+                        x: clip.view-end - self.width - 16px - self.top-clearance;
+                        y: self.tall-lane
+                            ? max(0px, clip.height - self.height - (clip.strip ? 16px : 3px))
+                            : 4px;
+                        visible: self.x >= clip.view-start;
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.accent;
                         duration-text := Text {

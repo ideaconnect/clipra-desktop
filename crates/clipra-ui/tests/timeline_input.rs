@@ -484,6 +484,11 @@ fn fx_badge_count(h: &Harness) -> usize {
     i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::fx-badge").count()
 }
 
+fn duration_badge_count(h: &Harness) -> usize {
+    i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::duration-badge")
+        .count()
+}
+
 /// The "fx N" badge (mobile #29): only on a clip that has effects and is at least 90 px wide,
 /// however many clips are selected.
 #[test]
@@ -612,8 +617,14 @@ fn duration_badge_shows_one_decimal() {
         selected: true,
         ..Default::default()
     };
-    // The default zoom is 48 px/s (`Theme.timeline-pixels-per-second`).
-    for (width, expected) in [(48.0 * 9.24, "9.2s"), (48.0, "1.0s"), (48.0 * 0.5, "0.5s")] {
+    // The default zoom is 48 px/s (`Theme.timeline-pixels-per-second`). Each clip stays wide
+    // enough that the badge is shown (round 2, finding 2 made a too-narrow clip hide it
+    // instead, covered separately below): a 1 or 0.5 second clip at this zoom would not be.
+    for (width, expected) in [
+        (48.0 * 9.24, "9.2s"),
+        (48.0 * 25.0, "25.0s"),
+        (48.0 * 3.5, "3.5s"),
+    ] {
         h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(width)])));
         h.settle();
         assert_eq!(
@@ -697,13 +708,13 @@ fn duration_badge_stays_inside_the_lanes_when_the_clip_runs_past_the_view() {
     drop(h.ui);
 }
 
-/// On a clip too narrow for the duration badge's own width plus its margins, the badge is still
-/// shown rather than hidden, and the leading digit is never cut off (finding 3): `x` stays
-/// clamped to the clip's own left edge instead of going negative, as it did before this fix. The
-/// badge can still be wider than the clip (here 34 px against a 22 px clip), which crops its
-/// trailing "s" - reading "0.5" without the unit beats misreading the number itself.
+/// On a clip too narrow for the duration badge's own width plus its margins, the badge is
+/// hidden entirely rather than shown cut off (round 2, finding 2): the old clamp only kept `x`
+/// from going negative, which still cropped the leading digit once the clip was narrower than
+/// the badge plus its margin (here 22 px against a 34 px badge). The clip's spoken accessible
+/// label gives the duration either way.
 #[test]
-fn duration_badge_never_shows_a_cut_off_number_on_a_narrow_clip() {
+fn duration_badge_hides_rather_than_crops_on_a_narrow_clip() {
     let h = Harness::new();
     h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
         width: 24.0,
@@ -716,16 +727,133 @@ fn duration_badge_never_shows_a_cut_off_number_on_a_narrow_clip() {
     }])));
     h.settle();
     assert_eq!(
-        text_of(&h, "Timeline::duration-text"),
-        Some("0.5s".to_string()),
-        "the whole number, not a cut-off one"
+        duration_badge_count(&h),
+        0,
+        "too narrow for the badge plus its margin: hidden, not cropped"
     );
-    let badge = rect_of(&h, "Timeline::duration-badge").expect("duration badge shown");
-    let view = rect_of(&h, "Timeline::view").expect("the clip's clip-rect");
+    assert_eq!(
+        text_of(&h, "Timeline::clip"),
+        Some("Video clip.mp4, 0.5 seconds, layer L1, selected".to_string()),
+        "the accessible label still gives the duration"
+    );
+    drop(h.ui);
+}
+
+/// A long clip scrolled until only a sliver of it is in view hides the duration badge instead
+/// of cropping it (round 2, finding 2): the visible span is narrower than the badge plus its
+/// margin, taking `duration_badge_stays_inside_the_lanes_when_the_clip_runs_past_the_view`'s
+/// scroll a long way further, down to about 20 px still in view.
+#[test]
+fn duration_badge_hides_when_only_a_sliver_of_the_clip_is_in_view() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width: 2000.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        ..Default::default()
+    }])));
+    h.ui.set_scroll(1980.0);
+    h.settle();
+    assert_eq!(
+        duration_badge_count(&h),
+        0,
+        "only a sliver of the clip in view: hidden, not cropped"
+    );
+    drop(h.ui);
+}
+
+/// On every lane, a selected clip that is linked, has sound and has effects shows the duration
+/// badge apart from both the "fx N" badge and the link mark (round 2, finding 1): a bottom-right
+/// badge only had room to spare on L3 (56 px tall); every shorter lane moves it up next to the
+/// label row instead, clear of the other two.
+#[test]
+fn duration_badge_stays_apart_from_the_fx_badge_and_link_mark_on_every_lane() {
+    let h = Harness::new();
+    for lane in 0..6 {
+        h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+            width: 300.0,
+            lane,
+            kind: ClipKind::Video,
+            label: "clip.mp4".into(),
+            selected: true,
+            linked: true,
+            effect_count: 2,
+            wave: ModelRc::new(VecModel::from(vec![0.5, 0.5])),
+            ..Default::default()
+        }])));
+        h.settle();
+        let duration = rect_of(&h, "Timeline::duration-badge").expect("duration badge shown");
+        let fx = rect_of(&h, "Timeline::fx-badge").expect("fx badge shown");
+        let link = rect_of(&h, "Timeline::link-icon").expect("link mark shown");
+        assert!(
+            disjoint(duration, fx),
+            "lane {lane}: duration {duration:?} overlaps fx {fx:?}"
+        );
+        assert!(
+            disjoint(duration, link),
+            "lane {lane}: duration {duration:?} overlaps the link mark {link:?}"
+        );
+    }
+    drop(h.ui);
+}
+
+/// Mid-drag, the duration badge keeps its 16 px gap from the clip's own live right edge for
+/// both trim handles dragged outward (round 2, finding 3): the old `x` formula's
+/// `c.width - self.width` term pinned it to the clip's pre-trim width, so it fell behind while
+/// the clip grew. A 200 px clip on L1 (a short lane, with neither link nor effects, so nothing
+/// else to clear), each handle dragged 60 px outward.
+#[test]
+fn duration_badge_keeps_its_gap_while_a_trim_handle_drags_outward() {
+    fn right_edge_gap(h: &Harness) -> f32 {
+        let view = rect_of(h, "Timeline::view").expect("the clip's view rect");
+        let badge = rect_of(h, "Timeline::duration-badge").expect("duration badge shown");
+        (view.0 + view.2) - (badge.0 + badge.2)
+    }
+
+    let h = Harness::new();
+    let clip = || TimelineClipView {
+        x: 100.0,
+        width: 200.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        ..Default::default()
+    };
+
+    // The right handle, dragged right (outward): the clip's right edge, and the badge, must
+    // move together.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip()])));
+    h.settle();
     assert!(
-        badge.0 >= view.0,
-        "badge {badge:?} starts left of the clip's view {view:?}, which would cut the leading digit"
+        (right_edge_gap(&h) - 16.0).abs() < 1.0,
+        "before the drag: gap {}",
+        right_edge_gap(&h)
     );
+    h.press(LANES_X + 100.0 + 200.0 - 10.0, L1_MIDDLE);
+    h.move_to(LANES_X + 100.0 + 200.0 - 10.0 + 60.0, L1_MIDDLE);
+    assert!(
+        (right_edge_gap(&h) - 16.0).abs() < 1.0,
+        "right handle, mid-drag: gap {}",
+        right_edge_gap(&h)
+    );
+    h.release(LANES_X + 100.0 + 200.0 - 10.0 + 60.0, L1_MIDDLE);
+
+    // The left handle, dragged left (outward): the clip's right edge does not move, and
+    // neither should the badge.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip()])));
+    h.settle();
+    h.press(LANES_X + 100.0 + 10.0, L1_MIDDLE);
+    h.move_to(LANES_X + 100.0 + 10.0 - 60.0, L1_MIDDLE);
+    assert!(
+        (right_edge_gap(&h) - 16.0).abs() < 1.0,
+        "left handle, mid-drag: gap {}",
+        right_edge_gap(&h)
+    );
+    h.release(LANES_X + 100.0 + 10.0 - 60.0, L1_MIDDLE);
     drop(h.ui);
 }
 
