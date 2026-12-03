@@ -148,7 +148,7 @@ pub fn task(mut args: Args) -> Result<()> {
         bail!("cargo xtask package makes the Linux packages and runs on Linux");
     }
     check_version(&version)?;
-    // The binary reports the version of Cargo.toml (About, "Check for updates").
+    // The binary is the release of the version of Cargo.toml (About, "Check for updates").
     let cargo_version = workspace_version()?;
     if version != cargo_version {
         bail!(
@@ -205,7 +205,7 @@ pub fn task(mut args: Args) -> Result<()> {
 
     let binary = root.join("target/release/clipra");
     if !skip_build {
-        build_binary(&root, &prefix)?;
+        build_binary(&root, &prefix, &version)?;
     }
     check_rpath(&binary)?;
 
@@ -229,6 +229,7 @@ pub fn task(mut args: Args) -> Result<()> {
     // The .tar.gz.
     let tar_root = work.join("tar").join(format!("clipra-{version}"));
     stage_app(&tar_root, &binary, &libs, true)?;
+    check_release(&tar_root, &version)?;
     check_ai(&tar_root, &work)?;
     let glibc = glibc_needed(&tar_root)?;
     stage_share(&tar_root.join("share"))?;
@@ -281,7 +282,7 @@ pub fn task(mut args: Args) -> Result<()> {
 }
 
 /// The version of `[workspace.package]` in Cargo.toml.
-fn workspace_version() -> Result<String> {
+pub fn workspace_version() -> Result<String> {
     let toml = fs::read_to_string(util::root().join("Cargo.toml"))?;
     let mut in_package = false;
     for line in toml.lines() {
@@ -389,6 +390,22 @@ fn onnxruntime_prefix(dir: Option<PathBuf>) -> Result<PathBuf> {
     Ok(prefix)
 }
 
+/// `bin/clipra --version` of a staged tree must be the release `version`, not a development
+/// build, which adds "(development build)" (a `--skip-build` of a binary `cargo build` made).
+fn check_release(tree: &Path, version: &str) -> Result<()> {
+    let out = util::output(Command::new(tree.join("bin/clipra")).arg("--version"))
+        .with_context(|| format!("{}/bin/clipra --version", tree.display()))?;
+    let said = out.trim();
+    if said != format!("Clipra {version}") {
+        bail!(
+            "{}/bin/clipra says {said:?}, not the release {version}: build it with \
+             `cargo xtask package` (without --skip-build)",
+            tree.display()
+        );
+    }
+    Ok(())
+}
+
 /// `bin/clipra --check-ai` of a staged tree must load ONNX Runtime from that tree's `lib/`, not
 /// from a developer cache or `CLIPRA_ONNXRUNTIME`, run the bundled models with it, and have
 /// whisper.cpp and Marian built in.
@@ -427,7 +444,9 @@ fn check_ai(tree: &Path, work: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build_binary(root: &Path, prefix: &Path) -> Result<()> {
+/// Builds the release binary of `version`: `CLIPRA_VERSION` makes it a release, which About
+/// shows without the development mark and Check for updates compares (spec section 22).
+fn build_binary(root: &Path, prefix: &Path, version: &str) -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     util::run(
         Command::new(cargo)
@@ -443,6 +462,7 @@ fn build_binary(root: &Path, prefix: &Path) -> Result<()> {
             .args(["--", "-C", "link-arg=-Wl,--disable-new-dtags"])
             .args(["-C", "link-arg=-Wl,-rpath,$ORIGIN/../lib"])
             .env("FFMPEG_DIR", prefix)
+            .env("CLIPRA_VERSION", version)
             .current_dir(root),
     )
 }

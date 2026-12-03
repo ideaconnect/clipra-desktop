@@ -1305,6 +1305,9 @@ msgstr "Dostępna jest Clipra {}"
 msgid "This is a development build ({}). The latest release is {}."
 msgstr "To wersja deweloperska ({}). Najnowsze wydanie to {}."
 
+msgid "{} (development build)"
+msgstr "{} (wersja deweloperska)"
+
 msgid "No release has been published yet."
 msgstr "Nie opublikowano jeszcze żadnego wydania."
 

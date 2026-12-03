@@ -287,6 +287,9 @@ modules:
         LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
         # Link our FFmpeg from this manifest, not the runtime's.
         FFMPEG_DIR: /app
+        # A release of the workspace version (About, Check for updates); `cargo test -p xtask`
+        # checks that it is the version of Cargo.toml.
+        CLIPRA_VERSION: '0.1.0'
         # The SDK has FFmpeg 8 in /usr/lib/x86_64-linux-gnu, which the pkg-config of the ALSA
         # and fontconfig crates puts on the linker's search path; /app/lib must come first.
         # Cargo passes RUSTFLAGS before the search paths of build scripts.
@@ -297,6 +300,7 @@ modules:
       # Refuse a binary that would load another FFmpeg than the one built above.
       - if ldd target/release/clipra | grep -E 'lib(av|sw)[a-z]*\.so' | grep -v '=> /app/lib/'; then echo 'clipra must link the FFmpeg in /app/lib'; exit 1; fi
       - install -Dm755 target/release/clipra /app/bin/clipra
+      - if /app/bin/clipra --version | grep 'development build'; then echo 'clipra must be a release build'; exit 1; fi
       # ONNX Runtime from /app/lib must load and run the built-in models (Cutout, Follow face,
       # Reframe).
       - "CLIPRA_DEV_CACHE=/nonexistent /app/bin/clipra --check-ai > check-ai.txt && cat check-ai.txt && grep -q -E '^ONNX Runtime: /app/(bin/\\.\\./)?lib/libonnxruntime\\.so\\.1 ' check-ai.txt"

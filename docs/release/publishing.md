@@ -15,7 +15,7 @@ How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006
 | `packaging/flatpak/` | The Flathub manifest, `cargo-sources.json` and `onnxruntime-source.md` (both written by `cargo xtask flatpak-sources`) |
 | `.github/workflows/release.yml` | On a `v*` tag: the packages in a Fedora 45 container, attached to a draft release |
 
-`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, the whisper.cpp, SPIR-V headers and Marian archives that `crates/clipra-ml/build.rs` pins, that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, and that the metainfo has a release entry for the workspace version.
+`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, the whisper.cpp, SPIR-V headers and Marian archives that `crates/clipra-ml/build.rs` pins, that it builds the release of the workspace version (`CLIPRA_VERSION`), that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, and that the metainfo has a release entry for the workspace version.
 
 ## The build, locally
 
@@ -31,7 +31,7 @@ sudo dnf install --enablerepo=fedora-cisco-openh264 openh264-devel
 - `cargo xtask ffmpeg --programs` also builds `ffmpeg` and `ffprobe` (with libavfilter, which `ffmpeg` needs) into `target/ffmpeg-9.1-programs`, for testing exports by hand. It is never shipped; `ffmpeg -L` and `-buildconf` are checked too.
 - To run the app against our FFmpeg: `FFMPEG_DIR=$PWD/target/ffmpeg-9.1 cargo build -p clipra`, then `LD_LIBRARY_PATH=$PWD/target/ffmpeg-9.1/lib target/debug/clipra video.mp4`. The tests run the same way (`cargo test --workspace` with both variables).
 - `cargo xtask onnxruntime --prefix DIR` builds ONNX Runtime (about half an hour; needs `git`, `python3` and `ninja-build` besides the above) into `DIR/lib`, with `DIR/licenses/`: the license texts of everything built into it and `SOURCE.md`. Without `--prefix` it goes into the developer cache, where the tests find it.
-- `cargo xtask package [--version 1.2.3]` builds FFmpeg when needed, the release binary (with `RPATH=$ORIGIN/../lib`) and writes `dist/`. It ships ONNX Runtime from `--onnxruntime DIR`, or from the developer cache (built there when missing). Before it packs a tree it runs that tree's `bin/clipra --check-ai`, which must load ONNX Runtime from the tree's own `lib/`, run the bundled models on the CPU and have whisper.cpp and Marian built in. `--skip-build` reuses `target/release/clipra`; `--ffmpeg DIR` uses another prefix.
+- `cargo xtask package [--version 1.2.3]` builds FFmpeg when needed, the release binary (with `RPATH=$ORIGIN/../lib`) and writes `dist/`. It ships ONNX Runtime from `--onnxruntime DIR`, or from the developer cache (built there when missing). It builds with `CLIPRA_VERSION` set to the version, which makes the binary a release: any other build is a development build, which About marks and Check for updates never compares with the latest release. Before it packs a tree it runs that tree's `bin/clipra --version`, which must say the release, and `bin/clipra --check-ai`, which must load ONNX Runtime from the tree's own `lib/`, run the bundled models on the CPU and have whisper.cpp and Marian built in. `--skip-build` reuses `target/release/clipra`; `--ffmpeg DIR` uses another prefix.
 
 The packages:
 
@@ -50,7 +50,7 @@ A new shared library stops `cargo xtask package` until it is put in a table of `
 
 ## Cutting a release
 
-1. Bump `version` in `[workspace.package]` of `Cargo.toml`.
+1. Bump `version` in `[workspace.package]` of `Cargo.toml`, and `CLIPRA_VERSION` of the `clipra` module in `packaging/flatpak/tech.idct.Clipra.yml` with it (`cargo test -p xtask` checks that they match).
 2. Add a `<release version="1.2.3" date="YYYY-MM-DD">` entry with English and Polish notes at the top of `<releases>` in `packaging/linux/tech.idct.Clipra.metainfo.xml` (`cargo xtask package` refuses a version without one).
 3. `cargo xtask flatpak-sources` if `Cargo.lock` changed.
 4. Run the checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo test -p xtask`, `appstreamcli validate --no-net packaging/linux/tech.idct.Clipra.metainfo.xml`, `desktop-file-validate packaging/linux/tech.idct.Clipra.desktop`.
