@@ -1118,6 +1118,9 @@ msgstr "Proxy i pamięć podręczna"
 msgid "Clear"
 msgstr "Wyczyść"
 
+msgid "Clear proxies and caches"
+msgstr "Wyczyść proxy i pamięć podręczną"
+
 msgid "An export is running and reads these files. Clear them when it has finished."
 msgstr "Trwa eksport, który korzysta z tych plików. Wyczyść je po jego zakończeniu."
 

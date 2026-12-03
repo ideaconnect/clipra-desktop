@@ -2150,6 +2150,70 @@ fn settings_about_buttons_say_what_they_open() {
     ]);
 }
 
+/// Storage's Clear (#35): the button shows mobile's word, and its name says what it clears,
+/// because a screen reader going from button to button hears only the name. Enter asks first,
+/// and Clear in the question clears. In English and Polish.
+#[test]
+fn settings_clear_says_what_it_clears() {
+    const NAME: &str = "Clear proxies and caches";
+    let (app, _) = window();
+    let s = app.global::<SettingsState>();
+    s.set_cache_size("1.2 GB".into());
+    let cleared = Rc::new(RefCell::new(0));
+    let count = cleared.clone();
+    s.on_clear_cache(move || *count.borrow_mut() += 1);
+    app.set_screen(Screen::Settings);
+    settle(&app);
+
+    let clear = ElementHandle::find_by_accessible_label(&app, NAME)
+        .next()
+        .unwrap_or_else(|| panic!("no element named {NAME:?}"));
+    assert_eq!(clear.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(clear.accessible_enabled(), Some(true));
+    let mut problems = Vec::new();
+    let stops = check_tab_stops(&app, "Settings", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        !stops.iter().any(|s| s == "Clear"),
+        "a button named only Clear: {stops:?}"
+    );
+    let at = stops
+        .iter()
+        .position(|s| s == NAME)
+        .unwrap_or_else(|| panic!("Tab never reaches {NAME:?}: {stops:?}"));
+
+    app.invoke_focus_shortcuts();
+    for _ in 0..=at {
+        press(&app, Key::Tab);
+    }
+    assert_eq!(focused_label(&app), NAME);
+    press(&app, Key::Return);
+    assert_eq!(*cleared.borrow(), 0, "Clear asks first");
+    assert_eq!(
+        focused_label(&app),
+        "Cancel",
+        "the question takes the focus"
+    );
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Clear");
+    press(&app, Key::Return);
+    assert_eq!(*cleared.borrow(), 1);
+
+    slint::select_bundled_translation("pl").unwrap();
+    let stops = check_tab_stops(&app, "Settings (Polish)", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        stops
+            .iter()
+            .any(|s| s == "Wyczyść proxy i pamięć podręczną"),
+        "Tab never reaches the Polish name: {stops:?}"
+    );
+    assert!(
+        !stops.iter().any(|s| s == "Wyczyść"),
+        "a button named only Wyczyść: {stops:?}"
+    );
+}
+
 /// OpenH264 (ADR 0002): Cisco's text names the switch where the user controls it, in Settings
 /// and on Export's offer; the download, its progress, Cancel and Remove are named controls that
 /// Tab reaches; the switch says its state and Space flips it; the metered prompt keeps the

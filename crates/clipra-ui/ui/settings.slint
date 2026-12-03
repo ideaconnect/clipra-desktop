@@ -145,8 +145,11 @@ export component SettingsScreen inherits Rectangle {
                     InfoRow {
                         title: @tr("Proxies and caches");
                         value: SettingsState.cache-size;
+                        // Mobile's word on the button; screen readers move from button to
+                        // button, so its name says what it clears.
                         TextAction {
                             text: @tr("Clear");
+                            accessible-label: @tr("Clear proxies and caches");
                             enabled: SettingsState.cache-size != "" && !SettingsState.cache-empty && !SettingsState.exporting && !SettingsState.project-open;
                             clicked => {
                                 root.confirm-clear = true;
