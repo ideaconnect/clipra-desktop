@@ -48,8 +48,8 @@ export struct TimelineClipView {
     missing: bool,
     // Keyframes (#21) of the selected clip, as offsets from its start (timeline pixels).
     keyframes: [length],
-    // How many effects (#29) the clip stacks: an "fx N" badge at its right edge on wide
-    // clips, and part of the accessible label.
+    // How many effects (mobile #29) the clip stacks: an "fx N" badge at its right edge on
+    // wide clips, and part of the accessible label.
     effect-count: int,
     // The clip tools on its menu (#7): the ones its kind takes, in the spec's order
     // (src/editor/clip_menu.rs). Cut, Copy, Paste and Delete follow on every clip.
@@ -298,13 +298,12 @@ export component Timeline inherits Rectangle {
         (h > 0 ? h + ":" : "") + root.two-digits(m) + ":" + root.two-digits(s) + (tenths > 0 ? "." + tenths : "")
     }
     // "9.2s": the duration badge on the selected clip, one decimal, kept live while a trim
-    // handle is dragged. A technical readout like the ruler ticks above (`ruler-time`): the
-    // point stays "." in every language.
+    // handle is dragged. A technical readout like the ruler ticks above (`ruler-time`), but
+    // Polish already spells out the same number's point as a comma elsewhere in this clip
+    // (the spoken duration, `labels::seconds_spoken`): `to-fixed` follows the same bundled
+    // translation's decimal separator (i-slint-core's `format_number_fixed`), so this does too.
     pure function seconds-badge(seconds: float) -> string {
-        let total-tenths = round(max(0, seconds) * 10);
-        let whole = floor(total-tenths / 10);
-        let tenths = mod(total-tenths, 10);
-        whole + "." + tenths + "s"
+        (round(max(0, seconds) * 10) / 10).to-fixed(1) + "s"
     }
 
     private property <float> step: root.label-step(root.pixels-per-second);
@@ -657,7 +656,7 @@ export component Timeline inherits Rectangle {
                         background: Theme.clip-beat-marker;
                     }
 
-                    if c.linked: Image {
+                    if c.linked: link-icon := Image {
                         x: parent.width - self.width - (c.selected ? 16px : 5px);
                         y: 4px;
                         width: 11px;
@@ -665,30 +664,6 @@ export component Timeline inherits Rectangle {
                         source: Icons.link;
                         colorize: Theme.text-primary.with-alpha(0.85);
                         accessible-role: none;
-                    }
-
-                    // Effects stacked on the clip (#29): an "fx N" badge at its right edge,
-                    // kept inside the visible part when the clip runs past the view, on clips
-                    // wide enough to have room for it.
-                    if c.effect-count > 0 && c.width >= 90px: fx-badge := Rectangle {
-                        width: fx-text.preferred-width + 10px;
-                        height: fx-text.preferred-height + 2px;
-                        x: clip.view-end - self.width - (c.selected ? 16px : 6px);
-                        y: 4px;
-                        border-radius: Theme.radius-clip - 2px;
-                        background: Theme.accent;
-                        fx-text := Text {
-                            x: 5px;
-                            width: parent.width - 10px;
-                            // "fx N": not run through @tr(), like the duration badge's point.
-                            // Mobile keeps the same "FX %1$d" in English and Polish
-                            // (feature/editor/src/main/res/values{,-pl}/strings.xml).
-                            text: "fx " + c.effect-count;
-                            color: Theme.on-accent;
-                            font-family: Theme.clip-label-family;
-                            font-size: Theme.clip-label-size;
-                            font-weight: Theme.clip-label-weight;
-                        }
                     }
 
                     // The label: a dark chip in Geist Mono for media, plain Geist on the clip's colour
@@ -724,6 +699,35 @@ export component Timeline inherits Rectangle {
                         vertical-alignment: center;
                         overflow: elide;
                         accessible-role: none;
+                    }
+
+                    // Effects stacked on the clip (mobile #29): an "fx N" badge at its right edge,
+                    // kept inside the visible part when the clip runs past the view, on clips
+                    // wide enough to have room for it. Drawn after the label (mobile's own order,
+                    // Timeline.kt:749-763 after the label Row at :713-732), so it stays on top of
+                    // a long label's chip; moved clear of the link mark when both show.
+                    if c.effect-count > 0 && c.width >= 90px: fx-badge := Rectangle {
+                        width: fx-text.preferred-width + 10px;
+                        height: fx-text.preferred-height + 2px;
+                        x: clip.view-end - self.width - (c.selected ? 16px : 6px) - (c.linked ? 15px : 0px);
+                        y: 4px;
+                        border-radius: Theme.radius-clip - 2px;
+                        background: Theme.accent;
+                        fx-text := Text {
+                            x: 5px;
+                            width: parent.width - 10px;
+                            // Kept in the accessible tree (no `accessible-role: none`): the
+                            // clip's own label already repeats the count, but the tests read
+                            // this text directly. Leave it be.
+                            // "fx N": not run through @tr(), like the duration badge's point.
+                            // Mobile keeps the same "FX %1$d" in English and Polish
+                            // (feature/editor/src/main/res/values{,-pl}/strings.xml).
+                            text: "fx " + c.effect-count;
+                            color: Theme.on-accent;
+                            font-family: Theme.clip-label-family;
+                            font-size: Theme.clip-label-size;
+                            font-weight: Theme.clip-label-weight;
+                        }
                     }
 
                     // Border: accent when selected, the adjustment and text card outlines otherwise.
@@ -1006,19 +1010,30 @@ export component Timeline inherits Rectangle {
                         }
                     }
 
-                    // The selected clip's duration ("9.2s"), bottom right (clear of the "Missing
-                    // media" label, which sits bottom left): updated live while a trim handle
-                    // is dragged, not only once it is released.
+                    // The selected clip's duration ("9.2s"): sticks to the clip's visible right
+                    // edge, not its end (the same trick the "fx N" badge above already uses via
+                    // `view-end`), so it stays on screen while the clip runs past either edge of
+                    // the lanes. Lifted clear of the audio strip when the clip has one (clamped
+                    // to the top so a lane too short for that clearance never pushes it above
+                    // the clip; on a short lane with both the fx badge and the link mark also at
+                    // the top right, that clamp can still meet them, not solved here). On a clip
+                    // too narrow for the badge's own width plus margins, it is still shown
+                    // rather than hidden: `x` is clamped so it never runs past the clip's own
+                    // left edge, so the leading digit is never cut off; a very narrow clip may
+                    // instead crop the trailing "s", which reads far better than a misread
+                    // number.
                     if c.selected: duration-badge := Rectangle {
                         width: duration-text.preferred-width + 10px;
                         height: duration-text.preferred-height + 4px;
-                        x: parent.width - self.width - 16px;
-                        y: parent.height - self.height - 3px;
+                        x: max(0px, min(clip.view-end - self.width - 16px, c.width - self.width));
+                        y: max(0px, clip.height - self.height - (clip.strip ? 16px : 3px));
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.accent;
                         duration-text := Text {
                             x: 5px;
                             width: parent.width - 10px;
+                            // Kept in the accessible tree (no `accessible-role: none`), same
+                            // reason as `fx-text` above: the tests read it directly.
                             text: root.seconds-badge(clip.duration-seconds);
                             color: Theme.on-accent;
                             font-family: Theme.clip-label-family;

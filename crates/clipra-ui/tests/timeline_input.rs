@@ -484,39 +484,123 @@ fn fx_badge_count(h: &Harness) -> usize {
     i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::fx-badge").count()
 }
 
-/// The "fx N" badge (#29): only on a clip that has effects and is at least 90 px wide, however
-/// many clips are selected.
+/// The "fx N" badge (mobile #29): only on a clip that has effects and is at least 90 px wide,
+/// however many clips are selected.
 #[test]
 fn fx_badge_shows_only_with_effects_and_room() {
     let h = Harness::new();
-    let clip = |width: f32, effect_count: i32| TimelineClipView {
+    let clip = |width: f32, effect_count: i32, selected: bool| TimelineClipView {
         width,
         lane: 0,
         kind: ClipKind::Video,
         label: "clip.mp4".into(),
         effect_count,
+        selected,
         ..Default::default()
     };
 
     // No effects: never shown, however wide.
-    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(300.0, 0)])));
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(300.0, 0, false)])));
     h.settle();
     assert_eq!(fx_badge_count(&h), 0, "no effects");
 
     // Effects, but narrower than the 90 px minimum: not shown.
-    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(89.0, 2)])));
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(89.0, 2, false)])));
     h.settle();
     assert_eq!(fx_badge_count(&h), 0, "89 px, just under the minimum");
 
-    // Exactly 90 px: shown, with the effect count.
-    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(90.0, 2)])));
+    // Exactly 90 px: shown, with the effect count, selected or not.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(90.0, 2, false)])));
     h.settle();
     assert_eq!(fx_badge_count(&h), 1, "90 px, at the minimum");
+    assert_eq!(text_of(&h, "Timeline::fx-text"), Some("fx 2".to_string()));
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(90.0, 2, true)])));
+    h.settle();
+    assert_eq!(fx_badge_count(&h), 1, "90 px, selected");
     assert_eq!(text_of(&h, "Timeline::fx-text"), Some("fx 2".to_string()));
     drop(h.ui);
 }
 
-/// The selected clip's duration badge ("9.2s", one decimal), at a few lengths.
+/// A rectangle given as (x, y, width, height) in window coordinates, for a named element.
+fn rect_of(h: &Harness, id: &str) -> Option<(f32, f32, f32, f32)> {
+    i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, id)
+        .next()
+        .map(|e| {
+            let p = e.absolute_position();
+            let s = e.size();
+            (p.x, p.y, s.width, s.height)
+        })
+}
+
+/// Two rectangles, each (x, y, width, height), share no pixel.
+fn disjoint(
+    (x1, y1, w1, h1): (f32, f32, f32, f32),
+    (x2, y2, w2, h2): (f32, f32, f32, f32),
+) -> bool {
+    x1 + w1 <= x2 || x2 + w2 <= x1 || y1 + h1 <= y2 || y2 + h2 <= y1
+}
+
+/// The lanes span (LANES_X, LANES_X + 879) horizontally (see `a_long_clip_draws_only_the_part_in_view`).
+const LANES_RIGHT: f32 = LANES_X + 879.0;
+
+/// A rectangle lies inside the lanes' horizontal span.
+fn inside_the_lanes((x, _, w, _): (f32, f32, f32, f32)) -> bool {
+    x >= LANES_X && x + w <= LANES_RIGHT
+}
+
+/// A linked clip with effects (#9, finding 1 of PR #63's review): the fx badge moves clear of
+/// the link mark instead of painting over it.
+#[test]
+fn fx_badge_moves_clear_of_the_link_mark_when_linked() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width: 200.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        linked: true,
+        effect_count: 2,
+        ..Default::default()
+    }])));
+    h.settle();
+    let fx = rect_of(&h, "Timeline::fx-badge").expect("fx badge shown");
+    let link = rect_of(&h, "Timeline::link-icon").expect("link mark shown");
+    assert!(
+        disjoint(fx, link),
+        "fx badge {fx:?} overlaps the link mark {link:?}"
+    );
+    drop(h.ui);
+}
+
+/// The fx badge stays inside the lanes (#9, finding 1) when the clip runs past the view, at a
+/// few scroll positions, the way `a_long_clip_draws_only_the_part_in_view` checks the clip body.
+#[test]
+fn fx_badge_stays_inside_the_lanes_when_the_clip_runs_past_the_view() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width: 2000.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        effect_count: 2,
+        ..Default::default()
+    }])));
+    for scroll in [0.0, 500.0, 1200.0] {
+        h.ui.set_scroll(scroll);
+        h.settle();
+        let fx = rect_of(&h, "Timeline::fx-badge").expect("fx badge shown");
+        assert!(inside_the_lanes(fx), "at scroll {scroll}: {fx:?}");
+    }
+    drop(h.ui);
+}
+
+/// The selected clip's duration badge ("9.2s", one decimal), at a few lengths, in English and
+/// Polish (finding 4 of PR #63's review): the point follows the interface language, like the
+/// spoken duration already does.
 #[test]
 fn duration_badge_shows_one_decimal() {
     let h = Harness::new();
@@ -538,6 +622,16 @@ fn duration_badge_shows_one_decimal() {
             "at {width} px"
         );
     }
+
+    // In Polish, as the clip's spoken duration already does (accessibility.rs:1358, :1376).
+    slint::select_bundled_translation("pl").unwrap();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(48.0 * 9.24)])));
+    h.settle();
+    assert_eq!(
+        text_of(&h, "Timeline::duration-text"),
+        Some("9,2s".to_string())
+    );
+    slint::select_bundled_translation("").unwrap();
     drop(h.ui);
 }
 
@@ -580,8 +674,98 @@ fn duration_badge_follows_a_trim_handle_while_dragging() {
     drop(h.ui);
 }
 
-/// The clip's accessible text adds its effect count (#29), after the duration and before the
-/// layer; a clip without effects keeps the label it already had.
+/// The duration badge stays inside the lanes (finding 3 of PR #63's review) when the clip runs
+/// past the view, at a few scroll positions, mirroring the fx badge's own test above.
+#[test]
+fn duration_badge_stays_inside_the_lanes_when_the_clip_runs_past_the_view() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width: 2000.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        ..Default::default()
+    }])));
+    for scroll in [0.0, 500.0, 1200.0] {
+        h.ui.set_scroll(scroll);
+        h.settle();
+        let badge = rect_of(&h, "Timeline::duration-badge").expect("duration badge shown");
+        assert!(inside_the_lanes(badge), "at scroll {scroll}: {badge:?}");
+    }
+    drop(h.ui);
+}
+
+/// On a clip too narrow for the duration badge's own width plus its margins, the badge is still
+/// shown rather than hidden, and the leading digit is never cut off (finding 3): `x` stays
+/// clamped to the clip's own left edge instead of going negative, as it did before this fix. The
+/// badge can still be wider than the clip (here 34 px against a 22 px clip), which crops its
+/// trailing "s" - reading "0.5" without the unit beats misreading the number itself.
+#[test]
+fn duration_badge_never_shows_a_cut_off_number_on_a_narrow_clip() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        width: 24.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        duration: "0.5 seconds".into(),
+        ..Default::default()
+    }])));
+    h.settle();
+    assert_eq!(
+        text_of(&h, "Timeline::duration-text"),
+        Some("0.5s".to_string()),
+        "the whole number, not a cut-off one"
+    );
+    let badge = rect_of(&h, "Timeline::duration-badge").expect("duration badge shown");
+    let view = rect_of(&h, "Timeline::view").expect("the clip's clip-rect");
+    assert!(
+        badge.0 >= view.0,
+        "badge {badge:?} starts left of the clip's view {view:?}, which would cut the leading digit"
+    );
+    drop(h.ui);
+}
+
+/// On a video clip with sound, the duration badge clears the audio strip along the bottom
+/// (finding 3) instead of sitting on top of the waveform, as `editor.png` showed before the fix.
+/// L3 (lane 2, 56 px tall) has enough room that the clearance is not clamped by the top.
+#[test]
+fn duration_badge_clears_the_audio_strip() {
+    let h = Harness::new();
+    let clip = |wave| TimelineClipView {
+        width: 300.0,
+        lane: 2,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        wave,
+        ..Default::default()
+    };
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(ModelRc::default())])));
+    h.settle();
+    let (_, silent_y, _, silent_h) = rect_of(&h, "Timeline::duration-badge").expect("shown");
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(ModelRc::new(
+        VecModel::from(vec![0.5, 0.5]),
+    ))])));
+    h.settle();
+    let (_, sound_y, _, sound_h) = rect_of(&h, "Timeline::duration-badge").expect("shown");
+
+    // The audio strip is 13 px tall: with sound the badge sits at least that much higher.
+    assert!(
+        silent_y - sound_y >= 13.0,
+        "silent {silent_y}, with sound {sound_y}"
+    );
+    assert_eq!(silent_h, sound_h, "same badge size either way");
+    drop(h.ui);
+}
+
+/// The clip's accessible text adds its effect count (mobile #29), after the duration and before
+/// the layer; a clip without effects keeps the label it already had.
 #[test]
 fn accessible_label_adds_the_effect_count() {
     let h = Harness::new();
