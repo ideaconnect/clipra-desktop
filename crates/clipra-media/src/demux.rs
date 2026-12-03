@@ -56,6 +56,21 @@ impl Packet {
     pub fn is_key(&self) -> bool {
         unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_KEY as i32 != 0 }
     }
+
+    /// The presentation time, in the stream's time base (`AV_NOPTS_VALUE` when not known).
+    pub(crate) fn pts(&self) -> i64 {
+        unsafe { (*self.ptr).pts }
+    }
+
+    /// Another packet on the same data, which is shared, not copied.
+    pub(crate) fn share(&self) -> Result<Packet, MediaError> {
+        // SAFETY: ptr is a valid packet; the clone refers to its data or copies it.
+        let ptr = unsafe { sys::av_packet_clone(self.ptr) };
+        if ptr.is_null() {
+            return Err(MediaError::Unsupported("out of memory".into()));
+        }
+        Ok(Packet { ptr })
+    }
 }
 
 impl Drop for Packet {
