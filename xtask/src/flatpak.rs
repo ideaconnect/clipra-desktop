@@ -326,6 +326,27 @@ dependencies = [
         }
     }
 
+    /// The Flatpak builds the release of the workspace version, as `cargo xtask package` does:
+    /// without `CLIPRA_VERSION` it would be a development build (spec section 22).
+    #[test]
+    fn flatpak_manifest_builds_the_release() {
+        let manifest =
+            std::fs::read_to_string(util::root().join("packaging/flatpak/tech.idct.Clipra.yml"))
+                .unwrap()
+                .replace("\r\n", "\n");
+        let module = &manifest[manifest
+            .find("  - name: clipra\n")
+            .expect("the manifest has a clipra module")..];
+        let version = crate::package::workspace_version().unwrap();
+        let env = format!("        CLIPRA_VERSION: '{version}'\n");
+        assert!(
+            module.contains(&env),
+            "the clipra module builds the release of the workspace version:\n{env}"
+        );
+        assert_eq!(manifest.matches("CLIPRA_VERSION").count(), 1);
+        assert!(module.contains("/app/bin/clipra --version | grep 'development build'"));
+    }
+
     #[test]
     fn checked_in_sources_match_the_lock_file() {
         assert!(
