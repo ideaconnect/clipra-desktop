@@ -611,7 +611,7 @@ component PreviewPane inherits Rectangle {
 
     // Transport: timecode, previous frame, play, next frame, zoom, full screen.
     transport := Rectangle {
-        width: min(root.avail-width, max(frame.width, 480px));
+        width: min(root.avail-width, max(frame.width, 540px));
         x: (root.width - self.width) / 2;
         y: frame.y + frame.height + Theme.space-3;
         height: root.transport-height;
@@ -675,7 +675,7 @@ component PreviewPane inherits Rectangle {
             spacing: Theme.space-1;
             cross-axis-alignment: center;
             // Chip-sized (not the full touch target), like `height` already was: at the
-            // transport's 480 px floor (a 9:16 project) three full-width icon buttons here
+            // transport's 540 px floor (a 9:16 project) three full-width icon buttons here
             // would run into the middle group's "Next frame".
             if EditorState.compare-available: CompareButton {
                 height: Theme.size-chip-height;

@@ -1216,7 +1216,10 @@ fn text_fields_keep_their_keys() {
 
 /// Hold-to-compare (#17): the button shows only while the selected clip has a filter, a pointer
 /// press and release on it turn it on then off, and `\` reaches the shortcuts' press and release
-/// callbacks the same way (typed into a field instead: `text_fields_keep_their_keys`).
+/// callbacks the same way (typed into a field instead: `text_fields_keep_their_keys`). Also
+/// checks that a release carries `control` set when Ctrl was pressed during the hold and `\` let
+/// go first (finding 2 of PR #76's review); `key_released` itself is not reached here, since no
+/// test here builds an `EditorVm`.
 #[test]
 fn hold_to_compare_shows_with_a_filter_and_follows_the_press() {
     let (app, keys) = window();
@@ -1268,18 +1271,42 @@ fn hold_to_compare_shows_with_a_filter_and_follows_the_press() {
     // `\` reaches the shortcuts' press and release callbacks the same way.
     let released = Rc::new(RefCell::new(Vec::new()));
     let log = released.clone();
-    app.on_key_released(move |text, _, _, _| {
-        log.borrow_mut().push(text.to_string());
+    app.on_key_released(move |text, control, _, _| {
+        log.borrow_mut().push((text.to_string(), control));
         true
     });
     app.invoke_focus_shortcuts();
     press(&app, "\\");
     assert_eq!(*keys.borrow(), ["\\"]);
-    assert_eq!(*released.borrow(), ["\\"]);
+    assert_eq!(*released.borrow(), [("\\".to_string(), false)]);
+
+    // Ctrl pressed while `\` is held, `\` let go first: Slint carries the modifiers held at
+    // release time (finding 2 of PR #76's review), so the release still gets `control` set.
+    // `key_released` must not take that as a sign the hold never started a compare.
+    released.borrow_mut().clear();
+    let ctrl = SharedString::from(Key::Control);
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "\\".into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: "\\".into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    settle(&app);
+    // Ctrl's own release reaches the callback too (a different text); only the backslash one matters here.
+    let backslash: Vec<_> = released
+        .borrow()
+        .iter()
+        .filter(|(text, _)| text == "\\")
+        .cloned()
+        .collect();
+    assert_eq!(backslash, [("\\".to_string(), true)]);
 }
 
-/// At the narrowest transport (480 px, a 9:16 project) the right-hand group (compare, zoom, full
-/// screen) does not run into "Next frame".
+/// At the narrowest transport (540 px, a 9:16 project) the right-hand group (compare, zoom, full
+/// screen) does not run into "Next frame", in Polish (finding 1 of PR #76's review): its zoom
+/// chip is the widest label there, two digits being what a 9:16 project shows at this size.
 #[test]
 fn the_narrow_transport_keeps_its_groups_apart() {
     let (app, _) = window();
@@ -1287,6 +1314,8 @@ fn the_narrow_transport_keeps_its_groups_apart() {
     let e = app.global::<EditorState>();
     e.set_compare_available(true);
     e.set_frame_aspect(9.0 / 16.0);
+    slint::select_bundled_translation("pl").unwrap();
+    e.set_zoom_label("Dopasuj · 19%".into());
     settle(&app);
     let rect = |label: &str| {
         let el = ElementHandle::find_by_accessible_label(&app, label)
@@ -1299,11 +1328,11 @@ fn the_narrow_transport_keeps_its_groups_apart() {
     let disjoint = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| {
         a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1
     };
-    let next_frame = rect("Next frame");
+    let next_frame = rect("Następna klatka");
     for label in [
-        "Hold to compare with the original",
-        "Preview zoom Fit · 14%",
-        "Full screen preview",
+        "Przytrzymaj, aby porównać z oryginałem",
+        "Powiększenie podglądu Dopasuj · 19%",
+        "Podgląd na pełnym ekranie",
     ] {
         let r = rect(label);
         assert!(
@@ -1311,6 +1340,7 @@ fn the_narrow_transport_keeps_its_groups_apart() {
             "{label} {r:?} overlaps Next frame {next_frame:?}"
         );
     }
+    slint::select_bundled_translation("").unwrap();
 }
 
 /// What a screen reader says about the controls whose state matters: toggles say whether they

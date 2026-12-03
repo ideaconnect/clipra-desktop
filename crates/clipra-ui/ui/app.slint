@@ -63,7 +63,7 @@ export component AppWindow inherits Window {
 
     // Keyboard shortcuts (spec 3.1): keys no focused control takes come here.
     callback key-pressed(text: string, control: bool, shift: bool, alt: bool) -> bool;
-    // The release of a key the shortcuts took: only hold-to-compare's `\` (#17) uses it today.
+    // The release of a key no focused control took: only hold-to-compare's `\` (#17) uses it today.
     callback key-released(text: string, control: bool, shift: bool, alt: bool) -> bool;
 
     // Whether files dragged in from another app do something on the screen on show (spec

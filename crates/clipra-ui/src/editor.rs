@@ -808,18 +808,19 @@ impl EditorVm {
         true
     }
 
-    /// A key no focused control took was let go (spec section 3.1): only `\` ends the compare.
-    /// Releasing a key that never started one (held with Ctrl or Alt, or typed into a field)
-    /// changes nothing.
+    /// A key no focused control took was let go (spec section 3.1): any release of `\` ends the
+    /// compare, whatever Ctrl or Alt are doing by then. Slint carries the modifiers held at
+    /// release time, not at press, so a release cannot tell whether its press started a compare;
+    /// it does not need to, since `end_compare` is already a no-op when nothing is on.
     pub fn key_released(
         &mut self,
         _ui: &Rc<Ui>,
         text: &str,
-        control: bool,
+        _control: bool,
         _shift: bool,
-        alt: bool,
+        _alt: bool,
     ) -> bool {
-        if control || alt || text != "\\" {
+        if text != "\\" {
             return false;
         }
         self.end_compare();
