@@ -24,7 +24,7 @@ use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, HwDevice, MediaError, StreamKind, VideoDecoder};
 
 pub use crate::backwards::Kept;
-use crate::video_import::{FrameImporter, GpuFrame, upload_frame};
+use crate::video_import::{FrameImporter, GpuFrame};
 
 /// How many decoded frames wait ahead of the playhead.
 const AHEAD: usize = 4;
@@ -520,13 +520,9 @@ fn decode_loop(
             }
             // Frames before the seek target are skipped, except the one just before it, which
             // shows at the target.
-            let mut gpu_frame = if frame.is_vulkan() {
-                importer
-                    .import(frame)
-                    .map_err(|e| MediaError::Unsupported(e.to_string()))?
-            } else {
-                upload_frame(gpu, &frame).map_err(|e| MediaError::Unsupported(e.to_string()))?
-            };
+            let mut gpu_frame = importer
+                .import(frame)
+                .map_err(|e| MediaError::Unsupported(e.to_string()))?;
             gpu_frame.rotation = rotation;
             if let Some(mirror) = mirror {
                 gpu_frame.pts_us = Some(mirror - pts);

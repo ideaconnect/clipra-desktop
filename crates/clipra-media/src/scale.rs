@@ -20,7 +20,7 @@ const SWS_SLACK: usize = 256;
 
 /// Scales a frame in memory (not a GPU frame) to `width` x `height` RGBA.
 pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
-    if frame.is_vulkan() {
+    if frame.is_hardware() {
         return Err(MediaError::Unsupported(
             "scale a frame on the GPU with the compositor".into(),
         ));
@@ -79,7 +79,7 @@ pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, Medi
 /// to P010 when it has more than 8 bits per component, at the same size: the layouts the GPU
 /// import takes. The time and colour description are kept.
 pub fn to_nv12(frame: &Frame) -> Result<Frame, MediaError> {
-    if frame.is_vulkan() {
+    if frame.is_hardware() {
         return Err(MediaError::Unsupported(
             "convert a frame on the GPU with the compositor".into(),
         ));

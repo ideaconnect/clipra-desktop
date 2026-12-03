@@ -422,7 +422,7 @@ fn on_gpu(
                 break;
             };
             times.push(time);
-            if frame.is_vulkan() {
+            if frame.is_hardware() {
                 flush(&mut waiting, &mut estimator)?;
                 gpu_decoded += 1;
                 let picture = importer.import(frame).map_err(unsupported)?;

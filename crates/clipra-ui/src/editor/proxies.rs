@@ -48,12 +48,10 @@ impl EditorVm {
             self.proxies_making.insert(asset.id.clone());
             let id = asset.id.clone();
             let (gpu, hw, cancel) = (ui.ctx.gpu.clone(), ui.ctx.hw.clone(), self.cancel.clone());
-            let ops = ui.ctx.gpu.caps.video;
             ui.ctx
                 .jobs
                 .add(format!("proxy {id}"), Priority::Background, move || {
-                    let outcome =
-                        check_and_make(&source, &out, mode, ops, &gpu, hw.as_deref(), &cancel);
+                    let outcome = check_and_make(&source, &out, mode, &gpu, hw.as_deref(), &cancel);
                     post(move |_| {
                         with_editor(|e, ui| {
                             e.proxies_making.remove(&id);
@@ -95,11 +93,13 @@ impl EditorVm {
     }
 }
 
+/// Makes `source`'s proxy at `out` when `mode` asks for one: under Auto, when the GPU decodes it
+/// neither with Vulkan Video nor with VA-API (`HwDevice::decode_support`, asked here, off the UI
+/// thread, as it opens VA-API the first time).
 fn check_and_make(
     source: &Path,
     out: &Path,
     mode: ProxyMode,
-    ops: clipra_gpu::VideoCodecOps,
     gpu: &Arc<clipra_gpu::SharedDevice>,
     hw: Option<&clipra_media::HwDevice>,
     cancel: &std::sync::atomic::AtomicBool,
@@ -111,7 +111,10 @@ fn check_and_make(
         },
         Err(e) => return Outcome::Failed(e.to_string()),
     };
-    if !needs_proxy(mode, &info, ops) || cancel.load(Ordering::Relaxed) {
+    let support = hw
+        .map(clipra_media::HwDevice::decode_support)
+        .unwrap_or_default();
+    if !needs_proxy(mode, &info, &support) || cancel.load(Ordering::Relaxed) {
         return Outcome::NotNeeded;
     }
     if let Some(dir) = out.parent() {

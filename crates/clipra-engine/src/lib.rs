@@ -6,6 +6,7 @@ pub mod backwards;
 pub mod cache;
 pub mod cutout_file;
 pub mod cutouts;
+mod dmabuf_import;
 pub mod encode_frame;
 pub mod export;
 pub mod face_tracks;

@@ -3,7 +3,11 @@
 //! A frame decoded by Vulkan Video is an `AVVkFrame` on the shared device. [`import_frame`]
 //! waits on the CPU until FFmpeg's decode of it is done, wraps its `VkImage` as a wgpu NV12
 //! (8-bit) or P010 (10-bit) texture, and [`GpuFrame::transition`] gives the command buffer that
-//! moves the image to the layout for sampling.
+//! moves the image to the layout for sampling. A frame decoded by VA-API (#33) is imported as
+//! dma-bufs, a Vulkan image per plane (`crate::dmabuf_import`), which the first
+//! [`GpuFrame::transition`] takes from the external queue family; where the GPU can't import it,
+//! it is copied through memory and uploaded. [`FrameImporter::import`] takes either, and frames
+//! decoded in software, which it uploads ([`upload_frame`]).
 //!
 //! The [`GpuFrame`] keeps FFmpeg's frame (and so its image) alive until the GPU work that
 //! samples it is done ([`GpuFrame::release_after`]), so FFmpeg doesn't decode into it again. It
@@ -15,6 +19,7 @@
 //! with the submission, which FFmpeg's next use waits for.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ash::vk;
 use ash::vk::Handle;
@@ -22,6 +27,8 @@ use clipra_gpu::SharedDevice;
 use clipra_gpu::nv12::{Primaries, Transfer, YuvColor, YuvMatrix, YuvRange};
 use clipra_media::{ColorInfo, Frame, sys};
 use wgpu_hal::vulkan as hal_vk;
+
+use crate::dmabuf_import::{self, DmabufImport};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -33,6 +40,10 @@ pub enum ImportError {
     Wait(vk::Result),
     #[error("the GPU device is not Vulkan")]
     NotVulkan,
+    #[error("sharing a VA-API frame: {0}")]
+    Dmabuf(String),
+    #[error("copying a VA-API frame to memory: {0}")]
+    Download(String),
 }
 
 /// A decoded picture on the GPU, ready to sample plane by plane.
@@ -52,6 +63,11 @@ pub struct GpuFrame {
     image: vk::Image,
     /// FFmpeg's timeline semaphore for the image.
     semaphore: vk::Semaphore,
+    /// The images of a VA-API frame's planes until the first [`GpuFrame::transition`] takes them
+    /// from the external queue family.
+    foreign: Option<[vk::Image; 2]>,
+    /// The decoder's picture, held until the GPU has finished with it: a Vulkan Video frame, or a
+    /// VA surface mapped as dma-bufs.
     frame: Option<Frame>,
 }
 
@@ -65,7 +81,17 @@ impl GpuFrame {
     ///
     /// The signal attaches to the queue's next submission; another thread submitting in the
     /// instant between would carry it a little early.
+    ///
+    /// A VA-API frame's planes are taken from the external queue family the first time, and are
+    /// left in the sampling layout after.
     pub fn transition(&mut self, importer: &FrameImporter) -> Option<wgpu::CommandBuffer> {
+        if let Some(images) = self.foreign.take() {
+            return Some(dmabuf_import::acquire(
+                &importer.gpu,
+                &importer.raw,
+                &images,
+            ));
+        }
         let vk_frame = self.frame.as_ref()?.vk()?;
         let raw = &importer.raw;
         let semaphore = self.semaphore;
@@ -174,13 +200,15 @@ impl GpuFrame {
             rotation,
             image: vk::Image::null(),
             semaphore: vk::Semaphore::null(),
+            foreign: None,
             frame: None,
         }
     }
 
-    /// Whether the frame is FFmpeg's picture, which its decoder needs back (not an upload or a
-    /// copy of its own).
-    pub(crate) fn is_decoders(&self) -> bool {
+    /// Whether the frame is the decoder's picture on the GPU, sampled where it was decoded
+    /// (Vulkan Video's image, or VA-API's surface imported as dma-bufs), which its decoder needs
+    /// back; not an upload or a copy of its own.
+    pub fn is_decoders(&self) -> bool {
         self.frame.is_some()
     }
 
@@ -190,10 +218,15 @@ impl GpuFrame {
     }
 }
 
-/// Imports frames decoded on the shared device.
+/// Puts decoded frames on the shared device.
 pub struct FrameImporter {
     gpu: Arc<SharedDevice>,
     raw: ash::Device,
+    /// VA-API's frames as dma-bufs, where the GPU imports them (`GpuCaps::dmabuf_import`).
+    dmabuf: Option<DmabufImport>,
+    /// Whether the first VA-API frame's way to the GPU was logged, and the first failure.
+    logged_import: AtomicBool,
+    logged_refusal: AtomicBool,
 }
 
 impl FrameImporter {
@@ -202,13 +235,78 @@ impl FrameImporter {
             .ok_or(ImportError::NotVulkan)?
             .raw_device()
             .clone();
-        Ok(Self { gpu, raw })
+        let dmabuf = DmabufImport::new(&gpu);
+        Ok(Self {
+            gpu,
+            raw,
+            dmabuf,
+            logged_import: AtomicBool::new(false),
+            logged_refusal: AtomicBool::new(false),
+        })
     }
 
-    /// Wraps a frame decoded on the shared device as a wgpu texture. Blocks until the decode
-    /// is done.
+    /// A decoded frame on the GPU, ready to sample plane by plane: a Vulkan Video frame wrapped
+    /// as a texture, a VA-API frame imported as dma-bufs (or, where the GPU can't import it,
+    /// copied through memory), a frame in memory uploaded. Blocks until the decode is done.
     pub fn import(&self, frame: Frame) -> Result<GpuFrame, ImportError> {
-        import_frame(&self.gpu, &self.raw, frame)
+        if frame.is_vulkan() {
+            import_frame(&self.gpu, &self.raw, frame)
+        } else if frame.is_vaapi() {
+            self.import_vaapi(frame)
+        } else {
+            upload_frame(&self.gpu, &frame)
+        }
+    }
+
+    /// A VA-API frame's planes imported as dma-bufs, without a copy; else copied to memory and
+    /// uploaded, which the log says the first time.
+    fn import_vaapi(&self, frame: Frame) -> Result<GpuFrame, ImportError> {
+        let shared = match &self.dmabuf {
+            Some(dmabuf) => self.import_dmabuf(dmabuf, &frame),
+            None => Err(ImportError::Dmabuf(
+                "the GPU doesn't import dma-bufs".to_string(),
+            )),
+        };
+        match shared {
+            Ok(gpu_frame) => return Ok(gpu_frame),
+            Err(e) if !self.logged_refusal.swap(true, Ordering::Relaxed) => {
+                log::warn!("VA-API frames are copied through memory: {e}");
+            }
+            Err(_) => {}
+        }
+        let in_memory = frame
+            .download()
+            .map_err(|e| ImportError::Download(e.to_string()))?;
+        upload_frame(&self.gpu, &in_memory)
+    }
+
+    fn import_dmabuf(&self, dmabuf: &DmabufImport, frame: &Frame) -> Result<GpuFrame, ImportError> {
+        let drm = frame
+            .map_drm()
+            .map_err(|e| ImportError::Dmabuf(e.to_string()))?;
+        let planes = dmabuf.import(&self.gpu, &drm)?;
+        if !self.logged_import.swap(true, Ordering::Relaxed) {
+            log::info!(
+                "VA-API frames imported as dma-bufs without a copy (modifier {:#x})",
+                planes.modifier
+            );
+        }
+        let (width, height) = (planes.y.width(), planes.y.height());
+        Ok(GpuFrame {
+            y: planes.y.create_view(&Default::default()),
+            uv: planes.uv.create_view(&Default::default()),
+            texture: planes.y,
+            ten_bit: planes.ten_bit,
+            color: frame.color(),
+            width,
+            height,
+            pts_us: frame.pts_us(),
+            rotation: 0,
+            image: vk::Image::null(),
+            semaphore: vk::Semaphore::null(),
+            foreign: Some(planes.images),
+            frame: Some(drm),
+        })
     }
 }
 
@@ -317,6 +415,7 @@ fn import_frame(
         rotation: 0,
         image,
         semaphore,
+        foreign: None,
         frame: Some(frame),
     })
 }
@@ -433,6 +532,7 @@ pub fn upload_frame(gpu: &SharedDevice, frame: &Frame) -> Result<GpuFrame, Impor
         rotation: 0,
         image: vk::Image::null(),
         semaphore: vk::Semaphore::null(),
+        foreign: None,
         frame: None,
     })
 }

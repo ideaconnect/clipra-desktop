@@ -13,6 +13,8 @@ impl VideoCodecOps {
     pub const ENCODE_H264: u32 = 0x0001_0000;
     pub const ENCODE_H265: u32 = 0x0002_0000;
     pub const ENCODE_AV1: u32 = 0x0004_0000;
+    /// Every decode operation.
+    pub const DECODE: u32 = 0x0000_FFFF;
     /// Every encode operation.
     pub const ENCODE: u32 = 0xFFFF_0000;
 
@@ -21,12 +23,14 @@ impl VideoCodecOps {
     }
 
     /// The operations a value of [`HIDE_VULKAN_VIDEO`] hides: a comma-separated list of what to
-    /// hide, where `encode` is every encode operation. Other words hide nothing.
+    /// hide, where `decode` is every decode operation and `encode` every encode operation. Other
+    /// words hide nothing.
     pub fn hidden_by(value: &str) -> u32 {
         value
             .split(',')
             .map(str::trim)
             .fold(0, |hidden, word| match word {
+                "decode" => hidden | Self::DECODE,
                 "encode" => hidden | Self::ENCODE,
                 _ => hidden,
             })
@@ -109,9 +113,12 @@ impl VideoEncodeExtents {
 /// The developer switch that hides Vulkan Video from the app, so that the fallbacks can be tried
 /// on a machine that has it (CLAUDE.md, Build): `encode` hides the encode operations and their
 /// extents from [`GpuCaps`], so the export screen and the encoders both see a GPU without Vulkan
-/// Video encode. FFmpeg's device keeps its queues. `dmabuf` hides
-/// [`GpuCaps::nv12_dmabuf_modifiers`], so VA-API encoders take their frames in memory (#22)
-/// rather than as Vulkan images (#53).
+/// Video encode; `decode` hides the decode operations, so the decoders, proxies and the first-run
+/// notice see a GPU without Vulkan Video decode and take VA-API where it decodes (#33). FFmpeg's
+/// device keeps its queues. `dmabuf` hides [`GpuCaps::nv12_dmabuf_modifiers`], so VA-API
+/// encoders take their frames in memory (#22) rather than as Vulkan images (#53), and
+/// [`GpuCaps::dmabuf_import`], so VA-API's decoded frames are read back to memory and uploaded
+/// rather than imported.
 pub const HIDE_VULKAN_VIDEO: &str = "CLIPRA_HIDE_VULKAN_VIDEO";
 
 /// Whether a value of [`HIDE_VULKAN_VIDEO`] hides the NV12 images shared as dma-bufs: it lists
@@ -146,6 +153,11 @@ pub struct GpuCaps {
     /// the format's two (no compression metadata), in the driver's order. Empty without the
     /// extensions.
     pub nv12_dmabuf_modifiers: Vec<u64>,
+    /// Dma-bufs can be imported as images with their DRM format modifier
+    /// (`VK_EXT_image_drm_format_modifier`, `VK_KHR_external_memory_fd`,
+    /// `VK_EXT_external_memory_dma_buf`): VA-API's decoded frames reach the compositor this way,
+    /// without a copy (#33). Which modifiers a plane's format takes is asked per frame.
+    pub dmabuf_import: bool,
     /// NV12 and P010 textures can be sampled plane by plane.
     pub nv12: bool,
     pub p010: bool,
@@ -153,11 +165,11 @@ pub struct GpuCaps {
 
 impl GpuCaps {
     pub fn has_video_decode(&self) -> bool {
-        self.video.0 & 0xFFFF != 0
+        self.video.0 & VideoCodecOps::DECODE != 0
     }
 
     pub fn has_video_encode(&self) -> bool {
-        self.video.0 & 0xFFFF_0000 != 0
+        self.video.0 & VideoCodecOps::ENCODE != 0
     }
 }
 
@@ -264,5 +276,40 @@ mod tests {
                 ..extents
             }
         );
+    }
+
+    /// #33: `decode` hides every decode operation and leaves encoding (and its extents) as they
+    /// are; with `encode` it hides both.
+    #[test]
+    fn the_switch_hides_vulkan_video_decode() {
+        assert_eq!(VideoCodecOps::hidden_by("decode"), VideoCodecOps::DECODE);
+        assert_eq!(
+            VideoCodecOps::hidden_by("encode, decode"),
+            VideoCodecOps::DECODE | VideoCodecOps::ENCODE
+        );
+        assert_eq!(VideoCodecOps::hidden_by("Decode"), 0);
+        assert_eq!(VideoCodecOps::hidden_by("decodes"), 0);
+        assert!(!hides_dmabufs("decode"));
+
+        let all = VideoCodecOps(
+            VideoCodecOps::DECODE_H264
+                | VideoCodecOps::DECODE_H265
+                | VideoCodecOps::DECODE_AV1
+                | VideoCodecOps::DECODE_VP9
+                | VideoCodecOps::ENCODE_H264,
+        );
+        let left = VideoCodecOps(all.0 & !VideoCodecOps::hidden_by("decode"));
+        assert_eq!(left.names(), ["encode H.264"]);
+        let extent = EncodeExtent {
+            max_width: 4096,
+            max_height: 4096,
+            granularity_width: 16,
+            granularity_height: 16,
+        };
+        let extents = VideoEncodeExtents {
+            h264: Some(extent),
+            ..VideoEncodeExtents::default()
+        };
+        assert_eq!(extents.only(left), extents);
     }
 }

@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipra_gpu::SharedDevice;
-use clipra_gpu::VideoCodecOps;
 use clipra_gpu::nv12::YuvToRgb;
 use clipra_media::{
-    AudioDecoder, AudioEncoder, Demuxer, HwDevice, MediaError, Muxer, StreamInfo, StreamKind,
-    VideoCodecKind, VideoDecoder, VideoEncoder, VideoEncoderConfig,
+    AudioDecoder, AudioEncoder, DecodeSupport, Demuxer, HwDevice, MediaError, Muxer, Picture,
+    StreamInfo, StreamKind, VideoCodecKind, VideoDecoder, VideoEncoder, VideoEncoderConfig,
+    choose_decoder, decode_op,
 };
 
 use crate::encode_frame::EncodeBridge;
-use crate::video_import::{FrameImporter, upload_frame};
+use crate::video_import::FrameImporter;
 
 /// The Proxies setting (spec section 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -30,25 +30,19 @@ pub enum ProxyMode {
 /// Proxies are 1080 pixels on the short side.
 pub const PROXY_SHORT_SIDE: u32 = 1080;
 
-/// Whether a source with `video` needs a proxy under `mode` on a GPU with `video_ops`.
-pub fn needs_proxy(mode: ProxyMode, video: &StreamInfo, video_ops: VideoCodecOps) -> bool {
+/// Whether a source with `video` needs a proxy under `mode` on a GPU that decodes what `support`
+/// says (`HwDevice::decode_support`: Vulkan Video, and VA-API on the same GPU).
+pub fn needs_proxy(mode: ProxyMode, video: &StreamInfo, support: &DecodeSupport) -> bool {
     match mode {
         ProxyMode::Off => false,
         ProxyMode::Always => short_side(video) > PROXY_SHORT_SIDE,
         ProxyMode::Auto => {
-            let decodable = match video.codec.as_str() {
-                "h264" => video_ops.has(VideoCodecOps::DECODE_H264),
-                "hevc" => video_ops.has(VideoCodecOps::DECODE_H265),
-                "av1" => video_ops.has(VideoCodecOps::DECODE_AV1),
-                "vp9" => video_ops.has(VideoCodecOps::DECODE_VP9),
-                _ => false,
-            };
-            // Hardware decoders take 4:2:0 only (8 or 10 bits); 4:2:2 and 4:4:4 decode in software.
-            let chroma_420 = video.pixel_format.contains("420")
-                || video.pixel_format.starts_with("nv12")
-                || video.pixel_format.starts_with("p010");
+            // Decoded on the GPU as the decoder chooses (Vulkan Video, else VA-API): 4:2:0 at 8
+            // or 10 bits of a codec either decodes. 4:2:2, 4:4:4 and the rest decode in software.
+            let picture = Picture::of(&video.pixel_format);
+            let hardware = choose_decoder(decode_op(&video.codec), picture, support).is_hardware();
             let above_4k = video.width.max(video.height) > 4096;
-            !decodable || !chroma_420 || above_4k
+            !hardware || above_4k
         }
     }
 }
@@ -197,13 +191,9 @@ fn write_proxy(
             .map(|p| (p as f64 * fps as f64 / 1e6).round() as i64)
             .unwrap_or(next_index)
             .max(next_index);
-        let mut gpu_frame = if frame.is_vulkan() {
-            importer
-                .import(frame)
-                .map_err(|e| MediaError::Unsupported(e.to_string()))?
-        } else {
-            upload_frame(gpu, &frame).map_err(|e| MediaError::Unsupported(e.to_string()))?
-        };
+        let mut gpu_frame = importer
+            .import(frame)
+            .map_err(|e| MediaError::Unsupported(e.to_string()))?;
         let transition = gpu_frame.transition(&importer);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         // As the compositor reads the original, so the proxy shows the same picture: HDR

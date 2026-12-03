@@ -1,6 +1,7 @@
 //! VA-API on the app's GPU (ADR 0004, decision 3): FFmpeg's VA-API device, opened on the render
-//! node of the shared Vulkan device, and what its encoders take per codec. The export falls back
-//! to it where Vulkan Video can't encode a codec or a size (`crate::encode`).
+//! node of the shared Vulkan device, what its encoders take per codec and what its decoders
+//! decode. The export falls back to it where Vulkan Video can't encode a codec or a size
+//! (`crate::encode`), and decoding where Vulkan Video can't decode a codec (`crate::decode`).
 //!
 //! FFmpeg can't derive a VA-API device from a Vulkan one (VA-API derives only from DRM), so the
 //! device is opened on the GPU's render node (`GpuCaps::render_node`, found by
@@ -9,6 +10,8 @@
 //! What it encodes is asked from libva itself, loaded at run time: the profile and entry point
 //! that FFmpeg's VA-API encoders take for 8-bit 4:2:0, and the largest surface of that
 //! configuration, compared as FFmpeg compares it (after the codec's alignment, [`alignment`]).
+//! What it decodes too: the profiles FFmpeg's VA-API decoders use for 4:2:0 at 8 and 10 bits,
+//! with a decode entry point and the render target format of that depth ([`decode_support`]).
 //! libva is loaded only once a VA-API device has opened, which takes an FFmpeg built with VA-API,
 //! and that FFmpeg links libva already. Nothing of it is linked at build time, so the bindings
 //! and the Windows build stay as they are.
@@ -17,8 +20,9 @@ use std::ffi::{CString, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use clipra_gpu::{EncodeExtent, VideoEncodeExtents};
+use clipra_gpu::{EncodeExtent, VideoCodecOps, VideoEncodeExtents};
 
+use crate::decode::VaapiDecode;
 use crate::encode::VideoCodecKind;
 use crate::error::{MediaError, check};
 use crate::sys;
@@ -31,6 +35,8 @@ pub struct VaapiDevice {
     /// The codecs its encoders take, each with its largest picture: the surfaces' maximum, and
     /// what FFmpeg rounds a picture's size up to before comparing ([`alignment`]).
     pub encode: VideoEncodeExtents,
+    /// The codecs its decoders decode, at 8 and at 10 bits ([`decode_support`]).
+    pub decode: VaapiDecode,
 }
 
 // FFmpeg's device context is reference counted, and FFmpeg locks what it shares of it.
@@ -38,8 +44,8 @@ unsafe impl Send for VaapiDevice {}
 unsafe impl Sync for VaapiDevice {}
 
 impl VaapiDevice {
-    /// Opens VA-API on the render node `node` and asks what it encodes. `Err` when there is no
-    /// VA-API there (no driver for the GPU, or an FFmpeg built without VA-API).
+    /// Opens VA-API on the render node `node` and asks what it encodes and decodes. `Err` when
+    /// there is no VA-API there (no driver for the GPU, or an FFmpeg built without VA-API).
     pub fn open(node: &Path) -> Result<Self, MediaError> {
         let c_node = CString::new(node.to_string_lossy().as_bytes())
             .map_err(|_| MediaError::Unsupported("a path with a NUL byte".into()))?;
@@ -58,11 +64,17 @@ impl VaapiDevice {
             buf,
             node: node.to_owned(),
             encode: VideoEncodeExtents::default(),
+            decode: VaapiDecode::default(),
         };
         match Libva::load() {
             // SAFETY: `buf` is a live VA-API device context.
-            Ok(va) => device.encode = unsafe { va.encode_extents(buf) },
-            Err(e) => log::info!("VA-API: libva not loaded ({e}), so no VA-API encoder is used"),
+            Ok(va) => unsafe {
+                device.encode = va.encode_extents(buf);
+                device.decode = va.decode_support(buf);
+            },
+            Err(e) => log::info!(
+                "VA-API: libva not loaded ({e}), so no VA-API encoder or decoder is used"
+            ),
         }
         Ok(device)
     }
@@ -89,7 +101,12 @@ const PROFILE_H264_MAIN: Profile = 6;
 const PROFILE_H264_HIGH: Profile = 7;
 const PROFILE_H264_CONSTRAINED_BASELINE: Profile = 13;
 const PROFILE_HEVC_MAIN: Profile = 17;
+const PROFILE_HEVC_MAIN10: Profile = 18;
+const PROFILE_VP9_PROFILE0: Profile = 19;
+const PROFILE_VP9_PROFILE2: Profile = 21;
 const PROFILE_AV1_PROFILE0: Profile = 32;
+const PROFILE_H264_HIGH10: Profile = 36;
+const ENTRYPOINT_VLD: Entrypoint = 1;
 const ENTRYPOINT_ENC_SLICE: Entrypoint = 6;
 const ENTRYPOINT_ENC_PICTURE: Entrypoint = 7;
 const ENTRYPOINT_ENC_SLICE_LP: Entrypoint = 8;
@@ -98,6 +115,7 @@ const CONFIG_ATTRIB_RT_FORMAT: c_int = 0;
 const CONFIG_ATTRIB_ENC_HEVC_BLOCK_SIZES: c_int = 51;
 const ATTRIB_NOT_SUPPORTED: u32 = 0x8000_0000;
 const RT_FORMAT_YUV420: u32 = 0x1;
+const RT_FORMAT_YUV420_10: u32 = 0x100;
 /// `VASurfaceAttribAlignmentSize`.
 const SURFACE_ATTRIB_ALIGNMENT_SIZE: c_int = 10;
 
@@ -229,6 +247,37 @@ impl Libva {
             h265: each(VideoCodecKind::Hevc),
             av1: each(VideoCodecKind::Av1),
         }
+    }
+
+    /// What the VA-API device `buf` decodes ([`VaapiDevice::decode`]): each profile the driver
+    /// decodes (it has the `VLD` entry point for it) with the render target formats of that
+    /// configuration, read by [`decode_support`].
+    ///
+    /// # Safety
+    /// `buf` must be a live VA-API device context.
+    unsafe fn decode_support(&self, buf: *mut sys::AVBufferRef) -> VaapiDecode {
+        // SAFETY: as in `encode_extents`.
+        let display = unsafe {
+            let device = (*buf).data as *mut sys::AVHWDeviceContext;
+            (*((*device).hwctx as *mut DeviceContext)).display
+        };
+        let decoders: Vec<(Profile, u32)> = self
+            .profiles(display)
+            .into_iter()
+            .filter(|&p| self.entrypoints(display, p).contains(&ENTRYPOINT_VLD))
+            .filter_map(|p| {
+                let formats =
+                    self.config_attribute(display, p, ENTRYPOINT_VLD, CONFIG_ATTRIB_RT_FORMAT)?;
+                Some((p, formats))
+            })
+            .collect();
+        let decode = decode_support(&decoders);
+        log::info!(
+            "VA-API decodes {:?} at 8 bits, {:?} at 10 bits",
+            decode.eight_bit.names(),
+            decode.ten_bit.names()
+        );
+        decode
     }
 
     /// The largest picture `codec`'s FFmpeg encoder takes on `display`, or why it doesn't open
@@ -449,6 +498,60 @@ fn pick_entrypoint(driver: &[Entrypoint]) -> Option<Entrypoint> {
     })
 }
 
+/// The VA-API profiles FFmpeg's decoders use for 4:2:0 pictures of the codec with decode
+/// operation `op` ([`VideoCodecOps`]), at 10 bits when `ten_bit` (`vaapi_profile_map` in
+/// libavcodec/vaapi_decode.c): H.264 High (High 10), HEVC Main (Main 10), VP9 Profile 0
+/// (Profile 2), AV1 Profile 0 at both depths. H.264's Main and Constrained Baseline are left out:
+/// a driver that decodes H.264 has High, which phones and cameras record.
+fn decode_profiles(op: u32, ten_bit: bool) -> &'static [Profile] {
+    match (op, ten_bit) {
+        (VideoCodecOps::DECODE_H264, false) => &[PROFILE_H264_HIGH],
+        (VideoCodecOps::DECODE_H264, true) => &[PROFILE_H264_HIGH10],
+        (VideoCodecOps::DECODE_H265, false) => &[PROFILE_HEVC_MAIN],
+        (VideoCodecOps::DECODE_H265, true) => &[PROFILE_HEVC_MAIN10],
+        (VideoCodecOps::DECODE_VP9, false) => &[PROFILE_VP9_PROFILE0],
+        (VideoCodecOps::DECODE_VP9, true) => &[PROFILE_VP9_PROFILE2],
+        (VideoCodecOps::DECODE_AV1, _) => &[PROFILE_AV1_PROFILE0],
+        _ => &[],
+    }
+}
+
+/// The codecs a driver decodes, from its decoding profiles, each with the render target formats
+/// of its `VLD` configuration (`VAConfigAttribRTFormat`; `ATTRIB_NOT_SUPPORTED` when it gives
+/// none, which counts as any): a codec decodes at a depth when one of [`decode_profiles`] is
+/// there with that depth's 4:2:0 format.
+fn decode_support(decoders: &[(Profile, u32)]) -> VaapiDecode {
+    let decodes = |op: u32, ten_bit: bool| {
+        let format = if ten_bit {
+            RT_FORMAT_YUV420_10
+        } else {
+            RT_FORMAT_YUV420
+        };
+        decode_profiles(op, ten_bit).iter().any(|wanted| {
+            decoders.iter().any(|&(profile, formats)| {
+                profile == *wanted && (formats == ATTRIB_NOT_SUPPORTED || formats & format != 0)
+            })
+        })
+    };
+    let ops = |ten_bit: bool| {
+        VideoCodecOps(
+            [
+                VideoCodecOps::DECODE_H264,
+                VideoCodecOps::DECODE_H265,
+                VideoCodecOps::DECODE_AV1,
+                VideoCodecOps::DECODE_VP9,
+            ]
+            .into_iter()
+            .filter(|&op| decodes(op, ten_bit))
+            .fold(0, |all, op| all | op),
+        )
+    };
+    VaapiDecode {
+        eight_bit: ops(false),
+        ten_bit: ops(true),
+    }
+}
+
 /// What FFmpeg's encoder of `codec` rounds a picture's width and height up to before it compares
 /// them with the surfaces' maximum (its `surface_width` and `surface_height`): 16 for H.264
 /// (vaapi_encode_h264.c); a 64-pixel superblock for AV1 (vaapi_encode_av1.c, which never sets
@@ -567,6 +670,54 @@ mod tests {
         assert_eq!(pick_entrypoint(&[]), None);
     }
 
+    /// #33: a codec decodes at a depth when the driver has FFmpeg's profile for it with that
+    /// depth's 4:2:0 render target format.
+    #[test]
+    fn decoding_is_read_from_the_driver_s_profiles() {
+        let (h264, hevc, av1, vp9) = (
+            VideoCodecOps::DECODE_H264,
+            VideoCodecOps::DECODE_H265,
+            VideoCodecOps::DECODE_AV1,
+            VideoCodecOps::DECODE_VP9,
+        );
+        // A driver like Mesa's on a recent AMD GPU: H.264 High, HEVC Main and Main 10, VP9
+        // Profile 0 and 2, AV1 Profile 0 at both depths.
+        let mesa = [
+            (PROFILE_H264_CONSTRAINED_BASELINE, RT_FORMAT_YUV420),
+            (PROFILE_H264_MAIN, RT_FORMAT_YUV420),
+            (PROFILE_H264_HIGH, RT_FORMAT_YUV420),
+            (PROFILE_HEVC_MAIN, RT_FORMAT_YUV420),
+            (PROFILE_HEVC_MAIN10, RT_FORMAT_YUV420_10),
+            (PROFILE_VP9_PROFILE0, RT_FORMAT_YUV420),
+            (PROFILE_VP9_PROFILE2, RT_FORMAT_YUV420_10),
+            (PROFILE_AV1_PROFILE0, RT_FORMAT_YUV420 | RT_FORMAT_YUV420_10),
+        ];
+        let all = decode_support(&mesa);
+        assert_eq!(all.eight_bit, VideoCodecOps(h264 | hevc | av1 | vp9));
+        assert_eq!(all.ten_bit, VideoCodecOps(hevc | av1 | vp9));
+        assert!(all.decodes(hevc, true));
+        assert!(!all.decodes(h264, true), "no High 10");
+        // AV1 Profile 0 at 8 bits only, and HEVC Main 10 without the 10-bit format.
+        let older = [
+            (PROFILE_AV1_PROFILE0, RT_FORMAT_YUV420),
+            (PROFILE_HEVC_MAIN10, RT_FORMAT_YUV420),
+        ];
+        let older = decode_support(&older);
+        assert_eq!(older.eight_bit, VideoCodecOps(av1));
+        assert_eq!(older.ten_bit, VideoCodecOps(0));
+        // H.264 High 10, and a driver that gives no formats (counted as any).
+        let high10 = decode_support(&[(PROFILE_H264_HIGH10, ATTRIB_NOT_SUPPORTED)]);
+        assert_eq!(high10.ten_bit, VideoCodecOps(h264));
+        assert_eq!(high10.eight_bit, VideoCodecOps(0));
+        // Main and Constrained Baseline alone, and nothing at all.
+        let main = [
+            (PROFILE_H264_MAIN, RT_FORMAT_YUV420),
+            (PROFILE_H264_CONSTRAINED_BASELINE, RT_FORMAT_YUV420),
+        ];
+        assert_eq!(decode_support(&main), VaapiDecode::default());
+        assert_eq!(decode_support(&[]), VaapiDecode::default());
+    }
+
     /// The machine's own VA-API, whatever it has: opening the render node of a device that
     /// lists one returns, and what it encodes is printed.
     #[test]
@@ -582,7 +733,12 @@ mod tests {
             return eprintln!("no device file for {major}:{minor}");
         };
         match VaapiDevice::open(&node) {
-            Ok(va) => println!("VA-API on {}: {:?}", va.node.display(), va.encode),
+            Ok(va) => println!(
+                "VA-API on {}: encodes {:?}, decodes {:?}",
+                va.node.display(),
+                va.encode,
+                va.decode
+            ),
             Err(e) => eprintln!("no VA-API on {}: {e}", node.display()),
         }
     }

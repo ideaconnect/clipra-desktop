@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use clipra_gpu::{GpuCaps, VideoCodecOps};
+use clipra_media::{DecodeSupport, Picture, choose_decoder};
 use clipra_ml::{AiModel, ModelCatalog, ModelStore};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -82,9 +83,10 @@ fn labels(model: &AiModel) -> (String, String) {
 }
 
 /// What the GPU or its driver lacks that the app needs, and how to fix it (spec section 19):
-/// Vulkan 1.3, and hardware decoding of H.264 and HEVC (ADR 0004). `hardware_video` is whether
-/// the video device could be made on the GPU at all.
-pub fn first_run_notices(caps: &GpuCaps, hardware_video: bool) -> Vec<(String, String)> {
+/// Vulkan 1.3, and hardware decoding of H.264 and HEVC (ADR 0004), with Vulkan Video or VA-API on
+/// the same GPU as the decoders choose (#33). `decode` is what the GPU decodes
+/// (`HwDevice::decode_support`), `None` when the video device couldn't be made on it at all.
+pub fn first_run_notices(caps: &GpuCaps, decode: Option<&DecodeSupport>) -> Vec<(String, String)> {
     let mut notices = Vec::new();
     let (major, minor) = caps.api_version;
     if (major, minor) < (1, 3) {
@@ -96,7 +98,9 @@ pub fn first_run_notices(caps: &GpuCaps, hardware_video: bool) -> Vec<(String, S
             ),
         ));
     }
-    let decodes = |op: u32| hardware_video && caps.video.has(op);
+    let decodes = |op: u32| {
+        decode.is_some_and(|d| choose_decoder(Some(op), Picture::Yuv420, d).is_hardware())
+    };
     let missing: Vec<&str> = [
         (VideoCodecOps::DECODE_H264, "H.264"),
         (VideoCodecOps::DECODE_H265, "HEVC"),
@@ -161,7 +165,9 @@ fn refresh(ui: &Rc<Ui>) {
         state.set_choices(ModelRc::new(VecModel::from(rows)));
         state.set_total(total_line(choices, ask).into());
     });
-    let notices: Vec<FirstRunNotice> = first_run_notices(&ui.ctx.gpu.caps, ui.ctx.hw.is_some())
+    // Opens VA-API the first time (`HwDevice::vaapi`), once per run.
+    let decode = ui.ctx.hw.as_ref().map(|hw| hw.decode_support());
+    let notices: Vec<FirstRunNotice> = first_run_notices(&ui.ctx.gpu.caps, decode.as_ref())
         .into_iter()
         .map(|(title, body)| FirstRunNotice {
             title: title.into(),
@@ -265,6 +271,7 @@ mod tests {
             encode_extents: clipra_gpu::VideoEncodeExtents::default(),
             render_node: None,
             nv12_dmabuf_modifiers: Vec::new(),
+            dmabuf_import: false,
             nv12: true,
             p010: true,
         }
@@ -329,22 +336,73 @@ mod tests {
         );
     }
 
+    /// What a GPU whose caps are `caps` decodes with Vulkan Video, and VA-API decoding `vaapi`
+    /// (at 8 bits).
+    fn decoding(caps: &GpuCaps, vaapi: u32) -> DecodeSupport {
+        DecodeSupport {
+            vulkan: caps.video,
+            vaapi: clipra_media::VaapiDecode {
+                eight_bit: VideoCodecOps(vaapi),
+                ten_bit: VideoCodecOps(0),
+            },
+        }
+    }
+
     #[test]
     fn a_gpu_with_everything_needs_no_notice() {
         let all = VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265;
-        assert!(first_run_notices(&caps((1, 4), all), true).is_empty());
+        let gpu = caps((1, 4), all);
+        assert!(first_run_notices(&gpu, Some(&decoding(&gpu, 0))).is_empty());
     }
 
     #[test]
     fn missing_decoders_are_named() {
-        let notices = first_run_notices(&caps((1, 3), VideoCodecOps::DECODE_H264), true);
+        let gpu = caps((1, 3), VideoCodecOps::DECODE_H264);
+        let notices = first_run_notices(&gpu, Some(&decoding(&gpu, 0)));
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, "No hardware decoding for HEVC");
 
         let both = VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265;
-        let no_video_device = first_run_notices(&caps((1, 3), both), false);
+        let no_video_device = first_run_notices(&caps((1, 3), both), None);
         assert_eq!(
             no_video_device[0].0,
+            "No hardware decoding for H.264 and HEVC"
+        );
+    }
+
+    /// #33: VA-API decoding on the same GPU counts as hardware decoding, alone or beside Vulkan
+    /// Video; what neither decodes is named, with the same advice.
+    #[test]
+    fn vaapi_decoding_counts_as_hardware() {
+        let (h264, hevc) = (VideoCodecOps::DECODE_H264, VideoCodecOps::DECODE_H265);
+        let none = caps((1, 3), 0);
+        assert!(first_run_notices(&none, Some(&decoding(&none, h264 | hevc))).is_empty());
+        let vulkan_h264 = caps((1, 3), h264);
+        assert!(first_run_notices(&vulkan_h264, Some(&decoding(&vulkan_h264, hevc))).is_empty());
+
+        let notices = first_run_notices(&none, Some(&decoding(&none, h264)));
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "No hardware decoding for HEVC");
+        assert!(
+            notices[0]
+                .1
+                .starts_with("These videos decode on the processor")
+        );
+        // VA-API decoding 10-bit HEVC only doesn't make HEVC hardware-decoded.
+        let ten_bit_only = DecodeSupport {
+            vaapi: clipra_media::VaapiDecode {
+                eight_bit: VideoCodecOps(h264),
+                ten_bit: VideoCodecOps(hevc),
+            },
+            ..decoding(&none, 0)
+        };
+        assert_eq!(
+            first_run_notices(&none, Some(&ten_bit_only))[0].0,
+            "No hardware decoding for HEVC"
+        );
+        // Without the video device nothing decodes on the GPU, whatever it lists.
+        assert_eq!(
+            first_run_notices(&vulkan_h264, None)[0].0,
             "No hardware decoding for H.264 and HEVC"
         );
     }
@@ -352,7 +410,8 @@ mod tests {
     #[test]
     fn an_old_driver_is_named() {
         let all = VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265;
-        let notices = first_run_notices(&caps((1, 2), all), true);
+        let gpu = caps((1, 2), all);
+        let notices = first_run_notices(&gpu, Some(&decoding(&gpu, 0)));
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, "Update your graphics driver");
         assert!(notices[0].1.contains("Vulkan 1.2"));

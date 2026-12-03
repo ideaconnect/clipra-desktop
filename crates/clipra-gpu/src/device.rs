@@ -434,17 +434,18 @@ impl SharedDevice {
         } else {
             None
         };
-        let mut nv12_dmabuf_modifiers = if enabled(c"VK_EXT_image_drm_format_modifier")
+        let mut dmabuf_import = enabled(c"VK_EXT_image_drm_format_modifier")
             && enabled(c"VK_KHR_external_memory_fd")
-            && enabled(c"VK_EXT_external_memory_dma_buf")
-        {
+            && enabled(c"VK_EXT_external_memory_dma_buf");
+        let mut nv12_dmabuf_modifiers = if dmabuf_import {
             nv12_dmabuf_modifiers(&raw_instance, pdev)
         } else {
             Vec::new()
         };
-        if hides_dmabufs(&switch) && !nv12_dmabuf_modifiers.is_empty() {
-            log::warn!("{HIDE_VULKAN_VIDEO}: NV12 dma-buf sharing hidden from the app");
+        if hides_dmabufs(&switch) && (dmabuf_import || !nv12_dmabuf_modifiers.is_empty()) {
+            log::warn!("{HIDE_VULKAN_VIDEO}: dma-buf sharing hidden from the app");
             nv12_dmabuf_modifiers.clear();
+            dmabuf_import = false;
         }
 
         let mut storage = Box::new(FeatureChain {
@@ -471,12 +472,13 @@ impl SharedDevice {
             encode_extents,
             render_node,
             nv12_dmabuf_modifiers,
+            dmabuf_import,
             nv12: features.contains(wgpu::Features::TEXTURE_FORMAT_NV12),
             p010: features.contains(wgpu::Features::TEXTURE_FORMAT_P010),
         };
         log::info!(
             "GPU {} ({} {}), Vulkan {}.{}, video: {:?}, encode extents: {:?}, render node: {:?}, \
-             NV12 dma-buf modifiers: {:x?}",
+             NV12 dma-buf modifiers: {:x?}, dma-buf import: {}",
             caps.adapter_name,
             caps.driver,
             caps.driver_info,
@@ -485,7 +487,8 @@ impl SharedDevice {
             caps.video.names(),
             caps.encode_extents,
             caps.render_node,
-            caps.nv12_dmabuf_modifiers
+            caps.nv12_dmabuf_modifiers,
+            caps.dmabuf_import
         );
 
         Ok(Self {

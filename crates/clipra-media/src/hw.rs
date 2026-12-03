@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use ash::vk::Handle;
 use clipra_gpu::SharedDevice;
 
+use crate::decode::DecodeSupport;
 use crate::error::{MediaError, check};
 use crate::sys;
 use crate::vaapi::VaapiDevice;
@@ -94,7 +95,12 @@ impl HwDevice {
                 };
                 match VaapiDevice::open(&node) {
                     Ok(device) => {
-                        log::info!("VA-API on {}: encodes {:?}", node.display(), device.encode);
+                        log::info!(
+                            "VA-API on {}: encodes {:?}, decodes {:?}",
+                            node.display(),
+                            device.encode,
+                            device.decode
+                        );
                         Some(device)
                     }
                     Err(e) => {
@@ -104,6 +110,15 @@ impl HwDevice {
                 }
             })
             .as_ref()
+    }
+
+    /// What this GPU decodes ([`crate::choose_decoder`]): Vulkan Video's decode operations
+    /// (without what `CLIPRA_HIDE_VULKAN_VIDEO` hides) and what VA-API decodes, which opens it.
+    pub fn decode_support(&self) -> DecodeSupport {
+        DecodeSupport {
+            vulkan: self.gpu.caps.video,
+            vaapi: self.vaapi().map(|va| va.decode).unwrap_or_default(),
+        }
     }
 }
 
