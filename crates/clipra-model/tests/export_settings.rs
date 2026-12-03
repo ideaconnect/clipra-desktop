@@ -86,6 +86,38 @@ fn settings_start_from_the_project() {
     assert_eq!(FrameRate::Fps24, settings.frame_rate);
 }
 
+/// A project's first export (#25, mobile `ExportViewModel`): the codec, quality and captions of
+/// the Export defaults, at the project's resolution and frame rate. No defaults chosen gives the
+/// settings a project started from before.
+#[test]
+fn the_first_export_starts_from_the_defaults() {
+    let format = Format {
+        resolution: Resolution::Uhd,
+        frame_rate: FrameRate::Fps60,
+        ..Format::default()
+    };
+    let defaults = ExportDefaults {
+        codec: VideoCodec::Hevc,
+        quality: ExportQuality::High,
+        captions: CaptionMode::Srt,
+    };
+    assert_eq!(
+        ExportSettings {
+            resolution: Resolution::Uhd,
+            frame_rate: FrameRate::Fps60,
+            codec: VideoCodec::Hevc,
+            quality: ExportQuality::High,
+            captions: CaptionMode::Srt,
+            ..ExportSettings::default()
+        },
+        defaults.for_project(&format)
+    );
+    assert_eq!(
+        ExportSettings::for_project(&format),
+        ExportDefaults::default().for_project(&format)
+    );
+}
+
 /// Desktop: Custom quality is the bitrate typed, whatever the codec, resolution and frame rate,
 /// kept between 0.5 and 200 Mbps.
 #[test]

@@ -1312,3 +1312,33 @@ fn export_says_why_an_option_is_off() {
     app.show().unwrap();
     check_snapshot("export-options-off", &render(&window));
 }
+
+// Settings.
+
+/// Settings' Export defaults (#25) on a GPU that encodes no HEVC: the HEVC card stays, disabled,
+/// and says why, as on Export; AV1, High and Separate .srt are the defaults chosen.
+#[test]
+fn settings_export_defaults() {
+    use clipra_ui::{ExportCodecView, SettingsState};
+
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    let s = app.global::<SettingsState>();
+    let codec = |name: &str, note: &str, available| ExportCodecView {
+        name: name.into(),
+        note: note.into(),
+        available,
+    };
+    s.set_export_codecs(ModelRc::new(VecModel::from(vec![
+        codec("H.264", "Plays everywhere", true),
+        codec("HEVC", "Not on this GPU", false),
+        codec("AV1", "Smallest files", true),
+    ])));
+    s.set_export_codec(2);
+    s.set_export_quality(2);
+    s.set_export_captions(1);
+    app.set_screen(Screen::Settings);
+    app.show().unwrap();
+    check_snapshot("settings-export-defaults", &render(&window));
+}

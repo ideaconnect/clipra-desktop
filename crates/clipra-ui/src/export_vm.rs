@@ -24,7 +24,8 @@ use clipra_media::{
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::export::work::{ExportWork, TimeLeft};
 use clipra_model::export::{
-    CaptionMode, ExportExtra, ExportQuality, ExportSettings, VideoCodec, format_estimate,
+    CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
+    format_estimate,
 };
 use clipra_model::{
     ClipType, Format, FrameRate, Project, Resolution, SetExportSettings, Size, Srt,
@@ -53,14 +54,17 @@ const STRIP_FRAMES: i64 = 12;
 /// How long quitting waits for a cancelled export to delete its partial file.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 
-const QUALITIES: [ExportQuality; 3] = [
+/// The Quality presets, in the row's order (Export, and Settings' Export defaults).
+pub const QUALITIES: [ExportQuality; 3] = [
     ExportQuality::Smaller,
     ExportQuality::Recommended,
     ExportQuality::High,
 ];
 /// The Quality row after the presets: Custom (desktop), a bitrate typed in Mbps.
 const CUSTOM_QUALITY: usize = QUALITIES.len();
-const CAPTION_MODES: [CaptionMode; 3] = [CaptionMode::BurnIn, CaptionMode::Srt, CaptionMode::Off];
+/// The Captions row's modes, in its order (Export, and Settings' Export defaults).
+pub const CAPTION_MODES: [CaptionMode; 3] =
+    [CaptionMode::BurnIn, CaptionMode::Srt, CaptionMode::Off];
 
 /// How this machine encodes a codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,7 +273,7 @@ pub fn codec_notice(
 
 /// How each of [`VideoCodec::ALL`] encodes here, and its encoders' frame limits: what
 /// [`VideoEncoder::available`] lists, the encoders the export opens in that order.
-fn encodings(ui: &Rc<Ui>) -> ([Encoding; 3], [FrameLimits; 3]) {
+pub fn encodings(ui: &Rc<Ui>) -> ([Encoding; 3], [FrameLimits; 3]) {
     let hw = ui.ctx.hw.as_deref();
     // FFmpeg has the OpenH264 encoder and Clipra a download of Cisco's binary for this system.
     let openh264 = openh264::supported() && clipra_ml::codecs::openh264().is_some();
@@ -285,7 +289,7 @@ fn encodings(ui: &Rc<Ui>) -> ([Encoding; 3], [FrameLimits; 3]) {
     )
 }
 
-fn codec_index(codec: VideoCodec) -> usize {
+pub fn codec_index(codec: VideoCodec) -> usize {
     VideoCodec::ALL
         .iter()
         .position(|c| *c == codec)
@@ -330,6 +334,33 @@ pub fn fit(
     }
     fitted.resolution = Resolution::ALL[at];
     fitted
+}
+
+/// The settings Export opens with (mobile `ExportViewModel`): the project's own, kept by its last
+/// export (#58), or for its first export the Export defaults of Settings (`defaults`, #25) at the
+/// project's resolution and frame rate; then what this machine encodes ([`fit`]). The cover
+/// starts at the `playhead`.
+pub fn opening_settings(
+    project: &Project,
+    defaults: Option<ExportDefaults>,
+    playhead: i64,
+    encodings: &[Encoding; 3],
+    limits: &[FrameLimits; 3],
+) -> ExportSettings {
+    let wanted = project
+        .export_settings
+        .clone()
+        .unwrap_or_else(|| defaults.unwrap_or_default().for_project(&project.format));
+    fit(
+        ExportSettings {
+            // Not the very end, where nothing is on screen any more.
+            cover_us: playhead.clamp(0, (project.duration_us() - 1).max(0)),
+            ..wanted
+        },
+        encodings,
+        limits,
+        &project.format,
+    )
 }
 
 /// The Quality row the settings show: their preset, or Custom.
@@ -400,6 +431,21 @@ fn codec_note(codec: VideoCodec, encoding: Encoding) -> String {
         (_, VideoCodec::Hevc) => tr("Smaller files"),
         (_, VideoCodec::Av1) => tr("Smallest files"),
     }
+}
+
+/// The codecs as Export offers them (`encodings`, in [`VideoCodec::ALL`] order): each with what
+/// it is good for; one this machine can't encode is shown disabled, with the reason. Settings'
+/// Export defaults offers the same.
+pub fn codec_views(encodings: &[Encoding; 3]) -> Vec<ExportCodecView> {
+    VideoCodec::ALL
+        .iter()
+        .zip(encodings)
+        .map(|(&codec, &encoding)| ExportCodecView {
+            name: codec_label(codec).into(),
+            note: codec_note(codec, encoding).into(),
+            available: encoding != Encoding::Missing,
+        })
+        .collect()
 }
 
 /// The decimal separator of the interface language.
@@ -692,20 +738,9 @@ impl ExportVm {
         }
         self.outcome = None;
         (self.encodings, self.limits) = encodings(ui);
-        let wanted = project
-            .export_settings
-            .clone()
-            .unwrap_or_else(|| ExportSettings::for_project(&project.format));
-        self.settings = fit(
-            ExportSettings {
-                // Not the very end, where nothing is on screen any more.
-                cover_us: playhead.clamp(0, (project.duration_us() - 1).max(0)),
-                ..wanted
-            },
-            &self.encodings,
-            &self.limits,
-            &project.format,
-        );
+        let defaults = ui.ctx.settings.borrow().export_defaults;
+        self.settings =
+            opening_settings(&project, defaults, playhead, &self.encodings, &self.limits);
         let folder = self.folder.clone().unwrap_or_else(|| ui.ctx.dirs.exports());
         self.out = free_path(&folder, &file_name(&project.name), Path::exists);
         self.left_out.clear();
@@ -1074,13 +1109,7 @@ impl ExportVm {
                 .iter()
                 .position(|f| *f == settings.frame_rate),
         ));
-        state.set_codecs(model(VideoCodec::ALL.iter().zip(self.encodings).map(
-            |(&codec, encoding)| ExportCodecView {
-                name: codec_label(codec).into(),
-                note: codec_note(codec, encoding).into(),
-                available: encoding != Encoding::Missing,
-            },
-        )));
+        state.set_codecs(model(codec_views(&self.encodings)));
         let codec = codec_index(settings.codec);
         state.set_codec(codec as i32);
         state
@@ -1714,6 +1743,101 @@ mod tests {
             ..ExportSettings::default()
         };
         assert_eq!(fit(av1.clone(), &encodings, &NO_LIMITS, &format), av1);
+    }
+
+    const HEVC_HIGH_SRT: ExportDefaults = ExportDefaults {
+        codec: VideoCodec::Hevc,
+        quality: ExportQuality::High,
+        captions: CaptionMode::Srt,
+    };
+
+    /// #25: a project's first export opens with the Export defaults, at the project's resolution
+    /// and frame rate, with the cover at the playhead; without defaults, as before.
+    #[test]
+    fn the_first_export_opens_with_the_export_defaults() {
+        let mut project = project(true, true);
+        project.format.resolution = Resolution::Qhd;
+        project.format.frame_rate = FrameRate::Fps25;
+        let encodings = [Encoding::Hardware; 3];
+        let opened = opening_settings(
+            &project,
+            Some(HEVC_HIGH_SRT),
+            4_000_000,
+            &encodings,
+            &NO_LIMITS,
+        );
+        assert_eq!(
+            opened,
+            ExportSettings {
+                resolution: Resolution::Qhd,
+                frame_rate: FrameRate::Fps25,
+                codec: VideoCodec::Hevc,
+                quality: ExportQuality::High,
+                captions: CaptionMode::Srt,
+                cover_us: 4_000_000,
+                ..ExportSettings::default()
+            }
+        );
+        assert_eq!(
+            opening_settings(&project, None, 4_000_000, &encodings, &NO_LIMITS),
+            ExportSettings {
+                cover_us: 4_000_000,
+                ..ExportSettings::for_project(&project.format)
+            }
+        );
+    }
+
+    /// A default codec this machine can't encode goes through `fit` as a saved one does: H.264,
+    /// with the default quality and captions kept.
+    #[test]
+    fn a_default_codec_this_machine_cannot_encode_opens_as_h264() {
+        let project = project(true, true);
+        let encodings = [Encoding::Hardware, Encoding::Missing, Encoding::Software];
+        let opened = opening_settings(&project, Some(HEVC_HIGH_SRT), 0, &encodings, &NO_LIMITS);
+        assert_eq!(opened.codec, VideoCodec::H264);
+        assert_eq!(opened.quality, ExportQuality::High);
+        assert_eq!(opened.captions, CaptionMode::Srt);
+        // A default resolution follows the project's and moves down as a saved one does.
+        let mut uhd = project.clone();
+        uhd.format.resolution = Resolution::Uhd;
+        let mut limits = NO_LIMITS;
+        limits[0].gpu = gpu(1920, 1088);
+        assert_eq!(
+            opening_settings(&uhd, Some(HEVC_HIGH_SRT), 0, &encodings, &limits).resolution,
+            Resolution::Fhd
+        );
+    }
+
+    /// A project that was exported opens with its own settings, whatever the defaults say.
+    #[test]
+    fn a_project_with_its_own_settings_keeps_them() {
+        let mut project = project(true, true);
+        let own = ExportSettings {
+            resolution: Resolution::Hd,
+            frame_rate: FrameRate::Fps60,
+            codec: VideoCodec::Av1,
+            quality: ExportQuality::Smaller,
+            custom_mbps: Some(9.5),
+            captions: CaptionMode::Off,
+            extras: [ExportExtra::Cover].into(),
+            cover_us: 1_000_000,
+        };
+        project.export_settings = Some(own.clone());
+        let encodings = [Encoding::Hardware; 3];
+        assert_eq!(
+            opening_settings(
+                &project,
+                Some(HEVC_HIGH_SRT),
+                2_000_000,
+                &encodings,
+                &NO_LIMITS
+            ),
+            ExportSettings {
+                cover_us: 2_000_000,
+                ..own.clone()
+            }
+        );
+        assert_eq!(project.export_settings, Some(own));
     }
 
     const NO_LIMITS: [FrameLimits; 3] = [FrameLimits {

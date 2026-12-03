@@ -1,7 +1,8 @@
 //! Settings' view model (spec sections 21 and 22; mobile `SettingsViewModel`): the settings save
-//! at once and apply live, the cache is measured and cleared on a job, the folders open in the
-//! file manager, and "Check for updates" asks GitHub only when clicked. Settings opens over Home
-//! or the editor (Ctrl+, or Home's settings button) and goes back to it.
+//! at once and apply live, the export defaults offer the codecs as Export does, the cache is
+//! measured and cleared on a job, the folders open in the file manager, and "Check for updates"
+//! asks GitHub only when clicked. Settings opens over Home or the editor (Ctrl+, or Home's
+//! settings button) and goes back to it.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -13,10 +14,12 @@ use clipra_engine::proxy::ProxyMode;
 use clipra_engine::settings::{Language, Settings};
 use clipra_engine::updates::{self, Build, CheckError, RELEASES_URL, Release, Status};
 use clipra_ml::{ModelCatalog, ModelStore};
+use clipra_model::export::{ExportDefaults, VideoCodec};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::app::{Ui, post, with_ui};
+use crate::export_vm::{CAPTION_MODES, QUALITIES};
 use crate::tr::{tr, trf};
 use crate::{FolderView, HomeState, Screen, SettingsState, UpdateCheck};
 
@@ -179,6 +182,38 @@ fn proxies_at(index: i32) -> ProxyMode {
     }
 }
 
+/// The export defaults' segments: codec, quality and captions, in the order Export shows them.
+fn export_indices(defaults: ExportDefaults) -> (i32, i32, i32) {
+    let at = |found: Option<usize>| found.unwrap_or(0) as i32;
+    (
+        crate::export_vm::codec_index(defaults.codec) as i32,
+        at(QUALITIES.iter().position(|q| *q == defaults.quality)),
+        at(CAPTION_MODES.iter().position(|c| *c == defaults.captions)),
+    )
+}
+
+/// The export defaults with segment `index` of a row picked in Settings; `None` past its end.
+fn with_codec(defaults: ExportDefaults, index: i32) -> Option<ExportDefaults> {
+    let codec = *VideoCodec::ALL.get(usize::try_from(index).ok()?)?;
+    Some(ExportDefaults { codec, ..defaults })
+}
+
+fn with_quality(defaults: ExportDefaults, index: i32) -> Option<ExportDefaults> {
+    let quality = *QUALITIES.get(usize::try_from(index).ok()?)?;
+    Some(ExportDefaults {
+        quality,
+        ..defaults
+    })
+}
+
+fn with_captions(defaults: ExportDefaults, index: i32) -> Option<ExportDefaults> {
+    let captions = *CAPTION_MODES.get(usize::try_from(index).ok()?)?;
+    Some(ExportDefaults {
+        captions,
+        ..defaults
+    })
+}
+
 thread_local! {
     /// The screen Settings goes back to.
     static BACK_TO: Cell<Screen> = const { Cell::new(Screen::Home) };
@@ -253,7 +288,46 @@ pub fn refresh(ui: &Rc<Ui>) {
     state.set_version(version_text(&BUILD).into());
     state.set_flatpak(clipra_platform::is_flatpak());
     show_update(ui);
+    // OpenH264 first: what it may encode with decides whether H.264 needs it.
     crate::openh264_vm::refresh(ui);
+    show_export_defaults(ui);
+}
+
+/// The export defaults (mobile `ExportDefaults`): the codecs as Export offers them here, and the
+/// codec, quality and captions chosen. A chosen codec this machine can't encode stays chosen,
+/// shown disabled; a first export takes H.264 instead (`export_vm::fit`).
+fn show_export_defaults(ui: &Rc<Ui>) {
+    let defaults = ui.ctx.settings.borrow().export_defaults.unwrap_or_default();
+    let (encodings, _) = crate::export_vm::encodings(ui);
+    let state = ui.window.global::<SettingsState>();
+    state.set_export_codecs(ModelRc::new(VecModel::from(crate::export_vm::codec_views(
+        &encodings,
+    ))));
+    let (codec, quality, captions) = export_indices(defaults);
+    state.set_export_codec(codec);
+    state.set_export_quality(quality);
+    state.set_export_captions(captions);
+}
+
+/// What OpenH264 may encode with changed (a download finished, a removal, the switch): the
+/// export defaults, if they are on screen, offer the codecs again.
+pub fn codecs_changed(ui: &Rc<Ui>) {
+    if ui.window.get_screen() == Screen::Settings {
+        show_export_defaults(ui);
+    }
+}
+
+/// Changes the export defaults with `pick`, a segment of one of their rows, then saves them.
+fn pick_export_default(
+    ui: &Rc<Ui>,
+    index: i32,
+    pick: fn(ExportDefaults, i32) -> Option<ExportDefaults>,
+) {
+    let defaults = ui.ctx.settings.borrow().export_defaults.unwrap_or_default();
+    if let Some(picked) = pick(defaults, index) {
+        change(ui, |s| s.export_defaults = Some(picked));
+    }
+    show_export_defaults(ui);
 }
 
 fn show_update(ui: &Rc<Ui>) {
@@ -401,6 +475,9 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_proxies_changed(|i| with_ui(|ui| change(ui, |s| s.proxies = proxies_at(i))));
     state.on_ask_on_metered_changed(|on| with_ui(|ui| change(ui, |s| s.ask_on_metered = on)));
     state.on_use_gpu_changed(|on| with_ui(|ui| change(ui, |s| s.use_gpu = on)));
+    state.on_export_codec_changed(|i| with_ui(|ui| pick_export_default(ui, i, with_codec)));
+    state.on_export_quality_changed(|i| with_ui(|ui| pick_export_default(ui, i, with_quality)));
+    state.on_export_captions_changed(|i| with_ui(|ui| pick_export_default(ui, i, with_captions)));
     state.on_clear_cache(|| with_ui(clear_cache));
     // The AI models screen opens as from Home.
     state.on_ai_models(|| with_ui(|ui| ui.window.global::<HomeState>().invoke_ai_models()));
@@ -569,6 +646,34 @@ mod tests {
             assert_eq!(proxies_at(proxies_index(mode)), mode);
         }
         assert_eq!(language_at(7), Language::System);
+    }
+
+    /// The export defaults' rows pick what Export's rows do, in the same order, and a pick
+    /// changes only its own row.
+    #[test]
+    fn the_export_defaults_rows_round_trip() {
+        use clipra_model::export::{CaptionMode, ExportQuality};
+        let start = ExportDefaults::default();
+        assert_eq!(export_indices(start), (0, 1, 0));
+        let picked = with_codec(start, 2)
+            .and_then(|d| with_quality(d, 2))
+            .and_then(|d| with_captions(d, 1))
+            .unwrap();
+        assert_eq!(
+            picked,
+            ExportDefaults {
+                codec: VideoCodec::Av1,
+                quality: ExportQuality::High,
+                captions: CaptionMode::Srt,
+            }
+        );
+        assert_eq!(export_indices(picked), (2, 2, 1));
+        assert_eq!(
+            with_quality(picked, 0).map(|d| d.quality),
+            Some(ExportQuality::Smaller)
+        );
+        assert_eq!(with_codec(picked, 3), None);
+        assert_eq!(with_captions(picked, -1), None);
     }
 
     #[test]

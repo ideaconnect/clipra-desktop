@@ -1,5 +1,6 @@
 // Settings (spec section 21; mobile `SettingsScreen`, built from the design system as there is
-// no board): language, proxies, storage and folders, the AI model options, H.264 encoding with
+// no board): language, proxies, the export defaults, storage and folders, the AI model options,
+// H.264 encoding with
 // Cisco's OpenH264 (ADR 0002), privacy and About with Check for updates (spec section 22), the
 // open-source licenses and Slint's attribution (ADR 0002). Desktop: no Clipra Pro, no ads;
 // changes save at once and apply live.
@@ -13,6 +14,7 @@ import { SectionLabel } from "components/controls.slint";
 import { ConfirmDialog, InfoRow, NavRow, Note, ScreenHeader, SwitchRow, TextAction } from "components/rows.slint";
 import { SecondaryButton } from "components/buttons.slint";
 import { DownloadBar, OpenH264State, OpenH264Status } from "openh264.slint";
+import { CodecCard, ExportCodecView } from "export.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { CoffeeButton, SponsorButton } from "components/support.slint";
 
@@ -36,6 +38,18 @@ export global SettingsState {
     callback ask-on-metered-changed(on: bool);
     in-out property <bool> use-gpu: true;
     callback use-gpu-changed(on: bool);
+
+    // Export defaults (mobile `ExportDefaults`): the codec, quality and captions a project's
+    // first export starts with. The codecs as Export offers them, one this machine can't encode
+    // disabled with the reason; the quality 0 Smaller, 1 Recommended, 2 High; the captions 0 Burn
+    // in, 1 Separate .srt, 2 Off.
+    in property <[ExportCodecView]> export-codecs;
+    in property <int> export-codec;
+    callback export-codec-changed(index: int);
+    in-out property <int> export-quality: 1;
+    callback export-quality-changed(index: int);
+    in-out property <int> export-captions;
+    callback export-captions-changed(index: int);
 
     // Storage. The cache size is empty while it is measured.
     in property <string> cache-size;
@@ -82,6 +96,17 @@ component Section inherits VerticalLayout {
     spacing: Theme.space-3;
     SectionLabel {
         text: root.title;
+    }
+    @children
+}
+
+// A labelled setting inside a section (the export defaults' Codec, Quality and Captions).
+component Labelled inherits VerticalLayout {
+    in property <string> title;
+    spacing: Theme.space-2;
+    SectionLabel {
+        text: root.title;
+        small: true;
     }
     @children
 }
@@ -137,6 +162,57 @@ export component SettingsScreen inherits Rectangle {
                     }
                     Note {
                         text: SettingsState.proxies == 0 ? @tr("Clipra makes proxies only for videos this computer can't play smoothly. Export always uses the originals.") : SettingsState.proxies == 1 ? @tr("Clipra makes a proxy of every video. Export always uses the originals.") : @tr("Clipra plays the originals, even where that is slow.");
+                    }
+                }
+
+                // A project's first export starts with these (mobile `ExportDefaults`); one
+                // that was exported keeps its own.
+                Section {
+                    title: @tr("Export defaults");
+                    // More space between the three rows than inside one, as on Export.
+                    VerticalLayout {
+                        spacing: Theme.space-5;
+                        Labelled {
+                            title: @tr("Codec");
+                            HorizontalLayout {
+                                spacing: Theme.space-3;
+                                accessible-role: radio-group;
+                                accessible-label: @tr("Codec");
+                                for codec[i] in SettingsState.export-codecs: CodecCard {
+                                    horizontal-stretch: 1;
+                                    codec: codec;
+                                    selected: i == SettingsState.export-codec;
+                                    clicked => {
+                                        SettingsState.export-codec-changed(i);
+                                    }
+                                }
+                            }
+                        }
+                        Labelled {
+                            title: @tr("Quality");
+                            SegmentedControl {
+                                label: @tr("Quality");
+                                items: [{ label: @tr("Smaller") }, { label: @tr("Recommended") }, { label: @tr("High") }];
+                                current: SettingsState.export-quality;
+                                changed(index) => {
+                                    SettingsState.export-quality-changed(index);
+                                }
+                            }
+                        }
+                        Labelled {
+                            title: @tr("Captions");
+                            SegmentedControl {
+                                label: @tr("Captions");
+                                items: [{ label: @tr("Burn in") }, { label: @tr("Separate .srt") }, { label: @tr("Off") }];
+                                current: SettingsState.export-captions;
+                                changed(index) => {
+                                    SettingsState.export-captions-changed(index);
+                                }
+                            }
+                        }
+                    }
+                    Note {
+                        text: @tr("A project's first export starts with these. Resolution and frame rate follow the project's format.");
                     }
                 }
 
