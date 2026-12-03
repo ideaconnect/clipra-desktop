@@ -245,6 +245,7 @@ fn timeline_of(clip: RenderClip, fps: i32) -> RenderTimeline {
         frame_rate: fps,
         duration_us: DURATION_US,
         background: 0xFF00_0000,
+        blurred_fill: false,
         layers: vec![RenderLayer::new(vec![clip])],
     }
 }

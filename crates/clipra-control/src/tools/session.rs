@@ -67,7 +67,11 @@ pub fn tools() -> Vec<Tool> {
                     ),
                     (
                         "background",
-                        one_of(&BACKGROUNDS, "What shows where no clip covers the frame"),
+                        one_of(
+                            &BACKGROUNDS,
+                            "What shows where no clip covers the frame (blur: the lowest video \
+                            or photo, blurred), and new text cards' colour (default black)",
+                        ),
                     ),
                     (
                         "files",

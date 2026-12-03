@@ -464,7 +464,9 @@ impl EditCommand for Import {
         if asset.kind == MediaKind::Audio {
             return AddSound::new(asset.clip_at(random_id(), self.playhead)).apply(&with_asset);
         }
-        AddToMosaic::new(asset.clip_at(random_id(), 0), random_id()).apply(&with_asset)
+        // Shown whole on a Blur background (#93).
+        let clip = asset.clip_on(random_id(), 0, project.format.background);
+        AddToMosaic::new(clip, random_id()).apply(&with_asset)
     }
 }
 
@@ -517,7 +519,7 @@ fn add_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         Some(t) => t,
         None => call.host.view()?.playhead_us,
     };
-    let mut clip = asset.clip_at(random_id(), start.max(0));
+    let mut clip = asset.clip_on(random_id(), start.max(0), project.format.background);
     if asset.kind != MediaKind::Photo {
         let end = asset.duration_us;
         let from = args.opt_i64("in_us").unwrap_or(0);

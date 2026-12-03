@@ -3,8 +3,8 @@
 
 use clipra_model::text_templates::{TextTemplate, TextTemplates};
 use clipra_model::{
-    ApplyTextTemplate, Clip, ClipType, EditCommand, Keyframe, Keyframed, Layer, MediaRef, Project,
-    TextColors, TextSpec, Transform,
+    ApplyTextTemplate, Background, Clip, ClipType, EditCommand, Keyframe, Keyframed, Layer,
+    MediaRef, Project, TextColors, TextSpec, Transform,
 };
 
 const SEC: i64 = 1_000_000;
@@ -257,4 +257,66 @@ fn the_built_ins_are_the_boards_six() {
             .map(|t| t.id.as_str())
             .collect::<Vec<_>>()
     );
+}
+
+/// Desktop (#93): the project's background is the default colour of text cards, as the spec
+/// says; the mobile app makes every card black.
+#[test]
+fn the_text_card_takes_the_projects_background_with_words_that_stand_out() {
+    let cases = [
+        (Background::Black, TextColors::BLACK, TextColors::WHITE),
+        (Background::White, TextColors::WHITE, TextColors::BLACK),
+        (Background::Yellow, TextColors::YELLOW, TextColors::BLACK),
+        // Blur has no colour of its own: its cards are black, as before.
+        (Background::Blur, TextColors::BLACK, TextColors::WHITE),
+    ];
+    for (background, card, words) in cases {
+        assert_eq!(card, background.color(), "{background:?}");
+        assert_eq!(words, background.words_color(), "{background:?}");
+        let templates = TextTemplates::built_in_on(background);
+        let on = templates.iter().find(|t| t.id == "card").unwrap();
+        assert_eq!(Some(card), on.spec.background, "{background:?}");
+        assert_eq!(words, on.spec.color, "{background:?}");
+        // Everything else is the Text card's own.
+        assert_eq!(
+            TextSpec {
+                color: template("card").spec.color,
+                background: template("card").spec.background,
+                ..on.spec.clone()
+            },
+            template("card").spec
+        );
+        // The other built-ins are as they are.
+        for (on, own) in templates.iter().zip(TextTemplates::built_in()) {
+            if own.id != "card" {
+                assert_eq!(own, on);
+            }
+        }
+    }
+    // In a Black project the Text card is the built-in one.
+    assert_eq!(template("card"), template("card").on(Background::Black));
+}
+
+#[test]
+fn a_text_card_made_in_a_white_project_is_white() {
+    let white = template("card").on(Background::White);
+    let card = white.new_clip("new", "Day two", 0);
+    assert_eq!(ClipType::TextCard, card.r#type);
+    let text = card.text.as_ref().unwrap();
+    assert_eq!(Some(TextColors::WHITE), text.background);
+    assert_eq!(TextColors::BLACK, text.color);
+    // Given to a card, the Text card brings the project's colour too.
+    let applied = applied(&project(), "card", white);
+    assert_eq!(
+        Some(TextColors::WHITE),
+        applied.text.as_ref().unwrap().background
+    );
+}
+
+#[test]
+fn saved_templates_keep_their_own_card_colour() {
+    let saved = TextTemplates::of(&card(), "a").unwrap();
+    for background in [Background::White, Background::Yellow, Background::Blur] {
+        assert_eq!(saved, saved.on(background));
+    }
 }

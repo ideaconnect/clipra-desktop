@@ -41,6 +41,7 @@ fn plays_seeks_and_draws() {
         frame_rate: 30,
         duration_us: 1_200_000,
         background: 0xFF000000,
+        blurred_fill: false,
         layers: vec![RenderLayer::new(vec![clip])],
     });
     // Silent, on wall time, so the timing below does not depend on a sound card's latency.

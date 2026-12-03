@@ -37,6 +37,7 @@ fn timeline(layers: Vec<RenderLayer>) -> RenderTimeline {
         frame_rate: 30,
         duration_us: 2_000_000,
         background: 0,
+        blurred_fill: false,
         layers,
     }
 }

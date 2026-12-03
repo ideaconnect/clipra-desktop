@@ -32,6 +32,10 @@ pub struct RenderTimeline {
     pub duration_us: i64,
     /// ARGB, as the model holds colours.
     pub background: i64,
+    /// The Blur background (#93): behind the layers, the frame and each mosaic cell are filled
+    /// with their lowest video or photo, scaled to cover them and blurred; `background` shows
+    /// where there is none.
+    pub blurred_fill: bool,
     pub layers: Vec<RenderLayer>,
 }
 

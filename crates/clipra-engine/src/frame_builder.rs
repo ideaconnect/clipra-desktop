@@ -22,26 +22,31 @@
 //!
 //! - A clip is planned without its picture: mobile fetches the picture first and skips a clip
 //!   without one; here [`FramePlan::frame`] skips it, which draws the same frame.
+//! - The Blur background (#93), which mobile draws as black, fills the frame and each mosaic
+//!   cell with its lowest video or photo, blurred ([`FramePlan::fills`]).
 //! - The output size is the plan's own, not necessarily the timeline's: geometry, cells, effects
 //!   and transitions are all relative to the frame, so a timeline draws the same at any size.
 
 use std::sync::Arc;
 
 use clipra_gpu::compositor::{
-    AdjustmentDraw, ClipDraw, CutoutDraw, Draw, Frame, Grading, Layer, Look, TransitionDraw,
-    stabilization_matrix,
+    AdjustmentDraw, ClipDraw, CutoutDraw, Draw, FillDraw, Frame, Grading, Layer, Look,
+    TransitionDraw, stabilization_matrix,
 };
 use clipra_gpu::filter_recipes::FilterRecipes;
 use clipra_gpu::passes::GpuLut;
 use clipra_model::cube_lut::CubeLut;
 use clipra_model::kotlin::round_to_int_f32;
 use clipra_model::{
-    CellRect, Cells, ClipGeometry, ColorGrade, Cutout, Effect, Mask, Size, Transform, Transitions,
+    BlendMode, CellRect, Cells, ClipGeometry, ColorGrade, Cutout, Effect, Mask, Size, Transform,
+    Transitions,
 };
 
 use crate::render::live_edits::LiveEdits;
 use crate::render::media::CutoutMasks;
-use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline, RenderTransition};
+use crate::render::timeline::{
+    Picture, RenderClip, RenderSource, RenderTimeline, RenderTransition,
+};
 use crate::source::{ClipRead, Kept, Playback};
 
 /// What one frame draws, before its pictures are known.
@@ -53,6 +58,9 @@ pub struct FramePlan<'t> {
     pub background: [f32; 3],
     /// The draws of each shown layer, L1 first.
     pub layers: Vec<Vec<PlannedDraw<'t>>>,
+    /// The Blur background (#93), when the timeline has it: what fills the frame and its
+    /// mosaic cells behind the layers, in drawing order.
+    pub fills: Vec<PlannedFill<'t>>,
 }
 
 /// One draw of a layer, in the order the layer's clips come.
@@ -63,6 +71,7 @@ pub enum PlannedDraw<'t> {
 }
 
 /// A clip with a picture, at the plan's time (the mobile `prepare` up to its picture).
+#[derive(Clone)]
 pub struct PlannedClip<'t> {
     pub clip: &'t RenderClip,
     /// Keyframed, or as a gesture holds it, then moved by the animation (#21, #33).
@@ -78,6 +87,7 @@ pub struct PlannedClip<'t> {
 }
 
 /// A grade that changes the picture (#28), its LUT, and the Color board's split.
+#[derive(Clone)]
 pub struct PlannedGrade<'t> {
     pub grade: &'t ColorGrade,
     /// The table the grade's LUT names, if it resolved.
@@ -93,6 +103,7 @@ impl PlannedGrade<'_> {
 }
 
 /// A cutout that draws (#50, #51): a chroma key, or the person cutout with its masks.
+#[derive(Clone)]
 pub struct PlannedCutout<'t> {
     pub settings: &'t Cutout,
     pub masks: Option<&'t Arc<dyn CutoutMasks>>,
@@ -125,6 +136,17 @@ pub struct PlannedTransition<'t> {
     /// `None` where a side draws nothing at this time.
     pub from_draw: Option<PlannedClip<'t>>,
     pub to_draw: Option<PlannedClip<'t>>,
+}
+
+/// The Blur background (#93) of a region: a clip's picture filling the frame, or the clip's
+/// mosaic cell, scaled to cover it and blurred, behind the layers.
+pub struct PlannedFill<'t> {
+    /// The clip as it draws at this time, without its cutout; its opacity is the fill's.
+    pub clip: PlannedClip<'t>,
+    /// Whether the clip draws over its fill as it is: alone (not in a transition), opaque,
+    /// blended normally and not cut out. A picture of such a clip that covers its region hides
+    /// the fill, which is then not drawn.
+    pub under_clip: bool,
 }
 
 /// A clip's picture at this frame.
@@ -203,11 +225,17 @@ impl<'t> FramePlan<'t> {
             }
             layers.push(draws);
         }
+        let fills = if timeline.blurred_fill {
+            fills_of(&layers)
+        } else {
+            Vec::new()
+        };
         Self {
             time_us,
             size,
             background: rgb(timeline.background),
             layers,
+            fills,
         }
     }
 
@@ -263,9 +291,44 @@ impl<'t> FramePlan<'t> {
             .collect();
         Frame {
             background: self.background,
+            fills: self
+                .fills
+                .iter()
+                .filter_map(|fill| self.fill_draw(fill, resources))
+                .collect(),
             time: self.time_us as f32 / 1_000_000.0,
             layers,
         }
+    }
+
+    /// A fill of the Blur background (#93), unless the clip's picture isn't there yet or the
+    /// clip hides it.
+    fn fill_draw<'a>(
+        &'a self,
+        fill: &'a PlannedFill<'t>,
+        resources: &'a dyn FrameResources,
+    ) -> Option<FillDraw<'a>> {
+        let ClipDraw {
+            picture,
+            size,
+            corners,
+            crop,
+            opacity,
+            cell,
+            look,
+            ..
+        } = self.clip_draw(&fill.clip, resources)?;
+        if fill.under_clip && covers(corners, cell, self.size) {
+            return None;
+        }
+        Some(FillDraw {
+            picture,
+            size,
+            crop,
+            opacity,
+            cell,
+            look,
+        })
     }
 
     fn clip_draw<'a>(
@@ -361,6 +424,81 @@ impl<'t> FramePlan<'t> {
             to_blend: planned.to.blend,
         }
     }
+}
+
+/// The fills of the Blur background (#93): in the frame and in each mosaic cell, the lowest video
+/// or photo drawn there, L1 up. A transition's sides both fill: the incoming one over the
+/// outgoing one by its progress, so the two cross-fade, and a side that fills alone fades with
+/// it. The frame's fill comes first, under the cells'.
+fn fills_of<'t>(layers: &[Vec<PlannedDraw<'t>>]) -> Vec<PlannedFill<'t>> {
+    let mut fills: Vec<PlannedFill<'t>> = Vec::new();
+    let free = |fills: &[PlannedFill<'t>], planned: &PlannedClip<'t>| {
+        fills_with(planned.clip) && fills.iter().all(|f| f.clip.clip.cell != planned.clip.cell)
+    };
+    let fill = |planned: &PlannedClip<'t>, share: f32, under_clip: bool| PlannedFill {
+        clip: PlannedClip {
+            opacity: planned.opacity * share,
+            cutout: None,
+            ..planned.clone()
+        },
+        under_clip,
+    };
+    for draw in layers.iter().flatten() {
+        match draw {
+            PlannedDraw::Clip(planned) if free(&fills, planned) => {
+                let under_clip = planned.opacity >= 1.0
+                    && planned.clip.blend == BlendMode::Normal
+                    && planned.cutout.is_none();
+                fills.push(fill(planned, 1.0, under_clip));
+            }
+            PlannedDraw::Transition(t) => {
+                let from = t.from_draw.as_ref().filter(|p| free(&fills, p));
+                let to = t.to_draw.as_ref().filter(|p| free(&fills, p));
+                let together =
+                    matches!((from, to), (Some(a), Some(b)) if a.clip.cell == b.clip.cell);
+                if let Some(from) = from {
+                    let share = if together { 1.0 } else { 1.0 - t.progress };
+                    fills.push(fill(from, share, false));
+                }
+                if let Some(to) = to {
+                    fills.push(fill(to, t.progress, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    fills.retain(|f| f.clip.opacity > 0.0);
+    // Stable: the cells' fills keep their order.
+    fills.sort_by_key(|f| f.clip.clip.cell.is_some());
+    fills
+}
+
+/// Whether `clip`'s picture fills the Blur background (#93): videos and photos do; text,
+/// captions and cards don't.
+fn fills_with(clip: &RenderClip) -> bool {
+    matches!(
+        clip.source,
+        RenderSource::Video { .. } | RenderSource::Image(Picture::Photo { .. })
+    )
+}
+
+/// Whether a picture placed at `corners` (frame pixels, as [`ClipDraw::corners`]) covers its
+/// region, the frame or its mosaic `cell`, upright (turned by a quarter or so, it may not).
+fn covers(corners: [[f32; 2]; 4], cell: Option<[f32; 4]>, frame: [u32; 2]) -> bool {
+    // Half a pixel either way.
+    const SLACK: f32 = 0.5;
+    let [tl, tr, bl, br] = corners;
+    let level = (tl[1] - tr[1]).abs() < SLACK && (bl[1] - br[1]).abs() < SLACK;
+    let plumb = (tl[0] - bl[0]).abs() < SLACK && (tr[0] - br[0]).abs() < SLACK;
+    if !level || !plumb {
+        return false;
+    }
+    let [left, top, width, height] = cell.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let (w, h) = (frame[0] as f32, frame[1] as f32);
+    tl[0].min(tr[0]) <= left * w + SLACK
+        && tl[0].max(tr[0]) >= (left + width) * w - SLACK
+        && tl[1].min(bl[1]) <= top * h + SLACK
+        && tl[1].max(bl[1]) >= (top + height) * h - SLACK
 }
 
 /// A clip's values at `time_us`, or `None` when it draws nothing then (no picture of its own, or
@@ -680,6 +818,7 @@ mod tests {
             frame_rate: 30,
             duration_us: 2_000_000,
             background: 0xFF203040,
+            blurred_fill: false,
             layers,
         }
     }
@@ -939,6 +1078,154 @@ mod tests {
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(ahead, ["from", "to", "top"]);
+    }
+
+    fn fill_ids(plan: &FramePlan<'_>) -> Vec<(String, f32)> {
+        plan.fills
+            .iter()
+            .map(|f| (f.clip.clip.id.clone(), f.clip.opacity))
+            .collect()
+    }
+
+    fn blurred(layers: Vec<RenderLayer>) -> RenderTimeline {
+        RenderTimeline {
+            blurred_fill: true,
+            ..timeline(layers)
+        }
+    }
+
+    /// #93: the Blur background fills with the lowest video or photo on screen; drawn pictures
+    /// (text, captions) and sound don't fill it.
+    #[test]
+    fn the_blur_background_fills_with_the_lowest_video_or_photo() {
+        let caption = RenderClip::new("caption", 0, 1_000_000, RenderSource::Drawn(Picture::Blank));
+        let sound = RenderClip::new("sound", 0, 1_000_000, RenderSource::audio("a.m4a", 0));
+        let layers = vec![
+            RenderLayer::new(vec![caption, sound]),
+            RenderLayer::new(vec![video("lowest", 0, 1_000_000, 1_000_000)]),
+            RenderLayer::new(vec![photo("above", 0, 1_000_000)]),
+        ];
+        let fills = |t: &RenderTimeline| fill_ids(&FramePlan::at(t, 500_000, [540, 960], None));
+        let t = blurred(layers.clone());
+        assert_eq!(fills(&t), [("lowest".to_string(), 1.0)]);
+        assert!(FramePlan::at(&t, 500_000, [540, 960], None).fills[0].under_clip);
+        // Hidden layers don't fill it.
+        let mut hidden = layers.clone();
+        hidden[1].hidden = true;
+        assert_eq!(fills(&blurred(hidden)), [("above".to_string(), 1.0)]);
+        // Other backgrounds have no fills.
+        assert!(fills(&timeline(layers)).is_empty());
+        // Nothing to fill with: the background's colour alone.
+        assert!(fills(&blurred(Vec::new())).is_empty());
+    }
+
+    /// A clip the fill shows through or beside (see-through, blended, cut out) can't hide it.
+    #[test]
+    fn a_fill_is_under_its_clip_only_where_the_clip_is_opaque() {
+        let under = |clip: RenderClip| {
+            let t = blurred(vec![RenderLayer::new(vec![clip])]);
+            FramePlan::at(&t, 500_000, [540, 960], None).fills[0].under_clip
+        };
+        assert!(under(photo("plain", 0, 1_000_000)));
+        let mut faded = photo("faded", 0, 1_000_000);
+        faded.opacity = 0.5;
+        assert!(!under(faded));
+        let mut multiplied = photo("multiplied", 0, 1_000_000);
+        multiplied.blend = BlendMode::Multiply;
+        assert!(!under(multiplied));
+        let mut keyed = photo("keyed", 0, 1_000_000);
+        keyed.cutout = Some(RenderCutout {
+            settings: Cutout {
+                key: Some(ChromaKey::default()),
+                ..Cutout::default()
+            },
+            masks: None,
+        });
+        let t = blurred(vec![RenderLayer::new(vec![keyed])]);
+        let plan = FramePlan::at(&t, 500_000, [540, 960], None);
+        // The fill is the whole picture: the cutout stays with the clip.
+        assert!(!plan.fills[0].under_clip && plan.fills[0].clip.cutout.is_none());
+        // The fill fades with its clip.
+        let mut half = photo("half", 0, 1_000_000);
+        half.opacity = 0.5;
+        let t = blurred(vec![RenderLayer::new(vec![half])]);
+        let plan = FramePlan::at(&t, 500_000, [540, 960], None);
+        assert_eq!(fill_ids(&plan), [("half".to_string(), 0.5)]);
+    }
+
+    /// Each mosaic cell fills with its own lowest picture, the frame's fill under them.
+    #[test]
+    fn each_mosaic_cell_has_a_fill_of_its_own() {
+        let in_cell = |id: &str, left: f32| RenderClip {
+            cell: Some(CellRect {
+                left,
+                top: 0.0,
+                width: 0.5,
+                height: 1.0,
+            }),
+            ..photo(id, 0, 1_000_000)
+        };
+        let t = blurred(vec![
+            RenderLayer::new(vec![in_cell("left", 0.0)]),
+            RenderLayer::new(vec![in_cell("right", 0.5), in_cell("left above", 0.0)]),
+            RenderLayer::new(vec![photo("whole", 0, 1_000_000)]),
+        ]);
+        let plan = FramePlan::at(&t, 500_000, [540, 960], None);
+        let ids: Vec<String> = fill_ids(&plan).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["whole", "left", "right"]);
+    }
+
+    /// Across a transition the fills cross-fade: the incoming clip's over the outgoing one's by
+    /// the transition's progress; a side that fills alone fades with it.
+    #[test]
+    fn fills_cross_fade_across_a_transition() {
+        let transition = |from: RenderClip, to: RenderClip| {
+            let mut layer = RenderLayer::new(vec![from, to]);
+            layer.transitions = vec![RenderTransition {
+                easing: Easing::Linear,
+                ..RenderTransition::new("from", "to", 500_000, 1_000_000, "dissolve")
+            }];
+            blurred(vec![layer])
+        };
+        let t = transition(
+            photo("from", 0, 1_000_000),
+            photo("to", 1_000_000, 1_000_000),
+        );
+        let plan = FramePlan::at(&t, 750_000, [540, 960], None);
+        assert_eq!(
+            fill_ids(&plan),
+            [("from".to_string(), 1.0), ("to".to_string(), 0.25)]
+        );
+        assert!(plan.fills.iter().all(|f| !f.under_clip));
+        // Into a caption: the outgoing fill fades out.
+        let caption = RenderClip::new(
+            "to",
+            1_000_000,
+            1_000_000,
+            RenderSource::Drawn(Picture::Blank),
+        );
+        let t = transition(photo("from", 0, 1_000_000), caption);
+        let plan = FramePlan::at(&t, 750_000, [540, 960], None);
+        assert_eq!(fill_ids(&plan), [("from".to_string(), 0.75)]);
+    }
+
+    #[test]
+    fn a_picture_hides_its_fill_only_when_it_covers_its_region_upright() {
+        let frame = [540, 960];
+        let box_at = |l: f32, t: f32, r: f32, b: f32| [[l, t], [r, t], [l, b], [r, b]];
+        assert!(covers(box_at(0.0, 0.0, 540.0, 960.0), None, frame));
+        // Larger than the frame, or mirrored: still covered.
+        assert!(covers(box_at(-100.0, -10.0, 700.0, 1000.0), None, frame));
+        assert!(covers(box_at(540.0, 0.0, 0.0, 960.0), None, frame));
+        // Letterboxed: the fill shows above and below.
+        assert!(!covers(box_at(0.0, 328.0, 540.0, 632.0), None, frame));
+        // Turned: not upright.
+        let turned = [[10.0, 0.0], [540.0, 20.0], [0.0, 960.0], [530.0, 980.0]];
+        assert!(!covers(turned, None, frame));
+        // In a cell, the cell is what it covers.
+        let cell = Some([0.5, 0.0, 0.5, 1.0]);
+        assert!(covers(box_at(270.0, 0.0, 540.0, 960.0), cell, frame));
+        assert!(!covers(box_at(270.0, 100.0, 540.0, 860.0), cell, frame));
     }
 
     #[test]

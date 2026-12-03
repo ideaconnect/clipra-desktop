@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::clip::TextColors;
 use crate::kotlin::round_to_int;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,7 +172,9 @@ impl FrameRate {
     }
 }
 
-/// Fills empty space and is the default colour of text cards. Blur blurs the clip below.
+/// Fills empty space and is the default colour of text cards. Blur fills it with the lowest
+/// video or photo on screen, scaled to cover the frame (or its mosaic cell) and blurred (#93),
+/// and is black where there is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Background {
     #[default]
@@ -179,6 +182,27 @@ pub enum Background {
     White,
     Yellow,
     Blur,
+}
+
+impl Background {
+    /// ARGB of the colour behind the layers and of new text cards (#93). Blur's is black: what
+    /// shows where nothing is blurred, and a card's colour.
+    pub const fn color(self) -> i64 {
+        match self {
+            Background::Black | Background::Blur => TextColors::BLACK,
+            Background::White => TextColors::WHITE,
+            Background::Yellow => TextColors::YELLOW,
+        }
+    }
+
+    /// ARGB of the words of a new text card in [`Background::color`] (#93): white on black,
+    /// black on white and yellow, so they stand out.
+    pub const fn words_color(self) -> i64 {
+        match self {
+            Background::Black | Background::Blur => TextColors::WHITE,
+            Background::White | Background::Yellow => TextColors::BLACK,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
