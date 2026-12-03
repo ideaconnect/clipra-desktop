@@ -542,6 +542,13 @@ export component Timeline inherits Rectangle {
             // The clip's current length while it is trimmed, in seconds: tracks the trim
             // handles live, before the release commits a new duration.
             property <float> duration-seconds: max(0px, c.width - self.trim-start + self.trim-end) / 1px / root.pixels-per-second;
+            // The Missing media label's chip, in clip coordinates: it sits at the label inset,
+            // 3 px above the bottom edge, and is never wider than the clip less 22 px. Kept here,
+            // outside the label's own `if c.missing` branch, so the duration badge can keep
+            // clear of it (#74) from the same numbers the chip is laid out by.
+            property <length> missing-width: min(missing-probe.preferred-width + 10px, max(0px, self.width - 22px));
+            property <length> missing-height: missing-probe.preferred-height + 2px;
+            property <length> missing-y: self.height - self.missing-height - 3px;
 
             x: self.left;
             y: root.lane-top(self.lane);
@@ -555,6 +562,17 @@ export component Timeline inherits Rectangle {
             accessible-item-index: i;
             accessible-item-count: root.clips.length;
             accessible-action-default => { root.clicked(i); }
+
+            // The Missing media label's text, measured for `missing-width` and `missing-height`
+            // and never drawn; only a missing clip reads them.
+            missing-probe := Text {
+                visible: false;
+                accessible-role: none;
+                text: @tr("Clip" => "Missing media");
+                font-family: Theme.clip-label-family;
+                font-size: Theme.clip-label-size;
+                font-weight: Theme.clip-label-weight;
+            }
 
             // Only the part of the clip in view, and 16 px past it so the cut corners stay out
             // of sight, is drawn: a rounded clip renders into a layer of its own size, and a
@@ -834,9 +852,9 @@ export component Timeline inherits Rectangle {
                     if c.missing: Rectangle {
                         missing := Rectangle {
                             x: clip.label-left;
-                            y: clip.height - self.height - 3px;
-                            width: min(missing-text.preferred-width + 10px, max(0px, clip.width - 22px));
-                            height: missing-text.preferred-height + 2px;
+                            y: clip.missing-y;
+                            width: clip.missing-width;
+                            height: clip.missing-height;
                             border-radius: Theme.radius-clip - 2px;
                             // As on mobile: danger words on the dark label chip, which keeps them legible
                             // (8:1; white on the danger fill is under 3:1).
@@ -938,24 +956,11 @@ export component Timeline inherits Rectangle {
                         y: self.tall-lane
                             ? max(0px, clip.height - self.height - (clip.strip ? 16px : 3px))
                             : 4px;
-                        // A copy of the Missing media label's text, measured for the same reason
-                        // as `fx-width-probe`: the label lives in its own `if c.missing` branch.
-                        missing-probe := Text {
-                            visible: false;
-                            accessible-role: none;
-                            text: @tr("Clip" => "Missing media");
-                            font-family: Theme.clip-label-family;
-                            font-size: Theme.clip-label-size;
-                            font-weight: Theme.clip-label-weight;
-                        }
-                        // Whether this badge would paint over the Missing media label: the
-                        // label's box as `missing` above lays it out (at the label inset, 3 px
-                        // above the clip's bottom edge, at most 22 px narrower than the clip).
-                        property <length> missing-right: clip.label-left + min(missing-probe.preferred-width + 10px, max(0px, clip.width - 22px));
-                        property <length> missing-top: clip.height - missing-probe.preferred-height - 2px - 3px;
+                        // Whether this badge would paint over the Missing media label's chip
+                        // (`missing` above, laid out from the same `clip.missing-*` numbers).
                         property <bool> covers-missing: c.missing
-                            && self.x < self.missing-right && self.x + self.width > clip.label-left
-                            && self.y < clip.height - 3px && self.y + self.height > self.missing-top;
+                            && self.x < clip.label-left + clip.missing-width && self.x + self.width > clip.label-left
+                            && self.y < clip.missing-y + clip.missing-height && self.y + self.height > clip.missing-y;
                         // Stays inside the clip's visible span, and off the left trim handle's
                         // 16 px reach (`trim-reach` can go up to 24 px, but the handle's own bar
                         // is 12 px; 16 px leaves the badge clear of the bar with a small margin).

@@ -1022,46 +1022,59 @@ fn duration_badge_stays_off_the_left_trim_handle() {
     drop(h.ui);
 }
 
-/// A selected clip whose file is missing keeps its Missing media chip whole (#74): the chip is
-/// the clip's only way to find the file, so the duration badge never paints over it. On L3 the
-/// badge sits at the bottom, in the chip's own row; on every other lane it sits at the top and
-/// reaches down into the chip's rows. At 120 px the two would overlap, so the badge hides (the
-/// clip's spoken label still gives the duration); at 160 px there is room for both, apart.
-#[test]
-fn duration_badge_leaves_the_missing_media_chip_whole() {
-    let h = Harness::new();
-    let clip = |lane: i32, width: f32, missing: bool| TimelineClipView {
+/// A selected, missing video clip `width` px wide on `lane` is shown, and the duration badge
+/// is either hidden or apart from the Missing media label's chip (#74). Returns whether the badge
+/// shows.
+fn badge_clear_of_missing_label(h: &Harness, lane: i32, width: f32, what: &str) -> bool {
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
         width,
         lane,
         kind: ClipKind::Video,
         label: "clip.mp4".into(),
         selected: true,
-        missing,
+        missing: true,
         ..Default::default()
-    };
+    }])));
+    h.settle();
+    let label = rect_of(h, "Timeline::missing").expect("Missing media label shown");
+    let badge = rect_of(h, "Timeline::duration-badge");
+    if let Some(badge) = badge {
+        assert!(
+            disjoint(label, badge),
+            "{what}: duration {badge:?} overlaps the Missing media label {label:?}"
+        );
+    }
+    badge.is_some()
+}
+
+/// A selected clip whose file is missing keeps its Missing media label whole (#74): the label is
+/// the clip's only way to find the file, so the duration badge never paints over it. On L3 the
+/// badge sits at the bottom, in the label's own row; on every other lane it sits at the top and
+/// reaches down into the label's rows. At 120 px the two would overlap, so the badge hides (the
+/// clip's spoken label still gives the duration); at 160 px there is room for both, apart.
+#[test]
+fn duration_badge_leaves_the_missing_media_label_whole() {
+    let h = Harness::new();
     for lane in 0..6 {
         let layer = format!("L{}", lane + 1);
-        for width in [120.0, 160.0] {
-            h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(lane, width, true)])));
-            h.settle();
-            let chip = rect_of(&h, "Timeline::missing").expect("Missing media chip shown");
-            let badge = rect_of(&h, "Timeline::duration-badge");
-            if width >= 160.0 {
-                assert!(
-                    badge.is_some(),
-                    "{layer} at {width} px: room for both, the badge shows"
-                );
-            }
-            if let Some(badge) = badge {
-                assert!(
-                    disjoint(chip, badge),
-                    "{layer} at {width} px: duration {badge:?} overlaps the chip {chip:?}"
-                );
-            }
-        }
+        assert!(
+            !badge_clear_of_missing_label(&h, lane, 120.0, &format!("{layer} at 120 px")),
+            "{layer} at 120 px: the badge would cover the label, so it hides"
+        );
+        assert!(
+            badge_clear_of_missing_label(&h, lane, 160.0, &format!("{layer} at 160 px")),
+            "{layer} at 160 px: room for both, the badge shows"
+        );
 
-        // The same narrow clip with its file in place keeps its badge: only the chip makes room.
-        h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(lane, 120.0, false)])));
+        // The same narrow clip with its file in place keeps its badge: only the label makes room.
+        h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+            width: 120.0,
+            lane,
+            kind: ClipKind::Video,
+            label: "clip.mp4".into(),
+            selected: true,
+            ..Default::default()
+        }])));
         h.settle();
         assert_eq!(
             duration_badge_count(&h),
@@ -1072,16 +1085,19 @@ fn duration_badge_leaves_the_missing_media_chip_whole() {
 
     // The badge measures the label in the interface language. The Polish one is shorter ("Brak
     // pliku"), so at 150 px, where the English label keeps the badge hidden, both show.
+    for lane in [0, 2] {
+        let what = format!("L{} at 150 px", lane + 1);
+        assert!(
+            !badge_clear_of_missing_label(&h, lane, 150.0, &what),
+            "{what}: the English label leaves no room, the badge hides"
+        );
+    }
     slint::select_bundled_translation("pl").unwrap();
     for lane in [0, 2] {
-        h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(lane, 150.0, true)])));
-        h.settle();
-        let chip = rect_of(&h, "Timeline::missing").expect("Missing media chip shown");
-        let badge = rect_of(&h, "Timeline::duration-badge").expect("Polish, 150 px: badge shown");
+        let what = format!("Polish, L{} at 150 px", lane + 1);
         assert!(
-            disjoint(chip, badge),
-            "Polish, L{} at 150 px: duration {badge:?} overlaps the chip {chip:?}",
-            lane + 1
+            badge_clear_of_missing_label(&h, lane, 150.0, &what),
+            "{what}: the shorter label leaves room, the badge shows"
         );
     }
     slint::select_bundled_translation("").unwrap();
