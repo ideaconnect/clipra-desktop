@@ -1,17 +1,108 @@
 // The Audio tab (TabletEditor--audio-tab; mobile `AudioTab`, with the TabletAudio board's
-// controls; spec section 11): volume in dB and mute, fades, normalize to -14, -16 or -23 LUFS,
-// noise reduction, AI voice cleanup, ducking, beat markers, and detach to a free layer.
+// controls; spec section 11): before and after with the waveform and the loudness readout,
+// volume in dB and mute, fades, normalize to -14, -16 or -23 LUFS, noise reduction, AI voice
+// cleanup, ducking, beat markers, and detach to a free layer.
 
 import { Theme } from "../theme.slint";
 import { Icons } from "../components/base.slint";
 import { IconButton, SecondaryButton } from "../components/buttons.slint";
 import { NumericField } from "../components/controls.slint";
-import { SegmentedControl } from "../components/segmented.slint";
-import { InspectorSlider, InspectorState } from "state.slint";
+import { SegmentedControl, TabStrip } from "../components/segmented.slint";
+import { CompareSideView, InspectorSlider, InspectorState } from "state.slint";
 import { SliderRow, SwitchRow } from "parts.slint";
+
+// Before and after (#18; TabletAudio's compare card, mobile `CompareCard`): the tabs switch the
+// bars and the readout between the clip's media as recorded and what plays, After first. There
+// is no listening switch.
+component CompareCard inherits Rectangle {
+    // The bars: one every 4.8 px, 2.8 px wide with round ends (mobile).
+    private property <length> step: 4.8px;
+    private property <length> stroke: 2.8px;
+    private property <bool> after: tabs.current == 1;
+    private property <CompareSideView> side: self.after ? InspectorState.audio.after : InspectorState.audio.before;
+
+    background: Theme.surface-sunken;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    border-radius: Theme.radius-segment;
+
+    VerticalLayout {
+        padding-left: Theme.space-5;
+        padding-right: Theme.space-5;
+        padding-top: Theme.space-4;
+        padding-bottom: Theme.space-5;
+        spacing: Theme.space-4;
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            tabs := TabStrip {
+                width: 128px;
+                items: [{ label: @tr("Before"), detail: "" }, { label: @tr("After"), detail: "" }];
+                current: 1;
+                segment-height: 28px;
+                inset: 3px;
+                container-radius: Theme.radius-segment;
+                label: @tr("Before and after");
+            }
+            // "-14.0 LUFS" over "peak -1.0 dBTP", or why there is no number.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                if root.side.note != "": Text {
+                    text: root.side.note;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.meta-size;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+                if root.side.note == "": Text {
+                    text: root.side.lufs;
+                    color: Theme.text-primary;
+                    font-family: Theme.meta-family;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+                if root.side.note == "": Text {
+                    text: root.side.peak;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.meta-size;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // The bars, centred; quiet ones dimmed. Decorative: the readout says the numbers.
+        Rectangle {
+            height: 48px;
+            init => {
+                InspectorState.compare-resized(self.width);
+            }
+            changed width => {
+                InspectorState.compare-resized(self.width);
+            }
+            for level[i] in root.side.bars: Rectangle {
+                // Half the bar's length, without its round ends.
+                property <length> half: max(1px, sqrt(min(1, level)) * (parent.height / 2 - 1px));
+                x: i * root.step;
+                y: parent.height / 2 - self.half - root.stroke / 2;
+                width: root.stroke;
+                height: 2 * self.half + root.stroke;
+                border-radius: root.stroke / 2;
+                background: root.after ? (level > root.side.quiet ? Theme.clip-music-wave : Theme.clip-music-wave.with-alpha(0.45)) : (level > root.side.quiet ? Theme.text-secondary-alt : Theme.text-disabled);
+            }
+        }
+    }
+}
 
 export component AudioTab inherits VerticalLayout {
     spacing: Theme.space-4;
+
+    CompareCard { }
 
     HorizontalLayout {
         height: 40px;

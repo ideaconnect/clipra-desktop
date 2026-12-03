@@ -13,9 +13,9 @@ use std::rc::Rc;
 
 use clipra_ui::{
     AnimateTabView, AppWindow, AudioTabView, ChoiceView, ClipInspectorView, ClipKind, ColorTabView,
-    EditorState, HomeState, HueRangeView, InspectorState, InspectorTab, LayerView, MediaItemView,
-    OverlayBox, OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView, SplitLabelView,
-    SplitView, TimelineClipView, TransformOverlayView, TransitionView,
+    CompareSideView, EditorState, HomeState, HueRangeView, InspectorState, InspectorTab, LayerView,
+    MediaItemView, OverlayBox, OverlayPoint, ProjectCardView, Screen, SegmentItem, SpeedTabView,
+    SplitLabelView, SplitView, TimelineClipView, TransformOverlayView, TransitionView,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -513,6 +513,22 @@ fn editor_sample(app: &AppWindow) {
     e.set_playhead(7.4 * pps);
 }
 
+/// One side of the Audio tab's compare card (#18): 54 bars (a 320 px inspector's card) of
+/// speech in bursts at `scale`, and its readout.
+fn compare_side(scale: f32, lufs: &str, peak: &str) -> CompareSideView {
+    const BURST: [f32; 11] = [
+        0.02, 0.3, 0.62, 0.81, 0.55, 1.0, 0.47, 0.7, 0.36, 0.06, 0.02,
+    ];
+    let bars: Vec<f32> = (0..54).map(|i| BURST[i % BURST.len()] * scale).collect();
+    CompareSideView {
+        quiet: scale * 0.1,
+        bars: ModelRc::new(VecModel::from(bars)),
+        lufs: lufs.into(),
+        peak: peak.into(),
+        note: SharedString::new(),
+    }
+}
+
 /// The inspector on sunset.mp4 (TabletEditor board and its tab states), and its handles on the
 /// preview: the whole frame, which is 540 × 303.75 at (24, 12) of the preview at 1280 × 800.
 fn inspector_sample(app: &AppWindow) {
@@ -604,6 +620,10 @@ fn inspector_sample(app: &AppWindow) {
         ..Default::default()
     });
     i.set_audio(AudioTabView {
+        // The compare card (#18), on After: the TabletAudio board's speech in bursts, normalized
+        // to -14 LUFS; Before is the same speech quieter, as recorded.
+        before: compare_side(0.42, "-22.8 LUFS", "peak -3.1 dBTP"),
+        after: compare_side(0.89, "-14.0 LUFS", "peak -1.0 dBTP"),
         volume: 1.0,
         volume_text: "0.0 dB".into(),
         fade_in: "0.5".into(),
@@ -993,6 +1013,26 @@ fn color_tab_split_shows_on_the_preview() {
 #[test]
 fn audio_tab_matches_the_board() {
     inspector_tab_matches_the_board(InspectorTab::Audio, 2, "editor-audio");
+}
+
+/// The Audio tab in Polish at the inspector's narrowest (its default 320 px), to see that the
+/// compare card's readout fits beside its tabs (#18).
+#[test]
+fn audio_tab_in_polish_fits() {
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    editor_sample(&app);
+    slint::select_bundled_translation("pl").expect("bundled translations");
+    let i = app.global::<InspectorState>();
+    let mut audio = i.get_audio();
+    audio.before = compare_side(0.42, "-22,8 LUFS", "szczyt -3,1 dBTP");
+    audio.after = compare_side(0.89, "-14,0 LUFS", "szczyt -1,0 dBTP");
+    i.set_audio(audio);
+    i.set_tab(InspectorTab::Audio);
+    i.set_tab_index(2);
+    app.set_screen(Screen::Editor);
+    app.show().unwrap();
+    check_snapshot("editor-audio-pl", &render(&window));
 }
 
 #[test]
