@@ -51,6 +51,8 @@ struct Harness {
     window: Rc<MinimalSoftwareWindow>,
     ui: TimelineTestWindow,
     events: Rc<RefCell<Vec<Event>>>,
+    /// The pixels `settle()` last rendered, so a test can read one back (#63).
+    pixels: RefCell<Vec<slint::platform::software_renderer::PremultipliedRgbaColor>>,
 }
 
 impl Harness {
@@ -103,7 +105,16 @@ impl Harness {
         ui.on_layer_visibility_toggled(move |l| e.borrow_mut().push(Event::LayerHidden(l)));
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(1000, 271));
-        let harness = Self { window, ui, events };
+        let pixels = RefCell::new(vec![
+            slint::platform::software_renderer::PremultipliedRgbaColor::default();
+            1000 * 271
+        ]);
+        let harness = Self {
+            window,
+            ui,
+            events,
+            pixels,
+        };
         harness.settle();
         harness
     }
@@ -111,13 +122,18 @@ impl Harness {
     fn settle(&self) {
         slint::platform::update_timers_and_animations();
         self.window.request_redraw();
+        let mut pixels = self.pixels.borrow_mut();
         self.window.draw_if_needed(|renderer| {
-            let mut pixels = vec![
-                slint::platform::software_renderer::PremultipliedRgbaColor::default();
-                1000 * 271
-            ];
-            renderer.render(&mut pixels, 1000);
+            renderer.render(pixels.as_mut_slice(), 1000);
         });
+    }
+
+    /// The colour `settle()` last rendered at (x, y) in window coordinates, as (red, green,
+    /// blue): every fill this file reads is opaque, so alpha does not matter.
+    fn pixel_rgb(&self, x: f32, y: f32) -> (u8, u8, u8) {
+        let pixels = self.pixels.borrow();
+        let c = pixels[y.round() as usize * 1000 + x.round() as usize];
+        (c.red, c.green, c.blue)
     }
 
     fn send(&self, event: WindowEvent) {
@@ -929,6 +945,79 @@ fn accessible_label_adds_the_effect_count() {
         text_of(&h, "Timeline::clip"),
         Some("Video clip.mp4, 9.2 seconds, 2 effects, layer L1".to_string()),
         "several effects, plural"
+    );
+    drop(h.ui);
+}
+
+/// The keyframe markers paint over the duration badge instead of being painted under it (#9,
+/// PR #63 round 3): the badge used to be drawn after them, so on every lane shorter than L3 it
+/// covered the diamonds underneath. Mobile keeps the markers on top of the badge
+/// (Timeline.kt:778-793, after the badge at :766-776).
+#[test]
+fn keyframe_marker_paints_over_the_duration_badge() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        width: 300.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        keyframes: ModelRc::new(VecModel::from(vec![270.0])),
+        ..Default::default()
+    }])));
+    h.settle();
+
+    let marker = rect_of(&h, "Timeline::marker").expect("keyframe marker shown");
+    let badge = rect_of(&h, "Timeline::duration-badge").expect("duration badge shown");
+    assert!(
+        !disjoint(marker, badge),
+        "test setup: the marker {marker:?} should overlap the badge {badge:?}"
+    );
+
+    // The diamond's own centre, inside the marker (x + 12, y + 7; see
+    // `crates/clipra-ui/ui/timeline.slint`'s keyframe `Path`).
+    let (r, g, b) = h.pixel_rgb(marker.0 + 12.0, marker.1 + 7.0);
+    assert!(
+        r > 200 && g > 200 && b > 200,
+        "expected the keyframe's white (Theme.text-primary, #F4F3EF) on top, got ({r}, {g}, {b})"
+    );
+    drop(h.ui);
+}
+
+/// The duration badge never starts inside the left trim handle's reach (#9, PR #63 round 3):
+/// moving the badge below the keyframe markers and the trim handles also puts the handles on
+/// top of it, so a badge starting inside the handle's 12 px bar would have its leading digit
+/// cut by the handle instead. Hidden below 16 px of clearance from the clip's own left edge,
+/// the same floor the badge already keeps from the right edge.
+#[test]
+fn duration_badge_stays_off_the_left_trim_handle() {
+    let h = Harness::new();
+    let clip = |width: f32| TimelineClipView {
+        width,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        ..Default::default()
+    };
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(56.0)])));
+    h.settle();
+    assert_eq!(
+        duration_badge_count(&h),
+        0,
+        "56 px: would start inside the left trim handle's reach, hidden"
+    );
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(70.0)])));
+    h.settle();
+    let clip_rect = rect_of(&h, "Timeline::clip").expect("clip shown");
+    let badge = rect_of(&h, "Timeline::duration-badge").expect("duration badge shown at 70 px");
+    assert!(
+        badge.0 - clip_rect.0 >= 15.0,
+        "badge at {} should sit at least 16 px into the clip at {}",
+        badge.0,
+        clip_rect.0
     );
     drop(h.ui);
 }

@@ -531,6 +531,10 @@ export component Timeline inherits Rectangle {
             property <bool> chip: root.chip-label(c.kind);
             property <length> label-left: c.selected ? 16px : 6px;
             property <bool> strip: c.kind == ClipKind.video && c.wave.length > 0;
+            // Whether the "fx N" badge shows at all: used both to draw it and to size the room
+            // the duration badge leaves for it on a short lane, so the two conditions cannot
+            // drift apart.
+            property <bool> fx: c.effect-count > 0 && c.width >= 90px;
             // Trim handles on the selected clip: drag one to move that edge. The bars are 12 px;
             // what takes the pointer reaches 24 px into the clip (WCAG 2.5.8) when the clip is
             // wide enough to keep a middle to move it by.
@@ -706,7 +710,7 @@ export component Timeline inherits Rectangle {
                     // wide enough to have room for it. Drawn after the label (mobile's own order,
                     // Timeline.kt:749-763 after the label Row at :713-732), so it stays on top of
                     // a long label's chip; moved clear of the link mark when both show.
-                    if c.effect-count > 0 && c.width >= 90px: fx-badge := Rectangle {
+                    if clip.fx: fx-badge := Rectangle {
                         width: fx-text.preferred-width + 10px;
                         height: fx-text.preferred-height + 2px;
                         x: clip.view-end - self.width - (c.selected ? 16px : 6px) - (c.linked ? 15px : 0px);
@@ -891,6 +895,66 @@ export component Timeline inherits Rectangle {
                         }
                     }
 
+                    // The selected clip's duration ("9.2s"): sticks to the clip's visible right
+                    // edge (`clip.view-end`, the same trick the "fx N" badge above uses), and
+                    // tracks the clip's live width during a trim rather than the model's
+                    // pre-trim `c.width`, so it never lags behind an outward trim drag. On L3
+                    // (56 px tall, the only lane with room on both rows) it sits at the bottom,
+                    // clear of the audio strip when the clip has one. A shorter lane has no room
+                    // for that next to the "fx N" badge and the link mark at the top, so there it
+                    // moves up next to them instead, clear of both - mobile's own shape for a
+                    // short lane (Timeline.kt:710, :731). Hidden entirely, rather than shown with
+                    // a cropped number, when the clip's visible part is narrower than the badge
+                    // itself: the clip's spoken accessible label gives the duration either way.
+                    // Drawn here, above the keyframe markers and the trim handles below, so both
+                    // stay on top of it rather than it covering them; kept off the left trim
+                    // handle's reach by the same 16 px floor it already keeps from the right edge.
+                    if c.selected: duration-badge := Rectangle {
+                        property <bool> tall-lane: clip.height >= Theme.lane-l3-height;
+                        // A copy of the fx badge's text, measured only to know how much room it
+                        // takes on a short lane (`fx-text` lives in a separate, sibling `if`
+                        // branch, which Slint does not let another branch's binding reach into).
+                        fx-width-probe := Text {
+                            visible: false;
+                            accessible-role: none;
+                            text: "fx " + c.effect-count;
+                            font-family: Theme.clip-label-family;
+                            font-size: Theme.clip-label-size;
+                            font-weight: Theme.clip-label-weight;
+                        }
+                        // Room the top-right badges take on a short lane: the fx badge's own
+                        // width and margin (plus its own link-mark offset when linked), or, when
+                        // there is no fx badge, just the link mark's width and margin; plus a
+                        // 4 px gap to this badge. Irrelevant on L3.
+                        property <length> top-clearance: self.tall-lane ? 0px
+                            : clip.fx
+                                ? fx-width-probe.preferred-width + 10px + (c.linked ? 15px : 0px) + 4px
+                                : c.linked ? 15px : 0px;
+                        width: duration-text.preferred-width + 10px;
+                        height: duration-text.preferred-height + 4px;
+                        x: clip.view-end - self.width - 16px - self.top-clearance;
+                        y: self.tall-lane
+                            ? max(0px, clip.height - self.height - (clip.strip ? 16px : 3px))
+                            : 4px;
+                        // Stays inside the clip's visible span, and off the left trim handle's
+                        // 16 px reach (`trim-reach` can go up to 24 px, but the handle's own bar
+                        // is 12 px; 16 px leaves the badge clear of the bar with a small margin).
+                        visible: self.x >= max(clip.view-start, 16px);
+                        border-radius: Theme.radius-clip - 2px;
+                        background: Theme.accent;
+                        duration-text := Text {
+                            x: 5px;
+                            width: parent.width - 10px;
+                            // Kept in the accessible tree (no `accessible-role: none`), same
+                            // reason as `fx-text` above: the tests read it directly.
+                            text: root.seconds-badge(clip.duration-seconds);
+                            color: Theme.on-accent;
+                            font-family: Theme.clip-label-family;
+                            font-size: Theme.clip-label-size;
+                            font-weight: Theme.clip-label-weight;
+                        }
+                    }
+
                     // Keyframes on the selected clip (#21): click one to go to it, drag it to move it.
                     // The diamond is 10 px; what takes the pointer is 24 x 24 around it (WCAG 2.5.8).
                     if c.selected: Rectangle {
@@ -1007,62 +1071,6 @@ export component Timeline inherits Rectangle {
                                 }
                                 clip.trim-end = 0;
                             }
-                        }
-                    }
-
-                    // The selected clip's duration ("9.2s"): sticks to the clip's visible right
-                    // edge (`clip.view-end`, the same trick the "fx N" badge above uses), and
-                    // tracks the clip's live width during a trim rather than the model's
-                    // pre-trim `c.width`, which used to leave the badge behind an outward drag
-                    // (round 2, finding 3). On L3 (56 px tall, the only lane with room on both
-                    // rows) it sits at the bottom, clear of the audio strip when the clip has
-                    // one. A shorter lane has no room for that next to the "fx N" badge and the
-                    // link mark at the top (round 2, finding 1), so there it moves up next to
-                    // them instead, clear of both - mobile's own shape for a short lane
-                    // (Timeline.kt:710, :731). Hidden entirely, rather than shown with a cropped
-                    // number, when the clip's visible part is narrower than the badge itself
-                    // (round 2, finding 2): the clip's spoken accessible label gives the
-                    // duration either way.
-                    if c.selected: duration-badge := Rectangle {
-                        property <bool> tall-lane: clip.height >= Theme.lane-l3-height;
-                        // A copy of the fx badge's text, measured only to know how much room it
-                        // takes on a short lane (`fx-text` lives in a separate, sibling `if`
-                        // branch, which Slint does not let another branch's binding reach into).
-                        fx-width-probe := Text {
-                            visible: false;
-                            accessible-role: none;
-                            text: "fx " + c.effect-count;
-                            font-family: Theme.clip-label-family;
-                            font-size: Theme.clip-label-size;
-                            font-weight: Theme.clip-label-weight;
-                        }
-                        // Room the top-right badges take on a short lane: the fx badge's own
-                        // width and margin (plus its own link-mark offset when linked), or, when
-                        // there is no fx badge, just the link mark's width and margin; plus a
-                        // 4 px gap to this badge. Irrelevant on L3.
-                        property <length> top-clearance: self.tall-lane ? 0px
-                            : (c.effect-count > 0 && c.width >= 90px)
-                                ? fx-width-probe.preferred-width + 10px + (c.linked ? 15px : 0px) + 4px
-                                : c.linked ? 15px : 0px;
-                        width: duration-text.preferred-width + 10px;
-                        height: duration-text.preferred-height + 4px;
-                        x: clip.view-end - self.width - 16px - self.top-clearance;
-                        y: self.tall-lane
-                            ? max(0px, clip.height - self.height - (clip.strip ? 16px : 3px))
-                            : 4px;
-                        visible: self.x >= clip.view-start;
-                        border-radius: Theme.radius-clip - 2px;
-                        background: Theme.accent;
-                        duration-text := Text {
-                            x: 5px;
-                            width: parent.width - 10px;
-                            // Kept in the accessible tree (no `accessible-role: none`), same
-                            // reason as `fx-text` above: the tests read it directly.
-                            text: root.seconds-badge(clip.duration-seconds);
-                            color: Theme.on-accent;
-                            font-family: Theme.clip-label-family;
-                            font-size: Theme.clip-label-size;
-                            font-weight: Theme.clip-label-weight;
                         }
                     }
 
