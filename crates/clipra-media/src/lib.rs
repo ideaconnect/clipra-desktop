@@ -17,6 +17,7 @@ mod fingerprint;
 mod frame;
 mod hw;
 pub mod openh264;
+mod photo;
 mod scale;
 mod vaapi;
 
@@ -24,7 +25,7 @@ pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
 pub use decode::{
     DecodePath, DecodeSupport, Picture, VaapiDecode, VideoDecoder, choose_decoder, decode_op,
 };
-pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
+pub use demux::{Demuxer, GridTile, Packet, StreamInfo, StreamKind, TileGrid};
 pub use encode::{
     AudioEncoder, EncodeSupport, EncoderBackend, EncoderChoice, FrameLimit, Muxer, SoftwareLimit,
     VideoCodecKind, VideoEncoder, VideoEncoderConfig, choose_encoders, copy_sound,
@@ -33,6 +34,7 @@ pub use error::MediaError;
 pub use fingerprint::{fingerprint, fingerprint_reader};
 pub use frame::{ColorInfo, Frame, VkFrameRef};
 pub use hw::HwDevice;
+pub use photo::read_photo;
 pub use scale::{RgbaImage, fit, to_nv12, to_rgba};
 pub use vaapi::VaapiDevice;
 

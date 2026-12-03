@@ -18,8 +18,49 @@ pub struct RgbaImage {
 /// Room after a picture swscale writes, for its SIMD overrun.
 const SWS_SLACK: usize = 256;
 
+impl RgbaImage {
+    /// The picture scaled to `width` x `height` (bicubic, as [`to_rgba`] scales frames).
+    pub fn scaled(&self, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
+        if (width, height) == (self.width, self.height) {
+            return Ok(self.clone());
+        }
+        let frame = Frame::in_memory(
+            sys::AVPixelFormat::AV_PIX_FMT_RGBA,
+            self.width as i32,
+            self.height as i32,
+        )?;
+        let row = self.width as usize * 4;
+        // SAFETY: the frame was just allocated, RGBA, at this size: one plane of `height` rows
+        // of at least `row` bytes each, `linesize` apart.
+        unsafe {
+            let f = frame.raw();
+            let stride = (*f).linesize[0] as usize;
+            for (y, line) in self.pixels.chunks_exact(row).enumerate() {
+                std::ptr::copy_nonoverlapping(line.as_ptr(), (*f).data[0].add(y * stride), row);
+            }
+        }
+        to_rgba(&frame, width, height)
+    }
+}
+
 /// Scales a frame in memory (not a GPU frame) to `width` x `height` RGBA.
 pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
+    convert(frame, width, height, false)
+}
+
+/// A frame in memory as RGBA at its own size, its YUV read as it is tagged: full or limited
+/// range, and the BT.709, BT.2020 or BT.601 matrix (BT.601 when untagged, as for JPEG). A phone's
+/// HEIC is full range; [`to_rgba`] reads every YUV frame as limited range BT.601.
+pub(crate) fn to_rgba_as_tagged(frame: &Frame) -> Result<RgbaImage, MediaError> {
+    convert(
+        frame,
+        frame.width().max(0) as u32,
+        frame.height().max(0) as u32,
+        true,
+    )
+}
+
+fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaImage, MediaError> {
     if frame.is_hardware() {
         return Err(MediaError::Unsupported(
             "scale a frame on the GPU with the compositor".into(),
@@ -43,6 +84,30 @@ pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, Medi
             return Err(MediaError::Unsupported(
                 "no conversion for this picture format".into(),
             ));
+        }
+        let desc = sys::av_pix_fmt_desc_get(sys::AVPixelFormat((*src).format));
+        let rgb = (sys::AV_PIX_FMT_FLAG_RGB | sys::AV_PIX_FMT_FLAG_PAL) as u64;
+        if tagged && !desc.is_null() && (*desc).flags & rgb == 0 {
+            use sys::AVColorSpace as S;
+            let matrix = match (*src).colorspace {
+                S::AVCOL_SPC_BT709 => sys::SWS_CS_ITU709,
+                S::AVCOL_SPC_BT2020_NCL | S::AVCOL_SPC_BT2020_CL => sys::SWS_CS_BT2020,
+                S::AVCOL_SPC_SMPTE240M => sys::SWS_CS_SMPTE240M,
+                S::AVCOL_SPC_FCC => sys::SWS_CS_FCC,
+                _ => sys::SWS_CS_ITU601,
+            };
+            let full = (*src).color_range == sys::AVColorRange::AVCOL_RANGE_JPEG;
+            // Fails only for a conversion it has no tables for; the defaults stay then.
+            sys::sws_setColorspaceDetails(
+                ctx,
+                sys::sws_getCoefficients(matrix as i32),
+                full as i32,
+                sys::sws_getCoefficients(sys::SWS_CS_DEFAULT as i32),
+                1,
+                0,
+                1 << 16,
+                1 << 16,
+            );
         }
         // swscale's SIMD paths write a little past the last row (32 bytes for an unscaled
         // 1080 x 1920 yuv420p frame), so the buffer has room for that and is cut after.
@@ -185,5 +250,49 @@ mod tests {
         assert!((y[0] as i32 - 120).abs() <= 1, "Y {}", y[0]);
         assert!((uv[0] as i32 - 90).abs() <= 1, "U {}", uv[0]);
         assert!((uv[1] as i32 - 200).abs() <= 1, "V {}", uv[1]);
+    }
+
+    #[test]
+    fn a_full_range_frame_keeps_its_levels_as_tagged() {
+        // Grey at Y 200: 200 in full range, (200 - 16) * 255 / 219 = 214 read as limited.
+        let frame = yuv422(16, 8, [200, 128, 128]);
+        unsafe { (*frame.raw()).color_range = sys::AVColorRange::AVCOL_RANGE_JPEG };
+        let tagged = to_rgba_as_tagged(&frame).unwrap();
+        assert_eq!((tagged.width, tagged.height), (16, 8));
+        assert!(
+            (tagged.pixels[0] as i32 - 200).abs() <= 1,
+            "{:?}",
+            &tagged.pixels[..4]
+        );
+        assert_eq!(tagged.pixels[3], 255);
+        let limited = to_rgba(&frame, 16, 8).unwrap();
+        assert!(
+            (limited.pixels[0] as i32 - 214).abs() <= 1,
+            "{:?}",
+            &limited.pixels[..4]
+        );
+        // Untagged range is limited either way.
+        let frame = yuv422(16, 8, [200, 128, 128]);
+        let untagged = to_rgba_as_tagged(&frame).unwrap();
+        assert!((untagged.pixels[0] as i32 - 214).abs() <= 1);
+    }
+
+    #[test]
+    fn a_picture_scales_with_its_alpha() {
+        let image = RgbaImage {
+            width: 8,
+            height: 4,
+            pixels: [10, 20, 30, 128].repeat(32),
+        };
+        let half = image.scaled(4, 2).unwrap();
+        assert_eq!((half.width, half.height, half.pixels.len()), (4, 2, 32));
+        for p in half.pixels.as_chunks::<4>().0 {
+            assert!(
+                p.iter()
+                    .zip([10, 20, 30, 128])
+                    .all(|(a, b)| (*a as i32 - b).abs() <= 1)
+            );
+        }
+        assert_eq!(image.scaled(8, 4).unwrap().pixels, image.pixels);
     }
 }

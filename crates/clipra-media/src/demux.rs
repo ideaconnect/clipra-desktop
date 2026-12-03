@@ -40,6 +40,34 @@ pub struct StreamInfo {
     pub attached_picture: bool,
 }
 
+/// A picture made of tiles, each a stream of its own: a HEIF grid image, as phones save their
+/// photos. The tiles are placed on a canvas, and the picture is cut from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileGrid {
+    /// The canvas the tiles are placed on.
+    pub canvas_width: i32,
+    pub canvas_height: i32,
+    /// The picture: where it is cut from the canvas and its size, before its rotation.
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    /// Each tile: its stream and where its top-left pixel goes on the canvas.
+    pub tiles: Vec<GridTile>,
+    /// The canvas where no tile covers it, RGBA.
+    pub background: [u8; 4],
+    /// Clockwise rotation to show the picture upright (0, 90, 180, 270).
+    pub rotation: i32,
+}
+
+/// One tile of a [`TileGrid`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridTile {
+    pub stream: usize,
+    pub x: i32,
+    pub y: i32,
+}
+
 /// A packet read from a file.
 pub struct Packet {
     pub(crate) ptr: *mut sys::AVPacket,
@@ -187,16 +215,7 @@ impl Demuxer {
                 (*par).nb_coded_side_data,
                 sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
             );
-            let rotation = if side.is_null() || (*side).size < 36 {
-                0
-            } else {
-                let angle = sys::av_display_rotation_get((*side).data as *const i32);
-                if angle.is_nan() {
-                    0
-                } else {
-                    ((-angle).round() as i32).rem_euclid(360)
-                }
-            };
+            let rotation = rotation_of(side);
             StreamInfo {
                 index,
                 kind,
@@ -251,6 +270,61 @@ impl Demuxer {
         (i >= 0).then_some(i as usize)
     }
 
+    /// The tile grid that is the file's main picture (a HEIF grid image whose item is the
+    /// primary one), if there is one. Its tiles are streams too, and [`Self::best_stream`] may
+    /// pick one of them, or the thumbnail, as if it were the picture.
+    pub fn tile_grid(&self) -> Option<TileGrid> {
+        // SAFETY: the groups, their streams and parameters live as long as the demuxer. Only
+        // fields FFmpeg 9.0 has are read (CI's Linux build links 9.0): the group's `streams` and
+        // the tile grid's own side data, which 9.1 still fills beside its newer `entries` and
+        // the group's side data.
+        unsafe {
+            let ctx = self.ctx;
+            for g in 0..(*ctx).nb_stream_groups as usize {
+                let group = *(*ctx).stream_groups.add(g);
+                if (*group).type_ != sys::AVStreamGroupParamsType::AV_STREAM_GROUP_PARAMS_TILE_GRID
+                    || (*group).disposition & sys::AV_DISPOSITION_DEFAULT as i32 == 0
+                {
+                    continue;
+                }
+                let grid = (*group).params.tile_grid;
+                if grid.is_null() {
+                    continue;
+                }
+                let mut tiles = Vec::with_capacity((*grid).nb_tiles as usize);
+                for k in 0..(*grid).nb_tiles as usize {
+                    let offset = &*(*grid).offsets.add(k);
+                    if offset.idx >= (*group).nb_streams {
+                        return None;
+                    }
+                    let stream = *(*group).streams.add(offset.idx as usize);
+                    tiles.push(GridTile {
+                        stream: (*stream).index as usize,
+                        x: offset.horizontal,
+                        y: offset.vertical,
+                    });
+                }
+                let side = sys::av_packet_side_data_get(
+                    (*grid).coded_side_data,
+                    (*grid).nb_coded_side_data,
+                    sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
+                );
+                return Some(TileGrid {
+                    canvas_width: (*grid).coded_width,
+                    canvas_height: (*grid).coded_height,
+                    left: (*grid).horizontal_offset,
+                    top: (*grid).vertical_offset,
+                    width: (*grid).width,
+                    height: (*grid).height,
+                    tiles,
+                    background: (*grid).background,
+                    rotation: rotation_of(side),
+                });
+            }
+            None
+        }
+    }
+
     /// The next packet, or `None` at the end of the file.
     pub fn read(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };
@@ -297,5 +371,24 @@ pub(crate) fn cstr(p: *const std::ffi::c_char) -> String {
         unsafe { std::ffi::CStr::from_ptr(p) }
             .to_string_lossy()
             .into_owned()
+    }
+}
+
+/// The clockwise rotation (0, 90, 180, 270) that shows a picture upright, from a display
+/// matrix's side data (null: none).
+///
+/// # Safety
+/// `side` is null or valid side data.
+unsafe fn rotation_of(side: *const sys::AVPacketSideData) -> i32 {
+    unsafe {
+        if side.is_null() || (*side).size < 36 {
+            return 0;
+        }
+        let angle = sys::av_display_rotation_get((*side).data as *const i32);
+        if angle.is_nan() {
+            0
+        } else {
+            ((-angle).round() as i32).rem_euclid(360)
+        }
     }
 }
