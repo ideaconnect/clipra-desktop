@@ -18,6 +18,7 @@ mod cutout;
 pub mod editor;
 mod export_run;
 pub mod export_vm;
+mod file_drop;
 pub mod home;
 pub mod labels;
 pub mod library;

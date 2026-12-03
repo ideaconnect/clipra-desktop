@@ -246,6 +246,7 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
     crate::export_vm::bind(&ui);
     crate::support::bind(&ui);
     crate::panes::bind(&ui);
+    crate::file_drop::bind(&ui);
     window.on_key_pressed(|text, control, shift, alt| {
         let mut handled = false;
         with_ui(|ui| {

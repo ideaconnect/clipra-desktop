@@ -476,8 +476,15 @@ mod tests {
                         .map(|v| v.trim().trim_matches('"').to_string())
                 })
             };
-            if let (Some(name), Some(version), Some(_)) =
-                (field("name"), field("version"), field("source"))
+            // The crates.io crates patched in from Clipra's copies in third_party (ADR 0007)
+            // ship like the others.
+            let third_party = |name: &str| {
+                std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../third_party"))
+                    .join(name)
+                    .is_dir()
+            };
+            if let (Some(name), Some(version)) = (field("name"), field("version"))
+                && (field("source").is_some() || third_party(&name))
             {
                 locked.insert(format!("{name} {version}"));
             }
