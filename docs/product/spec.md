@@ -160,6 +160,7 @@ Screens: `TabletText`, `Text`.
 Screens: `TabletAudio`, `TabletAudio--music-selected`, `Audio`, `Audio--before`.
 
 - Per clip: volume (0 to 200%), fade in, fade out, before and after compare with waveform and loudness readout.
+  - Desktop: the compare sits at the top of the Audio tab. Before is the clip's stretch of its media as recorded; After is what plays and exports: the cleaned or noise-reduced voice once it is ready, with the volume, fades and normalization, the -1 dBTP ceiling only with a loudness target. A measurement belongs to the file and the stretch it was taken of: after a trim, a new cleanup or a new noise reduction the readout says "Measuring…" until the new one is in, instead of keeping the last numbers. Measuring for the readout changes nothing in the project.
 - Loudness normalization per clip: -14 LUFS (Social, YouTube), -16 LUFS (Podcast, voice), -23 LUFS (Broadcast, EBU R128); true peak limited to -1 dBTP.
 - Noise reduction: spectral gate for steady hum and hiss, with strength.
 - AI voice cleanup on the machine: DeepFilterNet 3 (best, about 8 MB) or RNNoise (lite, built in), with strength.

@@ -1,5 +1,6 @@
 //! The Audio tab (mobile tablet `AudioTab`, with the Audio boards' controls; spec section 11):
-//! volume in dB and mute, fades, normalize to one of three loudness targets (measured on the
+//! before and after with the waveform and the loudness readout (`audio_compare`), volume in dB
+//! and mute, fades, normalize to one of three loudness targets (measured on the
 //! machine, then set), noise reduction with its strength, AI voice cleanup with its engine and
 //! strength, ducking with its depth, beat markers, and detach to a free layer. Cleanups, speech and beats are made in the background
 //! (`editor::sound`); the tab says how far a cleanup is while it runs (mobile `AudioViewModel`).
@@ -15,6 +16,7 @@ use clipra_model::{
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 
+use super::audio_compare::{Measurement, Stretch};
 use super::{EditorVm, format};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
@@ -187,7 +189,7 @@ impl EditorVm {
         }
     }
 
-    pub(super) fn audio_view(&self, clip: &Clip) -> AudioTabView {
+    pub(super) fn audio_view(&self, ui: &Rc<Ui>, clip: &Clip) -> AudioTabView {
         let project = self.project();
         let music = is_music(&project, clip);
         let asset = clip
@@ -195,6 +197,7 @@ impl EditorVm {
             .as_ref()
             .and_then(|s| project.asset(&s.media_id));
         let audio = self.shown_audio(clip, music);
+        let (before, after) = self.compare_view(ui, clip, &audio);
         let cleanup = audio.voice_cleanup;
         let strength = cleanup.map_or(VoiceCleanup::DEFAULT_STRENGTH, |c| c.strength);
         let cleaning = cleanup
@@ -234,6 +237,8 @@ impl EditorVm {
         let target = target_of(&audio, self.inspector.targets.get(&clip.id).copied());
         let (targets, target_index) = target_choices(target);
         AudioTabView {
+            before,
+            after,
             volume: audio.volume,
             volume_text: format::decibels(audio.volume).into(),
             muted: audio.volume <= 0.001,
@@ -270,7 +275,7 @@ impl EditorVm {
         if let Some((_, clip)) = self.selected_clip() {
             ui.window
                 .global::<InspectorState>()
-                .set_audio(self.audio_view(&clip));
+                .set_audio(self.audio_view(ui, &clip));
         }
     }
 
@@ -376,6 +381,15 @@ impl EditorVm {
                             (None, Some(_)) => e.say(ui, EditorMessage::NeedsSound),
                             _ => {}
                         }
+                        // The compare card shows it too, rather than measuring it again.
+                        let stretch = Stretch {
+                            path,
+                            from_us,
+                            to_us,
+                        };
+                        let measurement =
+                            measured.map(|(lufs, true_peak_db)| Measurement { lufs, true_peak_db });
+                        e.keep_measured(ui, &clip_id, vec![(stretch, measurement)]);
                         e.refresh_inspector(ui);
                     })
                 });
@@ -518,7 +532,9 @@ impl EditorVm {
 
     /// A cleaned voice or a new analysis is ready: a normalized selected clip is measured again
     /// on what it plays, and keeps the new measurement when the stored one is stale (mobile
-    /// `AudioViewModel.measure`), so the preview stays on target.
+    /// `AudioViewModel.measure`), so the preview stays on target. The compare card's measurement
+    /// of what it plays now serves when there is one, and one under way does it once it is in,
+    /// so the same file is not measured twice (`restamp`).
     pub(in crate::editor) fn remeasure_selected(&mut self, ui: &Rc<Ui>) {
         let Some((_, clip)) = self.selected_clip() else {
             return;
@@ -526,42 +542,52 @@ impl EditorVm {
         if clip.audio.loudness_target.is_none() {
             return;
         }
-        let project = self.project();
-        let Some((path, from_us, to_us)) = sound_prep::what_plays(&project, &clip, &ui.ctx.cache)
-        else {
-            return;
-        };
-        if !self.inspector.measuring.insert(clip.id.clone()) {
-            return;
+        self.inspector.stale_check.insert(clip.id.clone());
+        if self.restamp(ui, &clip.id) {
+            self.refresh_inspector(ui);
         }
-        self.refresh_inspector(ui);
-        let clip_id = clip.id.clone();
-        ui.ctx
-            .jobs
-            .add(format!("loudness {clip_id}"), Priority::Now, move || {
-                let measured = sound_analysis::loudness(&path, from_us, to_us)
-                    .map_err(|e| log::warn!("can't measure {}: {e}", path.display()))
-                    .ok()
-                    .flatten();
-                post(move |_| {
-                    with_editor(|e, ui| {
-                        e.inspector.measuring.remove(&clip_id);
-                        let now = e.project().find_clip(&clip_id).map(|(_, c)| c.clone());
-                        if let (Some((lufs, peak)), Some(clip)) = (measured, now)
-                            && clip.audio.loudness_target.is_some()
-                            && clip
-                                .audio
-                                .measured_lufs
-                                .is_none_or(|stored| (stored - lufs).abs() > STALE_LU)
-                        {
-                            let target = target_of(&clip.audio, None);
-                            let audio = with_measurement(&clip.audio, lufs, peak, target);
-                            e.set_audio_of(ui, &clip, audio);
-                        }
-                        e.refresh_inspector(ui);
-                    })
-                });
+    }
+
+    /// The stale rule of `remeasure_selected` for clip `clip_id`, when it asked for it: with a
+    /// measurement of what the clip plays now, a stored one more than `STALE_LU` away is
+    /// replaced, to the clip's own target. Without one, that is measured, and this runs again
+    /// when it is in; whether a job was started.
+    pub(super) fn restamp(&mut self, ui: &Rc<Ui>, clip_id: &str) -> bool {
+        if !self.inspector.stale_check.contains(clip_id) {
+            return false;
+        }
+        let project = self.project();
+        let clip = project
+            .find_clip(clip_id)
+            .map(|(_, c)| c.clone())
+            .filter(|c| c.audio.loudness_target.is_some());
+        let played = clip
+            .as_ref()
+            .and_then(|c| sound_prep::what_plays(&project, c, &ui.ctx.cache))
+            .map(|(path, from_us, to_us)| Stretch {
+                path,
+                from_us,
+                to_us,
             });
+        let (Some(clip), Some(played)) = (clip, played) else {
+            self.inspector.stale_check.remove(clip_id);
+            return false;
+        };
+        let Some(measured) = self.inspector.audio_compare.measured.of(clip_id, &played) else {
+            return self.measure(ui, clip_id, vec![played]);
+        };
+        self.inspector.stale_check.remove(clip_id);
+        if let Some(m) = measured
+            && clip
+                .audio
+                .measured_lufs
+                .is_none_or(|stored| (stored - m.lufs).abs() > STALE_LU)
+        {
+            let target = target_of(&clip.audio, None);
+            let audio = with_measurement(&clip.audio, m.lufs, m.true_peak_db, target);
+            self.set_audio_of(ui, &clip, audio);
+        }
+        false
     }
 
     /// "Apply to all clips with speech": every video with sound gets this clip's cleanup.
