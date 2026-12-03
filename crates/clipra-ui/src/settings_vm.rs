@@ -7,11 +7,12 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use clipra_engine::jobs::Priority;
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::settings::{Language, Settings};
-use clipra_engine::updates::{self, CheckError, RELEASES_URL, Release, Status};
+use clipra_engine::updates::{self, Build, CheckError, RELEASES_URL, Release, Status};
 use clipra_ml::{ModelCatalog, ModelStore};
 use clipra_model::export::{ExportDefaults, VideoCodec};
 use slint::platform::Key;
@@ -45,7 +46,8 @@ impl From<Result<(Status, Release), CheckError>> for UpdateOutcome {
     }
 }
 
-/// What Settings shows for `outcome`: the state, the message and the release page to open.
+/// What Settings shows for `outcome` of the build `version` (without the development mark):
+/// the state, the message and the release page to open.
 pub fn update_view(outcome: &UpdateOutcome, version: &str) -> (UpdateCheck, String, String) {
     match outcome {
         UpdateOutcome::Checking => (UpdateCheck::Checking, String::new(), String::new()),
@@ -59,7 +61,8 @@ pub fn update_view(outcome: &UpdateOutcome, version: &str) -> (UpdateCheck, Stri
             trf("Clipra {} is available", &[&tag_version(&release.tag)]),
             release_page(release),
         ),
-        // Development builds show their build instead of comparing (spec section 22).
+        // Development builds show their build instead of comparing (spec section 22); a
+        // pre-release newer than the latest release is shown the same way.
         UpdateOutcome::Found(Status::Ahead | Status::Unknown, latest) => (
             UpdateCheck::Development,
             trf(
@@ -95,10 +98,16 @@ fn release_page(release: &Release) -> String {
     }
 }
 
-/// The running version. Release builds may set `CLIPRA_VERSION` (the tag, or "dev" for a
-/// development build); otherwise it is the workspace version.
-pub fn version() -> &'static str {
-    option_env!("CLIPRA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+/// The running build: a release when `cargo xtask package` or the Flatpak built it with
+/// `CLIPRA_VERSION`, a development build of the workspace version otherwise.
+static BUILD: LazyLock<Build> = LazyLock::new(Build::running);
+
+/// The version About shows for `build`: a development build carries a mark.
+pub fn version_text(build: &Build) -> String {
+    match build {
+        Build::Release(version) => version.clone(),
+        Build::Development(version) => trf("{} (development build)", &[version]),
+    }
 }
 
 /// Mobile's website and feedback links (About, `about_website_url`, `about_report_address`).
@@ -276,7 +285,7 @@ pub fn refresh(ui: &Rc<Ui>) {
         })
         .collect();
     state.set_folders(ModelRc::new(VecModel::from(folders)));
-    state.set_version(version().into());
+    state.set_version(version_text(&BUILD).into());
     state.set_flatpak(clipra_platform::is_flatpak());
     show_update(ui);
     // OpenH264 first: what it may encode with decides whether H.264 needs it.
@@ -324,7 +333,7 @@ fn pick_export_default(
 fn show_update(ui: &Rc<Ui>) {
     let state = ui.window.global::<SettingsState>();
     let (check, message, url) = UPDATE.with_borrow(|u| match u {
-        Some(outcome) => update_view(outcome, version()),
+        Some(outcome) => update_view(outcome, BUILD.version()),
         None => (UpdateCheck::Idle, String::new(), String::new()),
     });
     state.set_update(check);
@@ -413,7 +422,7 @@ fn check_for_updates(ui: &Rc<Ui>) {
     let spawned = std::thread::Builder::new()
         .name("update check".into())
         .spawn(|| {
-            let outcome = UpdateOutcome::from(updates::check(version()));
+            let outcome = UpdateOutcome::from(updates::check(&BUILD));
             post(move |ui| {
                 UPDATE.set(Some(outcome));
                 show_update(ui);
@@ -485,7 +494,7 @@ pub fn bind(ui: &Rc<Ui>) {
         })
     });
     state.on_website(|| open_url(WEBSITE_URL));
-    state.on_report(|| open_mailto(&report_mailto(version())));
+    state.on_report(|| open_mailto(&report_mailto(&version_text(&BUILD))));
     state.on_privacy_policy(|| open_url(privacy_policy_url(crate::tr::locale())));
     state.on_back(|| with_ui(back));
 }
@@ -542,6 +551,60 @@ mod tests {
             update_view(&UpdateOutcome::Checking, "1.0.0").0,
             UpdateCheck::Checking
         );
+    }
+
+    /// A build with `CLIPRA_VERSION` is a release and compares; any other build is a
+    /// development build: About marks it, and the check asks GitHub but does not compare.
+    #[test]
+    fn a_development_build_shows_its_build_instead_of_comparing() {
+        let json = format!(r#"{{"tag_name":"v0.1.0","html_url":"{RELEASES_URL}/tag/v0.1.0"}}"#);
+        let github = |_: &str| Ok((200, json.clone()));
+        let latest = release("v0.1.0");
+
+        let release_build = Build::new(Some("0.1.0"), "0.1.0");
+        assert_eq!(version_text(&release_build), "0.1.0");
+        let outcome = UpdateOutcome::from(updates::check_with(&release_build, &github));
+        assert_eq!(
+            outcome,
+            UpdateOutcome::Found(Status::UpToDate, latest.clone())
+        );
+        assert_eq!(
+            update_view(&outcome, release_build.version()),
+            (
+                UpdateCheck::UpToDate,
+                "Clipra is up to date".to_string(),
+                String::new()
+            )
+        );
+
+        let development = Build::new(None, "0.1.0");
+        assert_eq!(version_text(&development), "0.1.0 (development build)");
+        let outcome = UpdateOutcome::from(updates::check_with(&development, &github));
+        assert_eq!(
+            outcome,
+            UpdateOutcome::Found(Status::Unknown, latest.clone())
+        );
+        assert_eq!(
+            update_view(&outcome, development.version()),
+            (
+                UpdateCheck::Development,
+                "This is a development build (0.1.0). The latest release is 0.1.0.".to_string(),
+                latest.url.clone()
+            )
+        );
+        assert_eq!(
+            report_mailto(&version_text(&development)),
+            "mailto:clipra@idct.tech?subject=Clipra%200.1.0%20%28development%20build%29%3A%20feature%20or%20bug"
+        );
+
+        // A pre-release of the latest release is older than it.
+        let beta = Build::new(Some("0.1.0-beta.1"), "0.1.0");
+        let (check, message, _) = update_view(
+            &UpdateOutcome::from(updates::check_with(&beta, &github)),
+            beta.version(),
+        );
+        assert_eq!(check, UpdateCheck::Available);
+        assert_eq!(message, "Clipra 0.1.0 is available");
     }
 
     #[test]

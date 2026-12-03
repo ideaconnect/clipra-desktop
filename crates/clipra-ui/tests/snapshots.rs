@@ -488,6 +488,8 @@ fn editor_sample(app: &AppWindow) {
             beats,
             missing: false,
             keyframes: ModelRc::default(),
+            // sunset.mp4 carries the same two effects the inspector fixture shows for it.
+            effect_count: if selected { 2 } else { 0 },
             tools: ModelRc::default(),
         }
     })

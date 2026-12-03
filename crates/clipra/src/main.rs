@@ -25,14 +25,16 @@ fn main() -> anyhow::Result<()> {
     clipra_media::init_logging(false);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        // "Clipra 1.2.3" for a release, "Clipra 1.2.3 (development build)" otherwise
+        // (`cargo xtask package` checks that its binary is the release).
         Some("--version") => {
-            println!("Clipra {}", env!("CARGO_PKG_VERSION"));
+            println!("Clipra {}", clipra_engine::updates::Build::running());
             return Ok(());
         }
         Some("--help") => {
             println!(
                 "Clipra {}\n\nUsage: clipra [files] | --project <id> | --mcp [--headless] | --version | --check-ai | --spike <video> | --timeline-spike",
-                env!("CARGO_PKG_VERSION")
+                clipra_engine::updates::Build::running()
             );
             return Ok(());
         }

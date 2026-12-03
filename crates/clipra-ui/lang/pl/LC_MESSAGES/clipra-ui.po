@@ -247,6 +247,12 @@ msgstr "Napis"
 msgid "Adjustment clip"
 msgstr "Klip korekcji"
 
+msgid "{n} effect"
+msgid_plural "{n} effects"
+msgstr[0] "{n} efekt"
+msgstr[1] "{n} efekty"
+msgstr[2] "{n} efektów"
+
 msgid "layer L{}"
 msgstr "warstwa L{}"
 
@@ -1312,6 +1318,9 @@ msgstr "Dostępna jest Clipra {}"
 
 msgid "This is a development build ({}). The latest release is {}."
 msgstr "To wersja deweloperska ({}). Najnowsze wydanie to {}."
+
+msgid "{} (development build)"
+msgstr "{} (wersja deweloperska)"
 
 msgid "No release has been published yet."
 msgstr "Nie opublikowano jeszcze żadnego wydania."

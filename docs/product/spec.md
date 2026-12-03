@@ -128,7 +128,7 @@ Screens: `TabletEffects`, `Masks`, `Masks--rectangle-inverted`.
 
 - Shapes: None (whole clip), Rectangle, Oval. Invert, feather (0 to 40 px), corner radius.
 - A mask limits an effect (for example Mosaic over a face).
-- Follow face: the mask tracks a face frame by frame, on the machine. It shows for clips with a picture from media; without ONNX Runtime it is disabled, in the effect stack and the Mask panel alike, and says "Not available: ONNX Runtime is missing".
+- Follow face: the mask tracks a face frame by frame, on the machine. It shows for clips with a picture from media; without ONNX Runtime it is disabled, in the effect stack and the Mask panel alike, and says "Not available: ONNX Runtime is missing". Each clip tracks on its own (desktop): turned on for a clip while another is tracked, it starts that clip's tracking too, with its own progress and its own "No face found in this clip" or failure; clips of the same media take turns, the waiting one at 0%.
 - Manual keyframes for the mask.
 
 ## 9. Color
@@ -275,7 +275,8 @@ Screens: all `Tablet*` boards.
 
 - Settings, About shows the running version and a "Check for updates" button. Nothing is checked automatically or in the background.
 - About also has Open-source licenses, Releases on GitHub and Support Clipra (section 17).
-- A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page. Development builds show their build instead of comparing.
+- A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page; a pre-release of X is older than X. Development builds show their build instead of comparing.
+- Desktop: a build is a release when `cargo xtask package` or the Flatpak built it (with `CLIPRA_VERSION`). Any other build is a development build: About shows its version with "(development build)", and Check for updates still asks GitHub but answers "This is a development build (version). The latest release is X."
 - In the Flatpak build the result adds "Update from your software centre".
 
 ## 23. Languages and accessibility
