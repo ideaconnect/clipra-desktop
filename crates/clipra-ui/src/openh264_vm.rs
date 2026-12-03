@@ -290,7 +290,8 @@ fn save_settings(ui: &Rc<Ui>) {
 }
 
 /// Tells FFmpeg what it may load and shows OpenH264 in Settings and Export; when that changed
-/// (a download finished, a removal, the switch), Export offers its codecs again.
+/// (a download finished, a removal, the switch), Export and the export defaults in Settings
+/// offer their codecs again.
 pub fn refresh(ui: &Rc<Ui>) {
     let changed = {
         let mut vm = ui.openh264.borrow_mut();
@@ -300,6 +301,7 @@ pub fn refresh(ui: &Rc<Ui>) {
     };
     if changed {
         crate::export_vm::codecs_changed(ui);
+        crate::settings_vm::codecs_changed(ui);
     }
 }
 

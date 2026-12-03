@@ -911,6 +911,14 @@ msgstr "Systemowy"
 msgid "Proxies"
 msgstr "Proxy"
 
+# Export defaults (mobile settings_export_defaults and settings_export_note); the codecs, the
+# quality and the captions use the Export screen's words.
+msgid "Export defaults"
+msgstr "Domyślne ustawienia eksportu"
+
+msgid "A project's first export starts with these. Resolution and frame rate follow the project's format."
+msgstr "Od tych ustawień zaczyna się pierwszy eksport projektu. Rozdzielczość i liczba klatek wynikają z formatu projektu."
+
 # Inspector tabs and the preview's handles (ui/inspector, src/editor/inspector)
 msgid "Keyframes"
 msgstr "Klatki kluczowe"

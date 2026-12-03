@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use clipra_model::export::ExportDefaults;
 use serde::{Deserialize, Serialize};
 
 use crate::proxy::ProxyMode;
@@ -73,6 +74,11 @@ pub struct Settings {
     /// Desktop: the editor's panes as they were last dragged; `None` for the defaults.
     #[serde(rename = "editorPanes", skip_serializing_if = "Option::is_none")]
     pub editor_panes: Option<PaneSizes>,
+    /// The codec, quality and captions a project's first export starts with (mobile
+    /// `exportDefaults`); `None` until one is chosen in Settings, and a first export starts
+    /// from `ExportDefaults::default()` then: H.264, Recommended, Burn in.
+    #[serde(rename = "exportDefaults", skip_serializing_if = "Option::is_none")]
+    pub export_defaults: Option<ExportDefaults>,
 }
 
 impl Default for Settings {
@@ -87,6 +93,7 @@ impl Default for Settings {
             caption_model: None,
             use_openh264: yes(),
             editor_panes: None,
+            export_defaults: None,
         }
     }
 }
@@ -120,6 +127,8 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    use clipra_model::export::{CaptionMode, ExportQuality, VideoCodec};
+
     use super::*;
 
     #[test]
@@ -192,6 +201,67 @@ mod tests {
                 .contains("\"timelineHeight\": 540.0")
         );
         assert_eq!(Settings::load(&path), dragged);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Mobile `exportDefaultsKeepCodecQualityAndCaptions` (#25): the Export defaults are kept,
+    /// and settings from before them read as none, which a first export takes as H.264,
+    /// Recommended and Burn in.
+    #[test]
+    fn export_defaults_keep_codec_quality_and_captions() {
+        let dir =
+            std::env::temp_dir().join(format!("clipra-settings-{}", crate::library::new_id()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, r#"{"onboarded":true,"useGpu":false}"#).unwrap();
+        let before = Settings::load(&path);
+        assert_eq!(before.export_defaults, None);
+        assert!(before.onboarded && !before.use_gpu);
+        before.save(&path).unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("exportDefaults")
+        );
+
+        let chosen = Settings {
+            export_defaults: Some(ExportDefaults {
+                codec: VideoCodec::Hevc,
+                quality: ExportQuality::High,
+                captions: CaptionMode::Srt,
+            }),
+            ..before
+        };
+        chosen.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"codec\": \"HEVC\"") && text.contains("\"captions\": \"Srt\""));
+        assert_eq!(Settings::load(&path), chosen);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A codec or mode this build doesn't know (a newer build's) reads as the default, as
+    /// mobile's `enumOrNull` does, and the other settings still read.
+    #[test]
+    fn unknown_export_defaults_read_as_the_defaults() {
+        let dir =
+            std::env::temp_dir().join(format!("clipra-settings-{}", crate::library::new_id()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"language":"Polish","exportDefaults":{"codec":"VP9","quality":"High","captions":3}}"#,
+        )
+        .unwrap();
+        let read = Settings::load(&path);
+        assert_eq!(read.language, Language::Polish);
+        assert_eq!(
+            read.export_defaults,
+            Some(ExportDefaults {
+                codec: VideoCodec::H264,
+                quality: ExportQuality::High,
+                captions: CaptionMode::BurnIn,
+            })
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 

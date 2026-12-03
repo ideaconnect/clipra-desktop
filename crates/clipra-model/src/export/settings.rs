@@ -216,6 +216,53 @@ impl ExportSettings {
     }
 }
 
+/// The codec, quality and captions a project's first export starts with (Settings, Export
+/// defaults; mobile `SettingsRepository.exportDefaults`). The resolution and frame rate follow
+/// the project's format, so they are not kept, and neither is Custom quality: a bitrate that stays
+/// the same at every resolution and frame rate doesn't follow the format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportDefaults {
+    #[serde(deserialize_with = "known_or_default")]
+    pub codec: VideoCodec,
+    #[serde(deserialize_with = "known_or_default")]
+    pub quality: ExportQuality,
+    #[serde(deserialize_with = "known_or_default")]
+    pub captions: CaptionMode,
+}
+
+impl ExportDefaults {
+    /// A project's first export settings: these, at the project's resolution and frame rate
+    /// (mobile `ExportViewModel`).
+    pub fn for_project(self, format: &Format) -> ExportSettings {
+        ExportSettings {
+            codec: self.codec,
+            quality: self.quality,
+            captions: self.captions,
+            ..ExportSettings::for_project(format)
+        }
+    }
+}
+
+/// A value this build knows, or the default in place of one it doesn't (a codec of a newer
+/// build), as mobile's `enumOrNull` reads each key: the other settings still read.
+fn known_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Known<T> {
+        Yes(T),
+        No(serde::de::IgnoredAny),
+    }
+    Ok(match Known::<T>::deserialize(deserializer)? {
+        Known::Yes(value) => value,
+        Known::No(_) => T::default(),
+    })
+}
+
 /// "~64.3": rounded at 100 MB and above, one decimal below, as the design shows it, with the
 /// decimal separator of the user's language (`decimal` is "." or ",").
 pub fn format_estimate(megabytes: f64, decimal: char) -> String {

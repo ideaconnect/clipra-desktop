@@ -291,8 +291,8 @@ component ChoiceStack inherits Rectangle {
 }
 
 // A codec: its name and what it is good for; one this machine can't encode stays, disabled,
-// and says why in the readable `Disabled.reason`.
-component CodecCard inherits ChoiceCard {
+// and says why in the readable `Disabled.reason`. Settings' Export defaults offers the same.
+export component CodecCard inherits ChoiceCard {
     in property <ExportCodecView> codec;
 
     height: 56px;

@@ -538,6 +538,20 @@ fn export_sample(app: &AppWindow) {
     x.set_saved_extras(strings(&["Captions burned in"]));
 }
 
+/// Settings' export defaults: the codecs as Export offers them, HEVC off on this GPU.
+fn export_defaults_sample(app: &AppWindow) {
+    let codec = |name: &str, note: &str, available| ExportCodecView {
+        name: name.into(),
+        note: note.into(),
+        available,
+    };
+    app.global::<SettingsState>().set_export_codecs(model(vec![
+        codec("H.264", "Plays everywhere", true),
+        codec("HEVC", "Not on this GPU", false),
+        codec("AV1", "Smallest files", true),
+    ]));
+}
+
 /// The states of OpenH264 the screens show: status, the switch, and a name for the report.
 const OPENH264_STATES: [(OpenH264Status, bool, &str); 5] = [
     (OpenH264Status::Missing, true, "not downloaded"),
@@ -742,6 +756,7 @@ fn every_control_has_a_role_and_a_name() {
             name: "Projects".into(),
             path: "/home/me/Videos/Clipra".into(),
         }]));
+    export_defaults_sample(&app);
     audit(&app, "Settings", &mut problems);
     for (status, enabled, name) in OPENH264_STATES {
         openh264_sample(&app, status, enabled);
@@ -1975,6 +1990,7 @@ fn every_screen_works_with_the_keyboard() {
             name: "Projects".into(),
             path: "/home/me/Videos/Clipra".into(),
         }]));
+    export_defaults_sample(&app);
     check_tab_stops(&app, "Settings", &mut problems);
     for (status, enabled, name) in OPENH264_STATES {
         openh264_sample(&app, status, enabled);
@@ -2214,6 +2230,105 @@ fn settings_clear_says_what_it_clears() {
     );
 }
 
+/// Export defaults (#25): the codec cards, as on Export, say what each codec is for, and one this
+/// GPU can't encode stays, announced as unavailable with the reason, and can't be picked; the
+/// quality and captions rows are named groups of mobile's choices, which pick from the keyboard.
+/// In English and Polish.
+#[test]
+fn settings_export_defaults_say_what_they_are() {
+    let (app, _) = window();
+    export_defaults_sample(&app);
+    let s = app.global::<SettingsState>();
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let log = picks.clone();
+    s.on_export_codec_changed(move |i| log.borrow_mut().push(("codec", i)));
+    let log = picks.clone();
+    s.on_export_quality_changed(move |i| log.borrow_mut().push(("quality", i)));
+    let log = picks.clone();
+    s.on_export_captions_changed(move |i| log.borrow_mut().push(("captions", i)));
+    app.set_screen(Screen::Settings);
+    settle(&app);
+
+    let radio = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::RadioButton))
+            .unwrap_or_else(|| panic!("no choice {label:?}"))
+    };
+    let group = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::RadioGroup))
+            .count()
+    };
+    for name in ["Codec", "Quality", "Captions"] {
+        assert_eq!(group(name), 1, "the {name} group");
+    }
+    assert_eq!(
+        radio("H.264, Plays everywhere").accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(
+        radio("AV1, Smallest files").accessible_enabled(),
+        Some(true)
+    );
+    let hevc = radio("HEVC, Not on this GPU");
+    assert_eq!(hevc.accessible_enabled(), Some(false));
+    hevc.invoke_accessible_default_action();
+    hevc.mock_single_click(PointerEventButton::Left);
+    settle(&app);
+    assert!(picks.borrow().is_empty(), "HEVC was picked: {picks:?}");
+    for choice in ["Smaller", "High", "Burn in", "Separate .srt"] {
+        assert_eq!(radio(choice).accessible_enabled(), Some(true), "{choice}");
+    }
+    assert_eq!(radio("Recommended").accessible_checked(), Some(true));
+    assert_eq!(radio("Burn in").accessible_checked(), Some(true));
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Custom").count(),
+        0,
+        "Custom is not a default"
+    );
+    let mut problems = Vec::new();
+    audit(&app, "Settings, export defaults", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    // Tab reaches each choice, and the keyboard picks.
+    let stops = check_tab_stops(&app, "Settings", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let at = |name: &str| {
+        stops
+            .iter()
+            .position(|s| s == name)
+            .unwrap_or_else(|| panic!("Tab never reaches {name:?}: {stops:?}"))
+    };
+    assert!(at("H.264, Plays everywhere") < at("High") && at("High") < at("Separate .srt"));
+    assert!(!stops.iter().any(|s| s == "HEVC, Not on this GPU"));
+    app.invoke_focus_shortcuts();
+    for _ in 0..=at("AV1, Smallest files") {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    radio("High").invoke_accessible_default_action();
+    radio("Separate .srt").invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(
+        *picks.borrow(),
+        [("codec", 2), ("quality", 2), ("captions", 1)]
+    );
+
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    for name in ["Kodek", "Jakość", "Napisy"] {
+        assert_eq!(group(name), 1, "the {name} group");
+    }
+    for choice in ["Mniejsza", "Zalecana", "Wysoka", "Wtopione", "Osobny .srt"] {
+        radio(choice);
+    }
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Domyślne ustawienia eksportu").count(),
+        1
+    );
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// OpenH264 (ADR 0002): Cisco's text names the switch where the user controls it, in Settings
 /// and on Export's offer; the download, its progress, Cancel and Remove are named controls that
 /// Tab reaches; the switch says its state and Space flips it; the metered prompt keeps the
@@ -2242,10 +2357,6 @@ fn openh264_controls_say_what_they_are_and_work_from_the_keyboard() {
     // Settings: the switch carries Cisco's text and its state; Download names what it fetches.
     app.set_screen(Screen::Settings);
     openh264_sample(&app, OpenH264Status::Missing, true);
-    let switch = ElementHandle::find_by_accessible_label(&app, CISCO)
-        .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
-        .expect("the OpenH264 switch, named with Cisco's text");
-    assert_eq!(switch.accessible_checked(), Some(true));
     let mut problems = Vec::new();
     let stops = check_tab_stops(&app, "Settings", &mut problems);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -2262,6 +2373,12 @@ fn openh264_controls_say_what_they_are_and_work_from_the_keyboard() {
         press(&app, Key::Tab);
     }
     assert_eq!(focused_label(&app), CISCO);
+    // Looked up once Tab has scrolled it into view: the element search of the testing backend
+    // reaches only what Settings' scroll view shows.
+    let switch = ElementHandle::find_by_accessible_label(&app, CISCO)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+        .expect("the OpenH264 switch, named with Cisco's text");
+    assert_eq!(switch.accessible_checked(), Some(true));
     press(&app, " ");
     assert_eq!(*toggles.borrow(), [false]);
     press(&app, Key::Tab);

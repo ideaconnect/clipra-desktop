@@ -6,5 +6,6 @@ pub mod settings;
 pub mod work;
 
 pub use settings::{
-    CaptionMode, ExportExtra, ExportQuality, ExportSettings, VideoCodec, format_estimate,
+    CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
+    format_estimate,
 };
