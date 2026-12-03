@@ -294,6 +294,10 @@ fn every_codec_round_trips() {
     assert!(done > 0, "no encoder at all");
 }
 
+/// Set in the processes `vaapi_encoders_round_trip` starts: `<input>:<codec>`, the input `gpu` or
+/// `memory` and the codec as `{:?}` prints it.
+const VAAPI_CASE: &str = "CLIPRA_TEST_VAAPI_CASE";
+
 /// #22 and #53: a short clip through each VA-API encoder this machine has, muxed, then decoded
 /// back and checked. Where the GPU shares NV12 images as dma-bufs, the encoder takes Vulkan
 /// images mapped to its surfaces (#53, nothing read back); then the same again on a device that
@@ -301,22 +305,102 @@ fn every_codec_round_trips() {
 /// are no whole number of any codec's blocks, so the mapped images are larger than the picture.
 /// Skipped without VA-API on the GPU (no render node, as on lavapipe in CI), as the other
 /// hardware tests are.
+///
+/// Each encoder runs in a process of its own (this test again, with [`VAAPI_CASE`] set), so the
+/// test checks Clipra's path and not what an earlier encoder left behind. Mesa's radeonsi takes
+/// an encode session's session buffer from its buffer cache without clearing it, so a session
+/// can get one that an earlier session in the process used, and the reference machine's VCN
+/// faults on what is left in it (#58, [`vaapi_encoders_in_one_process`]).
 #[test]
 fn vaapi_encoders_round_trip() {
+    if let Ok(case) = std::env::var(VAAPI_CASE) {
+        return vaapi_case(&case);
+    }
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => return eprintln!("no GPU to test on: {e}"),
+    };
+    let Ok(hw) = HwDevice::vulkan(gpu.clone()) else {
+        return eprintln!("skipped: no FFmpeg device on the GPU");
+    };
+    let Some(va) = hw.vaapi() else {
+        return eprintln!("skipped: no VA-API on this GPU");
+    };
+    println!("VA-API on {}: {:?}", va.node.display(), va.encode);
+    let inputs: &[&str] = if gpu.caps.nv12_dmabuf_modifiers.is_empty() {
+        &["memory"]
+    } else {
+        &["gpu", "memory"]
+    };
+    for codec in CODECS {
+        if !VideoEncoder::available(codec, Some(&hw))
+            .iter()
+            .any(|e| e.backend == EncoderBackend::Vaapi)
+        {
+            println!("{codec:?}: VA-API doesn't encode it here");
+            continue;
+        }
+        for input in inputs {
+            let case = format!("{input}:{codec:?}");
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["vaapi_encoders_round_trip", "--exact", "--nocapture"])
+                .env(VAAPI_CASE, &case)
+                .output()
+                .unwrap();
+            print!("{}", String::from_utf8_lossy(&out.stdout));
+            eprint!("{}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{case}: {}", out.status);
+        }
+    }
+}
+
+/// #58: the VA-API encoders one after another in one process, as several exports in one session
+/// of the app run them. On the reference machine (Radeon 8060S, VCN 4.0.6, encode firmware 1.24,
+/// Mesa 26.2.8) AV1 after H.264 and HEVC faults the VCN and Mesa aborts the process: AV1's
+/// session gets the session buffer that H.264's session left in radeonsi's buffer cache,
+/// uncleared, and the firmware reads what is left in it as addresses. Ignored because it resets
+/// the GPU's video engine where Mesa has the bug; run it with `--ignored` to see whether a Mesa
+/// update fixed it.
+#[test]
+#[ignore = "faults the VCN on the reference machine until Mesa clears encode session buffers (#58)"]
+fn vaapi_encoders_in_one_process() {
     let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
         Ok(g) => g,
         Err(e) => return eprintln!("no GPU to test on: {e}"),
     };
-    let shares_dmabufs = !gpu.caps.nv12_dmabuf_modifiers.is_empty();
-    vaapi_round_trip(Arc::new(gpu), shares_dmabufs);
-    let mut in_memory = SharedDevice::create(SharedDevice::software_allowed_by_env()).unwrap();
-    in_memory.caps.nv12_dmabuf_modifiers.clear();
-    vaapi_round_trip(Arc::new(in_memory), false);
+    let on_gpu = !gpu.caps.nv12_dmabuf_modifiers.is_empty();
+    vaapi_round_trip(Arc::new(gpu), on_gpu, &CODECS);
 }
 
-/// Each VA-API encoder of `gpu` round trips, with its input on the GPU or in memory as
-/// `on_gpu` says.
-fn vaapi_round_trip(gpu: Arc<SharedDevice>, on_gpu: bool) {
+/// The codecs Clipra exports, in the order the VA-API tests encode them.
+const CODECS: [VideoCodecKind; 3] = [
+    VideoCodecKind::H264,
+    VideoCodecKind::Hevc,
+    VideoCodecKind::Av1,
+];
+
+/// One round trip of `vaapi_encoders_round_trip`, in a process of its own ([`VAAPI_CASE`]).
+fn vaapi_case(case: &str) {
+    let (input, name) = case.split_once(':').expect(VAAPI_CASE);
+    let codec = CODECS
+        .into_iter()
+        .find(|c| format!("{c:?}") == name)
+        .unwrap_or_else(|| panic!("{VAAPI_CASE}: no codec {name}"));
+    let mut gpu = SharedDevice::create(SharedDevice::software_allowed_by_env()).unwrap();
+    let on_gpu = match input {
+        "gpu" => true,
+        "memory" => {
+            gpu.caps.nv12_dmabuf_modifiers.clear();
+            false
+        }
+        _ => panic!("{VAAPI_CASE}: no input {input}"),
+    };
+    vaapi_round_trip(Arc::new(gpu), on_gpu, &[codec]);
+}
+
+/// Each of `codecs` that VA-API encodes on `gpu` round trips, one after another, with its input
+/// on the GPU or in memory as `on_gpu` says.
+fn vaapi_round_trip(gpu: Arc<SharedDevice>, on_gpu: bool, codecs: &[VideoCodecKind]) {
     let Ok(hw) = HwDevice::vulkan(gpu.clone()) else {
         return eprintln!("skipped: no FFmpeg device on the GPU");
     };
@@ -326,11 +410,7 @@ fn vaapi_round_trip(gpu: Arc<SharedDevice>, on_gpu: bool) {
     println!("VA-API on {}: {:?}", va.node.display(), va.encode);
     let dir = std::env::temp_dir().join(format!("clipra-vaapi-{}-{on_gpu}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for codec in [
-        VideoCodecKind::H264,
-        VideoCodecKind::Hevc,
-        VideoCodecKind::Av1,
-    ] {
+    for &codec in codecs {
         let Some(encoder) = VideoEncoder::available(codec, Some(&hw))
             .into_iter()
             .find(|e| e.backend == EncoderBackend::Vaapi)
