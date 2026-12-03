@@ -1,9 +1,10 @@
 //! FFmpeg wrapper: demux, decode, encode, mux, probing and fingerprints
 //! (docs/architecture.md, section 4).
 //!
-//! Video is decoded on the app's shared Vulkan device ([`HwDevice::vulkan`]) when the device
-//! has a hardware decoder for the stream, and in software otherwise (ADR 0004). It is encoded
-//! with Vulkan Video, else VA-API on the same GPU ([`HwDevice::vaapi`]), else in software.
+//! Video is decoded on the app's shared Vulkan device ([`HwDevice::vulkan`]) when its video
+//! queues decode the codec, else with VA-API on the same GPU ([`HwDevice::vaapi`]), whose frames
+//! the engine imports into the shared device as dma-bufs, else in software ([`choose_decoder`],
+//! ADR 0004). It is encoded with Vulkan Video, else VA-API, else in software.
 
 mod audio;
 pub mod av1;
@@ -20,7 +21,9 @@ mod scale;
 mod vaapi;
 
 pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
-pub use decode::{DecodePath, VideoDecoder};
+pub use decode::{
+    DecodePath, DecodeSupport, Picture, VaapiDecode, VideoDecoder, choose_decoder, decode_op,
+};
 pub use demux::{Demuxer, Packet, StreamInfo, StreamKind};
 pub use encode::{
     AudioEncoder, EncodeSupport, EncoderBackend, EncoderChoice, FrameLimit, Muxer, SoftwareLimit,

@@ -137,7 +137,7 @@ fn play_spike(gpu: Arc<SharedDevice>, path: String) -> anyhow::Result<()> {
                         }
                     }
                     match decoder.receive() {
-                        Ok(Some(frame)) if frame.is_vulkan() => {
+                        Ok(Some(frame)) if frame.is_hardware() => {
                             if tx.send(decode_importer.import(frame)?).is_err() {
                                 return Ok(());
                             }

@@ -43,7 +43,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 - Editing rules: snapping on by default; ripple delete on by default; split at playhead; trim with handles; drag between layers; drop above the top layer creates a new layer.
 - Linked clips: a caption or a sound can be linked to a source clip so they move and get cut together. Linked partners of the selected clip are outlined.
 - Undo and redo for every edit.
-- Desktop: **Proxies** setting Auto (default), Always, Off. Auto makes proxies only for sources the GPU cannot decode in real time (no hardware decoder for the codec or profile, above 4K, 4:2:2 or 4:4:4) and for reversed clips; proxies are 1080p on the short side, made in the background.
+- Desktop: **Proxies** setting Auto (default), Always, Off. Auto makes proxies only for sources the GPU cannot decode in real time (no hardware decoder for the codec or profile, Vulkan Video or VA-API, above 4K, 4:2:2 or 4:4:4) and for reversed clips; proxies are 1080p on the short side, made in the background.
 
 ### 3.1 Desktop window and input
 
@@ -248,7 +248,7 @@ Screen: `Onboarding`.
 - Promise: No account. No upload. No watermark.
 - Three on-device highlights: captions and editing by text offline, voice cleanup, face blur and reframing.
 - Choose what to download now (Whisper Base and DeepFilterNet 3 preselected, Whisper Small optional) with the total size; skip is allowed.
-- Desktop: if the GPU or its driver misses something the app needs (Vulkan 1.3, a hardware decoder for H.264 or HEVC), the first run says so once and explains how to fix it.
+- Desktop: if the GPU or its driver misses something the app needs (Vulkan 1.3, a hardware decoder for H.264 or HEVC, Vulkan Video or VA-API), the first run says so once and explains how to fix it.
 - Desktop: when the first run ends (Start editing or Skip downloads for now), "Free software runs on coffee" asks once over Home, after any metered-connection question: why Clipra asks, Buy me a coffee, Sponsor on GitHub and Not now (section 17). A button opens its page and closes it; Not now, Esc or a click outside close it. Once answered it is not shown again; until then it asks whenever the app starts on Home, so it also reaches those whose first run came before the question.
 
 ## 20. Desktop layout

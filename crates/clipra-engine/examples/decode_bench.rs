@@ -1,5 +1,6 @@
-//! M1 spike: decodes a video on the shared Vulkan device, imports every frame into wgpu
-//! without a copy and converts it to RGB, then reports the frame rate.
+//! M1 spike: decodes a video on the GPU as the app chooses (Vulkan Video, else VA-API, whose
+//! frames are imported as dma-bufs; `CLIPRA_HIDE_VULKAN_VIDEO=decode` takes VA-API), imports
+//! every frame into wgpu without a copy and converts it to RGB, then reports the frame rate.
 //!
 //! `cargo run --release -p clipra-engine --example decode_bench -- <file> [--software]`
 
@@ -45,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         info.pixel_format
     );
     let mut decoder = VideoDecoder::new(&demuxer, stream, (!software).then_some(&hw))?;
+    println!("decoding on {:?}", decoder.path());
 
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("rgb"),
@@ -92,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => return Err(e.into()),
             };
             frames += 1;
-            if frame.is_vulkan() {
+            if frame.is_hardware() {
                 on_gpu += 1;
                 let mut gpu_frame = importer.import(frame)?;
                 let transition = gpu_frame.transition(&importer);

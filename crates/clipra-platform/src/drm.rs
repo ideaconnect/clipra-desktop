@@ -13,8 +13,8 @@ pub fn render_node_path(major: u32, minor: u32) -> Option<PathBuf> {
 }
 
 /// A dma-buf: the file descriptor a GPU driver gives for a buffer it shares with another driver
-/// (Vulkan's `vkGetMemoryFdKHR`, #53), closed when dropped. Only Linux has dma-bufs; elsewhere no
-/// driver gives one, and dropping one closes nothing.
+/// (Vulkan's `vkGetMemoryFdKHR`, #53; VA-API's surface export, #33), closed when dropped. Only
+/// Linux has dma-bufs; elsewhere no driver gives one, and dropping one closes nothing.
 #[derive(Debug)]
 pub struct Dmabuf(imp::Fd);
 
@@ -28,9 +28,24 @@ impl Dmabuf {
         Self(unsafe { imp::Fd::from_raw(fd) })
     }
 
+    /// A descriptor of its own for the dma-buf `fd`, which someone else owns (the import into
+    /// Vulkan takes the descriptor it is given, and the exporter closes its own).
+    ///
+    /// # Safety
+    /// `fd` must be an open file descriptor while this runs.
+    pub unsafe fn duplicate(fd: i32) -> std::io::Result<Self> {
+        // SAFETY: the caller's promise.
+        unsafe { imp::Fd::duplicate(fd) }.map(Self)
+    }
+
     /// The file descriptor, which stays open as long as `self` lives.
     pub fn raw(&self) -> i32 {
         self.0.raw()
+    }
+
+    /// The file descriptor, now owned by the caller (a successful Vulkan import owns it).
+    pub fn into_raw(self) -> i32 {
+        self.0.into_raw()
     }
 }
 
@@ -45,7 +60,7 @@ fn major_minor(dev: u64) -> (u32, u32) {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::path::{Path, PathBuf};
 
@@ -61,8 +76,21 @@ mod imp {
             Self(unsafe { OwnedFd::from_raw_fd(fd) })
         }
 
+        /// # Safety
+        /// `fd` must be open while this runs.
+        pub unsafe fn duplicate(fd: i32) -> std::io::Result<Self> {
+            // SAFETY: the caller's promise; the new descriptor is ours.
+            unsafe { BorrowedFd::borrow_raw(fd) }
+                .try_clone_to_owned()
+                .map(Self)
+        }
+
         pub fn raw(&self) -> i32 {
             self.0.as_raw_fd()
+        }
+
+        pub fn into_raw(self) -> i32 {
+            self.0.into_raw_fd()
         }
     }
 
@@ -99,7 +127,17 @@ mod imp {
             Self(fd)
         }
 
+        /// # Safety
+        /// None off Linux, where no driver gives a dma-buf.
+        pub unsafe fn duplicate(_fd: i32) -> std::io::Result<Self> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
         pub fn raw(&self) -> i32 {
+            self.0
+        }
+
+        pub fn into_raw(self) -> i32 {
             self.0
         }
     }
@@ -134,6 +172,39 @@ mod tests {
             major_minor(makedev(0xfff_ffff, 0xffff_ffff)),
             (0xfff_ffff, 0xffff_ffff)
         );
+    }
+
+    /// A duplicate is a descriptor of its own: it stays open after the original closes, and
+    /// `into_raw` hands it over without closing it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_duplicate_outlives_the_original() {
+        use std::io::{Read, Seek, Write};
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let mut file = tempfile_in_target();
+        file.write_all(b"dma").unwrap();
+        file.rewind().unwrap();
+        let copy = unsafe { Dmabuf::duplicate(file.as_raw_fd()) }.unwrap();
+        assert_ne!(copy.raw(), file.as_raw_fd());
+        drop(file);
+        let mut back = unsafe { std::fs::File::from_raw_fd(copy.into_raw()) };
+        let mut text = String::new();
+        back.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "dma");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tempfile_in_target() -> std::fs::File {
+        let path = std::env::temp_dir().join(format!("clipra-dmabuf-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(&path).ok();
+        file
     }
 
     /// The real system, whatever it has: the lookup returns, and finds nothing for numbers that

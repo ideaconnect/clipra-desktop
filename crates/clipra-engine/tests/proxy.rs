@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use clipra_engine::proxy::{ProxyMode, make_proxy, needs_proxy};
 use clipra_gpu::{SharedDevice, VideoCodecOps};
-use clipra_media::{Demuxer, HwDevice, StreamKind};
+use clipra_media::{DecodeSupport, Demuxer, HwDevice, StreamKind, VaapiDecode};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -71,15 +71,60 @@ fn makes_a_smaller_copy_with_sound() {
 fn auto_proxies_only_what_the_gpu_cannot_decode() {
     let demuxer = Demuxer::open(&media("small-hevc10.mp4")).unwrap();
     let info = demuxer.stream_info(demuxer.best_stream(StreamKind::Video).unwrap());
-    let all = VideoCodecOps(VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265);
+    let vulkan = |ops: u32| DecodeSupport {
+        vulkan: VideoCodecOps(ops),
+        ..DecodeSupport::default()
+    };
+    let all = vulkan(VideoCodecOps::DECODE_H264 | VideoCodecOps::DECODE_H265);
     assert!(
-        !needs_proxy(ProxyMode::Auto, &info, all),
+        !needs_proxy(ProxyMode::Auto, &info, &all),
         "10-bit HEVC 4:2:0 decodes in hardware"
     );
     assert!(needs_proxy(
         ProxyMode::Auto,
         &info,
-        VideoCodecOps(VideoCodecOps::DECODE_H264)
+        &vulkan(VideoCodecOps::DECODE_H264)
     ));
-    assert!(!needs_proxy(ProxyMode::Off, &info, VideoCodecOps(0)));
+    assert!(!needs_proxy(
+        ProxyMode::Off,
+        &info,
+        &DecodeSupport::default()
+    ));
+}
+
+/// #33: media that VA-API decodes on the GPU, where Vulkan Video doesn't, is hardware-decodable:
+/// no proxy under Auto. At the depth VA-API decodes it only.
+#[test]
+fn auto_counts_vaapi_decoding_as_hardware() {
+    let demuxer = Demuxer::open(&media("small-hevc10.mp4")).unwrap();
+    let ten_bit_hevc = demuxer.stream_info(demuxer.best_stream(StreamKind::Video).unwrap());
+    let demuxer = Demuxer::open(&media("small-h264.mp4")).unwrap();
+    let h264 = demuxer.stream_info(demuxer.best_stream(StreamKind::Video).unwrap());
+    let hevc = VideoCodecOps::DECODE_H265;
+    let h264_op = VideoCodecOps::DECODE_H264;
+    let vaapi = |eight_bit: u32, ten_bit: u32| DecodeSupport {
+        vulkan: VideoCodecOps(h264_op),
+        vaapi: VaapiDecode {
+            eight_bit: VideoCodecOps(eight_bit),
+            ten_bit: VideoCodecOps(ten_bit),
+        },
+    };
+    // Vulkan Video decodes H.264 only; VA-API decodes HEVC at both depths.
+    let both = vaapi(hevc, hevc);
+    assert!(!needs_proxy(ProxyMode::Auto, &ten_bit_hevc, &both));
+    assert!(!needs_proxy(ProxyMode::Auto, &h264, &both));
+    // VA-API decodes 8-bit HEVC only: the 10-bit file gets a proxy.
+    assert!(needs_proxy(ProxyMode::Auto, &ten_bit_hevc, &vaapi(hevc, 0)));
+    // Always still proxies a large source, and Off never does, whatever decodes it.
+    let mut large = ten_bit_hevc.clone();
+    (large.width, large.height) = (3840, 2160);
+    assert!(needs_proxy(ProxyMode::Always, &large, &both));
+    assert!(!needs_proxy(
+        ProxyMode::Off,
+        &large,
+        &DecodeSupport::default()
+    ));
+    // Above 4096 pixels, Auto proxies whatever decodes it.
+    (large.width, large.height) = (8192, 4320);
+    assert!(needs_proxy(ProxyMode::Auto, &large, &both));
 }

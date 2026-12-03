@@ -30,7 +30,7 @@ use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, Frame, HwDevice, MediaError, Packet, VideoDecoder};
 
 use crate::source::{Command, Shared};
-use crate::video_import::{FrameImporter, GpuFrame, upload_frame};
+use crate::video_import::{FrameImporter, GpuFrame};
 
 /// What a source reading back to front keeps: how large its frames are drawn, and the memory
 /// its kept frames may take.
@@ -308,13 +308,10 @@ impl Reader<'_> {
     /// A decoded frame in planes of its own, at the slots' size.
     fn keep(&mut self, frame: Frame) -> Result<GpuFrame, MediaError> {
         let size = (frame.width().max(1) as u32, frame.height().max(1) as u32);
-        let mut gpu_frame = if frame.is_vulkan() {
-            self.importer
-                .import(frame)
-                .map_err(|e| MediaError::Unsupported(e.to_string()))?
-        } else {
-            upload_frame(self.gpu, &frame).map_err(|e| MediaError::Unsupported(e.to_string()))?
-        };
+        let mut gpu_frame = self
+            .importer
+            .import(frame)
+            .map_err(|e| MediaError::Unsupported(e.to_string()))?;
         gpu_frame.rotation = self.rotation;
         if !gpu_frame.is_decoders() && size == self.slot {
             return Ok(gpu_frame);
