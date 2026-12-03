@@ -117,6 +117,13 @@ pub(crate) fn effect_type(clip: &Clip, preferred: Option<&str>) -> String {
         .unwrap_or_else(|| DEFAULT_EFFECT.to_string())
 }
 
+/// The effect the panel shows, which its sliders and Follow face act on (#38): the one the
+/// shown mask (`mask`, at the playhead) names, else [`effect_type`].
+pub(crate) fn shown_effect(clip: &Clip, mask: Option<&Mask>, preferred: Option<&str>) -> String {
+    mask.and_then(|m| m.effect.clone())
+        .unwrap_or_else(|| effect_type(clip, preferred))
+}
+
 /// "Mosaic effect".
 pub(crate) fn effect_label(r#type: &str) -> String {
     trf("{} effect", &[&filter_name(Some(r#type))])
@@ -218,6 +225,15 @@ impl EditorVm {
             .or_else(|| clip.mask_at(self.masks_time(clip)))
     }
 
+    /// The effect the panel shows for `clip` ([`shown_effect`]).
+    fn masks_effect(&self, clip: &Clip) -> String {
+        shown_effect(
+            clip,
+            self.shown_mask(clip).as_ref(),
+            self.masks.preferred.as_deref(),
+        )
+    }
+
     /// Opens the Mask panel (Mask in the clip's menu, the Clip tab, an effect of the stack) on
     /// the selected clip, or the one at the playhead; `effect` is the stack's effect it was
     /// opened for, or -1.
@@ -298,9 +314,7 @@ impl EditorVm {
         follow: FollowStatus,
     ) -> MaskPanelView {
         let shape = mask.map_or(MaskShape::None, |m| m.shape);
-        let r#type = mask
-            .and_then(|m| m.effect.clone())
-            .unwrap_or_else(|| effect_type(clip, self.masks.preferred.as_deref()));
+        let r#type = shown_effect(clip, mask, self.masks.preferred.as_deref());
         let limited = clip.effects.iter().find(|e| e.r#type == r#type);
         let mosaic = clip.effects.iter().find(|e| e.r#type == "mosaic");
         let slid = |slider: MaskSlider| match self.masks.slider {
@@ -545,10 +559,7 @@ impl EditorVm {
             }
             MaskSlider::Strength | MaskSlider::BlockSize => {
                 self.masks.slider = Some((slider, value));
-                let r#type = self
-                    .shown_mask(&clip)
-                    .and_then(|m| m.effect)
-                    .unwrap_or_else(|| effect_type(&clip, self.masks.preferred.as_deref()));
+                let r#type = self.masks_effect(&clip);
                 let effects = live_effects(&clip, &r#type, slider, value);
                 self.set_live(|l| l.set_effects(&id, Some(effects)));
             }
@@ -582,10 +593,7 @@ impl EditorVm {
                 self.commit_mask(ui, mask);
             }
             MaskSlider::Strength => {
-                let r#type = self
-                    .shown_mask(&clip)
-                    .and_then(|m| m.effect)
-                    .unwrap_or_else(|| effect_type(&clip, self.masks.preferred.as_deref()));
+                let r#type = self.masks_effect(&clip);
                 if let Some(index) = clip.effects.iter().position(|e| e.r#type == r#type) {
                     self.edit(
                         ui,
@@ -623,9 +631,9 @@ impl EditorVm {
         self.refresh_masks(ui);
     }
 
-    /// Follow face (#52) on or off; off cancels the tracking and stops following, leaving the
-    /// mask where it is (mobile `followFace`). Both go through Follow face's own state, which
-    /// the effect stack shows too.
+    /// Follow face (#52) on or off, whatever the tool; off cancels the tracking and stops
+    /// following, leaving the mask where it is (mobile `followFace`). Both go through Follow
+    /// face's own state, which the effect stack shows too.
     fn mask_follow_face(&mut self, ui: &Rc<Ui>, on: bool) {
         let Some(clip) = self.masks_clip() else {
             return;
@@ -633,19 +641,21 @@ impl EditorVm {
         if on {
             self.start_following(ui, &clip);
         } else {
-            self.set_follow_face(ui, clip, false);
+            self.stop_follow_face(ui, clip);
         }
         self.refresh_masks(ui);
     }
 
     /// Starts finding the face along `clip` for Follow face (#52): the face tracker of
     /// `src/reframe/follow_face.rs` runs in the background and its path becomes one
-    /// [`FollowFace`](clipra_model::FollowFace) edit.
+    /// [`FollowFace`](clipra_model::FollowFace) edit. A mask it makes limits the effect the
+    /// panel shows (#38).
     fn start_following(&mut self, ui: &Rc<Ui>, clip: &Clip) {
         if self.selected().as_deref() != Some(clip.id.as_str()) {
             self.select(ui, clip.id.clone());
         }
-        self.set_follow_face(ui, clip.clone(), true);
+        let effect = self.masks_effect(clip);
+        self.start_follow_face(ui, clip.clone(), effect);
     }
 
     // The outline on the preview.

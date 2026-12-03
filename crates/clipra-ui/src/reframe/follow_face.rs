@@ -339,30 +339,39 @@ impl EditorVm {
         );
     }
 
-    /// Follow face (#52) in the effect stack: on or off for the selected clip there
-    /// ([`EditorVm::set_follow_face`]).
+    /// Follow face (#52) in the effect stack: on or off for the selected clip there. A mask it
+    /// makes limits [`effect_type`]: the mask's effect, else the clip's filter, else Mosaic.
     pub(crate) fn follow_face(&mut self, ui: &Rc<Ui>, on: bool) {
-        if let Some(clip) = self.mask_clip(ui) {
-            self.set_follow_face(ui, clip, on);
+        let Some(clip) = self.mask_clip(ui) else {
+            return;
+        };
+        if on {
+            let effect = effect_type(&clip);
+            self.start_follow_face(ui, clip, effect);
+        } else {
+            self.stop_follow_face(ui, clip);
         }
     }
 
-    /// Follow face (#52) on `clip`, from the effect stack or the Mask panel: finds the face
-    /// along the clip in the background (with progress) and makes the mask follow it as
-    /// keyframes, in one step; off cancels that and stops following, leaving the mask where it
-    /// is (mobile `followFace`).
-    pub(crate) fn set_follow_face(&mut self, ui: &Rc<Ui>, clip: Clip, on: bool) {
-        let playhead = self.playhead();
-        if !on {
-            if STATE.with(|s| s.borrow_mut().stop(&clip.id)) {
-                ui_faces(ui).cancel(&clip.id);
-            }
-            if clip.mask.as_ref().is_some_and(|m| m.follow_face) {
-                self.edit(ui, FollowFace::new(clip.id, None, playhead));
-            }
-            self.refresh_mask(ui);
-            return;
+    /// Follow face (#52) off on `clip`, from the effect stack or the Mask panel: cancels the
+    /// tracking and stops following, leaving the mask where it is (mobile `followFace`).
+    pub(crate) fn stop_follow_face(&mut self, ui: &Rc<Ui>, clip: Clip) {
+        if STATE.with(|s| s.borrow_mut().stop(&clip.id)) {
+            ui_faces(ui).cancel(&clip.id);
         }
+        if clip.mask.as_ref().is_some_and(|m| m.follow_face) {
+            let playhead = self.playhead();
+            self.edit(ui, FollowFace::new(clip.id, None, playhead));
+        }
+        self.refresh_mask(ui);
+    }
+
+    /// Follow face (#52) on `clip`, from the effect stack or the Mask panel, whatever the tool:
+    /// finds the face along the clip in the background (with progress) and makes the mask follow
+    /// it as keyframes, in one step (mobile `followFace`). The caller picks `effect`: on a clip
+    /// without a mask the new one limits it, added if the clip has none of it (#38).
+    pub(crate) fn start_follow_face(&mut self, ui: &Rc<Ui>, clip: Clip, effect: String) {
+        let playhead = self.playhead();
         // Already tracked: its job runs on. Another clip tracked starts this one's too (#42).
         if STATE.with(|s| s.borrow().tracks(&clip.id)) {
             return;
@@ -387,7 +396,7 @@ impl EditorVm {
             near: near(clip.mask_at(at).as_ref()),
             ..FaceQuery::new(asset, clip.clone())
         };
-        if STATE.with(|s| s.borrow_mut().start(&clip.id, effect_type(&clip), playhead)) {
+        if STATE.with(|s| s.borrow_mut().start(&clip.id, effect, playhead)) {
             ui_faces(ui).request(&ui.ctx.jobs, &clip.id, query);
         }
         self.refresh_mask(ui);
@@ -648,6 +657,43 @@ mod tests {
         assert_eq!(Some("mosaic".to_string()), edit.add_if_missing);
         assert_eq!(5, edit.path.as_ref().map_or(0, |p| p.len()));
         assert_eq!(FollowStatus::default(), state.status("c", || None));
+    }
+
+    /// #38: on a clip with Cinematic and Blur and no mask, the Mask panel opened for Blur shows
+    /// Blur and hands it to Follow face, so the mask the face makes limits Blur; the effect
+    /// stack keeps its choice, the clip's first filter. Neither adds an effect the clip has.
+    #[test]
+    fn follow_face_limits_the_effect_its_caller_shows() {
+        use clipra_model::{EditCommand, Layer, MediaRef, Project};
+
+        let mut clip = clip(&["cinematic", "blur"]);
+        clip.source = Some(MediaRef::new("m", 0, 3_000_000));
+        let mut project = Project::new("p", "Project");
+        let mut layer = Layer::new("L1");
+        layer.clips = vec![clip.clone()];
+        project.layers = vec![layer];
+
+        let panel = crate::masks::shown_effect(&clip, None, Some("blur"));
+        assert_eq!("blur", panel);
+        assert_eq!("Blur effect", crate::masks::effect_label(&panel));
+        let stack = effect_type(&clip);
+        assert_eq!("cinematic", stack);
+
+        for effect in [panel, stack] {
+            let mut state = FollowState::default();
+            assert!(state.start("c", effect.clone(), 1_000_000));
+            let edits = state.answers(|_| Some(found(true)));
+            let [edit] = edits.as_slice() else {
+                panic!("a face found is followed");
+            };
+            let followed = edit.apply(&project).expect("the face is followed");
+            let (_, clip) = followed.find_clip("c").expect("the clip stays");
+            let mask = clip.mask.as_ref().expect("a mask follows the face");
+            assert_eq!(Some(effect), mask.effect);
+            assert!(mask.follow_face);
+            let types: Vec<&str> = clip.effects.iter().map(|e| e.r#type.as_str()).collect();
+            assert_eq!(vec!["cinematic", "blur"], types);
+        }
     }
 
     /// #24: off for one clip leaves another clip's tracking alone (mobile cancels only its own
