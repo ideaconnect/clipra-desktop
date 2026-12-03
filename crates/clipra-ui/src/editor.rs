@@ -1478,30 +1478,8 @@ impl EditorVm {
         let Some(source) = clip.source.as_ref() else {
             return Vec::new();
         };
-        let wave = match self.waves.get(&asset.id) {
-            Some(Some(w)) => w.clone(),
-            Some(None) => return Vec::new(),
-            None => {
-                if let Some(path) = uri_path(&asset.uri).filter(|p| p.is_file()) {
-                    let (cache, id) = (ui.ctx.cache.clone(), asset.id.clone());
-                    ui.ctx
-                        .jobs
-                        .add(format!("waveform {id}"), Priority::Visible, move || {
-                            let wave = cache::waveform(&cache, &id, &path)
-                                .map_err(|e| log::warn!("no waveform for {}: {e}", path.display()))
-                                .ok()
-                                .flatten()
-                                .map(Arc::new);
-                            post(move |_| {
-                                with_editor(|e, ui| {
-                                    e.waves.insert(id, wave);
-                                    e.refresh(ui);
-                                })
-                            });
-                        });
-                }
-                return Vec::new();
-            }
+        let Some(wave) = self.media_wave(ui, asset) else {
+            return Vec::new();
         };
         let n = ((width / 4.0) as usize).clamp(1, 600);
         let (from, to) = (
@@ -1515,6 +1493,33 @@ impl EditorVm {
                 wave.peak_between(a, b)
             })
             .collect()
+    }
+
+    /// The waveform of `asset`'s sound, made in the background the first time it is asked for;
+    /// `None` until then, and for media without sound.
+    fn media_wave(&mut self, ui: &Rc<Ui>, asset: &MediaAsset) -> Option<Arc<Waveform>> {
+        if let Some(wave) = self.waves.get(&asset.id) {
+            return wave.clone();
+        }
+        if let Some(path) = uri_path(&asset.uri).filter(|p| p.is_file()) {
+            let (cache, id) = (ui.ctx.cache.clone(), asset.id.clone());
+            ui.ctx
+                .jobs
+                .add(format!("waveform {id}"), Priority::Visible, move || {
+                    let wave = cache::waveform(&cache, &id, &path)
+                        .map_err(|e| log::warn!("no waveform for {}: {e}", path.display()))
+                        .ok()
+                        .flatten()
+                        .map(Arc::new);
+                    post(move |_| {
+                        with_editor(|e, ui| {
+                            e.waves.insert(id, wave);
+                            e.refresh(ui);
+                        })
+                    });
+                });
+        }
+        None
     }
 }
 

@@ -2604,6 +2604,16 @@ msgstr "Podcast, głos"
 msgid "Broadcast R128"
 msgstr "Telewizja, R128"
 
+# The compare card's readout (#18; mobile audio_lufs, audio_peak, audio_no_sound).
+msgid "{} LUFS"
+msgstr "{} LUFS"
+
+msgid "peak {} dBTP"
+msgstr "szczyt {} dBTP"
+
+msgid "No sound"
+msgstr "Brak dźwięku"
+
 msgid "Noise reduction"
 msgstr "Redukcja szumów"
 

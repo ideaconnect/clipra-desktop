@@ -140,7 +140,24 @@ export struct ColorTabView {
     split: bool,
 }
 
+// One side of the Audio tab's compare card (#18; mobile `CompareCard`): Before is the clip's
+// media as recorded, After what plays and exports.
+export struct CompareSideView {
+    // One bar per 4.8 px across the card, 0..1 (After can go above 1 without a loudness target;
+    // it is drawn at full height).
+    bars: [float],
+    // Bars at or under this level are dimmed: a tenth of the loudest.
+    quiet: float,
+    // "-14.0 LUFS" over "peak -1.0 dBTP"; empty with `note` instead ("Measuring…", "No sound").
+    lufs: string,
+    peak: string,
+    note: string,
+}
+
 export struct AudioTabView {
+    // The compare card (#18), Before and After.
+    before: CompareSideView,
+    after: CompareSideView,
     // 0..2 (1 is as recorded), and "0.0 dB".
     volume: float,
     volume-text: string,
@@ -335,6 +352,8 @@ export global InspectorState {
 
     // Audio.
     in property <AudioTabView> audio;
+    // The compare card's bars are `width` wide: one bar per 4.8 px of it.
+    callback compare-resized(width: length);
     callback mute-toggled();
     // The typed seconds of Fade in (`out` false) or Fade out.
     callback fade-edited(out: bool, text: string);

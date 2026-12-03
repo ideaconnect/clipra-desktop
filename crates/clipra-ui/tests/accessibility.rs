@@ -1799,6 +1799,69 @@ fn replace_is_offered_for_media_clips_only() {
     slint::select_bundled_translation("").unwrap();
 }
 
+/// The Audio tab's compare card (#18; mobile `CompareCard`): Before and After are tabs, After
+/// picked first, and each readout line is found once by its name; Before shows the media's
+/// numbers. Without numbers the note stands alone. In Polish the tabs are Przed and Po.
+#[test]
+fn the_compare_card_switches_before_and_after() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let i = app.global::<InspectorState>();
+    i.set_has_selection(true);
+    i.set_tab(InspectorTab::Audio);
+    let side = |lufs: &str, peak: &str, note: &str| CompareSideView {
+        bars: model(vec![0.05, 0.6, 0.9, 0.4]),
+        quiet: 0.09,
+        lufs: lufs.into(),
+        peak: peak.into(),
+        note: note.into(),
+    };
+    let audio = |after: CompareSideView| AudioTabView {
+        before: side("-22.8 LUFS", "peak -3.1 dBTP", ""),
+        after,
+        ..Default::default()
+    };
+    i.set_audio(audio(side("-14.0 LUFS", "peak -1.0 dBTP", "")));
+    settle(&app);
+    let tab = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
+            .unwrap_or_else(|| panic!("no tab {label:?}"))
+    };
+    let count = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+
+    assert_eq!(count("Before and after"), 1);
+    assert_eq!(tab("After").accessible_item_selected(), Some(true));
+    assert_eq!(tab("Before").accessible_item_selected(), Some(false));
+    assert_eq!(count("-14.0 LUFS"), 1);
+    assert_eq!(count("peak -1.0 dBTP"), 1);
+    assert_eq!(count("-22.8 LUFS"), 0);
+    let mut problems = Vec::new();
+    audit(&app, "Inspector, Audio, compare", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    tab("Before").invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(tab("Before").accessible_item_selected(), Some(true));
+    assert_eq!(count("-22.8 LUFS"), 1);
+    assert_eq!(count("peak -3.1 dBTP"), 1);
+    assert_eq!(count("-14.0 LUFS"), 0);
+    assert_eq!(count("peak -1.0 dBTP"), 0);
+
+    tab("After").invoke_accessible_default_action();
+    i.set_audio(audio(side("", "", "Measuring…")));
+    settle(&app);
+    assert_eq!(count("Measuring…"), 1);
+    assert_eq!(count("-14.0 LUFS"), 0);
+
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    assert_eq!(tab("Przed").accessible_item_selected(), Some(false));
+    assert_eq!(tab("Po").accessible_item_selected(), Some(true));
+    assert_eq!(count("Przed i po"), 1);
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// Normalize (#19) offers its three loudness targets as a radio group once it is on: each says
 /// its level and what it is for, the clip's own is checked, and a pick reaches `target-picked`.
 #[test]
