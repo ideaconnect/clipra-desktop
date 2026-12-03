@@ -379,8 +379,20 @@ pub fn waveform(
     media_id: &str,
     path: &Path,
 ) -> Result<Option<Waveform>, MediaError> {
-    let out = cache.waveform(media_id);
-    if let Ok(bytes) = std::fs::read(&out) {
+    waveform_into(&cache.waveform(media_id), path)
+}
+
+/// The waveform of a voice `mix` (what a clip with voice cleanup or noise reduction plays,
+/// `voice_cleaner::played`), made once and kept next to it at [`MediaCache::voice_waveform`]
+/// (mobile `Waveforms.waveform(context, mix.path, durationUs, cache.voiceWaveform(mix))`); `None`
+/// without sound. Never the original's: [`waveform`] reads the media's own peaks first.
+pub fn voice_waveform(mix: &Path) -> Result<Option<Waveform>, MediaError> {
+    waveform_into(&MediaCache::voice_waveform(mix), mix)
+}
+
+/// The waveform of the sound in `path`, read from `out` or made there.
+fn waveform_into(out: &Path, path: &Path) -> Result<Option<Waveform>, MediaError> {
+    if let Ok(bytes) = std::fs::read(out) {
         return Ok(Some(Waveform(bytes)));
     }
     let mut demuxer = Demuxer::open(path)?;
@@ -423,7 +435,7 @@ pub fn waveform(
         peaks.push((peak.min(1.0) * 255.0).round() as u8);
     }
     std::fs::create_dir_all(out.parent().expect("a cache folder"))?;
-    std::fs::write(&out, &peaks)?;
+    std::fs::write(out, &peaks)?;
     Ok(Some(Waveform(peaks)))
 }
 
@@ -500,5 +512,35 @@ mod tests {
         assert!(cache.size_bytes() > 0);
         cache.clear().unwrap();
         assert_eq!(cache.size_bytes(), 0);
+    }
+
+    #[test]
+    fn a_voice_mix_has_its_own_waveform() {
+        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        // The media's own peaks are there already, loud all along.
+        std::fs::create_dir_all(cache.waveform("t").parent().unwrap()).unwrap();
+        std::fs::write(cache.waveform("t"), [255u8; 50]).unwrap();
+        // Its cleaned voice: here the tone, at 1/8 of full scale.
+        let mix = cache.voice_mix("t", VoiceCleanup::default());
+        std::fs::create_dir_all(mix.parent().unwrap()).unwrap();
+        std::fs::copy(media("tone-440-44k.m4a"), &mix).unwrap();
+
+        let wave = voice_waveform(&mix).unwrap().unwrap();
+        assert!(
+            (wave.peak_at(500_000) - 0.125).abs() < 0.02,
+            "the mix's peaks, not the media's: {}",
+            wave.peak_at(500_000)
+        );
+        assert_eq!(
+            std::fs::read(MediaCache::voice_waveform(&mix)).unwrap(),
+            wave.0
+        );
+        // The media's own waveform is the one its peaks file holds.
+        assert_eq!(waveform(&cache, "t", &mix).unwrap().unwrap().0, [255u8; 50]);
+        // Made once: read back from next to the mix.
+        std::fs::remove_file(&mix).unwrap();
+        assert_eq!(voice_waveform(&mix).unwrap().unwrap(), wave);
+        cache.clear().unwrap();
     }
 }

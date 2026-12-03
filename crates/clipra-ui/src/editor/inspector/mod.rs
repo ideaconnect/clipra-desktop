@@ -7,6 +7,7 @@
 //! one edit when they end.
 
 mod animate_tab;
+mod audio_compare;
 mod audio_tab;
 mod clip_tab;
 mod color_tab;
@@ -54,8 +55,14 @@ pub(super) struct InspectorVm {
     gesture: Option<overlay::Gesture>,
     /// Volumes before Mute, by clip, to come back to.
     unmuted: HashMap<String, f32>,
-    /// Clips whose loudness is being measured.
+    /// Clips whose loudness is being measured, for Normalize or the compare card (one job per
+    /// clip at a time; mobile has one flag for both).
     measuring: HashSet<String>,
+    /// Normalized clips whose stored measurement is to be checked against a new one of what
+    /// they play (`remeasure_selected`), once that is in.
+    stale_check: HashSet<String>,
+    /// The Audio tab's compare card: its measurements and waveforms (`audio_compare`).
+    audio_compare: audio_compare::CompareVm,
     /// The loudness target each clip had when Normalize was turned off: turned on again, it
     /// goes back to it (mobile `lastTarget`).
     targets: HashMap<String, i32>,
@@ -99,6 +106,8 @@ impl InspectorVm {
             gesture: None,
             unmuted: HashMap::new(),
             measuring: HashSet::new(),
+            stale_check: HashSet::new(),
+            audio_compare: audio_compare::CompareVm::default(),
             targets: HashMap::new(),
             auto_busy: false,
             hue_range: color_tab::FIRST_HUE_RANGE,
@@ -334,7 +343,10 @@ impl EditorVm {
             match shown {
                 InspectorTab::Clip => {}
                 InspectorTab::Color => state.set_color(self.color_view(&project, &clip)),
-                InspectorTab::Audio => state.set_audio(self.audio_view(&clip)),
+                InspectorTab::Audio => {
+                    self.prepare_compare(ui, &clip);
+                    state.set_audio(self.audio_view(ui, &clip));
+                }
                 InspectorTab::Speed => state.set_speed(self.speed_view(&clip)),
                 InspectorTab::Animate => state.set_animate(self.animate_view(&clip)),
             }
@@ -590,6 +602,11 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_split_stepped(|steps| with_editor(|e, ui| e.split_keyed(ui, steps)));
 
     // Audio.
+    // Deferred: the card reports its width as it is laid out, which can happen while the editor
+    // is busy filling the inspector.
+    state.on_compare_resized(|width| {
+        crate::app::post(move |_| with_editor(|e, ui| e.compare_resized(ui, width)))
+    });
     state.on_mute_toggled(|| with_editor(|e, ui| e.mute_toggled(ui)));
     state.on_fade_edited(|out, t| with_editor(|e, ui| e.fade_edited(ui, out, &t)));
     state.on_normalize_toggled(|on| with_editor(|e, ui| e.normalize_toggled(ui, on)));

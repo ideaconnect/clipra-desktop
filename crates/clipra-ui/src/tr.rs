@@ -19,6 +19,40 @@ const CATALOGS: [(&str, &str); 1] = [("pl", include_str!("../lang/pl/LC_MESSAGES
 /// 0: English (the source); 1 + i: `CATALOGS[i]`.
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(test)]
+thread_local! {
+    /// The language of one unit test's own thread (`in_polish`), over `CURRENT`.
+    static TEST_CURRENT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// The language in use, as `CURRENT` counts it.
+fn current() -> u8 {
+    #[cfg(test)]
+    if let Some(index) = TEST_CURRENT.with(std::cell::Cell::get) {
+        return index;
+    }
+    CURRENT.load(Ordering::Relaxed)
+}
+
+/// Runs `f` with these strings in Polish on the calling thread only, so a unit test can check a
+/// Polish text while the tests beside it keep reading English (Slint's strings are left alone).
+#[cfg(test)]
+pub(crate) fn in_polish<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CURRENT.with(|c| c.set(None));
+        }
+    }
+    let index = CATALOGS
+        .iter()
+        .position(|(l, _)| *l == "pl")
+        .expect("a Polish catalog");
+    TEST_CURRENT.with(|c| c.set(Some(index as u8 + 1)));
+    let _reset = Reset;
+    f()
+}
+
 /// Chooses the language of the interface. Call after the first window is created, so the Slint
 /// strings follow.
 pub fn select(language: Language) {
@@ -49,7 +83,7 @@ pub fn select(language: Language) {
 
 /// The locale in use ("en", "pl").
 pub fn locale() -> &'static str {
-    match CURRENT.load(Ordering::Relaxed) {
+    match current() {
         0 => "en",
         i => CATALOGS[i as usize - 1].0,
     }
@@ -162,7 +196,7 @@ type Catalog = HashMap<String, Vec<String>>;
 
 fn catalog() -> Option<&'static Catalog> {
     static PARSED: OnceLock<Vec<Catalog>> = OnceLock::new();
-    let index = CURRENT.load(Ordering::Relaxed) as usize;
+    let index = current() as usize;
     if index == 0 {
         return None;
     }
