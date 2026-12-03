@@ -1054,9 +1054,9 @@ fn label_chip_ends_before_the_link_mark_on_a_selected_clip() {
 }
 
 /// The label ends before every mark along the top right (#68): the link mark, the "fx N" badge
-/// and, on a lane shorter than L3, the selected clip's duration badge, on every lane, selected
-/// or not, for a long file name on its chip and for a caption's words. On L3 a caption's words
-/// sit in the middle, below the marks, so they keep all their room there.
+/// and, on a lane shorter than L3, the selected clip's duration badge, alone or together, on
+/// every lane, selected or not, for a long file name on its chip and for a caption's words. On
+/// L3 a caption's words sit in the middle, below the marks, so they keep all their room there.
 #[test]
 fn label_ends_before_every_mark_at_the_top_right() {
     let h = Harness::new();
@@ -1067,7 +1067,7 @@ fn label_ends_before_every_mark_at_the_top_right() {
     ] {
         for lane in 0..6 {
             for selected in [false, true] {
-                for (linked, effect_count) in [(true, 0), (false, 2), (true, 2)] {
+                for (linked, effect_count) in [(false, 0), (true, 0), (false, 2), (true, 2)] {
                     let case = format!(
                         "{kind:?} on L{}, selected {selected}, linked {linked}, {effect_count} effects",
                         lane + 1
@@ -1110,27 +1110,38 @@ fn label_ends_before_every_mark_at_the_top_right() {
     drop(h.ui);
 }
 
-/// With nothing at the top right, a long name keeps the room it had before #68: the chip ends
-/// 16 px short of the clip's right edge on an unselected clip, and a caption's words too.
+/// With nothing at the top right, a long name ends 16 px short of the clip's right edge, the
+/// room it had before #68 on an unselected clip. A selected chip used to reach 6 px from the
+/// edge, under the 12 px trim handle; it now ends there too. A selected clip on L3 has its
+/// duration badge at the bottom, so nothing at the top right.
 #[test]
 fn label_keeps_its_room_without_marks() {
     let h = Harness::new();
+    h.set_layers(3);
     for (kind, label) in [
         (ClipKind::Video, "VID_20261201_123456.mp4"),
         (ClipKind::Caption, "and that is how the whole thing started"),
     ] {
-        h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
-            x: 0.0,
-            width: 150.0,
-            lane: 0,
-            kind,
-            label: label.into(),
-            ..Default::default()
-        }])));
-        h.settle();
-        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
-        let label = label_of(&h).expect("label shown");
-        assert_eq!(label.0 + label.2, clip.0 + clip.2 - 16.0, "{kind:?}");
+        for (lane, selected) in [(0, false), (2, true)] {
+            h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+                x: 0.0,
+                width: 150.0,
+                lane,
+                kind,
+                label: label.into(),
+                selected,
+                ..Default::default()
+            }])));
+            h.settle();
+            let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
+            let label = label_of(&h).expect("label shown");
+            assert_eq!(
+                label.0 + label.2,
+                clip.0 + clip.2 - 16.0,
+                "{kind:?} on L{}, selected {selected}",
+                lane + 1
+            );
+        }
     }
     drop(h.ui);
 }

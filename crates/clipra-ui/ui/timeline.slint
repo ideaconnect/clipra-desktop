@@ -720,13 +720,14 @@ export component Timeline inherits Rectangle {
                     }
 
                     // The label: a dark chip in Geist Mono for media, plain Geist on the clip's colour
-                    // for words. Both end 4 px before the marks along the top right
-                    // (`top-marks-x`); centred words only on a short lane, since on L3 they sit
-                    // below the marks.
+                    // for words. Both end 16 px short of the clip's right edge, clear of the
+                    // selected clip's 12 px trim handle, and 4 px before the marks along the top
+                    // right (`top-marks-x`); centred words only on a short lane, since on L3
+                    // they sit below the marks.
                     if clip.chip: label-chip := Rectangle {
                         x: clip.label-left;
                         y: root.is-audio(c.kind) ? 3px : 5px;
-                        width: min(chip-text.preferred-width + 10px, max(0px, min(clip.width - 22px, clip.top-marks-x - 4px - clip.label-left)));
+                        width: min(chip-text.preferred-width + 10px, max(0px, min(clip.width - 16px, clip.top-marks-x - 4px) - clip.label-left));
                         height: chip-text.preferred-height + 2px;
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.background.with-alpha(0.8);
