@@ -543,6 +543,55 @@ export component Timeline inherits Rectangle {
             // handles live, before the release commits a new duration.
             property <float> duration-seconds: max(0px, c.width - self.trim-start + self.trim-end) / 1px / root.pixels-per-second;
 
+            // The marks along the top right, each placed here once so the label below can end
+            // before them: the link mark, the "fx N" badge and the selected clip's duration
+            // badge. Positions are in clip coordinates.
+            // L3 (56 px tall) is the only lane with room for two rows: the duration badge sits
+            // at the bottom there, and centred words stay below the marks at the top.
+            property <bool> tall-lane: self.height >= Theme.lane-l3-height;
+            property <length> link-x: self.width - 11px - (c.selected ? 16px : 5px);
+            property <string> fx-label: "fx " + c.effect-count;
+            property <length> fx-width: fx-probe.preferred-width + 10px;
+            // At the visible right edge (`view-end`), clear of the link mark when both show.
+            property <length> fx-x: self.view-end - self.fx-width - (c.selected ? 16px : 6px) - (c.linked ? 15px : 0px);
+            property <string> duration-label: root.seconds-badge(self.duration-seconds);
+            property <length> duration-width: duration-probe.preferred-width + 10px;
+            // 16 px from the visible right edge; on a short lane also clear of the fx badge
+            // (plus its own link-mark offset when linked) with a 4 px gap, or, when there is no
+            // fx badge, of the link mark's width and margin.
+            property <length> duration-x: self.view-end - self.duration-width - 16px - (self.tall-lane ? 0px
+                : self.fx ? self.fx-width + (c.linked ? 15px : 0px) + 4px
+                : c.linked ? 15px : 0px);
+            // Hidden, rather than cropped, when it would start left of the visible part or
+            // inside the left trim handle's reach (see the badge below).
+            property <bool> duration-shown: c.selected && self.duration-x >= max(self.view-start, 16px);
+            // Where the marks along the top begin (the clip's width when there are none). The
+            // label ends 4 px before it, so a long name elides instead of covering the link mark
+            // or running under a badge: the label gives up the room, as mobile's label row does
+            // for its duration badge (Timeline.kt:713-732).
+            property <length> top-marks-x: min(
+                c.linked ? self.link-x : self.width,
+                self.fx ? self.fx-x : self.width,
+                self.duration-shown && !self.tall-lane ? self.duration-x : self.width);
+            // The badges' texts, measured here because the badges live in `if` branches that
+            // these bindings cannot reach into.
+            fx-probe := Text {
+                visible: false;
+                accessible-role: none;
+                text: clip.fx-label;
+                font-family: Theme.clip-label-family;
+                font-size: Theme.clip-label-size;
+                font-weight: Theme.clip-label-weight;
+            }
+            duration-probe := Text {
+                visible: false;
+                accessible-role: none;
+                text: clip.duration-label;
+                font-family: Theme.clip-label-family;
+                font-size: Theme.clip-label-size;
+                font-weight: Theme.clip-label-weight;
+            }
+
             x: self.left;
             y: root.lane-top(self.lane);
             width: max(2px, c.width - 2px - self.trim-start + self.trim-end);
@@ -661,7 +710,7 @@ export component Timeline inherits Rectangle {
                     }
 
                     if c.linked: link-icon := Image {
-                        x: parent.width - self.width - (c.selected ? 16px : 5px);
+                        x: clip.link-x;
                         y: 4px;
                         width: 11px;
                         height: 11px;
@@ -671,11 +720,13 @@ export component Timeline inherits Rectangle {
                     }
 
                     // The label: a dark chip in Geist Mono for media, plain Geist on the clip's colour
-                    // for words.
-                    if clip.chip: Rectangle {
+                    // for words. Both end 4 px before the marks along the top right
+                    // (`top-marks-x`); centred words only on a short lane, since on L3 they sit
+                    // below the marks.
+                    if clip.chip: label-chip := Rectangle {
                         x: clip.label-left;
                         y: root.is-audio(c.kind) ? 3px : 5px;
-                        width: min(chip-text.preferred-width + 10px, max(0px, clip.width - 22px));
+                        width: min(chip-text.preferred-width + 10px, max(0px, min(clip.width - 22px, clip.top-marks-x - 4px - clip.label-left)));
                         height: chip-text.preferred-height + 2px;
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.background.with-alpha(0.8);
@@ -691,9 +742,9 @@ export component Timeline inherits Rectangle {
                             accessible-role: none;
                         }
                     }
-                    if !clip.chip: Text {
+                    if !clip.chip: label-words := Text {
                         x: clip.label-left;
-                        width: max(0px, clip.width - clip.label-left - 16px);
+                        width: max(0px, min(clip.width - 16px, clip.tall-lane ? clip.width : clip.top-marks-x - 4px) - clip.label-left);
                         height: parent.height;
                         text: root.label-prefix(c.kind) + c.label;
                         color: Theme.text-primary;
@@ -708,12 +759,12 @@ export component Timeline inherits Rectangle {
                     // Effects stacked on the clip (mobile #29): an "fx N" badge at its right edge,
                     // kept inside the visible part when the clip runs past the view, on clips
                     // wide enough to have room for it. Drawn after the label (mobile's own order,
-                    // Timeline.kt:749-763 after the label Row at :713-732), so it stays on top of
-                    // a long label's chip; moved clear of the link mark when both show.
+                    // Timeline.kt:749-763 after the label Row at :713-732), though the label now
+                    // ends before it; moved clear of the link mark when both show (`fx-x`).
                     if clip.fx: fx-badge := Rectangle {
-                        width: fx-text.preferred-width + 10px;
+                        width: clip.fx-width;
                         height: fx-text.preferred-height + 2px;
-                        x: clip.view-end - self.width - (c.selected ? 16px : 6px) - (c.linked ? 15px : 0px);
+                        x: clip.fx-x;
                         y: 4px;
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.accent;
@@ -726,7 +777,7 @@ export component Timeline inherits Rectangle {
                             // "fx N": not run through @tr(), like the duration badge's point.
                             // Mobile keeps the same "FX %1$d" in English and Polish
                             // (feature/editor/src/main/res/values{,-pl}/strings.xml).
-                            text: "fx " + c.effect-count;
+                            text: clip.fx-label;
                             color: Theme.on-accent;
                             font-family: Theme.clip-label-family;
                             font-size: Theme.clip-label-size;
@@ -909,37 +960,18 @@ export component Timeline inherits Rectangle {
                     // Drawn here, above the keyframe markers and the trim handles below, so both
                     // stay on top of it rather than it covering them; kept off the left trim
                     // handle's reach by the same 16 px floor it already keeps from the right edge.
+                    // Its place and the room it leaves the fx badge are `duration-x` above.
                     if c.selected: duration-badge := Rectangle {
-                        property <bool> tall-lane: clip.height >= Theme.lane-l3-height;
-                        // A copy of the fx badge's text, measured only to know how much room it
-                        // takes on a short lane (`fx-text` lives in a separate, sibling `if`
-                        // branch, which Slint does not let another branch's binding reach into).
-                        fx-width-probe := Text {
-                            visible: false;
-                            accessible-role: none;
-                            text: "fx " + c.effect-count;
-                            font-family: Theme.clip-label-family;
-                            font-size: Theme.clip-label-size;
-                            font-weight: Theme.clip-label-weight;
-                        }
-                        // Room the top-right badges take on a short lane: the fx badge's own
-                        // width and margin (plus its own link-mark offset when linked), or, when
-                        // there is no fx badge, just the link mark's width and margin; plus a
-                        // 4 px gap to this badge. Irrelevant on L3.
-                        property <length> top-clearance: self.tall-lane ? 0px
-                            : clip.fx
-                                ? fx-width-probe.preferred-width + 10px + (c.linked ? 15px : 0px) + 4px
-                                : c.linked ? 15px : 0px;
-                        width: duration-text.preferred-width + 10px;
+                        width: clip.duration-width;
                         height: duration-text.preferred-height + 4px;
-                        x: clip.view-end - self.width - 16px - self.top-clearance;
-                        y: self.tall-lane
+                        x: clip.duration-x;
+                        y: clip.tall-lane
                             ? max(0px, clip.height - self.height - (clip.strip ? 16px : 3px))
                             : 4px;
                         // Stays inside the clip's visible span, and off the left trim handle's
                         // 16 px reach (`trim-reach` can go up to 24 px, but the handle's own bar
                         // is 12 px; 16 px leaves the badge clear of the bar with a small margin).
-                        visible: self.x >= max(clip.view-start, 16px);
+                        visible: clip.duration-shown;
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.accent;
                         duration-text := Text {
@@ -947,7 +979,7 @@ export component Timeline inherits Rectangle {
                             width: parent.width - 10px;
                             // Kept in the accessible tree (no `accessible-role: none`), same
                             // reason as `fx-text` above: the tests read it directly.
-                            text: root.seconds-badge(clip.duration-seconds);
+                            text: clip.duration-label;
                             color: Theme.on-accent;
                             font-family: Theme.clip-label-family;
                             font-size: Theme.clip-label-size;

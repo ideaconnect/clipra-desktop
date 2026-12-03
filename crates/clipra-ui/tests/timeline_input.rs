@@ -1021,3 +1021,116 @@ fn duration_badge_stays_off_the_left_trim_handle() {
     );
     drop(h.ui);
 }
+
+/// The label of a clip: its chip (media) or its words (text, captions).
+fn label_of(h: &Harness) -> Option<(f32, f32, f32, f32)> {
+    rect_of(h, "Timeline::label-chip").or_else(|| rect_of(h, "Timeline::label-words"))
+}
+
+/// A selected, linked clip with a long name still shows its link mark (#68): the label's chip
+/// used to reach 6 px from the clip's right edge and paint over the mark, 11 x 10 px of it on
+/// this 150 px clip.
+#[test]
+fn label_chip_ends_before_the_link_mark_on_a_selected_clip() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width: 150.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "VID_20261201_123456.mp4".into(),
+        selected: true,
+        linked: true,
+        ..Default::default()
+    }])));
+    h.settle();
+    let chip = rect_of(&h, "Timeline::label-chip").expect("label chip shown");
+    let link = rect_of(&h, "Timeline::link-icon").expect("link mark shown");
+    assert!(
+        disjoint(chip, link),
+        "label chip {chip:?} overlaps the link mark {link:?}"
+    );
+    drop(h.ui);
+}
+
+/// The label ends before every mark along the top right (#68): the link mark, the "fx N" badge
+/// and, on a lane shorter than L3, the selected clip's duration badge, on every lane, selected
+/// or not, for a long file name on its chip and for a caption's words. On L3 a caption's words
+/// sit in the middle, below the marks, so they keep all their room there.
+#[test]
+fn label_ends_before_every_mark_at_the_top_right() {
+    let h = Harness::new();
+    h.set_layers(6);
+    for (kind, label) in [
+        (ClipKind::Video, "VID_20261201_123456.mp4"),
+        (ClipKind::Caption, "and that is how the whole thing started"),
+    ] {
+        for lane in 0..6 {
+            for selected in [false, true] {
+                for (linked, effect_count) in [(true, 0), (false, 2), (true, 2)] {
+                    let case = format!(
+                        "{kind:?} on L{}, selected {selected}, linked {linked}, {effect_count} effects",
+                        lane + 1
+                    );
+                    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+                        x: 0.0,
+                        width: 150.0,
+                        lane,
+                        kind,
+                        label: label.into(),
+                        selected,
+                        linked,
+                        effect_count,
+                        ..Default::default()
+                    }])));
+                    h.settle();
+                    let label = label_of(&h).expect("label shown");
+                    if kind == ClipKind::Caption && lane == 2 {
+                        // L3: 16 px short of the clip's right edge, as without any marks.
+                        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
+                        assert_eq!(label.0 + label.2, clip.0 + clip.2 - 16.0, "{case}");
+                        continue;
+                    }
+                    for id in [
+                        "Timeline::link-icon",
+                        "Timeline::fx-badge",
+                        "Timeline::duration-badge",
+                    ] {
+                        if let Some(mark) = rect_of(&h, id) {
+                            assert!(
+                                disjoint(label, mark),
+                                "{case}: label {label:?} overlaps {id} {mark:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    drop(h.ui);
+}
+
+/// With nothing at the top right, a long name keeps the room it had before #68: the chip ends
+/// 16 px short of the clip's right edge on an unselected clip, and a caption's words too.
+#[test]
+fn label_keeps_its_room_without_marks() {
+    let h = Harness::new();
+    for (kind, label) in [
+        (ClipKind::Video, "VID_20261201_123456.mp4"),
+        (ClipKind::Caption, "and that is how the whole thing started"),
+    ] {
+        h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+            x: 0.0,
+            width: 150.0,
+            lane: 0,
+            kind,
+            label: label.into(),
+            ..Default::default()
+        }])));
+        h.settle();
+        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
+        let label = label_of(&h).expect("label shown");
+        assert_eq!(label.0 + label.2, clip.0 + clip.2 - 16.0, "{kind:?}");
+    }
+    drop(h.ui);
+}
