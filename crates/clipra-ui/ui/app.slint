@@ -40,8 +40,10 @@ export enum Screen { home, editor, models, settings, licenses, onboarding, expor
 export { StabilizeState, StabilizeAnalysis }
 import { SupportDialog, SupportState } from "components/support.slint";
 export { SupportState }
-import { EditorPanes } from "components/base.slint";
+import { Disabled, EditorPanes } from "components/base.slint";
 export { EditorPanes }
+// The tokens and a disabled option's reason colour, for the contrast test (tests/contrast.rs).
+export { Theme, Disabled }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.

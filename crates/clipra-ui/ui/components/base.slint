@@ -1,5 +1,6 @@
 // Shared building blocks: the bundled fonts, the icon set, the board's layout metrics, the
-// keyboard focus ring and the interaction core every control is built on.
+// colour of a disabled option's reason, the keyboard focus ring and the interaction core every
+// control is built on.
 
 import { Theme } from "../theme.slint";
 
@@ -77,6 +78,14 @@ export global Metrics {
     out property <length> home-header-height: 64px;
     out property <length> new-project-width: 440px;
     out property <length> divider: 1px;
+}
+
+// A disabled option (design-system.md and spec section 23, Accessibility): its name keeps
+// `Theme.text-disabled` and looks disabled, while the text that says why ("Not on this GPU")
+// stays readable, at 4.5:1 or more against what it is drawn on. tests/contrast.rs checks it on
+// every background it is used on (#34).
+export global Disabled {
+    out property <color> reason: Theme.text-tertiary;
 }
 
 // The editor's panes as they were dragged (desktop, spec section 20): the timeline's height and

@@ -7,7 +7,7 @@
 // The Rust view model (src/export_vm.rs) fills `ExportState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, FocusRing, Icons, Pressable } from "components/base.slint";
+import { DialogKeys, Disabled, Divider, FocusRing, Icons, Pressable } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { SegmentedControl, SegmentItem } from "components/segmented.slint";
 import { ChoiceCard } from "components/cards.slint";
@@ -290,7 +290,8 @@ component ChoiceStack inherits Rectangle {
     }
 }
 
-// A codec: its name and what it is good for; one this machine can't encode stays, disabled.
+// A codec: its name and what it is good for; one this machine can't encode stays, disabled,
+// and says why in the readable `Disabled.reason`.
 component CodecCard inherits ChoiceCard {
     in property <ExportCodecView> codec;
 
@@ -313,7 +314,7 @@ component CodecCard inherits ChoiceCard {
         }
         Text {
             text: root.codec.note;
-            color: root.enabled ? Theme.text-secondary : Theme.text-disabled;
+            color: root.enabled ? Theme.text-secondary : Disabled.reason;
             font-size: Theme.meta-size;
             overflow: elide;
             accessible-role: none;
@@ -639,7 +640,7 @@ component SettingsPage inherits Rectangle {
                     }
                     if ExportState.resolution-notice != "": Text {
                         text: ExportState.resolution-notice;
-                        color: Theme.text-secondary;
+                        color: Disabled.reason;
                         font-size: Theme.caption-size;
                         wrap: word-wrap;
                     }
