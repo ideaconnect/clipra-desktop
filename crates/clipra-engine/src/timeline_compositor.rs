@@ -7,8 +7,9 @@
 //!   its own, reused frame after frame: upright (turned by the stream's rotation, as Android's
 //!   decoder surface turns it), at full size up to twice the frame's longest side, as the mobile
 //!   frame copies;
-//! - photos, decoded once per media with the `image` crate: turned by their EXIF orientation and
-//!   halved while larger than `max_image_side`, as the mobile `Thumbnails.decodePhoto`;
+//! - photos, decoded once per media with the `image` crate (JPEG, PNG) or FFmpeg (WebP, BMP,
+//!   TIFF, GIF, AVIF, HEIC, HEIF): upright (EXIF orientation, HEIF `irot`) and halved while larger
+//!   than `max_image_side`, as the mobile `Thumbnails.decodePhoto`;
 //! - LUTs by id, and each cut-out clip's person mask at the frame shown.
 //!
 //! The frame ends in the compositor's `Rgba16Float` canvas ([`TimelineCompositor::output`]);
@@ -40,6 +41,7 @@ use clipra_gpu::nv12::YuvToRgb;
 use clipra_gpu::passes::{
     ClipBlend, CopyPass, GpuLut, IDENTITY, Load, Mat4, Passes, PersonMask, Quad, TARGET_FORMAT,
 };
+use clipra_media::{Demuxer, MediaError};
 use clipra_model::cube_lut::CubeLut;
 use clipra_model::kotlin::round_to_int_f32;
 
@@ -631,21 +633,39 @@ fn upright(turn: i32) -> Mat4 {
 }
 
 /// Decodes a photo upright (its EXIF orientation applied), halved while its longest side is
-/// at least twice `max_side` (the mobile `inSampleSize`), and no larger than `limit`.
+/// at least twice `max_side` (the mobile `inSampleSize`), and no larger than `limit`. JPEG and
+/// PNG are read with the `image` crate; the other types the import dialog offers (WebP, BMP,
+/// TIFF, GIF, AVIF, HEIC and HEIF) with FFmpeg ([`clipra_media::read_photo`]: a HEIC grid
+/// whole, turned by its `irot`), alpha kept.
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
     limit: u32,
-) -> image::ImageResult<image::RgbaImage> {
+) -> Result<image::RgbaImage, MediaError> {
     use image::ImageDecoder;
 
-    let mut decoder = image::ImageReader::open(path)?
+    let decoded = image::ImageReader::open(path)?
         .with_guessed_format()?
-        .into_decoder()?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+        .into_decoder();
+    let (mut picture, orientation) = match decoded {
+        Ok(mut decoder) => {
+            let orientation = decoder
+                .orientation()
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
+            let picture = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
+            (picture, orientation)
+        }
+        Err(image::ImageError::Unsupported(_)) => {
+            let photo = clipra_media::read_photo(&mut Demuxer::open(path)?)?;
+            let picture = image::RgbaImage::from_raw(photo.width, photo.height, photo.pixels)
+                .ok_or_else(|| MediaError::Unsupported("a photo of the wrong size".into()))?;
+            (
+                image::DynamicImage::ImageRgba8(picture),
+                image::metadata::Orientation::NoTransforms,
+            )
+        }
+        Err(e) => return Err(image_error(e)),
+    };
     let (width, height) = (picture.width(), picture.height());
     let longest = width.max(height);
     let mut sample = 1;
@@ -661,6 +681,13 @@ pub(crate) fn decode_photo(
     }
     picture.apply_orientation(orientation);
     Ok(picture.into_rgba8())
+}
+
+fn image_error(e: image::ImageError) -> MediaError {
+    match e {
+        image::ImageError::IoError(e) => MediaError::Io(e),
+        e => MediaError::Unsupported(e.to_string()),
+    }
 }
 
 /// An 8-bit RGBA texture to upload a picture into (as an uploaded Android bitmap).
@@ -727,5 +754,146 @@ mod tests {
         assert_eq!(kept, ["4", "5", "6"]);
         evict(&mut cache, 0, |&last| last, 6);
         assert_eq!(cache.keys().collect::<Vec<_>>(), ["6"]);
+    }
+
+    fn media(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/media")
+            .join(name)
+    }
+
+    /// Whether two pixels differ by at most `by` in every channel.
+    fn near(a: &image::Rgba<u8>, b: &image::Rgba<u8>, by: u8) -> bool {
+        a.0.iter().zip(b.0).all(|(x, y)| x.abs_diff(y) <= by)
+    }
+
+    #[test]
+    fn every_photo_type_draws_at_its_size() {
+        for (name, size) in [
+            ("photo.png", (64, 48)),
+            ("photo.jpg", (64, 48)),
+            ("photo.webp", (64, 48)),
+            ("photo-alpha.webp", (64, 48)),
+            ("photo.bmp", (64, 48)),
+            ("photo.tif", (64, 48)),
+            ("photo.gif", (64, 48)),
+            ("photo.avif", (64, 48)),
+            ("photo.heic", (64, 48)),
+            ("photo-grid.heic", (128, 96)),
+            ("photo-rot.heic", (48, 64)),
+            ("photo-grid-rot.heic", (96, 128)),
+        ] {
+            let photo =
+                decode_photo(&media(name), 4096, 16384).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(photo.dimensions(), size, "{name}");
+        }
+        // The halving holds for them too: 128 is twice 64.
+        let half = decode_photo(&media("photo-grid.heic"), 64, 16384).unwrap();
+        assert_eq!(half.dimensions(), (64, 48));
+    }
+
+    #[test]
+    fn every_photo_type_draws_its_picture() {
+        // All are the same `testsrc2` picture as photo.png, encoded with loss (GIF in 256
+        // colours); the turned one a quarter anticlockwise.
+        let png = image::open(media("photo.png")).unwrap().into_rgba8();
+        for (name, most) in [
+            ("photo.jpg", 10.0),
+            ("photo.webp", 6.0),
+            ("photo.bmp", 1.0),
+            ("photo.tif", 1.0),
+            ("photo.gif", 12.0),
+            ("photo.avif", 6.0),
+            ("photo.heic", 6.0),
+            ("photo-rot.heic", 6.0),
+        ] {
+            let photo = decode_photo(&media(name), 4096, 16384).unwrap();
+            let want = if name.contains("rot") {
+                image::imageops::rotate270(&png)
+            } else {
+                png.clone()
+            };
+            let off = mean_difference(&photo, &want);
+            assert!(off < most, "{name}: {off}");
+        }
+    }
+
+    /// The mean colour of the 4 x 4 pixels in a corner of `image`: 0 top-left, 1 top-right,
+    /// 2 bottom-left, 3 bottom-right.
+    fn corner(image: &image::RgbaImage, corner: u32) -> [f32; 4] {
+        let (right, bottom) = (image.width() - 4, image.height() - 4);
+        let (x0, y0) = match corner {
+            0 => (0, 0),
+            1 => (right, 0),
+            2 => (0, bottom),
+            _ => (right, bottom),
+        };
+        let mut sum = [0f32; 4];
+        for y in y0..y0 + 4 {
+            for x in x0..x0 + 4 {
+                for (s, v) in sum.iter_mut().zip(image.get_pixel(x, y).0) {
+                    *s += v as f32 / 16.0;
+                }
+            }
+        }
+        sum
+    }
+
+    /// The mean difference of two pictures of one size, per channel.
+    fn mean_difference(a: &image::RgbaImage, b: &image::RgbaImage) -> f32 {
+        assert_eq!(a.dimensions(), b.dimensions());
+        let sum: u64 = a
+            .as_raw()
+            .iter()
+            .zip(b.as_raw())
+            .map(|(x, y)| x.abs_diff(*y) as u64)
+            .sum();
+        sum as f32 / a.as_raw().len() as f32
+    }
+
+    fn close(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 16.0)
+    }
+
+    #[test]
+    fn a_heic_grid_draws_whole_and_turned() {
+        let reference = image::open(media("photo-grid-reference.png"))
+            .unwrap()
+            .into_rgba8();
+        let grid = decode_photo(&media("photo-grid.heic"), 4096, 16384).unwrap();
+        // The whole picture, so every tile in its place and the canvas cut to the picture.
+        let off = mean_difference(&grid, &reference);
+        assert!(off < 6.0, "{off}");
+        // One corner in each tile.
+        for c in 0..4 {
+            let (got, want) = (corner(&grid, c), corner(&reference, c));
+            assert!(close(got, want), "corner {c}: {got:?} for {want:?}");
+        }
+        // `irot` 1: turned a quarter anticlockwise (270 degrees clockwise). The bottom-left is
+        // the picture's top-left and the bottom-right its bottom-left (a clockwise turn would
+        // swap them; the picture's two right corners are both cyan and would not tell).
+        let turned = decode_photo(&media("photo-grid-rot.heic"), 4096, 16384).unwrap();
+        let off = mean_difference(&turned, &image::imageops::rotate270(&reference));
+        assert!(off < 6.0, "{off}");
+        for (c, rc) in [(2, 0), (3, 2)] {
+            let (got, want) = (corner(&turned, c), corner(&reference, rc));
+            assert!(close(got, want), "corner {c}: {got:?} for {want:?}");
+        }
+    }
+
+    #[test]
+    fn a_webp_keeps_its_transparency() {
+        let photo = decode_photo(&media("photo-alpha.webp"), 4096, 16384).unwrap();
+        for y in [0, 24, 47] {
+            assert_eq!(photo.get_pixel(0, y).0[3], 255);
+            assert_eq!(photo.get_pixel(31, y).0[3], 255);
+            assert_eq!(photo.get_pixel(32, y).0[3], 0);
+            assert_eq!(photo.get_pixel(63, y).0[3], 0);
+        }
+        assert!(near(
+            photo.get_pixel(10, 10),
+            &image::Rgba([255, 0, 0, 255]),
+            8
+        ));
     }
 }
