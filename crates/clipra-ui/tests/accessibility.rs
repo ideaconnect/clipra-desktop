@@ -360,6 +360,7 @@ fn editor_sample(app: &AppWindow) {
         beats: ModelRc::default(),
         missing: false,
         keyframes: model(vec![30.0, 120.0]),
+        effect_count: 0,
         tools: ModelRc::default(),
     };
     e.set_clips(model(vec![
