@@ -1304,43 +1304,146 @@ fn hold_to_compare_shows_with_a_filter_and_follows_the_press() {
     assert_eq!(backslash, [("\\".to_string(), true)]);
 }
 
-/// At the narrowest transport (540 px, a 9:16 project) the right-hand group (compare, zoom, full
-/// screen) does not run into "Next frame", in Polish (finding 1 of PR #76's review): its zoom
-/// chip is the widest label there, two digits being what a 9:16 project shows at this size.
+/// A rectangle on screen: left, top, right, bottom.
+type Rect = (f32, f32, f32, f32);
+
+fn rect(el: &ElementHandle) -> Rect {
+    let p = el.absolute_position();
+    let s = el.size();
+    (p.x, p.y, p.x + s.width, p.y + s.height)
+}
+
+/// The transport under the preview, and what it shows, by accessible label, with each one's
+/// rectangle.
+fn transport_controls(app: &AppWindow) -> (Rect, Vec<(String, Rect)>) {
+    let transport = ElementHandle::find_by_element_id(app, "PreviewPane::transport")
+        .next()
+        .expect("the preview's transport");
+    let controls = transport
+        .query_descendants()
+        .match_predicate(|el| {
+            el.accessible_role()
+                .is_some_and(|role| role != AccessibleRole::None)
+                && el.accessible_label().is_some_and(|label| !label.is_empty())
+        })
+        .find_all()
+        .into_iter()
+        .map(|el| (el.accessible_label().unwrap().to_string(), rect(&el)))
+        .collect();
+    (rect(&transport), controls)
+}
+
+/// No control of the transport overlaps another, at every width of the preview pane from the
+/// narrowest (the inspector dragged until the preview keeps 400 px: a 352 px transport) to the
+/// boards' (540 px), at 1280 × 800 and at the minimum window, in English and in Polish, with the
+/// compare button shown and the widest zoom label (finding 1 of PR #76's review, #77). An HD
+/// project shows 100% (the preview is drawn at 1280 × 720), and `Dopasuj · 100%` is the widest.
+/// The middle group stays centred; the sides give way in steps: the duration goes, the zoom chip
+/// shows only its percentage, then it goes.
 #[test]
 fn the_narrow_transport_keeps_its_groups_apart() {
     let (app, _) = window();
     editor_sample(&app);
     let e = app.global::<EditorState>();
+    let panes = app.global::<EditorPanes>();
     e.set_compare_available(true);
-    e.set_frame_aspect(9.0 / 16.0);
-    slint::select_bundled_translation("pl").unwrap();
-    e.set_zoom_label("Dopasuj · 19%".into());
-    settle(&app);
-    let rect = |label: &str| {
-        let el = ElementHandle::find_by_accessible_label(&app, label)
-            .next()
-            .unwrap_or_else(|| panic!("{label} not shown"));
-        let p = el.absolute_position();
-        let s = el.size();
-        (p.x, p.y, p.x + s.width, p.y + s.height)
-    };
-    let disjoint = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| {
-        a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1
-    };
-    let next_frame = rect("Następna klatka");
-    for label in [
-        "Przytrzymaj, aby porównać z oryginałem",
-        "Powiększenie podglądu Dopasuj · 19%",
-        "Podgląd na pełnym ekranie",
-    ] {
-        let r = rect(label);
-        assert!(
-            disjoint(next_frame, r),
-            "{label} {r:?} overlaps Next frame {next_frame:?}"
-        );
+    e.set_frame_aspect(16.0 / 9.0);
+    e.set_zoom_short_label("100%".into());
+    let disjoint = |a: Rect, b: Rect| a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+    let languages = [
+        (
+            "pl",
+            "Dopasuj · 100%",
+            "z 00:42.00",
+            ["Poprzednia klatka", "Odtwórz", "Następna klatka"],
+            [
+                "Przytrzymaj, aby porównać z oryginałem",
+                "Podgląd na pełnym ekranie",
+            ],
+        ),
+        (
+            "",
+            "Fit · 100%",
+            "of 00:42.00",
+            ["Previous frame", "Play", "Next frame"],
+            ["Hold to compare with the original", "Full screen preview"],
+        ),
+    ];
+    for height in [HEIGHT, 720.0] {
+        app.window()
+            .set_size(slint::LogicalSize::new(WIDTH, height));
+        for (language, zoom, of_duration, middle, right) in languages {
+            slint::select_bundled_translation(language).unwrap();
+            e.set_zoom_label(zoom.into());
+            for inspector in (320..=640).step_by(4) {
+                panes.set_inspector_width(inspector as f32);
+                settle(&app);
+                let (transport, controls) = transport_controls(&app);
+                let case = format!("{language:?}, inspector {inspector} px, {height} px high");
+                let shown = |label: &str| controls.iter().any(|(l, _)| l == label);
+                // The playback controls, compare and full screen always show; so does the
+                // timecode, which says the duration when the duration is not on screen.
+                for label in middle.iter().chain(&right) {
+                    assert!(shown(label), "{case}: {label} not shown in {controls:?}");
+                }
+                let timecode = if shown(of_duration) {
+                    "00:07.12".to_string()
+                } else {
+                    format!("00:07.12 {of_duration}")
+                };
+                assert!(
+                    shown(&timecode),
+                    "{case}: {timecode} not shown in {controls:?}"
+                );
+                for (i, (a, ra)) in controls.iter().enumerate() {
+                    assert!(
+                        transport.0 <= ra.0 && ra.2 <= transport.2,
+                        "{case}: {a} {ra:?} is outside the transport {transport:?}"
+                    );
+                    for (b, rb) in &controls[i + 1..] {
+                        assert!(disjoint(*ra, *rb), "{case}: {a} {ra:?} overlaps {b} {rb:?}");
+                    }
+                }
+            }
+        }
     }
     slint::select_bundled_translation("").unwrap();
+    // At the boards' size everything shows in full: the duration, and the zoom chip as wide as
+    // its whole label (as wide as when the short label is the whole one too).
+    app.window()
+        .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
+    panes.set_inspector_width(320.0);
+    e.set_zoom_label("Fit · 14%".into());
+    e.set_zoom_short_label("14%".into());
+    settle(&app);
+    let width = |label: &str| {
+        let (_, controls) = transport_controls(&app);
+        let (_, r) = controls
+            .iter()
+            .find(|(l, _)| l == label)
+            .unwrap_or_else(|| panic!("{label} not shown in {controls:?}"));
+        r.2 - r.0
+    };
+    width("of 00:42.00");
+    let chip = width("Preview zoom Fit · 14%");
+    e.set_zoom_short_label("Fit · 14%".into());
+    settle(&app);
+    assert_eq!(chip, width("Preview zoom Fit · 14%"));
+    // In the narrowest pane the zoom chip shows its percentage, and makes way for compare.
+    panes.set_inspector_width(640.0);
+    e.set_zoom_label("Fit · 100%".into());
+    e.set_zoom_short_label("100%".into());
+    let zoom_shown = || {
+        settle(&app);
+        transport_controls(&app)
+            .1
+            .iter()
+            .any(|(l, _)| l == "Preview zoom Fit · 100%")
+    };
+    assert!(!zoom_shown());
+    e.set_compare_available(false);
+    assert!(zoom_shown());
+    assert!(width("Preview zoom Fit · 100%") < chip);
 }
 
 /// What a screen reader says about the controls whose state matters: toggles say whether they
