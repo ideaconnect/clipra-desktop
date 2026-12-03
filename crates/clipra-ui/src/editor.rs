@@ -1223,16 +1223,10 @@ impl EditorVm {
         let size = project.format.output_size();
         state.set_frame_aspect(size.width as f32 / size.height.max(1) as f32);
         state.set_duration(labels::timecode(project.duration_us()).into());
-        state.set_zoom_label(
-            trf(
-                "Fit · {}%",
-                &[
-                    &((self.preview.size.0 as f32 / size.width.max(1) as f32 * 100.0).round()
-                        as i32),
-                ],
-            )
-            .into(),
-        );
+        let zoom = (self.preview.size.0 as f32 / size.width.max(1) as f32 * 100.0).round() as i32;
+        state.set_zoom_label(trf("Fit · {}%", &[&zoom]).into());
+        // What the zoom chip shows when the transport is too narrow for the whole label.
+        state.set_zoom_short_label(trf("{}%", &[&zoom]).into());
 
         self.missing = self.find_missing_media();
         if state.get_missing_shown() {

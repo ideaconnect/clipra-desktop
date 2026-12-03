@@ -132,8 +132,9 @@ export global EditorState {
     in property <string> timecode;
     in property <string> duration;
     in property <bool> playing;
-    // "Fit · 14%"
+    // "Fit · 14%", and "14%" for a transport too narrow for the whole label.
     in property <string> zoom-label;
+    in property <string> zoom-short-label;
     callback play-pause();
     callback previous-frame();
     callback next-frame();
@@ -550,6 +551,29 @@ component PreviewPane inherits Rectangle {
     private property <length> avail-height: max(0px, root.height - root.pad-top - Theme.space-3 - root.transport-height);
     private property <length> frame-width: min(root.avail-width, root.avail-height * EditorState.frame-aspect);
     private property <length> frame-height: root.frame-width / max(0.01, EditorState.frame-aspect);
+    // The transport's middle group (previous frame, play, next frame) stays centred, as on the
+    // board, and each side gets the room beside it, less a gap. A side that does not fit (a
+    // narrow preview pane, a long translation) gives way in steps (#77): the left drops the
+    // duration; the right shortens the zoom chip to its percentage, then drops it. The playback
+    // controls, compare and full screen always stay.
+    private property <length> side-width: transport.width / 2 - middle.preferred-width / 2 - Theme.space-1;
+    private property <bool> show-duration: timecode.preferred-width + Theme.space-2 + duration-measure.preferred-width <= root.side-width;
+    // The right side without the chip's label: compare, full screen, the spacing between them
+    // and the chip's padding (the right group below has these sizes).
+    private property <length> zoom-padding: Theme.space-4;
+    private property <length> right-fixed: (EditorState.compare-available ? Theme.size-chip-height + Theme.space-1 : 0) + 2 * root.zoom-padding + Theme.space-1 + Theme.size-chip-height;
+    private property <bool> zoom-whole: root.right-fixed + zoom-measure.preferred-width <= root.side-width;
+    private property <bool> zoom-short: EditorState.zoom-short-label != "" && root.right-fixed + zoom-short-measure.preferred-width <= root.side-width;
+    private property <bool> zoom-shown: root.zoom-whole || root.zoom-short;
+    // The zoom chip had the keyboard: when it goes, the shortcuts take the keyboard back, or no
+    // control would have it.
+    private property <bool> zoom-focused;
+    changed zoom-shown => {
+        if !self.zoom-shown && self.zoom-focused {
+            self.zoom-focused = false;
+            KeyboardFocus.to-shortcuts();
+        }
+    }
     // The Mask and Cutout panels put their own marks on the preview instead of the handles.
     private property <bool> masking: MaskState.open && EditorState.tool != EditorTool.captions;
     private property <bool> cutting: CutoutState.open && EditorState.tool != EditorTool.captions;
@@ -609,26 +633,54 @@ component PreviewPane inherits Rectangle {
         frame-height: frame.height;
     }
 
-    // Transport: timecode, previous frame, play, next frame, zoom, full screen.
+    // Transport: timecode, previous frame, play, next frame, compare, zoom, full screen. A narrow
+    // one gives way as `side-width` above says.
     transport := Rectangle {
         width: min(root.avail-width, max(frame.width, 540px));
         x: (root.width - self.width) / 2;
         y: frame.y + frame.height + Theme.space-3;
         height: root.transport-height;
 
+        // The duration and the zoom chip's labels at their fonts, for the steps.
+        duration-measure := Text {
+            visible: false;
+            text: "/ " + EditorState.duration;
+            font-family: Theme.meta-family;
+            font-size: Theme.section-label-size;
+            accessible-role: none;
+        }
+        zoom-measure := Text {
+            visible: false;
+            text: EditorState.zoom-label;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            font-weight: Theme.caption-weight;
+            accessible-role: none;
+        }
+        zoom-short-measure := Text {
+            visible: false;
+            text: EditorState.zoom-short-label;
+            font-family: Theme.meta-family;
+            font-size: Theme.caption-size;
+            font-weight: Theme.caption-weight;
+            accessible-role: none;
+        }
+
         HorizontalLayout {
             x: 0;
-            width: parent.width / 2 - 70px;
+            width: root.side-width;
             spacing: Theme.space-2;
             alignment: start;
             cross-axis-alignment: center;
-            Text {
+            timecode := Text {
                 text: EditorState.timecode;
                 color: Theme.text-primary;
                 font-family: Theme.meta-family;
                 font-size: Theme.section-label-size;
+                // Without the duration on screen, the timecode says it.
+                accessible-label: root.show-duration ? EditorState.timecode : EditorState.timecode + " " + @tr("of {}", EditorState.duration);
             }
-            Text {
+            if root.show-duration: Text {
                 text: "/ " + EditorState.duration;
                 color: Theme.text-tertiary;
                 font-family: Theme.meta-family;
@@ -637,7 +689,7 @@ component PreviewPane inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
+        middle := HorizontalLayout {
             x: (parent.width - self.width) / 2;
             width: self.preferred-width;
             spacing: Theme.space-1;
@@ -674,9 +726,8 @@ component PreviewPane inherits Rectangle {
             width: self.preferred-width;
             spacing: Theme.space-1;
             cross-axis-alignment: center;
-            // Chip-sized (not the full touch target), like `height` already was: at the
-            // transport's 540 px floor (a 9:16 project) three full-width icon buttons here
-            // would run into the middle group's "Next frame".
+            // Chip-sized (not the full touch target), like `height` already was, so the side
+            // keeps room for the zoom chip; `right-fixed` above counts these widths.
             if EditorState.compare-available: CompareButton {
                 height: Theme.size-chip-height;
                 width: Theme.size-chip-height;
@@ -684,16 +735,19 @@ component PreviewPane inherits Rectangle {
                 icon-size: 18px;
                 label: @tr("Hold to compare with the original");
             }
-            SecondaryButton {
+            if root.zoom-shown: SecondaryButton {
                 height: Theme.size-chip-height;
                 border-radius: Theme.radius-segment;
                 fill: Theme.surface;
-                padding-x: Theme.space-4;
-                text: EditorState.zoom-label;
+                padding-x: root.zoom-padding;
+                text: root.zoom-whole ? EditorState.zoom-label : EditorState.zoom-short-label;
                 mono: true;
                 font-size: Theme.caption-size;
                 font-weight: Theme.caption-weight;
                 accessible-label: @tr("Preview zoom {}", EditorState.zoom-label);
+                changed has-focus => {
+                    root.zoom-focused = self.has-focus;
+                }
                 clicked => {
                     EditorState.preview-zoom-clicked();
                 }
