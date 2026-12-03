@@ -245,6 +245,7 @@ fn editor(app: &AppWindow, tool: EditorTool) {
             beats: ModelRc::default(),
             missing: false,
             keyframes: ModelRc::default(),
+            effect_count: 0,
             tools: ModelRc::default(),
         };
     e.set_clips(ModelRc::new(slint::VecModel::from(vec![
