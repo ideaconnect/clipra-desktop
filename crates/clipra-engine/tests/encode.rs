@@ -347,15 +347,27 @@ fn vaapi_encoders_round_trip() {
                 .env(VAAPI_CASE, &case)
                 .output()
                 .unwrap();
-            print!("{}", String::from_utf8_lossy(&out.stdout));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            // The child's own lines, without libtest's report of its one test.
+            for line in stdout.lines() {
+                if !(line.is_empty() || line.starts_with("running ") || line.starts_with("test ")) {
+                    println!("{line}");
+                }
+            }
             eprint!("{}", String::from_utf8_lossy(&out.stderr));
             assert!(out.status.success(), "{case}: {}", out.status);
+            // A child that ran no test, or skipped the encoder, exits 0 too.
+            assert!(
+                stdout.contains(&format!("{codec:?}: encoded with")),
+                "{case}: the child encoded nothing"
+            );
         }
     }
 }
 
 /// #58: the VA-API encoders one after another in one process, as several exports in one session
-/// of the app run them. On the reference machine (Radeon 8060S, VCN 4.0.6, encode firmware 1.24,
+/// of the app run them: with their input on the GPU where it can be, then in memory, as the round
+/// trip ran them before #58. On the reference machine (Radeon 8060S, VCN 4.0.6, encode firmware 1.24,
 /// Mesa 26.2.8) AV1 after H.264 and HEVC faults the VCN and Mesa aborts the process: AV1's
 /// session gets the session buffer that H.264's session left in radeonsi's buffer cache,
 /// uncleared, and the firmware reads what is left in it as addresses. Ignored because it resets
@@ -370,6 +382,9 @@ fn vaapi_encoders_in_one_process() {
     };
     let on_gpu = !gpu.caps.nv12_dmabuf_modifiers.is_empty();
     vaapi_round_trip(Arc::new(gpu), on_gpu, &CODECS);
+    let mut in_memory = SharedDevice::create(SharedDevice::software_allowed_by_env()).unwrap();
+    in_memory.caps.nv12_dmabuf_modifiers.clear();
+    vaapi_round_trip(Arc::new(in_memory), false, &CODECS);
 }
 
 /// The codecs Clipra exports, in the order the VA-API tests encode them.
