@@ -559,10 +559,21 @@ component PreviewPane inherits Rectangle {
     private property <length> side-width: transport.width / 2 - middle.preferred-width / 2 - Theme.space-1;
     private property <bool> show-duration: timecode.preferred-width + Theme.space-2 + duration-measure.preferred-width <= root.side-width;
     // The right side without the chip's label: compare, full screen, the spacing between them
-    // and the chip's padding.
-    private property <length> right-fixed: (EditorState.compare-available ? Theme.size-chip-height + Theme.space-1 : 0) + 2 * Theme.space-4 + Theme.space-1 + Theme.size-chip-height;
+    // and the chip's padding (the right group below has these sizes).
+    private property <length> zoom-padding: Theme.space-4;
+    private property <length> right-fixed: (EditorState.compare-available ? Theme.size-chip-height + Theme.space-1 : 0) + 2 * root.zoom-padding + Theme.space-1 + Theme.size-chip-height;
     private property <bool> zoom-whole: root.right-fixed + zoom-measure.preferred-width <= root.side-width;
-    private property <bool> zoom-short: root.right-fixed + zoom-short-measure.preferred-width <= root.side-width;
+    private property <bool> zoom-short: EditorState.zoom-short-label != "" && root.right-fixed + zoom-short-measure.preferred-width <= root.side-width;
+    private property <bool> zoom-shown: root.zoom-whole || root.zoom-short;
+    // The zoom chip had the keyboard: when it goes, the shortcuts take the keyboard back, or no
+    // control would have it.
+    private property <bool> zoom-focused;
+    changed zoom-shown => {
+        if !self.zoom-shown && self.zoom-focused {
+            self.zoom-focused = false;
+            KeyboardFocus.to-shortcuts();
+        }
+    }
     // The Mask and Cutout panels put their own marks on the preview instead of the handles.
     private property <bool> masking: MaskState.open && EditorState.tool != EditorTool.captions;
     private property <bool> cutting: CutoutState.open && EditorState.tool != EditorTool.captions;
@@ -724,16 +735,19 @@ component PreviewPane inherits Rectangle {
                 icon-size: 18px;
                 label: @tr("Hold to compare with the original");
             }
-            if root.zoom-whole || root.zoom-short: SecondaryButton {
+            if root.zoom-shown: SecondaryButton {
                 height: Theme.size-chip-height;
                 border-radius: Theme.radius-segment;
                 fill: Theme.surface;
-                padding-x: Theme.space-4;
+                padding-x: root.zoom-padding;
                 text: root.zoom-whole ? EditorState.zoom-label : EditorState.zoom-short-label;
                 mono: true;
                 font-size: Theme.caption-size;
                 font-weight: Theme.caption-weight;
                 accessible-label: @tr("Preview zoom {}", EditorState.zoom-label);
+                changed has-focus => {
+                    root.zoom-focused = self.has-focus;
+                }
                 clicked => {
                     EditorState.preview-zoom-clicked();
                 }

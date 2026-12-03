@@ -1408,8 +1408,8 @@ fn the_narrow_transport_keeps_its_groups_apart() {
         }
     }
     slint::select_bundled_translation("").unwrap();
-    // At the boards' size everything shows in full: the duration, and the zoom chip as wide as
-    // its whole label (as wide as when the short label is the whole one too).
+    // At the boards' size in English everything shows in full: the duration, and the zoom chip
+    // as wide as its whole label (as wide as when the short label is the whole one too).
     app.window()
         .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
     panes.set_inspector_width(320.0);
@@ -1444,6 +1444,39 @@ fn the_narrow_transport_keeps_its_groups_apart() {
     e.set_compare_available(false);
     assert!(zoom_shown());
     assert!(width("Preview zoom Fit · 100%") < chip);
+}
+
+/// The zoom chip going while it has the keyboard (in the narrowest pane a clip with a filter
+/// brings compare, and the chip makes way) gives the keyboard back to the shortcuts, so Space
+/// still plays.
+#[test]
+fn the_zoom_chip_going_gives_the_keyboard_back() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    app.global::<EditorPanes>().set_inspector_width(640.0);
+    e.set_zoom_label("Fit · 100%".into());
+    e.set_zoom_short_label("100%".into());
+    settle(&app);
+    app.invoke_focus_shortcuts();
+    settle(&app);
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Preview zoom Fit · 100%" {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), "Preview zoom Fit · 100%");
+    e.set_compare_available(true);
+    settle(&app);
+    assert!(
+        focus(&app).is_some_and(|f| f.is_shortcuts()),
+        "{:?}",
+        focus(&app)
+    );
+    keys.borrow_mut().clear();
+    press(&app, " ");
+    assert_eq!(*keys.borrow(), [" "]);
 }
 
 /// What a screen reader says about the controls whose state matters: toggles say whether they
