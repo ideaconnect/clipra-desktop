@@ -180,7 +180,7 @@ impl MediaCache {
         walk(&self.root)
     }
 
-    /// Settings, "Clear cache": everything goes; it is rebuilt on demand.
+    /// Settings, Storage, "Clear proxies and caches": everything goes; it is rebuilt on demand.
     pub fn clear(&self) -> std::io::Result<()> {
         if self.root.exists() {
             std::fs::remove_dir_all(&self.root)?;

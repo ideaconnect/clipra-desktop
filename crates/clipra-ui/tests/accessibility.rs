@@ -2094,11 +2094,26 @@ fn polish_names_follow_their_context() {
 
 /// Privacy policy, "Visit idct.tech" and "Report a feature/bug" (issue #26, mobile's About and
 /// Settings): each opens something outside the app and Tab reaches it by name, with a focus
-/// ring, in English and Polish.
+/// ring, in English and Polish. The company card's name, description and address, and the
+/// report address under "Report a feature/bug" (#50), are read too: each is in the accessible
+/// tree once, under its text.
 #[test]
 fn settings_about_buttons_say_what_they_open() {
     let (app, _) = window();
     app.set_screen(Screen::Settings);
+    // The testing backend finds only what the page shows (AccessKit hands Orca the rest marked
+    // hidden), so the texts are looked for with the page scrolled to its end, the About cards.
+    let read_once = |texts: [&str; 4]| {
+        ElementHandle::find_by_element_id(&app, "SettingsScreen::scroll")
+            .next()
+            .expect("the Settings page")
+            .scroll(0.0, -10_000.0);
+        settle(&app);
+        for text in texts {
+            let found = ElementHandle::find_by_accessible_label(&app, text).count();
+            assert_eq!(found, 1, "the screen reader finds {text:?} {found} times");
+        }
+    };
     let mut problems = Vec::new();
     let stops = check_tab_stops(&app, "Settings", &mut problems);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -2108,6 +2123,12 @@ fn settings_about_buttons_say_what_they_open() {
             "Tab never reaches {label:?}: {stops:?}"
         );
     }
+    read_once([
+        "IDCT Bartosz Pachołek",
+        "AI-first software studio from Szczecin, Poland",
+        "ul. Kaszubska 12/8C, 70-403 Szczecin, Poland",
+        "clipra@idct.tech",
+    ]);
 
     slint::select_bundled_translation("pl").unwrap();
     let stops = check_tab_stops(&app, "Settings (Polish)", &mut problems);
@@ -2122,6 +2143,76 @@ fn settings_about_buttons_say_what_they_open() {
             "Tab never reaches {label:?}: {stops:?}"
         );
     }
+    read_once([
+        "IDCT Bartosz Pachołek",
+        "Studio oprogramowania stawiające na AI, ze Szczecina",
+        "ul. Kaszubska 12/8C, 70-403 Szczecin",
+        "clipra@idct.tech",
+    ]);
+}
+
+/// Storage's Clear (#35): the button shows mobile's word, and its name says what it clears,
+/// because a screen reader going from button to button hears only the name. Enter asks first,
+/// and Clear in the question clears. In English and Polish.
+#[test]
+fn settings_clear_says_what_it_clears() {
+    const NAME: &str = "Clear proxies and caches";
+    let (app, _) = window();
+    let s = app.global::<SettingsState>();
+    s.set_cache_size("1.2 GB".into());
+    let cleared = Rc::new(RefCell::new(0));
+    let count = cleared.clone();
+    s.on_clear_cache(move || *count.borrow_mut() += 1);
+    app.set_screen(Screen::Settings);
+    settle(&app);
+
+    let clear = ElementHandle::find_by_accessible_label(&app, NAME)
+        .next()
+        .unwrap_or_else(|| panic!("no element named {NAME:?}"));
+    assert_eq!(clear.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(clear.accessible_enabled(), Some(true));
+    let mut problems = Vec::new();
+    let stops = check_tab_stops(&app, "Settings", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        !stops.iter().any(|s| s == "Clear"),
+        "a button named only Clear: {stops:?}"
+    );
+    let at = stops
+        .iter()
+        .position(|s| s == NAME)
+        .unwrap_or_else(|| panic!("Tab never reaches {NAME:?}: {stops:?}"));
+
+    app.invoke_focus_shortcuts();
+    for _ in 0..=at {
+        press(&app, Key::Tab);
+    }
+    assert_eq!(focused_label(&app), NAME);
+    press(&app, Key::Return);
+    assert_eq!(*cleared.borrow(), 0, "Clear asks first");
+    assert_eq!(
+        focused_label(&app),
+        "Cancel",
+        "the question takes the focus"
+    );
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Clear");
+    press(&app, Key::Return);
+    assert_eq!(*cleared.borrow(), 1);
+
+    slint::select_bundled_translation("pl").unwrap();
+    let stops = check_tab_stops(&app, "Settings (Polish)", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        stops
+            .iter()
+            .any(|s| s == "Wyczyść proxy i pamięć podręczną"),
+        "Tab never reaches the Polish name: {stops:?}"
+    );
+    assert!(
+        !stops.iter().any(|s| s == "Wyczyść"),
+        "a button named only Wyczyść: {stops:?}"
+    );
 }
 
 /// OpenH264 (ADR 0002): Cisco's text names the switch where the user controls it, in Settings
