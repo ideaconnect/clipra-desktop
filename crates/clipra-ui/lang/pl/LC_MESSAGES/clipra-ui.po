@@ -112,6 +112,9 @@ msgstr "Powiększenie podglądu {}"
 msgid "Full screen preview"
 msgstr "Podgląd na pełnym ekranie"
 
+msgid "Hold to compare with the original"
+msgstr "Przytrzymaj, aby porównać z oryginałem"
+
 # Inspector
 msgid "Inspector"
 msgstr "Inspektor"

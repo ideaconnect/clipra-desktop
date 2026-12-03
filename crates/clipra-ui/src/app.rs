@@ -266,6 +266,17 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
         });
         handled
     });
+    window.on_key_released(|text, control, shift, alt| {
+        let mut handled = false;
+        with_ui(|ui| {
+            if ui.window.get_screen() == Screen::Editor
+                && let Some(e) = ui.editor.borrow_mut().as_mut()
+            {
+                handled = e.key_released(ui, &text, control, shift, alt);
+            }
+        });
+        handled
+    });
     // The preview: drawn whenever it plays or changed.
     let timer = slint::Timer::default();
     timer.start(

@@ -747,6 +747,8 @@ impl EditorVm {
             _ if control && text == "-" => self.set_zoom(ui, self.zoom - 0.1),
             _ if control && lower == "e" => crate::export_vm::open_later(),
             _ if control && lower == "i" => self.import_media(ui),
+            _ if text == "\\" && !control && self.compare_available() => self.start_compare(),
+            _ if text == "\\" && !control => return false,
             _ if control => return false,
             _ if text == " " => self.play_pause(),
             _ if lower == "k" => {
@@ -803,6 +805,24 @@ impl EditorVm {
             }
             _ => return false,
         }
+        true
+    }
+
+    /// A key no focused control took was let go (spec section 3.1): only `\` ends the compare.
+    /// Releasing a key that never started one (held with Ctrl or Alt, or typed into a field)
+    /// changes nothing.
+    pub fn key_released(
+        &mut self,
+        _ui: &Rc<Ui>,
+        text: &str,
+        control: bool,
+        _shift: bool,
+        alt: bool,
+    ) -> bool {
+        if control || alt || text != "\\" {
+            return false;
+        }
+        self.end_compare();
         true
     }
 
@@ -1745,6 +1765,15 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_next_frame(|| with_editor(|e, _| e.seek(e.playhead() + e.frame_us())));
     state.on_preview_zoom_clicked(|| {});
     state.on_full_screen(|| with_editor(|e, ui| e.toggle_full_screen(ui)));
+    state.on_compare_held(|on| {
+        with_editor(|e, _| {
+            if on {
+                e.start_compare()
+            } else {
+                e.end_compare()
+            }
+        });
+    });
     state.on_timeline_tool(|tool| with_editor(|e, ui| e.tool(ui, tool)));
     state.on_snap_changed(|on| with_ui(|ui| ui.window.global::<EditorState>().set_snap(on)));
     state.on_ripple_changed(|on| with_ui(|ui| ui.window.global::<EditorState>().set_ripple(on)));

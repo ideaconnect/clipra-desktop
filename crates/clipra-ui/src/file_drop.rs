@@ -38,8 +38,13 @@ pub fn bind(ui: &Rc<Ui>) {
 
     // X11, Windows and macOS.
     ui.window.window().on_winit_window_event(|_, event| {
-        if let WindowEvent::DroppedFile(path) = event {
-            gather(path.clone());
+        match event {
+            WindowEvent::DroppedFile(path) => gather(path.clone()),
+            // The window lost focus while `\` was held (spec section 3.1): Slint sends no key
+            // release then (winit's synthetic one is dropped, and the real one would reach only
+            // the control that had the focus), so hold-to-compare (#17) ends it here instead.
+            WindowEvent::Focused(false) => with_editor(|e, _| e.end_compare()),
+            _ => {}
         }
         EventResult::Propagate
     });

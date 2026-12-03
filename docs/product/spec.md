@@ -68,6 +68,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | N | Snap on or off |
 | Ctrl+Plus, Ctrl+Minus | Zoom the timeline |
 | F | Full-screen preview (Esc leaves it) |
+| \ (held) | Show the selected clip without its filter while held |
 | Ctrl+E | Export |
 | Ctrl+I | Import media |
 | Ctrl+, | Settings |

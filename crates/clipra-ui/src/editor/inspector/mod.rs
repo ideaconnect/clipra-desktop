@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clipra_engine::render::live_edits::LiveEdits;
-use clipra_model::{BlendMode, Clip, ClipType, HueRange, Point, Project};
+use clipra_model::{BlendMode, Clip, ClipType, Effect, HueRange, Point, Project};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{EditorVm, with_editor};
@@ -69,6 +69,11 @@ pub(super) struct InspectorVm {
     split: Option<(String, f32)>,
     /// The divider is being dragged.
     dividing: bool,
+    /// Hold-to-compare (#17): the clip and its effects with its filter left out, while the
+    /// compare button or `\` is held. A live edit of its own, apart from gestures and the split
+    /// (`color_tab::split_stays` and the slider and handle gestures all end it otherwise): the
+    /// compare outlives them, and they must not end it either.
+    compare: Option<(String, Vec<Effect>)>,
     /// The imported LUTs: id and name.
     luts: Vec<(String, String)>,
     /// Counts refreshes, so controls a gesture moved go back to the project's values.
@@ -99,6 +104,7 @@ impl InspectorVm {
             hue_range: color_tab::FIRST_HUE_RANGE,
             split: None,
             dividing: false,
+            compare: None,
             luts: imported_luts(&ui.ctx.dirs.luts()),
             revision: 0,
             filled_at: None,
@@ -239,21 +245,42 @@ fn shown_tab(tabs: &[InspectorTab], chosen: InspectorTab) -> InspectorTab {
     }
 }
 
-/// What the player draws over the clips' own values: the gesture's live edits, and the before
-/// and after split of a clip at `split` (mobile `PreviewPlayer`, which keeps the splits apart
-/// and puts them into every new `LiveEdits`). A gesture that ends leaves the split on.
+/// What the player draws over the clips' own values: the gesture's live edits, the before and
+/// after split of a clip at `split`, and the hold-to-compare effects of a clip at `compare`
+/// (mobile `PreviewPlayer`, which keeps the splits apart and puts them into every new
+/// `LiveEdits`). A gesture that ends leaves the split and the compare on; the compare's effects
+/// win over a gesture's own.
 pub(super) fn player_live(
     gesture: Option<&LiveEdits>,
     split: Option<(&str, f32)>,
+    compare: Option<(&str, &[Effect])>,
 ) -> Option<LiveEdits> {
-    if gesture.is_none() && split.is_none() {
+    if gesture.is_none() && split.is_none() && compare.is_none() {
         return None;
     }
     let mut live = gesture.cloned().unwrap_or_default();
     if let Some((clip_id, at)) = split {
         live.set_split(clip_id, Some(at));
     }
+    if let Some((clip_id, effects)) = compare {
+        live.set_effects(clip_id, Some(effects.to_vec()));
+    }
     Some(live)
+}
+
+/// `clip`'s effects with its filter left out, the rest kept in order (mobile
+/// `clip.effects.filterNot { it == filter }`): what hold-to-compare shows. A clip whose only
+/// effect is a filter gives an empty list; a clip without a filter keeps every effect.
+pub(super) fn without_filter(clip: &Clip) -> Vec<Effect> {
+    match clip.filter() {
+        Some(filter) => clip
+            .effects
+            .iter()
+            .filter(|e| *e != filter)
+            .cloned()
+            .collect(),
+        None => clip.effects.clone(),
+    }
 }
 
 impl EditorVm {
@@ -279,12 +306,16 @@ impl EditorVm {
             self.inspector.slider = None;
             self.inspector.gesture = None;
             self.clear_live();
+            self.end_compare();
         }
         self.keep_split_in_place(ui);
         self.inspector.revision = self.inspector.revision.wrapping_add(1);
         self.inspector.filled_at = Some((self.playhead(), self.player.is_playing()));
         state.set_revision(self.inspector.revision);
         state.set_has_selection(current.is_some());
+        ui.window
+            .global::<EditorState>()
+            .set_compare_available(current.as_ref().is_some_and(|(_, c)| c.filter().is_some()));
         if let Some((lane, clip)) = current {
             let tabs = tabs_for(&project, &clip);
             let shown = shown_tab(&tabs, self.inspector.chosen);
@@ -377,14 +408,51 @@ impl EditorVm {
         }
     }
 
-    /// Hands the player the gesture's live edits with the before and after split.
+    /// Whether the compare button or `\` would do anything: the selected clip has a filter.
+    pub(super) fn compare_available(&self) -> bool {
+        self.selected_clip()
+            .is_some_and(|(_, clip)| clip.filter().is_some())
+    }
+
+    /// Starts hold-to-compare (#17) on the selected clip, if it has a filter; a held key or
+    /// button repeating its press while it is already on changes nothing.
+    pub(crate) fn start_compare(&mut self) {
+        if self.inspector.compare.is_some() {
+            return;
+        }
+        let Some((_, clip)) = self.selected_clip() else {
+            return;
+        };
+        if clip.filter().is_none() {
+            return;
+        }
+        let effects = without_filter(&clip);
+        self.inspector.compare = Some((clip.id, effects));
+        self.show_live();
+    }
+
+    /// Ends hold-to-compare: the clip's own filter shows again. Ending a compare that is not on
+    /// (the key released without ever reaching the shortcuts) changes nothing.
+    pub(crate) fn end_compare(&mut self) {
+        if self.inspector.compare.take().is_some() {
+            self.show_live();
+        }
+    }
+
+    /// Hands the player the gesture's live edits with the before and after split and the
+    /// hold-to-compare effects.
     fn show_live(&mut self) {
         let split = self
             .inspector
             .split
             .as_ref()
             .map(|(id, at)| (id.as_str(), *at));
-        let live = player_live(self.inspector.live.as_ref(), split);
+        let compare = self
+            .inspector
+            .compare
+            .as_ref()
+            .map(|(id, effects)| (id.as_str(), effects.as_slice()));
+        let live = player_live(self.inspector.live.as_ref(), split, compare);
         self.player.set_live_edits(live.map(Arc::new));
         self.settle();
     }
@@ -663,15 +731,60 @@ mod tests {
         let mut gesture = LiveEdits::default();
         gesture.set_opacity("a", 0.4);
         // A gesture without the split, then the gesture ended: the clips' own values again.
-        let live = player_live(Some(&gesture), None).unwrap();
+        let live = player_live(Some(&gesture), None, None).unwrap();
         assert_eq!((live.opacity("a"), live.split("a")), (Some(0.4), None));
-        assert!(player_live(None, None).is_none());
+        assert!(player_live(None, None, None).is_none());
         // With the split on: both while the gesture goes, the split alone once it ended.
-        let both = player_live(Some(&gesture), Some(("a", 0.3))).unwrap();
+        let both = player_live(Some(&gesture), Some(("a", 0.3)), None).unwrap();
         assert_eq!((both.opacity("a"), both.split("a")), (Some(0.4), Some(0.3)));
-        let after = player_live(None, Some(("a", 0.3))).unwrap();
+        let after = player_live(None, Some(("a", 0.3)), None).unwrap();
         assert_eq!((after.opacity("a"), after.split("a")), (None, Some(0.3)));
         assert_eq!(after.split("b"), None);
+    }
+
+    #[test]
+    fn without_filter_drops_only_the_first_filter() {
+        let clip = |effects: Vec<Effect>| Clip {
+            effects,
+            ..Clip::new("a", ClipType::Video, 0, 1_000_000)
+        };
+        let stack = vec![
+            Effect::new("vivid", 0.8),
+            Effect::new("noir", 0.8),
+            Effect::new("mosaic", 0.8),
+        ];
+        let kept: Vec<String> = without_filter(&clip(stack))
+            .into_iter()
+            .map(|e| e.r#type)
+            .collect();
+        assert_eq!(kept, ["noir", "mosaic"]);
+        assert!(without_filter(&clip(vec![Effect::new("vivid", 0.8)])).is_empty());
+        let no_filter = clip(vec![Effect::new("not-a-filter", 0.8)]);
+        assert_eq!(without_filter(&no_filter), no_filter.effects);
+    }
+
+    #[test]
+    fn the_compare_wins_over_the_gestures_effects_but_leaves_the_rest() {
+        let mut gesture = LiveEdits::default();
+        gesture.set_opacity("a", 0.4);
+        gesture.set_effects("a", Some(vec![Effect::new("vivid", 0.5)]));
+        let compare = vec![Effect::new("noir", 0.8)];
+        // The compare's list wins; the opacity and the split stay; another clip gets nothing.
+        let live = player_live(Some(&gesture), Some(("a", 0.3)), Some(("a", &compare))).unwrap();
+        assert_eq!(live.opacity("a"), Some(0.4));
+        assert_eq!(live.split("a"), Some(0.3));
+        assert_eq!(live.effects("a"), Some(compare.as_slice()));
+        assert_eq!(live.effects("b"), None);
+        // The compare ends: the gesture's own effects come back, and the split stays.
+        let after = player_live(Some(&gesture), Some(("a", 0.3)), None).unwrap();
+        assert_eq!(
+            after.effects("a"),
+            Some([Effect::new("vivid", 0.5)].as_slice())
+        );
+        assert_eq!(after.split("a"), Some(0.3));
+        // The compare alone is `Some`; nothing at all stays `None`.
+        assert!(player_live(None, None, Some(("a", &compare))).is_some());
+        assert!(player_live(None, None, None).is_none());
     }
 
     #[test]
