@@ -164,3 +164,29 @@ fn the_same_file_again_changes_nothing() {
     let project = project();
     assert_eq!(project, project.with_asset(stamp()));
 }
+
+/// Desktop (#93): in a Blur project a new video or photo shows whole, so the blurred fill shows
+/// around it; on a colour it covers the frame, as on mobile. Sound has no picture to place.
+#[test]
+fn new_pictures_show_whole_on_a_blur_background() {
+    let video = MediaAsset {
+        duration_us: 4 * SEC,
+        ..MediaAsset::new("v", "file:///v.mp4", MediaKind::Video)
+    };
+    let sound = MediaAsset::new("s", "file:///s.m4a", MediaKind::Audio);
+    for asset in [stamp(), video] {
+        let on = |background| asset.clip_on("c", 2 * SEC, background);
+        assert_eq!(Fit::Fit, on(Background::Blur).transform.value.fit);
+        for background in [Background::Black, Background::White, Background::Yellow] {
+            assert_eq!(asset.clip_at("c", 2 * SEC), on(background));
+        }
+        // Only the placing differs.
+        let mut blur = on(Background::Blur);
+        blur.transform.value.fit = Fit::Fill;
+        assert_eq!(asset.clip_at("c", 2 * SEC), blur);
+    }
+    assert_eq!(
+        sound.clip_at("c", 0),
+        sound.clip_on("c", 0, Background::Blur)
+    );
+}

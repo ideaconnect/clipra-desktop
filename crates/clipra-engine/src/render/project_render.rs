@@ -219,7 +219,8 @@ impl ProjectRender {
             frame_rate,
             // At least one frame, so an empty project still renders its background.
             duration_us: project.duration_us().max(1_000_000 / frame_rate as i64),
-            background: Self::background_color(project.format.background),
+            background: project.format.background.color(),
+            blurred_fill: project.format.background == Background::Blur,
             layers,
         }
     }
@@ -632,15 +633,6 @@ impl ProjectRender {
             voice_path: voice,
             cutout,
             ..RenderClip::new(clip.id.clone(), clip.start_us, clip.duration_us, source)
-        }
-    }
-
-    /// ARGB of the project background. Blur falls back to black until it is built.
-    pub fn background_color(background: Background) -> i64 {
-        match background {
-            Background::Black | Background::Blur => 0xFF000000,
-            Background::White => 0xFFFFFFFF,
-            Background::Yellow => 0xFFFFD23F,
         }
     }
 }

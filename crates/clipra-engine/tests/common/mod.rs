@@ -242,6 +242,7 @@ pub fn timeline(
         frame_rate: 30,
         duration_us,
         background: 0xFF00_0000,
+        blurred_fill: false,
         layers,
     }
 }

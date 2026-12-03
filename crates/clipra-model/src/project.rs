@@ -6,9 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::clip::{Clip, ClipType, MediaRef};
+use crate::clip::{Clip, ClipType, Fit, MediaRef};
 use crate::export::ExportSettings;
-use crate::format::{Format, Size};
+use crate::format::{Background, Format, Size};
 use crate::json::SCHEMA_VERSION;
 
 fn default_layers() -> Vec<Layer> {
@@ -245,6 +245,17 @@ impl MediaAsset {
         };
         let mut clip = Clip::new(id, r#type, start_us, duration);
         clip.source = Some(MediaRef::new(self.id.clone(), 0, out_point));
+        clip
+    }
+
+    /// [`Self::clip_at`] in a project on `background` (#93): on Blur a video or photo shows
+    /// whole (Fit), so the blurred fill shows around it; on a colour it covers the frame
+    /// (Fill), as on mobile.
+    pub fn clip_on(&self, id: impl Into<String>, start_us: i64, background: Background) -> Clip {
+        let mut clip = self.clip_at(id, start_us);
+        if background == Background::Blur && self.kind != MediaKind::Audio {
+            clip.transform.value.fit = Fit::Fit;
+        }
         clip
     }
 

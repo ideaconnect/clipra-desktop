@@ -7,6 +7,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 - **Project**: one edit: its format, layers, clips, media, transitions, links, transcripts and settings. Stored as one `project.json` (ADR 0003). Never "timeline file" or "document".
 - **Library** (desktop): the app-managed folder of projects shown on Home (`$XDG_DATA_HOME/clipra/projects`).
 - **Format**: the project's ratio (9:16, 16:9, 1:1, 4:5, 4:3, 21:9), mosaic layout, resolution (HD, FHD, 2K, 4K, named by the short side), frame rate (24, 25, 30, 50, 60) and background.
+- **Background**: what fills the frame where no clip covers it, and the colour of new text cards: Black, White, Yellow or Blur. **Blur** ("Blurred fill" in New project; desktop draws it, mobile shows black) fills it with the lowest video or photo, scaled to cover the frame or its cell and blurred; its cards are black.
 - **Mosaic layout** and **cell**: a split-screen layout (Single, Split 2, Split 3, 2×2, 3×3) and one of its areas, which clips drop into.
 - **Media asset** (`MediaAsset`): a source file used by the project: video, photo or audio.
 - **Media id** or **fingerprint**: SHA-256 of the file size (as decimal text), the first 1 MB and the last 1 MB. It identifies a file across moves and devices.

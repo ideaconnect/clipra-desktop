@@ -249,6 +249,7 @@ pub fn composite(gpu: &Gpu, width: u32, height: u32, pictures: &[&wgpu::Texture]
         .collect();
     let frame = Frame {
         background: [0.0; 3],
+        fills: Vec::new(),
         time: 0.5,
         layers,
     };

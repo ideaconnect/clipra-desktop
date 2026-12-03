@@ -150,6 +150,7 @@ fn timeline_of(file: &Path, duration_us: i64, audio: AudioSettings) -> Arc<Rende
         frame_rate: 30,
         duration_us,
         background: 0xFF000000,
+        blurred_fill: false,
         layers: vec![RenderLayer::new(vec![clip])],
     })
 }

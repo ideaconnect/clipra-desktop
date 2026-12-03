@@ -202,7 +202,12 @@ fn list_catalog(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             "exit": Animations::TEXT_OUT,
         }),
         "text_templates" => {
-            let templates: Vec<Value> = TextTemplates::built_in()
+            // In the open project the Text card has the project's colour (#93).
+            let templates = match call.host.project().ok().flatten() {
+                Some(project) => TextTemplates::built_in_on(project.format.background),
+                None => TextTemplates::built_in().to_vec(),
+            };
+            let templates: Vec<Value> = templates
                 .iter()
                 .map(|t| json!({"id": t.id, "spec": describe::to_json(&t.spec), "y": describe::to_json(&t.y)}))
                 .collect();

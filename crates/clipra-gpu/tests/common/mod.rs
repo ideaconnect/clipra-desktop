@@ -376,6 +376,7 @@ pub fn placed_in<'a>(
 pub fn frame<'a>(time: f32, layers: Vec<clipra_gpu::compositor::Layer<'a>>) -> Frame<'a> {
     Frame {
         background: [0.0; 3],
+        fills: Vec::new(),
         time,
         layers,
     }
