@@ -113,10 +113,11 @@ impl HwDevice {
     }
 
     /// What this GPU decodes ([`crate::choose_decoder`]): Vulkan Video's decode operations
-    /// (without what `CLIPRA_HIDE_VULKAN_VIDEO` hides) and what VA-API decodes, which opens it.
+    /// (without what `CLIPRA_HIDE_VULKAN_VIDEO` hides, and AV1 only from FFmpeg 9.1,
+    /// [`crate::decode::vulkan_decodes`]) and what VA-API decodes, which opens it.
     pub fn decode_support(&self) -> DecodeSupport {
         DecodeSupport {
-            vulkan: self.gpu.caps.video,
+            vulkan: crate::decode::vulkan_decodes(self.gpu.caps.video),
             vaapi: self.vaapi().map(|va| va.decode).unwrap_or_default(),
         }
     }

@@ -106,9 +106,9 @@ pub struct DecodeSupport {
 /// bits, decode in software. [`VideoDecoder::new`] opens what this says; proxies (Auto) and the
 /// first-run notice read it too.
 ///
-/// Vulkan Video is taken by codec, as `GpuCaps::video` lists it: a profile its driver refuses
-/// (10 bits on a GPU that decodes 8) decodes in software, as FFmpeg falls back, and for AV1 as
-/// [`VideoDecoder`] opens the stream again with dav1d (#73).
+/// Vulkan Video is taken by codec, as `GpuCaps::video` lists it ([`vulkan_decodes`]): a profile
+/// its driver refuses (10 bits on a GPU that decodes 8) decodes in software, as FFmpeg falls
+/// back, and for AV1 as [`VideoDecoder`] opens the stream again with dav1d (#73).
 pub fn choose_decoder(op: Option<u32>, picture: Picture, support: &DecodeSupport) -> DecodePath {
     let ten_bit = match picture {
         Picture::Yuv420 => false,
@@ -119,6 +119,29 @@ pub fn choose_decoder(op: Option<u32>, picture: Picture, support: &DecodeSupport
         Some(op) if support.vulkan.has(op) => DecodePath::Vulkan,
         Some(op) if support.vaapi.decodes(op, ten_bit) => DecodePath::Vaapi,
         _ => DecodePath::Software,
+    }
+}
+
+/// libavcodec of FFmpeg 9.1 (63.24.100), the one the app ships.
+const AVCODEC_9_1: u32 = (63 << 16) | (24 << 8) | 100;
+
+/// What Vulkan Video decodes through the FFmpeg the app runs on, of the GPU's decode operations
+/// `video` (`GpuCaps::video`): all of them, but AV1 only from FFmpeg 9.1. Before it, FFmpeg's
+/// Vulkan AV1 decoder keeps its session through a sequence header that changes the pictures'
+/// format (4:2:0 to 4:4:4, 8 bits to 10) and the GPU decodes them as the old ones until it
+/// faults; VA-API's asks again and refuses what it doesn't decode, so AV1 takes VA-API or dav1d
+/// there (#73).
+pub(crate) fn vulkan_decodes(video: VideoCodecOps) -> VideoCodecOps {
+    // SAFETY: reads a constant.
+    vulkan_decodes_on(video, unsafe { sys::avcodec_version() })
+}
+
+/// [`vulkan_decodes`] on libavcodec `avcodec` (`avcodec_version`).
+fn vulkan_decodes_on(video: VideoCodecOps, avcodec: u32) -> VideoCodecOps {
+    if avcodec < AVCODEC_9_1 {
+        VideoCodecOps(video.0 & !VideoCodecOps::DECODE_AV1)
+    } else {
+        video
     }
 }
 
@@ -209,7 +232,10 @@ impl Fallback {
     }
 
     /// The GPU put out a frame at `pts`: once it is one of the last key packet's or after, the
-    /// GPU decodes the stream from there and the packets kept are let go.
+    /// GPU decodes the stream from there and the packets kept are let go. Without both times
+    /// any frame counts: callers take every frame out (until `Ok(None)`) before they send
+    /// again, and `av1` puts a packet's frame out as it takes the packet, so a frame that comes
+    /// out after the key packet was sent is its own or a later one.
     fn put_out(&mut self, pts: Option<i64>) {
         if pts.is_some() {
             self.shown = pts;
@@ -274,7 +300,7 @@ impl VideoDecoder {
                 let info = demuxer.stream_info(stream);
                 let (op, picture) = (decode_op(&info.codec), Picture::of(&info.pixel_format));
                 let vulkan = DecodeSupport {
-                    vulkan: hw.gpu.caps.video,
+                    vulkan: vulkan_decodes(hw.gpu.caps.video),
                     ..DecodeSupport::default()
                 };
                 match choose_decoder(op, picture, &vulkan) {
@@ -430,14 +456,18 @@ impl VideoDecoder {
     }
 
     /// FFmpeg failed with `r`. A decoder that decodes only on the GPU fails without a hwaccel
-    /// when the GPU refuses the stream (`AVERROR(ENOSYS)` from `av1`): the default decoder takes
-    /// over. Any other failure is the error.
+    /// when the GPU refuses the stream (`AVERROR(ENOSYS)` from `av1`), or on a packet it can't
+    /// read before it has one: the default decoder takes over, and has its own go at the
+    /// packets. Any other failure is the error. (The error code alone doesn't tell: ENOSYS is
+    /// 38 on Linux and 40 in Windows' C runtime.)
     fn failed(&mut self, r: i32) -> Result<(), MediaError> {
+        let error = MediaError::ffmpeg("decode", r);
         // SAFETY: the context is open; FFmpeg clears `hwaccel` when it gives one up.
         if self.fallback.is_some() && unsafe { (*self.ctx.0).hwaccel.is_null() } {
+            log::info!("decoding in software: the decoder on the GPU failed ({error})");
             self.fall_back()
         } else {
-            Err(MediaError::ffmpeg("decode", r))
+            Err(error)
         }
     }
 
@@ -448,7 +478,6 @@ impl VideoDecoder {
         let Some(mut fallback) = self.fallback.take() else {
             return Ok(());
         };
-        log::info!("the GPU refused the stream; decoding it in software");
         unsafe {
             let skip = (*self.ctx.0).skip_frame;
             // dav1d reads what to skip only as it opens, so it opens skipping nothing.
@@ -650,6 +679,33 @@ mod tests {
         };
         assert_eq!(choose("h264", Yuv420, &switched), Vaapi);
         assert_eq!(choose("av1", Yuv420TenBit, &switched), Software);
+    }
+
+    /// #73: FFmpeg's Vulkan AV1 decoder before 9.1 decodes a stream that changes its pictures'
+    /// format on the way as the old one, so AV1 isn't taken to Vulkan Video on it.
+    #[test]
+    fn vulkan_video_decodes_av1_from_ffmpeg_9_1() {
+        let all = VideoCodecOps(H264 | HEVC | AV1 | VP9 | VideoCodecOps::ENCODE_AV1);
+        let ffmpeg_9_0_2 = (63 << 16) | (1 << 8) | 102;
+        let without_av1 = VideoCodecOps(all.0 & !AV1);
+        assert_eq!(vulkan_decodes_on(all, ffmpeg_9_0_2), without_av1);
+        assert_eq!(vulkan_decodes_on(all, AVCODEC_9_1), all);
+        assert_eq!(vulkan_decodes_on(all, (64 << 16) | 100), all);
+        // Then VA-API decodes it, where it does.
+        let support = DecodeSupport {
+            vulkan: vulkan_decodes_on(all, ffmpeg_9_0_2),
+            vaapi: VaapiDecode {
+                eight_bit: VideoCodecOps(AV1),
+                ten_bit: VideoCodecOps(0),
+            },
+        };
+        let av1 = |picture| choose_decoder(Some(AV1), picture, &support);
+        assert_eq!(av1(Picture::Yuv420), DecodePath::Vaapi);
+        assert_eq!(av1(Picture::Yuv420TenBit), DecodePath::Software);
+        assert_eq!(
+            choose_decoder(Some(HEVC), Picture::Yuv420, &support),
+            DecodePath::Vulkan
+        );
     }
 
     fn name(codec: *const sys::AVCodec) -> String {

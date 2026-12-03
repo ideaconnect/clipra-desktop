@@ -193,7 +193,9 @@ fn hevc_10_bit_vaapi_matches_software() {
 /// The H.264 clip made into `name` with the ffmpeg CLI's `args`, for `check`; skipped without
 /// the CLI or its encoder.
 fn made_with(name: &str, args: &[&str], check: impl FnOnce(&Path)) {
-    let dir = std::env::temp_dir().join(format!("clipra-vaapi-decode-{}", std::process::id()));
+    // A directory per clip: tests run side by side.
+    let dir =
+        std::env::temp_dir().join(format!("clipra-vaapi-decode-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let clip = dir.join(name);
     let status = std::process::Command::new("ffmpeg")
@@ -208,9 +210,7 @@ fn made_with(name: &str, args: &[&str], check: impl FnOnce(&Path)) {
     } else {
         eprintln!("{name}: skipped, no ffmpeg CLI with {args:?} to make it");
     }
-    std::fs::remove_file(&clip).ok();
-    // The last test out takes the directory; the others find it in use.
-    std::fs::remove_dir(&dir).ok();
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// VP9, which Vulkan Video decodes on fewer GPUs than the other codecs, so VA-API is its usual

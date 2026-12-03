@@ -8,7 +8,9 @@ use std::sync::Arc;
 use clipra_engine::{FrameImporter, GpuFrame, read_rgba, upload_frame};
 use clipra_gpu::SharedDevice;
 use clipra_gpu::nv12::YuvToRgb;
-use clipra_media::{Demuxer, Frame, HwDevice, MediaError, StreamKind, VideoDecoder, decode_op};
+use clipra_media::{
+    Demuxer, Frame, HwDevice, MediaError, Picture, StreamKind, VideoDecoder, decode_op,
+};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -104,23 +106,32 @@ fn compare(path: &Path) {
     let var = sw.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / sw.len() as f64;
     assert!(var > 1000.0, "{name}: the picture is flat (variance {var})");
 
-    let codec = {
+    let info = {
         let demuxer = Demuxer::open(path).unwrap();
-        demuxer
-            .stream_info(demuxer.best_stream(StreamKind::Video).unwrap())
-            .codec
+        demuxer.stream_info(demuxer.best_stream(StreamKind::Video).unwrap())
     };
-    let op = decode_op(&codec).expect("a codec GPUs decode");
-    if !gpu.caps.video.has(op) {
+    let op = decode_op(&info.codec).expect("a codec GPUs decode");
+    let Ok(hw) = HwDevice::vulkan(gpu.clone()) else {
+        return eprintln!("{name}: no FFmpeg device on the GPU, software path checked only");
+    };
+    // What the app takes to Vulkan Video here (not AV1 with an FFmpeg before 9.1).
+    if !hw.decode_support().vulkan.has(op) {
         eprintln!(
-            "{name}: Vulkan Video on {} doesn't decode {codec}, software path checked only",
-            gpu.caps.adapter_name
+            "{name}: no {} on Vulkan Video on {}, software path checked only",
+            info.codec, gpu.caps.adapter_name
         );
         return;
     }
-    let hw = HwDevice::vulkan(gpu.clone()).unwrap();
     let importer = FrameImporter::new(gpu.clone()).unwrap();
     let decoded = decode_nth(path, 10, Some(&hw));
+    // Vulkan Video is taken by codec; a GPU that decodes it at 8 bits only refuses 10.
+    if !decoded.is_vulkan() && Picture::of(&info.pixel_format) == Picture::Yuv420TenBit {
+        eprintln!(
+            "{name}: {} decodes {} at 8 bits only, software path checked only",
+            gpu.caps.adapter_name, info.codec
+        );
+        return;
+    }
     assert!(
         decoded.is_vulkan(),
         "{name}: expected a hardware-decoded frame"
@@ -144,7 +155,11 @@ fn compare(path: &Path) {
 /// The H.264 clip made into `name` with the ffmpeg CLI's `args`, for `check`; skipped without
 /// the CLI or its encoder.
 fn made_with(name: &str, args: &[&str], check: impl FnOnce(&Path)) {
-    let dir = std::env::temp_dir().join(format!("clipra-decode-parity-{}", std::process::id()));
+    // A directory per clip: tests run side by side.
+    let dir = std::env::temp_dir().join(format!(
+        "clipra-decode-parity-{}-{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let clip = dir.join(name);
     let status = std::process::Command::new("ffmpeg")
@@ -159,9 +174,7 @@ fn made_with(name: &str, args: &[&str], check: impl FnOnce(&Path)) {
     } else {
         eprintln!("{name}: skipped, no ffmpeg CLI with {args:?} to make it");
     }
-    std::fs::remove_file(&clip).ok();
-    // The last test out takes the directory; the others find it in use.
-    std::fs::remove_dir(&dir).ok();
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
