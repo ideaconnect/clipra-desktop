@@ -48,6 +48,9 @@ export struct TimelineClipView {
     missing: bool,
     // Keyframes (#21) of the selected clip, as offsets from its start (timeline pixels).
     keyframes: [length],
+    // How many effects (#29) the clip stacks: an "fx N" badge at its right edge on wide
+    // clips, and part of the accessible label.
+    effect-count: int,
     // The clip tools on its menu (#7): the ones its kind takes, in the spec's order
     // (src/editor/clip_menu.rs). Cut, Copy, Paste and Delete follow on every clip.
     tools: [ClipMenu],
@@ -294,6 +297,15 @@ export component Timeline inherits Rectangle {
         let tenths = round((seconds - whole) * 10);
         (h > 0 ? h + ":" : "") + root.two-digits(m) + ":" + root.two-digits(s) + (tenths > 0 ? "." + tenths : "")
     }
+    // "9.2s": the duration badge on the selected clip, one decimal, kept live while a trim
+    // handle is dragged. A technical readout like the ruler ticks above (`ruler-time`): the
+    // point stays "." in every language.
+    pure function seconds-badge(seconds: float) -> string {
+        let total-tenths = round(max(0, seconds) * 10);
+        let whole = floor(total-tenths / 10);
+        let tenths = mod(total-tenths, 10);
+        whole + "." + tenths + "s"
+    }
 
     private property <float> step: root.label-step(root.pixels-per-second);
     private property <length> tick-spacing: root.step / 4 * root.pixels-per-second * 1px;
@@ -524,6 +536,9 @@ export component Timeline inherits Rectangle {
             // what takes the pointer reaches 24 px into the clip (WCAG 2.5.8) when the clip is
             // wide enough to keep a middle to move it by.
             property <length> trim-reach: max(12px, min(24px, (self.width - 24px) / 2));
+            // The clip's current length while it is trimmed, in seconds: tracks the trim
+            // handles live, before the release commits a new duration.
+            property <float> duration-seconds: max(0px, c.width - self.trim-start + self.trim-end) / 1px / root.pixels-per-second;
 
             x: self.left;
             y: root.lane-top(self.lane);
@@ -531,7 +546,7 @@ export component Timeline inherits Rectangle {
             height: root.lane-height(self.lane);
             visible: self.on-screen;
             accessible-role: list-item;
-            accessible-label: root.kind-name(c.kind) + " " + c.label + ", " + c.duration + ", " + @tr("layer L{}", c.lane + 1) + (c.linked ? ", " + @tr("linked") : "") + (c.selected ? ", " + @tr("selected") : "");
+            accessible-label: root.kind-name(c.kind) + " " + c.label + ", " + c.duration + (c.effect-count > 0 ? ", " + @tr("{n} effect" | "{n} effects" % c.effect-count) : "") + ", " + @tr("layer L{}", c.lane + 1) + (c.linked ? ", " + @tr("linked") : "") + (c.selected ? ", " + @tr("selected") : "");
             accessible-item-selectable: true;
             accessible-item-selected: c.selected;
             accessible-item-index: i;
@@ -650,6 +665,30 @@ export component Timeline inherits Rectangle {
                         source: Icons.link;
                         colorize: Theme.text-primary.with-alpha(0.85);
                         accessible-role: none;
+                    }
+
+                    // Effects stacked on the clip (#29): an "fx N" badge at its right edge,
+                    // kept inside the visible part when the clip runs past the view, on clips
+                    // wide enough to have room for it.
+                    if c.effect-count > 0 && c.width >= 90px: fx-badge := Rectangle {
+                        width: fx-text.preferred-width + 10px;
+                        height: fx-text.preferred-height + 2px;
+                        x: clip.view-end - self.width - (c.selected ? 16px : 6px);
+                        y: 4px;
+                        border-radius: Theme.radius-clip - 2px;
+                        background: Theme.accent;
+                        fx-text := Text {
+                            x: 5px;
+                            width: parent.width - 10px;
+                            // "fx N": not run through @tr(), like the duration badge's point.
+                            // Mobile keeps the same "FX %1$d" in English and Polish
+                            // (feature/editor/src/main/res/values{,-pl}/strings.xml).
+                            text: "fx " + c.effect-count;
+                            color: Theme.on-accent;
+                            font-family: Theme.clip-label-family;
+                            font-size: Theme.clip-label-size;
+                            font-weight: Theme.clip-label-weight;
+                        }
                     }
 
                     // The label: a dark chip in Geist Mono for media, plain Geist on the clip's colour
@@ -964,6 +1003,27 @@ export component Timeline inherits Rectangle {
                                 }
                                 clip.trim-end = 0;
                             }
+                        }
+                    }
+
+                    // The selected clip's duration ("9.2s"), bottom right (clear of the "Missing
+                    // media" label, which sits bottom left): updated live while a trim handle
+                    // is dragged, not only once it is released.
+                    if c.selected: duration-badge := Rectangle {
+                        width: duration-text.preferred-width + 10px;
+                        height: duration-text.preferred-height + 4px;
+                        x: parent.width - self.width - 16px;
+                        y: parent.height - self.height - 3px;
+                        border-radius: Theme.radius-clip - 2px;
+                        background: Theme.accent;
+                        duration-text := Text {
+                            x: 5px;
+                            width: parent.width - 10px;
+                            text: root.seconds-badge(clip.duration-seconds);
+                            color: Theme.on-accent;
+                            font-family: Theme.clip-label-family;
+                            font-size: Theme.clip-label-size;
+                            font-weight: Theme.clip-label-weight;
                         }
                     }
 

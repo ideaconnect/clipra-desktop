@@ -1244,6 +1244,7 @@ impl EditorVm {
                     label: label_of(clip, asset).into(),
                     selected: selected.contains(clip.id.as_str()),
                     duration: labels::seconds_spoken(clip.duration_us).into(),
+                    effect_count: clip.effects.len() as i32,
                     linked: linked.contains(clip.id.as_str()),
                     partner: partners.contains(clip.id.as_str()),
                     filmstrip: self.filmstrip(ui, clip, asset).unwrap_or_default(),

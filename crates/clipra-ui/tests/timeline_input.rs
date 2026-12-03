@@ -470,3 +470,153 @@ fn a_dragged_layer_lands_by_the_half_of_the_lane_under_the_pointer() {
     assert_eq!(h.events(), [Event::LayerMoved(1, 3)]);
     drop(h.ui);
 }
+
+/// The text of the named element's default accessible label (its own rendered text, since
+/// `Text` elements carry it unless the role is overridden to `none`).
+fn text_of(h: &Harness, id: &str) -> Option<String> {
+    i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, id)
+        .next()
+        .and_then(|e| e.accessible_label())
+        .map(|s| s.to_string())
+}
+
+fn fx_badge_count(h: &Harness) -> usize {
+    i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::fx-badge").count()
+}
+
+/// The "fx N" badge (#29): only on a clip that has effects and is at least 90 px wide, however
+/// many clips are selected.
+#[test]
+fn fx_badge_shows_only_with_effects_and_room() {
+    let h = Harness::new();
+    let clip = |width: f32, effect_count: i32| TimelineClipView {
+        width,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        effect_count,
+        ..Default::default()
+    };
+
+    // No effects: never shown, however wide.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(300.0, 0)])));
+    h.settle();
+    assert_eq!(fx_badge_count(&h), 0, "no effects");
+
+    // Effects, but narrower than the 90 px minimum: not shown.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(89.0, 2)])));
+    h.settle();
+    assert_eq!(fx_badge_count(&h), 0, "89 px, just under the minimum");
+
+    // Exactly 90 px: shown, with the effect count.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(90.0, 2)])));
+    h.settle();
+    assert_eq!(fx_badge_count(&h), 1, "90 px, at the minimum");
+    assert_eq!(text_of(&h, "Timeline::fx-text"), Some("fx 2".to_string()));
+    drop(h.ui);
+}
+
+/// The selected clip's duration badge ("9.2s", one decimal), at a few lengths.
+#[test]
+fn duration_badge_shows_one_decimal() {
+    let h = Harness::new();
+    let clip = |width: f32| TimelineClipView {
+        width,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        ..Default::default()
+    };
+    // The default zoom is 48 px/s (`Theme.timeline-pixels-per-second`).
+    for (width, expected) in [(48.0 * 9.24, "9.2s"), (48.0, "1.0s"), (48.0 * 0.5, "0.5s")] {
+        h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(width)])));
+        h.settle();
+        assert_eq!(
+            text_of(&h, "Timeline::duration-text"),
+            Some(expected.to_string()),
+            "at {width} px"
+        );
+    }
+    drop(h.ui);
+}
+
+/// The duration badge follows a trim handle while it is dragged, not only once it is released
+/// (#9): a clip 10 s long (480 px at 48 px/s), its left handle dragged 1 s (48 px) to the right.
+#[test]
+fn duration_badge_follows_a_trim_handle_while_dragging() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 100.0,
+        width: 480.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        ..Default::default()
+    }])));
+    h.settle();
+    assert_eq!(
+        text_of(&h, "Timeline::duration-text"),
+        Some("10.0s".to_string())
+    );
+
+    // The left handle (the clip's first 24 px) pressed 10 px in and dragged 48 px right.
+    h.press(LANES_X + 110.0, L1_MIDDLE);
+    h.move_to(LANES_X + 158.0, L1_MIDDLE);
+    assert_eq!(
+        text_of(&h, "Timeline::duration-text"),
+        Some("9.0s".to_string()),
+        "mid-drag, before the release"
+    );
+    h.release(LANES_X + 158.0, L1_MIDDLE);
+    let events = h.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Trimmed(0, true, dx) if (dx - 48.0).abs() < 1.0)),
+        "{events:?}"
+    );
+    drop(h.ui);
+}
+
+/// The clip's accessible text adds its effect count (#29), after the duration and before the
+/// layer; a clip without effects keeps the label it already had.
+#[test]
+fn accessible_label_adds_the_effect_count() {
+    let h = Harness::new();
+    let clip = |effect_count: i32| TimelineClipView {
+        width: 200.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        duration: "9.2 seconds".into(),
+        effect_count,
+        ..Default::default()
+    };
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(0)])));
+    h.settle();
+    assert_eq!(
+        text_of(&h, "Timeline::clip"),
+        Some("Video clip.mp4, 9.2 seconds, layer L1".to_string()),
+        "no effects: the label is unchanged"
+    );
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(1)])));
+    h.settle();
+    assert_eq!(
+        text_of(&h, "Timeline::clip"),
+        Some("Video clip.mp4, 9.2 seconds, 1 effect, layer L1".to_string()),
+        "one effect, singular"
+    );
+
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![clip(2)])));
+    h.settle();
+    assert_eq!(
+        text_of(&h, "Timeline::clip"),
+        Some("Video clip.mp4, 9.2 seconds, 2 effects, layer L1".to_string()),
+        "several effects, plural"
+    );
+    drop(h.ui);
+}
