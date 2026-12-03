@@ -122,7 +122,7 @@ Screens: `TabletEffects`, `Masks`, `Masks--rectangle-inverted`.
 
 - Shapes: None (whole clip), Rectangle, Oval. Invert, feather (0 to 40 px), corner radius.
 - A mask limits an effect (for example Mosaic over a face).
-- Follow face: the mask tracks a face frame by frame, on the machine.
+- Follow face: the mask tracks a face frame by frame, on the machine. It shows for clips with a picture from media; without ONNX Runtime it is disabled, in the effect stack and the Mask panel alike, and says "Not available: ONNX Runtime is missing".
 - Manual keyframes for the mask.
 
 ## 9. Color

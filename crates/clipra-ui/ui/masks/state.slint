@@ -29,11 +29,16 @@ export struct MaskPanelView {
     radius: float,
     // Pixels of the export per fraction of the picture's shorter side, for "12 px".
     short-side: float,
-    // Follow face (#52) shows where faces can be tracked, or to stop a mask following one.
+    // Follow face (#52) shows for a clip with a picture from media, or to stop a mask following
+    // a face.
     show-follow: bool,
+    // Follow face can run on this machine (it needs ONNX Runtime, #37): without it the card
+    // takes no click and its title is greyed, as in the effect stack.
+    follow-available: bool,
     // Follow face: on, how it stands ("Tracked on this computer, frame by frame",
     // "Tracking face 40%", "No face found in this clip", "Couldn't track the face in this
-    // clip"), and whether the note warns, in the danger colour (no face, or it failed).
+    // clip", "Not available: ONNX Runtime is missing"), and whether the note warns, in the
+    // danger colour (no face, it failed, or it can't run).
     following: bool,
     follow-note: string,
     warning: bool,

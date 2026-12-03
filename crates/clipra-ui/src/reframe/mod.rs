@@ -18,7 +18,7 @@ use crate::app::Ui;
 
 pub use screen::{key, open_later};
 
-pub(crate) use follow_face::{FollowStatus, follow_status};
+pub(crate) use follow_face::{FollowStatus, follow_note, follow_status};
 
 struct Services {
     faces: Arc<FaceTracks>,

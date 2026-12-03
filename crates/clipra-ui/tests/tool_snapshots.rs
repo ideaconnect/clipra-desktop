@@ -358,6 +358,7 @@ fn oval_panel() -> MaskPanelView {
         radius: 0.0,
         short_side: 2160.0,
         show_follow: true,
+        follow_available: true,
         following: false,
         follow_note: "Tracked on this computer, frame by frame".into(),
         warning: false,
