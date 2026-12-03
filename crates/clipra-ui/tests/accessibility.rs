@@ -907,6 +907,7 @@ fn tab_goes_through_home_in_order() {
 fn tab_goes_through_the_editor_in_order() {
     let (app, keys) = window();
     editor_sample(&app);
+    app.global::<EditorState>().set_compare_available(true);
     let mut problems = Vec::new();
     let stops = check_tab_stops(&app, "Editor", &mut problems);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -930,6 +931,7 @@ fn tab_goes_through_the_editor_in_order() {
         "Previous frame",
         "Play",
         "Next frame",
+        "Hold to compare with the original",
         "Full screen preview",
         "Clip",
         "Split",
@@ -1189,7 +1191,7 @@ fn text_fields_keep_their_keys() {
         press(&app, Key::Tab);
     }
     let field = focused_label(&app);
-    for k in ["s", " ", "n", "j", "1"] {
+    for k in ["s", " ", "n", "j", "1", "\\"] {
         press(&app, k);
     }
     press(&app, Key::Backspace);
@@ -1210,6 +1212,135 @@ fn text_fields_keep_their_keys() {
     assert!(focus(&app).unwrap().is_shortcuts());
     press(&app, "s");
     assert_eq!(keys.borrow().last().unwrap(), "s");
+}
+
+/// Hold-to-compare (#17): the button shows only while the selected clip has a filter, a pointer
+/// press and release on it turn it on then off, and `\` reaches the shortcuts' press and release
+/// callbacks the same way (typed into a field instead: `text_fields_keep_their_keys`). Also
+/// checks that a release carries `control` set when Ctrl was pressed during the hold and `\` let
+/// go first (finding 2 of PR #76's review); `key_released` itself is not reached here, since no
+/// test here builds an `EditorVm`.
+#[test]
+fn hold_to_compare_shows_with_a_filter_and_follows_the_press() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    let held = Rc::new(RefCell::new(Vec::new()));
+    let log = held.clone();
+    e.on_compare_held(move |on| log.borrow_mut().push(on));
+    let label = "Hold to compare with the original";
+
+    e.set_compare_available(false);
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, label).count(),
+        0
+    );
+
+    e.set_compare_available(true);
+    settle(&app);
+    let button = || {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .next()
+            .expect("the compare button")
+    };
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, label).count(),
+        1
+    );
+    assert_eq!(button().accessible_role(), Some(AccessibleRole::Button));
+
+    let p = button().absolute_position();
+    let s = button().size();
+    let at = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: at });
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    settle(&app);
+    assert_eq!(*held.borrow(), [true]);
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    settle(&app);
+    assert_eq!(*held.borrow(), [true, false]);
+
+    // `\` reaches the shortcuts' press and release callbacks the same way.
+    let released = Rc::new(RefCell::new(Vec::new()));
+    let log = released.clone();
+    app.on_key_released(move |text, control, _, _| {
+        log.borrow_mut().push((text.to_string(), control));
+        true
+    });
+    app.invoke_focus_shortcuts();
+    press(&app, "\\");
+    assert_eq!(*keys.borrow(), ["\\"]);
+    assert_eq!(*released.borrow(), [("\\".to_string(), false)]);
+
+    // Ctrl pressed while `\` is held, `\` let go first: Slint carries the modifiers held at
+    // release time (finding 2 of PR #76's review), so the release still gets `control` set.
+    // `key_released` must not take that as a sign the hold never started a compare.
+    released.borrow_mut().clear();
+    let ctrl = SharedString::from(Key::Control);
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "\\".into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: "\\".into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    settle(&app);
+    // Ctrl's own release reaches the callback too (a different text); only the backslash one matters here.
+    let backslash: Vec<_> = released
+        .borrow()
+        .iter()
+        .filter(|(text, _)| text == "\\")
+        .cloned()
+        .collect();
+    assert_eq!(backslash, [("\\".to_string(), true)]);
+}
+
+/// At the narrowest transport (540 px, a 9:16 project) the right-hand group (compare, zoom, full
+/// screen) does not run into "Next frame", in Polish (finding 1 of PR #76's review): its zoom
+/// chip is the widest label there, two digits being what a 9:16 project shows at this size.
+#[test]
+fn the_narrow_transport_keeps_its_groups_apart() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    e.set_compare_available(true);
+    e.set_frame_aspect(9.0 / 16.0);
+    slint::select_bundled_translation("pl").unwrap();
+    e.set_zoom_label("Dopasuj · 19%".into());
+    settle(&app);
+    let rect = |label: &str| {
+        let el = ElementHandle::find_by_accessible_label(&app, label)
+            .next()
+            .unwrap_or_else(|| panic!("{label} not shown"));
+        let p = el.absolute_position();
+        let s = el.size();
+        (p.x, p.y, p.x + s.width, p.y + s.height)
+    };
+    let disjoint = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| {
+        a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1
+    };
+    let next_frame = rect("Następna klatka");
+    for label in [
+        "Przytrzymaj, aby porównać z oryginałem",
+        "Powiększenie podglądu Dopasuj · 19%",
+        "Podgląd na pełnym ekranie",
+    ] {
+        let r = rect(label);
+        assert!(
+            disjoint(next_frame, r),
+            "{label} {r:?} overlaps Next frame {next_frame:?}"
+        );
+    }
+    slint::select_bundled_translation("").unwrap();
 }
 
 /// What a screen reader says about the controls whose state matters: toggles say whether they

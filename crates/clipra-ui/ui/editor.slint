@@ -141,6 +141,11 @@ export global EditorState {
     callback full-screen();
     // The preview fills the screen (F; Esc leaves it).
     in property <bool> full-screen-shown;
+    // Hold-to-compare (#17, spec section 6): shown only while the selected clip has a filter.
+    // The button's `pressed` and `\` (held, `EditorVm::key`/`key_released`) both report through
+    // this one callback, on while held, off when let go.
+    in property <bool> compare-available;
+    callback compare-held(on: bool);
 
     // Timeline toolbar.
     // Clip tools (Split to Detach audio) need a selected clip.
@@ -529,6 +534,15 @@ component LibraryPanel inherits Rectangle {
     }
 }
 
+// The hold-to-compare button in the preview's transport (#17, spec section 6): shows the clip
+// without its filter while held, the mouse button or `\`. `pressed` is the hold: the base
+// `Pressable`'s own property, inherited here just to report its changes.
+component CompareButton inherits IconButton {
+    changed pressed => {
+        EditorState.compare-held(self.pressed);
+    }
+}
+
 component PreviewPane inherits Rectangle {
     private property <length> pad-top: Theme.space-5;
     private property <length> transport-height: Theme.size-touch-target;
@@ -597,7 +611,7 @@ component PreviewPane inherits Rectangle {
 
     // Transport: timecode, previous frame, play, next frame, zoom, full screen.
     transport := Rectangle {
-        width: min(root.avail-width, max(frame.width, 480px));
+        width: min(root.avail-width, max(frame.width, 540px));
         x: (root.width - self.width) / 2;
         y: frame.y + frame.height + Theme.space-3;
         height: root.transport-height;
@@ -660,6 +674,16 @@ component PreviewPane inherits Rectangle {
             width: self.preferred-width;
             spacing: Theme.space-1;
             cross-axis-alignment: center;
+            // Chip-sized (not the full touch target), like `height` already was: at the
+            // transport's 540 px floor (a 9:16 project) three full-width icon buttons here
+            // would run into the middle group's "Next frame".
+            if EditorState.compare-available: CompareButton {
+                height: Theme.size-chip-height;
+                width: Theme.size-chip-height;
+                icon: Icons.filter-compare;
+                icon-size: 18px;
+                label: @tr("Hold to compare with the original");
+            }
             SecondaryButton {
                 height: Theme.size-chip-height;
                 border-radius: Theme.radius-segment;
@@ -676,6 +700,7 @@ component PreviewPane inherits Rectangle {
             }
             IconButton {
                 height: Theme.size-chip-height;
+                width: Theme.size-chip-height;
                 icon: Icons.full-screen;
                 icon-size: 18px;
                 label: @tr("Full screen preview");
