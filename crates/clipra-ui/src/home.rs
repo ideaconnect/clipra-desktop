@@ -11,7 +11,7 @@ use clipra_engine::jobs::Priority;
 use clipra_engine::library::{ProjectEntry, new_id};
 use clipra_model::{
     AspectRatio, Background, Clip, ClipType, Format, FrameRate, Layout, Project, Resolution,
-    TextColors, TextFonts, TextSpec,
+    TextFonts, TextSpec,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -169,7 +169,7 @@ fn output_size(format: &Format) -> String {
 enum Then {
     /// The editor.
     Edit,
-    /// The editor with a black card saying "Day one" (Text card).
+    /// The editor with a card saying "Day one" in the project's colour (Text card).
     TextCard,
     /// The editor and the file dialog (Import).
     Import,
@@ -184,6 +184,20 @@ pub fn open_files(ui: &Rc<Ui>, files: Vec<PathBuf>) {
     create(ui, Then::Files(files));
 }
 
+/// Text card's card on Home: "Day one" in the project's `background` colour, black for Blur,
+/// with words that stand out on it (#93; the mobile app makes it black whatever the background).
+fn day_one(background: Background) -> Clip {
+    let mut card = Clip::new(clipra_model::random_id(), ClipType::TextCard, 0, CARD_US);
+    let mut text = TextSpec::new(tr("Day one"));
+    text.font = TextFonts::BRICOLAGE.into();
+    text.weight = 800;
+    text.size = 0.08;
+    text.color = background.words_color();
+    text.background = Some(background.color());
+    card.text = Some(text);
+    card
+}
+
 /// Makes a project with the New project panel's format and opens it.
 fn create(ui: &Rc<Ui>, then: Then) {
     let state = ui.window.global::<HomeState>();
@@ -193,14 +207,7 @@ fn create(ui: &Rc<Ui>, then: Then) {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
     if matches!(then, Then::TextCard) {
-        let mut card = Clip::new(clipra_model::random_id(), ClipType::TextCard, 0, CARD_US);
-        let mut text = TextSpec::new(tr("Day one"));
-        text.font = TextFonts::BRICOLAGE.into();
-        text.weight = 800;
-        text.size = 0.08;
-        text.color = TextColors::WHITE;
-        text.background = Some(TextColors::BLACK);
-        card.text = Some(text);
+        let card = day_one(project.format.background);
         project.layers[0].clips.push(card);
     }
     // A full disk keeps Home open instead of ending the app.
@@ -361,4 +368,39 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_ai_models(|| with_ui(crate::models_vm::show));
     state.on_manage_models(|| with_ui(crate::models_vm::show));
     state.on_settings(|| with_ui(crate::settings_vm::open));
+}
+
+#[cfg(test)]
+mod tests {
+    use clipra_model::TextColors;
+
+    use super::*;
+
+    /// #93: Home's Text card is in the project's colour, as the spec says, its words standing
+    /// out on it; Blur's card is black.
+    #[test]
+    fn the_text_card_is_in_the_projects_colour() {
+        let colours = |background| {
+            let card = day_one(background);
+            assert_eq!(card.r#type, ClipType::TextCard);
+            let text = card.text.unwrap();
+            (text.background, text.color)
+        };
+        assert_eq!(
+            colours(Background::White),
+            (Some(TextColors::WHITE), TextColors::BLACK)
+        );
+        assert_eq!(
+            colours(Background::Yellow),
+            (Some(TextColors::YELLOW), TextColors::BLACK)
+        );
+        assert_eq!(
+            colours(Background::Black),
+            (Some(TextColors::BLACK), TextColors::WHITE)
+        );
+        assert_eq!(
+            colours(Background::Blur),
+            (Some(TextColors::BLACK), TextColors::WHITE)
+        );
+    }
 }

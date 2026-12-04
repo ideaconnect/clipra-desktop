@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::clip::{
     Clip, ClipType, Keyframed, TextAlign, TextColors, TextFonts, TextSpec, Transform,
 };
+use crate::format::Background;
 
 /// A text look to start from (#34): `spec`'s font, weight, size, colours, alignment and effect,
 /// and, for words over a video, where they sit (`y`, from the frame's middle, as
@@ -57,6 +58,23 @@ impl TextTemplate {
         });
         clip
     }
+
+    /// This template in a project with `background` (#93): the built-in Text card in the
+    /// project's colour (black for Blur) with words that stand out on it, as the spec's default
+    /// colour of text cards; every other template, the saved ones too, as it is.
+    pub fn on(&self, background: Background) -> TextTemplate {
+        if self.id != TextTemplates::CARD {
+            return self.clone();
+        }
+        TextTemplate {
+            spec: TextSpec {
+                color: background.words_color(),
+                background: Some(background.color()),
+                ..self.spec.clone()
+            },
+            ..self.clone()
+        }
+    }
 }
 
 /// The built-in templates of spec section 10, and the user's saved ones as JSON.
@@ -65,7 +83,7 @@ pub struct TextTemplates;
 static BUILT_IN: LazyLock<Vec<TextTemplate>> = LazyLock::new(|| {
     vec![
         TextTemplate::new(
-            "card",
+            TextTemplates::CARD,
             TextSpec {
                 font: TextFonts::BRICOLAGE.to_string(),
                 weight: 800,
@@ -143,10 +161,20 @@ impl TextTemplates {
     /// Ids of templates the user saved start with this.
     pub const SAVED: &'static str = "saved:";
 
+    /// The id of the built-in Text card, which takes the project's background (#93).
+    pub const CARD: &'static str = "card";
+
     /// Text card, Title, Lower third, Subtitle, Callout and End credits, as the board orders
-    /// them.
+    /// them. The Text card is black, as in a Black project; [`TextTemplates::built_in_on`] gives
+    /// it a project's colour.
     pub fn built_in() -> &'static [TextTemplate] {
         &BUILT_IN
+    }
+
+    /// The built-in templates in a project with `background` (#93): the Text card in the
+    /// project's colour ([`TextTemplate::on`]).
+    pub fn built_in_on(background: Background) -> Vec<TextTemplate> {
+        BUILT_IN.iter().map(|t| t.on(background)).collect()
     }
 
     /// `clip`'s look as a template to save, its words kept as the tile's sample.

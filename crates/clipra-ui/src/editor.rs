@@ -23,10 +23,11 @@ use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::session::Session;
 use clipra_gpu::wgpu;
 use clipra_model::{
-    AddClip, AddLayer, AddSound, AddToMosaic, Clip, ClipType, DeleteClip, DuplicateClip, Edge,
-    EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget, LinkClips, MediaAsset,
-    MediaKind, MoveClip, MoveKeyframe, MoveLayer, Project, Reason, SetLayerHidden, SetLayerLocked,
-    SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip, random_id,
+    AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, DeleteClip,
+    DuplicateClip, Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget,
+    LinkClips, MediaAsset, MediaKind, MoveClip, MoveKeyframe, MoveLayer, Project, Reason,
+    SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip,
+    random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -445,7 +446,7 @@ impl EditorVm {
         let Some(asset) = project.asset(media_id) else {
             return;
         };
-        let clip = clip_of(asset, self.playhead());
+        let clip = clip_of(asset, self.playhead(), project.format.background);
         let free = project.layers.iter().find(|layer| {
             !layer.locked
                 && layer
@@ -482,7 +483,7 @@ impl EditorVm {
         let Some(asset) = project.asset(&id) else {
             return;
         };
-        let mut clip = clip_of(asset, 0);
+        let mut clip = clip_of(asset, 0, project.format.background);
         clip.start_us = self.drop_start(ui, &project, state.get_drop_x(), clip.duration_us);
         let target = lane_target(&project, lane);
         let clip_id = clip.id.clone();
@@ -534,8 +535,14 @@ impl EditorVm {
             return;
         };
         let project = self.project();
-        let start = self.drop_start(ui, &project, x, clip_of(first, 0).duration_us);
-        let placed = PlaceDropped::new(assets.clone(), start, lane_target(&project, lane));
+        let background = project.format.background;
+        let start = self.drop_start(ui, &project, x, clip_of(first, 0, background).duration_us);
+        let placed = PlaceDropped::new(
+            assets.clone(),
+            start,
+            lane_target(&project, lane),
+            background,
+        );
         let first = placed.clips[0].id.clone();
         if self.edit(ui, placed) {
             self.select(ui, first);
@@ -565,10 +572,13 @@ impl EditorVm {
         impl EditCommand for Place {
             fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
                 let with_asset = project.with_asset(self.asset.clone());
+                let background = project.format.background;
                 if self.asset.kind == MediaKind::Audio {
-                    return AddSound::new(clip_of(&self.asset, self.playhead)).apply(&with_asset);
+                    return AddSound::new(clip_of(&self.asset, self.playhead, background))
+                        .apply(&with_asset);
                 }
-                AddToMosaic::new(clip_of(&self.asset, 0), random_id()).apply(&with_asset)
+                AddToMosaic::new(clip_of(&self.asset, 0, background), random_id())
+                    .apply(&with_asset)
             }
         }
         let playhead = self.playhead();
@@ -1594,9 +1604,10 @@ fn clip_keyframes(clip: &Clip) -> Vec<i64> {
         .collect()
 }
 
-/// A new clip of all of `asset` at `start_us` (photos 3 s).
-fn clip_of(asset: &MediaAsset, start_us: i64) -> Clip {
-    asset.clip_at(random_id(), start_us)
+/// A new clip of all of `asset` at `start_us` (photos 3 s) in a project on `background`: shown
+/// whole on Blur (#93), covering the frame otherwise.
+fn clip_of(asset: &MediaAsset, start_us: i64, background: Background) -> Clip {
+    asset.clip_on(random_id(), start_us, background)
 }
 
 /// Files dropped on the timeline (spec section 2): their media added to the project and their
@@ -1608,13 +1619,19 @@ struct PlaceDropped {
 }
 
 impl PlaceDropped {
-    /// The clips of `assets` one after another from `start_us` on `layer`.
-    fn new(assets: Vec<MediaAsset>, start_us: i64, layer: LayerTarget) -> Self {
+    /// The clips of `assets` one after another from `start_us` on `layer`, in a project on
+    /// `background`.
+    fn new(
+        assets: Vec<MediaAsset>,
+        start_us: i64,
+        layer: LayerTarget,
+        background: Background,
+    ) -> Self {
         let mut start_us = start_us;
         let clips = assets
             .iter()
             .map(|asset| {
-                let clip = clip_of(asset, start_us);
+                let clip = clip_of(asset, start_us, background);
                 start_us = clip.end_us();
                 clip
             })
@@ -1914,9 +1931,14 @@ mod tests {
     #[test]
     fn dropped_files_go_end_to_end_on_a_new_layer_above_the_top() {
         let assets = vec![photo("a"), photo("b")];
-        let placed = PlaceDropped::new(assets, 2_000_000, LayerTarget::new_on_top("l2"))
-            .apply(&one_video())
-            .unwrap();
+        let placed = PlaceDropped::new(
+            assets,
+            2_000_000,
+            LayerTarget::new_on_top("l2"),
+            Background::Black,
+        )
+        .apply(&one_video())
+        .unwrap();
         assert_eq!(2, placed.media.len());
         assert_eq!(2, placed.layers.len());
         let clips: Vec<_> = placed.layers[1]
@@ -1928,11 +1950,32 @@ mod tests {
         assert_eq!(vec![(2_000_000, 5_000_000), (5_000_000, 8_000_000)], clips);
     }
 
+    /// #93: dropped on a Blur project, pictures show whole, so the blurred fill shows around
+    /// them.
+    #[test]
+    fn dropped_pictures_show_whole_on_a_blur_background() {
+        let fits = |background| {
+            let placed = PlaceDropped::new(
+                vec![photo("a")],
+                4_000_000,
+                LayerTarget::existing("l1"),
+                background,
+            );
+            placed.clips[0].transform.value.fit
+        };
+        assert_eq!(fits(Background::Blur), clipra_model::Fit::Fit);
+        assert_eq!(fits(Background::White), clipra_model::Fit::Fill);
+    }
+
     #[test]
     fn dropped_files_that_dont_fit_leave_their_media_in_the_library() {
         let project = one_video();
-        let over_the_video =
-            PlaceDropped::new(vec![photo("a")], 1_000_000, LayerTarget::existing("l1"));
+        let over_the_video = PlaceDropped::new(
+            vec![photo("a")],
+            1_000_000,
+            LayerTarget::existing("l1"),
+            Background::Black,
+        );
         assert!(over_the_video.apply(&project).is_err());
         let media = PlaceDropped::media_only(vec![photo("a")])
             .apply(&project)
@@ -1940,9 +1983,14 @@ mod tests {
         assert_eq!(1, media.media.len());
         assert_eq!(project.layers, media.layers);
         // After the video they fit on its layer.
-        let after = PlaceDropped::new(vec![photo("a")], 4_000_000, LayerTarget::existing("l1"))
-            .apply(&project)
-            .unwrap();
+        let after = PlaceDropped::new(
+            vec![photo("a")],
+            4_000_000,
+            LayerTarget::existing("l1"),
+            Background::Black,
+        )
+        .apply(&project)
+        .unwrap();
         assert_eq!(2, after.layers[0].clips.len());
     }
 

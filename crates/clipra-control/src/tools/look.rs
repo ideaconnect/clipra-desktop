@@ -828,10 +828,13 @@ fn cutout(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     Ok(call.wait_for(&job, wait_seconds(args)))
 }
 
-fn template(id: &str) -> Result<&'static TextTemplate, ToolError> {
+/// The built-in template `id` in the open project: the Text card in the project's colour (#93).
+fn template(call: &Call<'_>, id: &str) -> Result<TextTemplate, ToolError> {
+    let background = call.project()?.format.background;
     TextTemplates::built_in()
         .iter()
         .find(|t| t.id == id)
+        .map(|t| t.on(background))
         .ok_or_else(|| {
             format!("Unknown template {id:?}; list_catalog text_templates lists them.").into()
         })
@@ -846,7 +849,7 @@ fn add_text(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         Some(t) => t,
         None => call.host.view()?.playhead_us,
     };
-    let mut look = template(args.opt_str("template").unwrap_or("title"))?.clone();
+    let mut look = template(call, args.opt_str("template").unwrap_or("title"))?;
     if let Some(style) = args.value("style") {
         let mut patch = style.clone();
         if let Some(map) = patch.as_object_mut() {
@@ -877,7 +880,7 @@ fn add_text(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 }
 
 fn apply_text_template(call: &Call<'_>, args: &Args<'_>) -> Outcome {
-    let template = template(args.str("template")?)?.clone();
+    let template = template(call, args.str("template")?)?;
     call.edit(ApplyTextTemplate::new(args.str("clip_id")?, template))
 }
 

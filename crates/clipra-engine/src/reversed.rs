@@ -656,6 +656,7 @@ pub fn make_reversed_video(
         frame_rate: fps,
         duration_us: span,
         background: 0xFF00_0000,
+        blurred_fill: false,
         layers: vec![RenderLayer::new(vec![clip])],
     };
     let config = VideoEncoderConfig {

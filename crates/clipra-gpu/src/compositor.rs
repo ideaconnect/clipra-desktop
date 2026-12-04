@@ -1,8 +1,8 @@
 //! The compositor of one frame (ADR 0004, decision 5), a port of the mobile `LayerCompositor`'s
-//! pass chaining: clear to the background, then draw the layers L1 up. Each clip goes through
-//! stabilization, its grade, its filters (one masked), its cutout, then lands on the canvas with
-//! its blend mode; adjustment clips grade the canvas so far; transitions draw both clips alone
-//! and combine them.
+//! pass chaining: clear to the background (with the Blur background's fills, #93, a desktop
+//! addition), then draw the layers L1 up. Each clip goes through stabilization, its grade, its
+//! filters (one masked), its cutout, then lands on the canvas with its blend mode; adjustment
+//! clips grade the canvas so far; transitions draw both clips alone and combine them.
 //!
 //! It knows nothing of projects or the timeline: the engine describes each frame as a
 //! [`Frame`] (what to draw, where, with what look) and the compositor records the passes.
@@ -23,10 +23,20 @@ use crate::passes::{
 /// The blur behind a cut-out person (#50), as a share of the picture's short side.
 pub const BEHIND_BLUR: f32 = 0.03;
 
+/// The blur of the Blur background (#93): its deviation, as a share of the short side of what
+/// it fills.
+pub const FILL_BLUR: f32 = 0.05;
+
+/// The Blur background is blurred at this fraction of its region's size on each side, then drawn
+/// back up: as smooth, at a sixteenth of the work.
+const FILL_SCALE: u32 = 4;
+
 /// One frame to draw.
 pub struct Frame<'a> {
     /// The background, straight RGB 0 to 1 (opaque).
     pub background: [f32; 3],
+    /// The Blur background (#93): drawn over `background` in order, before the layers.
+    pub fills: Vec<FillDraw<'a>>,
     /// The frame's time in seconds: the noise of Grain, Film and Glitch and of the Shake,
     /// Glitch and Film burn transitions moves with it (the mobile `uTime`).
     pub time: f32,
@@ -69,8 +79,26 @@ pub struct ClipDraw<'a> {
     pub look: Look<'a>,
 }
 
+/// The Blur background (#93) of a region: a clip's picture through its look, cropped, scaled to
+/// cover the frame or its mosaic cell (centred) and blurred, drawn at `opacity`.
+pub struct FillDraw<'a> {
+    /// Upright, straight alpha.
+    pub picture: &'a wgpu::TextureView,
+    /// The picture's size in pixels, as [`ClipDraw::size`].
+    pub size: [u32; 2],
+    /// Left, top, right, bottom, in fractions of the picture.
+    pub crop: [f32; 4],
+    /// 0 to 1.
+    pub opacity: f32,
+    /// The mosaic cell it fills: left, top, width, height in fractions of the frame; `None`
+    /// fills the frame.
+    pub cell: Option<[f32; 4]>,
+    /// The clip's look; a cutout in it is left out.
+    pub look: Look<'a>,
+}
+
 /// What happens to a clip's picture before it lands, in this order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Look<'a> {
     /// Stabilization (#54): a texture matrix on the picture's unit coordinates (GL, origin at
     /// the bottom-left), from [`stabilization_matrix`].
@@ -85,6 +113,7 @@ pub struct Look<'a> {
 }
 
 /// A grade to draw (#28).
+#[derive(Clone)]
 pub struct Grading<'a> {
     pub grade: &'a ColorGrade,
     /// The table the grade's LUT names, if it resolved.
@@ -94,6 +123,7 @@ pub struct Grading<'a> {
 }
 
 /// A cutout to draw (#50, #51).
+#[derive(Clone)]
 pub struct CutoutDraw<'a> {
     pub settings: &'a Cutout,
     /// The person mask at this frame ([`crate::passes::PersonMask`]); `None` with a chroma key.
@@ -183,6 +213,8 @@ pub struct Compositor {
     transition_targets: Option<[Target; 2]>,
     effect_targets: HashMap<(u32, u32), [Target; 3]>,
     effect_sizes_used: HashSet<(u32, u32)>,
+    fill_targets: HashMap<(u32, u32), [Target; 2]>,
+    fill_sizes_used: HashSet<(u32, u32)>,
 }
 
 impl Compositor {
@@ -202,6 +234,8 @@ impl Compositor {
             transition_targets: None,
             effect_targets: HashMap::new(),
             effect_sizes_used: HashSet::new(),
+            fill_targets: HashMap::new(),
+            fill_sizes_used: HashSet::new(),
         }
     }
 
@@ -228,6 +262,9 @@ impl Compositor {
     ) {
         let [r, g, b] = frame.background;
         clear(encoder, &self.canvas[self.current].view, [r, g, b, 1.0]);
+        for fill in &frame.fills {
+            self.draw_fill(device, encoder, fill, frame.time);
+        }
         for layer in &frame.layers {
             for draw in &layer.draws {
                 match draw {
@@ -243,6 +280,87 @@ impl Compositor {
         }
         let used = std::mem::take(&mut self.effect_sizes_used);
         self.effect_targets.retain(|size, _| used.contains(size));
+        let used = std::mem::take(&mut self.fill_sizes_used);
+        self.fill_targets.retain(|size, _| used.contains(size));
+    }
+
+    /// The Blur background of a region (#93): the picture through its look, drawn to cover a
+    /// texture a quarter of the region's size, blurred across and down, and drawn back up over
+    /// the region on the canvas.
+    fn draw_fill(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        fill: &FillDraw<'_>,
+        time: f32,
+    ) {
+        if fill.opacity <= 0.0 {
+            return;
+        }
+        let region = Scissor::cell(
+            fill.cell.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            self.width,
+            self.height,
+        );
+        if region.width == 0 || region.height == 0 {
+            return;
+        }
+        let look = Look {
+            cutout: None,
+            ..fill.look.clone()
+        };
+        let picture = self.looked(device, encoder, fill.picture, fill.size, &look, time);
+        let small = [
+            (region.width / FILL_SCALE).max(2),
+            (region.height / FILL_SCALE).max(2),
+        ];
+        let key = (small[0], small[1]);
+        self.fill_sizes_used.insert(key);
+        let targets = self.fill_targets.entry(key).or_insert_with(|| {
+            [0, 1].map(|i| Target::new(device, &format!("fill {i}"), small[0], small[1]))
+        });
+        let [a, b] = [targets[0].view.clone(), targets[1].view.clone()];
+        let passes = self.passes.clone();
+        passes.clip.encode(
+            device,
+            encoder,
+            &a,
+            Load::TRANSPARENT,
+            &picture.view,
+            &cover_quad(fill.size, fill.crop, [region.width, region.height]),
+            1.0,
+            ClipBlend::Replace,
+            None,
+        );
+        let deviation = FILL_BLUR * small[0].min(small[1]) as f32;
+        passes.blur.encode(
+            device,
+            encoder,
+            &a,
+            &b,
+            [deviation / 4.0 / small[0] as f32, 0.0],
+        );
+        passes.blur.encode(
+            device,
+            encoder,
+            &b,
+            &a,
+            [0.0, deviation / 4.0 / small[1] as f32],
+        );
+        let (left, top) = (region.x as f32, region.y as f32);
+        let (right, bottom) = (left + region.width as f32, top + region.height as f32);
+        let corners = [[left, top], [right, top], [left, bottom], [right, bottom]];
+        passes.clip.encode(
+            device,
+            encoder,
+            &self.canvas[self.current].view,
+            Load::Keep,
+            &a,
+            &Quad::placed(corners, self.width, self.height, [0.0; 4]),
+            fill.opacity,
+            ClipBlend::Over,
+            Some(region),
+        );
     }
 
     fn draw_clip(
@@ -287,7 +405,26 @@ impl Compositor {
         if clip.opacity <= 0.0 {
             return None;
         }
-        let look = &clip.look;
+        let picture = self.looked(device, encoder, clip.picture, clip.size, &clip.look, time);
+        Some(Prepared {
+            picture,
+            quad: Quad::placed(clip.corners, self.width, self.height, clip.crop),
+            opacity: clip.opacity,
+            scissor: clip.cell.map(|c| Scissor::cell(c, self.width, self.height)),
+        })
+    }
+
+    /// `picture` (`size` pixels) through `look`; the picture itself when the look changes
+    /// nothing.
+    fn looked(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        picture: &wgpu::TextureView,
+        size: [u32; 2],
+        look: &Look<'_>,
+        time: f32,
+    ) -> Picture {
         let filters = filters_of(look.effects);
         let grading = look.grade.as_ref().filter(|g| !g.grade.is_neutral());
         // The person cutout needs its mask; a chroma key doesn't.
@@ -296,34 +433,27 @@ impl Compositor {
             .as_ref()
             .filter(|c| c.settings.key.is_some() || c.mask.is_some());
         let raw = Picture {
-            view: clip.picture.clone(),
+            view: picture.clone(),
         };
-        let picture = if filters.is_empty()
+        if filters.is_empty()
             && grading.is_none()
             && cutout.is_none()
             && look.stabilization.is_none()
         {
-            raw
-        } else {
-            self.filtered(
-                device,
-                encoder,
-                &raw,
-                clip.size,
-                &filters,
-                look.mask,
-                time,
-                grading,
-                cutout,
-                look.stabilization,
-            )
-        };
-        Some(Prepared {
-            picture,
-            quad: Quad::placed(clip.corners, self.width, self.height, clip.crop),
-            opacity: clip.opacity,
-            scissor: clip.cell.map(|c| Scissor::cell(c, self.width, self.height)),
-        })
+            return raw;
+        }
+        self.filtered(
+            device,
+            encoder,
+            &raw,
+            size,
+            &filters,
+            look.mask,
+            time,
+            grading,
+            cutout,
+            look.stabilization,
+        )
     }
 
     /// Draws `prepared` alone into `target`, over transparency.
@@ -648,6 +778,37 @@ fn filters_of(effects: &[Effect]) -> Vec<(&'static FilterRecipe, &Effect)> {
         .collect()
 }
 
+/// A quad over its whole target showing the middle of a `size` picture cropped by `crop` (left,
+/// top, right, bottom, fractions), as much of it as has the `target` size's shape: the picture
+/// scaled to cover the target, centred.
+fn cover_quad(size: [u32; 2], crop: [f32; 4], target: [u32; 2]) -> Quad {
+    let [left, top, right, bottom] = crop;
+    // GL unit coordinates: origin at the picture's bottom-left.
+    let (mut u0, mut u1) = (left, 1.0 - right);
+    let (mut v0, mut v1) = (bottom, 1.0 - top);
+    let shown = ((u1 - u0) * size[0] as f32).max(f32::MIN_POSITIVE)
+        / ((v1 - v0) * size[1] as f32).max(f32::MIN_POSITIVE);
+    let wanted = target[0].max(1) as f32 / target[1].max(1) as f32;
+    let narrow = |from: &mut f32, to: &mut f32, keep: f32| {
+        let (middle, half) = ((*from + *to) / 2.0, (*to - *from) * keep / 2.0);
+        (*from, *to) = (middle - half, middle + half);
+    };
+    if shown > wanted {
+        narrow(&mut u0, &mut u1, wanted / shown);
+    } else {
+        narrow(&mut v0, &mut v1, shown / wanted);
+    }
+    Quad {
+        corners: [
+            [-1.0, -1.0, u0, v0],
+            [1.0, -1.0, u1, v0],
+            [-1.0, 1.0, u0, v1],
+            [1.0, 1.0, u1, v1],
+        ],
+        matrix: IDENTITY,
+    }
+}
+
 /// Clears `target` to `color` (straight RGBA).
 fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: [f32; 4]) {
     let [r, g, b, a] = color.map(|c| c as f64);
@@ -711,6 +872,31 @@ mod tests {
         for (a, b) in m.iter().zip(IDENTITY.iter()) {
             assert!((a - b).abs() < 1e-6, "{m:?}");
         }
+    }
+
+    /// #93: the Blur background shows the middle of the cropped picture, as wide or as tall as
+    /// the region's shape allows.
+    #[test]
+    fn a_fill_covers_its_region_with_the_pictures_middle() {
+        let units = |q: Quad| q.corners.map(|c| [c[2], c[3]]);
+        // A 16:9 picture filling a 9:16 frame: its middle columns, the whole height.
+        let [bl, br, tl, tr] = units(cover_quad([1920, 1080], [0.0; 4], [1080, 1920]));
+        let width = (9.0f32 / 16.0) / (16.0 / 9.0);
+        assert!((br[0] - bl[0] - width).abs() < 1e-6);
+        assert!(((bl[0] + br[0]) / 2.0 - 0.5).abs() < 1e-6);
+        assert_eq!((bl[1], tl[1]), (0.0, 1.0));
+        assert_eq!((tl[0], tr[0]), (bl[0], br[0]));
+        // A 9:16 picture filling a 16:9 cell: its middle rows, the whole width.
+        let [bl, br, tl, _] = units(cover_quad([1080, 1920], [0.0; 4], [1920, 1080]));
+        assert_eq!((bl[0], br[0]), (0.0, 1.0));
+        assert!((tl[1] - bl[1] - width).abs() < 1e-6);
+        // Cropped (a quarter off the left), the rest is what is shown: a square of 1600 x 1200
+        // becomes 1200 x 1200, the middle of the 0.25 to 1 part.
+        let [bl, br, tl, _] = units(cover_quad([1600, 1200], [0.25, 0.0, 0.0, 0.0], [500, 500]));
+        assert!((bl[0] - 0.25).abs() < 1e-6 && (br[0] - 1.0).abs() < 1e-6);
+        assert_eq!((bl[1], tl[1]), (0.0, 1.0));
+        let [bl, br, _, _] = units(cover_quad([2000, 1000], [0.0; 4], [1000, 1000]));
+        assert!((bl[0] - 0.25).abs() < 1e-6 && (br[0] - 0.75).abs() < 1e-6);
     }
 
     #[test]

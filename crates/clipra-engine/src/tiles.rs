@@ -205,6 +205,7 @@ fn grid_timeline(
         frame_rate: 30,
         duration_us,
         background: 0xFF000000,
+        blurred_fill: false,
         layers,
     }
 }

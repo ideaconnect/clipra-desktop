@@ -37,6 +37,7 @@ fn timeline() -> Arc<RenderTimeline> {
         frame_rate: 30,
         duration_us: 1_000_000,
         background: 0xFF000000,
+        blurred_fill: false,
         layers: vec![RenderLayer::new(vec![video]), RenderLayer::new(vec![tone])],
     })
 }

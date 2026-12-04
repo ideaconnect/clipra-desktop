@@ -12,8 +12,9 @@ use std::time::Duration;
 use clipra_engine::tiles::{Tile, text_tile};
 use clipra_model::animations::Animations;
 use clipra_model::{
-    AddText, Animation, ApplyTextTemplate, Clip, ClipType, SetAnimation, SetText, TextAlign,
-    TextColors, TextEffects, TextFonts, TextSpec, TextTemplate, TextTemplates, random_id,
+    AddText, Animation, ApplyTextTemplate, Background, Clip, ClipType, SetAnimation, SetText,
+    TextAlign, TextColors, TextEffects, TextFonts, TextSpec, TextTemplate, TextTemplates,
+    random_id,
 };
 use slint::{Color, ComponentHandle, SharedString};
 
@@ -127,12 +128,12 @@ impl TextPanel {
         }
     }
 
-    /// The built-in templates, then the ones the user saved, newest first.
-    fn templates(&self) -> Vec<TextTemplate> {
-        TextTemplates::built_in()
-            .iter()
-            .chain(&self.saved)
-            .cloned()
+    /// The built-in templates in a project with `background` (the Text card in its colour,
+    /// #93), then the ones the user saved, newest first.
+    fn templates(&self, background: Background) -> Vec<TextTemplate> {
+        TextTemplates::built_in_on(background)
+            .into_iter()
+            .chain(self.saved.iter().cloned())
             .collect()
     }
 
@@ -395,7 +396,10 @@ impl EditorVm {
         let spec = clip.and_then(|c| c.text.clone());
         state.set_has_text(spec.is_some());
 
-        let templates = self.library.text.templates();
+        let templates = self
+            .library
+            .text
+            .templates(self.project().format.background);
         let looks: Vec<TextSpec> = templates
             .iter()
             .map(|t| template_tile_look(t, sample(t)))
@@ -601,7 +605,10 @@ impl EditorVm {
 
     /// A template: given to the selected text, keeping its words, or new text in its look.
     fn template_clicked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let templates = self.library.text.templates();
+        let templates = self
+            .library
+            .text
+            .templates(self.project().format.background);
         let Some(template) = usize::try_from(index).ok().and_then(|i| templates.get(i)) else {
             return;
         };
@@ -626,7 +633,10 @@ impl EditorVm {
     }
 
     fn delete_template(&mut self, ui: &Rc<Ui>, index: i32) {
-        let templates = self.library.text.templates();
+        let templates = self
+            .library
+            .text
+            .templates(self.project().format.background);
         let Some(id) = usize::try_from(index)
             .ok()
             .and_then(|i| templates.get(i))
@@ -826,6 +836,28 @@ mod tests {
         assert_eq!(lower.start_us, 0);
         assert_eq!(lower.transform.value.y, 0.3);
         assert_eq!(lower.text.unwrap().text, "Lisbon");
+    }
+
+    /// #93: in a White project the Text card template adds a white card with black words, and a
+    /// card made from it has the Text card look there.
+    #[test]
+    fn the_text_card_template_takes_the_projects_colour() {
+        let templates = TextTemplates::built_in_on(Background::White);
+        let card = templates.iter().find(|t| t.id == "card").unwrap();
+        let clip = new_text("Day two", card, 0);
+        assert_eq!(clip.r#type, ClipType::TextCard);
+        let spec = clip.text.unwrap();
+        assert_eq!(spec.background, Some(TextColors::WHITE));
+        assert_eq!(spec.color, TextColors::BLACK);
+        let looks: Vec<&str> = templates
+            .iter()
+            .filter(|t| same_look(&t.spec, &spec))
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(looks, ["card"]);
+        // Its tile shows the white card.
+        let tile = template_tile_look(card, sample(card));
+        assert_eq!(tile.background, Some(TextColors::WHITE));
     }
 
     #[test]
