@@ -592,6 +592,8 @@ export component Timeline inherits Rectangle {
             property <length> view-end: min(self.width, root.lanes-width - self.left);
             property <bool> chip: root.chip-label(c.kind);
             property <length> label-left: c.selected ? 16px : 6px;
+            // The top of the label's chip: higher on a sound clip, whose waveform fills the middle.
+            property <length> label-top: root.is-audio(c.kind) ? 3px : 5px;
             property <bool> strip: c.kind == ClipKind.video && c.wave.length > 0;
             // Whether the "fx N" badge shows at all: used both to draw it and to size the room
             // the duration badge leaves for it on a short lane, so the two conditions cannot
@@ -600,13 +602,24 @@ export component Timeline inherits Rectangle {
             // The clip's current length while it is trimmed, in seconds: tracks the trim
             // handles live, before the release commits a new duration.
             property <float> duration-seconds: max(0px, c.width - self.trim-start + self.trim-end) / 1px / root.pixels-per-second;
-            // The Missing media label's chip, in clip coordinates: it sits at the label inset,
-            // 3 px above the bottom edge, and is never wider than the clip less 22 px. Kept here,
-            // outside the label's own `if c.missing` branch, so the duration badge can keep
-            // clear of it (#74) from the same numbers the chip is laid out by.
-            property <length> missing-width: min(missing-probe.preferred-width + 10px, max(0px, self.width - 22px));
+            // On a lane shorter than L3, which has room for one row of words only, a missing
+            // clip's label says Missing media in place of its name, as mobile's label does
+            // (Timeline.kt:972-976): the name and the Missing media chip used to paint over each
+            // other there (#88). On L3 the name stays along the top and Missing media goes along
+            // the bottom (desktop). The clip's spoken label gives the name on every lane.
+            property <bool> missing-in-label: c.missing && !self.tall-lane;
+            // The Missing media label's chip, in clip coordinates: at the label inset, in the
+            // label's row on a short lane and 3 px above the bottom edge on L3. Like the name's
+            // chip it ends 16 px short of the clip's right edge, clear of a selected clip's trim
+            // handle, and in the label's row 4 px before the link mark and the "fx N" badge
+            // (`link-fx-x`). Not before the duration badge: that badge gives way to this chip
+            // instead (`duration-covers-missing`). Kept here, outside the label's own
+            // `if c.missing` branch, so the duration badge can keep clear of it (#74) from the
+            // same numbers the chip is laid out by.
+            property <length> missing-width: min(missing-probe.preferred-width + 10px,
+                max(0px, min(self.width - 16px, self.missing-in-label ? self.link-fx-x - 4px : self.width) - self.label-left));
             property <length> missing-height: missing-probe.preferred-height + 2px;
-            property <length> missing-y: self.height - self.missing-height - 3px;
+            property <length> missing-y: self.missing-in-label ? self.label-top : self.height - self.missing-height - 3px;
 
             // The marks along the top right, each placed here once so the label below can end
             // before them: the link mark, the "fx N" badge and the selected clip's duration
@@ -634,24 +647,26 @@ export component Timeline inherits Rectangle {
                 ? max(0px, self.height - self.duration-height - (self.strip ? 16px : 3px))
                 : 4px;
             // On a missing clip, whether the badge would paint over the Missing media label's
-            // chip (#74), the clip's only way to find the file.
+            // chip (#74), the clip's only way to find the file, or, in the label's row, come
+            // closer to it than the 4 px a label keeps from the marks.
             property <bool> duration-covers-missing: c.missing
-                && self.duration-x < self.label-left + self.missing-width && self.duration-x + self.duration-width > self.label-left
+                && self.duration-x < self.label-left + self.missing-width + (self.missing-in-label ? 4px : 0px)
+                && self.duration-x + self.duration-width > self.label-left
                 && self.duration-y < self.missing-y + self.missing-height && self.duration-y + self.duration-height > self.missing-y;
             // Hidden, rather than cropped, when it would start left of the visible part or
             // inside the left trim handle's reach (see the badge below). Hidden, rather than
             // moved, where it would cover the Missing media label: on a clip this narrow no
-            // other spot is free on every lane (the name label and the top-right marks hold the
+            // other spot is free on every lane (the label and the top-right marks hold the
             // top row), and the clip's spoken accessible label gives the duration either way.
             property <bool> duration-shown: c.selected && self.duration-x >= max(self.view-start, 16px) && !self.duration-covers-missing;
+            // Where the link mark and the "fx N" badge begin (the clip's width when neither
+            // shows): the marks along the top that never give way to the label.
+            property <length> link-fx-x: min(c.linked ? self.link-x : self.width, self.fx ? self.fx-x : self.width);
             // Where the marks along the top begin (the clip's width when there are none). The
             // label ends 4 px before it, so a long name elides instead of covering the link mark
             // or running under a badge: the label gives up the room, as mobile's label row does
             // for its duration badge (Timeline.kt:713-732).
-            property <length> top-marks-x: min(
-                c.linked ? self.link-x : self.width,
-                self.fx ? self.fx-x : self.width,
-                self.duration-shown && !self.tall-lane ? self.duration-x : self.width);
+            property <length> top-marks-x: min(self.link-fx-x, self.duration-shown && !self.tall-lane ? self.duration-x : self.width);
             // The badges' texts, measured here because the badges live in `if` branches that
             // these bindings cannot reach into.
             fx-probe := Text {
@@ -813,10 +828,11 @@ export component Timeline inherits Rectangle {
                     // for words. Both end 16 px short of the clip's right edge, clear of the
                     // selected clip's 12 px trim handle, and 4 px before the marks along the top
                     // right (`top-marks-x`); centred words only on a short lane, since on L3
-                    // they sit below the marks.
-                    if clip.chip: label-chip := Rectangle {
+                    // they sit below the marks. On a short lane a missing clip shows the Missing
+                    // media label here instead (`missing-in-label`).
+                    if clip.chip && !clip.missing-in-label: label-chip := Rectangle {
                         x: clip.label-left;
-                        y: root.is-audio(c.kind) ? 3px : 5px;
+                        y: clip.label-top;
                         width: min(chip-text.preferred-width + 10px, max(0px, min(clip.width - 16px, clip.top-marks-x - 4px) - clip.label-left));
                         height: chip-text.preferred-height + 2px;
                         border-radius: Theme.radius-clip - 2px;
@@ -833,10 +849,13 @@ export component Timeline inherits Rectangle {
                             accessible-role: none;
                         }
                     }
-                    if !clip.chip: label-words := Text {
+                    if !clip.chip && !clip.missing-in-label: label-words := Text {
                         x: clip.label-left;
                         width: max(0px, min(clip.width - 16px, clip.tall-lane ? clip.width : clip.top-marks-x - 4px) - clip.label-left);
-                        height: parent.height;
+                        // One line, centred on the clip: as tall as the line, so its rect is where
+                        // the words are, clear of L3's Missing media chip along the bottom.
+                        height: self.preferred-height;
+                        y: (parent.height - self.height) / 2;
                         text: root.label-prefix(c.kind) + c.label;
                         color: Theme.text-primary;
                         font-family: Theme.clip-title-family;
@@ -972,7 +991,8 @@ export component Timeline inherits Rectangle {
                     if c.missing: Rectangle {
                         background: Theme.danger.with-alpha(0.28);
                     }
-                    // The Missing media label: the chip, and what takes the pointer around it.
+                    // The Missing media label: the chip, and what takes the pointer around it. In
+                    // the name's place on a short lane, along the bottom on L3 (`missing-y`).
                     if c.missing: Rectangle {
                         missing := Rectangle {
                             x: clip.label-left;
@@ -1004,11 +1024,12 @@ export component Timeline inherits Rectangle {
                                 radius: max(0px, parent.border-radius - 3px);
                             }
                         }
-                        // What takes the pointer: the chip's width, 24 px tall along the clip's bottom
-                        // (WCAG 2.5.8), as far as the lane is.
+                        // What takes the pointer: the chip's width, 24 px tall around the chip
+                        // (WCAG 2.5.8) and inside the lane, as far as the lane is: along the clip's
+                        // top on a short lane, along its bottom on L3.
                         missing-touch := TouchArea {
                             x: missing.x;
-                            y: max(0px, parent.height - 24px);
+                            y: max(0px, min(parent.height - 24px, missing.y + missing.height / 2 - 12px));
                             width: missing.width;
                             height: min(24px, parent.height);
                             mouse-cursor: MouseCursor.pointer;

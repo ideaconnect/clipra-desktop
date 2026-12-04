@@ -45,6 +45,7 @@ enum Event {
     KeyframeMoved(i32, i32, f32),
     LayerMoved(i32, i32),
     LayerHidden(i32),
+    MissingClicked(i32),
 }
 
 struct Harness {
@@ -103,6 +104,8 @@ impl Harness {
         ui.on_layer_moved(move |l, to| e.borrow_mut().push(Event::LayerMoved(l, to)));
         let e = events.clone();
         ui.on_layer_visibility_toggled(move |l| e.borrow_mut().push(Event::LayerHidden(l)));
+        let e = events.clone();
+        ui.on_missing_clicked(move |i| e.borrow_mut().push(Event::MissingClicked(i)));
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(1000, 271));
         let pixels = RefCell::new(vec![
@@ -1327,6 +1330,152 @@ fn label_keeps_its_room_without_marks() {
                 lane + 1
             );
         }
+    }
+    drop(h.ui);
+}
+
+/// A rectangle as (x, y, width, height) in window coordinates, as `rect_of` gives it.
+type Rect = (f32, f32, f32, f32);
+
+/// A missing clip of `kind` named "sunset.mp4", `width` px wide on `lane`, with `marks` (two
+/// effects and a link) or without them. Returns the clip's rect and its Missing media chip's.
+fn missing_clip(
+    h: &Harness,
+    kind: ClipKind,
+    lane: i32,
+    width: f32,
+    selected: bool,
+    marks: bool,
+) -> (Rect, Rect) {
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 0.0,
+        width,
+        lane,
+        kind,
+        label: "sunset.mp4".into(),
+        selected,
+        linked: marks,
+        effect_count: if marks { 2 } else { 0 },
+        missing: true,
+        ..Default::default()
+    }])));
+    h.settle();
+    let clip = rect_of(h, "Timeline::clip").expect("clip shown");
+    let missing = rect_of(h, "Timeline::missing").expect("Missing media label shown");
+    (clip, missing)
+}
+
+/// On a lane shorter than L3 a missing clip's label says Missing media in place of its name, as
+/// mobile's does (#88): the name's chip and the Missing media chip used to paint over each other
+/// there, the name half hidden on L1 and gone on L6, and the Missing media chip also met the
+/// "fx N" badge. L3 has room for both rows, so the name stays along its top, apart. Either way
+/// the chip keeps clear of the link mark, the fx badge and the duration badge, and the clip's
+/// spoken label still gives the name.
+#[test]
+fn missing_media_takes_the_names_place_on_a_short_lane() {
+    let h = Harness::new();
+    h.set_layers(6);
+    for kind in [ClipKind::Video, ClipKind::Photo] {
+        for lane in 0..6 {
+            for width in [100.0, 120.0] {
+                for selected in [false, true] {
+                    let case =
+                        format!("{kind:?} on L{}, {width} px, selected {selected}", lane + 1);
+                    let (clip, missing) = missing_clip(&h, kind, lane, width, selected, true);
+                    let name = label_of(&h);
+                    if lane == 2 {
+                        let name = name.unwrap_or_else(|| panic!("{case}: L3 keeps the name"));
+                        assert!(
+                            disjoint(name, missing),
+                            "{case}: name {name:?} overlaps Missing media {missing:?}"
+                        );
+                    } else {
+                        assert_eq!(name, None, "{case}: Missing media in the name's place");
+                    }
+                    assert!(
+                        missing.0 >= clip.0
+                            && missing.1 >= clip.1
+                            && missing.1 + missing.3 <= clip.1 + clip.3,
+                        "{case}: Missing media {missing:?} outside the clip {clip:?}"
+                    );
+                    for id in ["Timeline::link-icon", "Timeline::fx-badge"] {
+                        let mark = rect_of(&h, id).unwrap_or_else(|| panic!("{case}: {id} shown"));
+                        assert!(
+                            disjoint(missing, mark),
+                            "{case}: Missing media {missing:?} overlaps {id} {mark:?}"
+                        );
+                    }
+                    if let Some(badge) = rect_of(&h, "Timeline::duration-badge") {
+                        assert!(
+                            disjoint(missing, badge),
+                            "{case}: Missing media {missing:?} overlaps the duration {badge:?}"
+                        );
+                    }
+                    let spoken = text_of(&h, "Timeline::clip").unwrap_or_default();
+                    assert!(
+                        spoken.contains("sunset.mp4"),
+                        "{case}: the spoken label gives the name: {spoken:?}"
+                    );
+                }
+            }
+        }
+    }
+    drop(h.ui);
+}
+
+/// The Missing media chip ends at least 16 px short of the clip's right edge (#88), the room the
+/// name's chip keeps since #68: it used to stop 22 px short of the clip's width whatever the
+/// label's inset, so on a selected clip under about 110 px it ended 6 px from the edge, under
+/// the 12 px trim handle. On every lane, selected or not, without marks to stop it sooner.
+#[test]
+fn missing_media_label_keeps_off_the_right_trim_handle() {
+    let h = Harness::new();
+    h.set_layers(6);
+    for lane in 0..6 {
+        for width in [60.0, 80.0, 100.0, 120.0] {
+            for selected in [true, false] {
+                let (clip, missing) =
+                    missing_clip(&h, ClipKind::Video, lane, width, selected, false);
+                let gap = (clip.0 + clip.2) - (missing.0 + missing.2);
+                assert!(
+                    gap >= 16.0,
+                    "L{} at {width} px, selected {selected}: Missing media ends {gap} px from the right edge",
+                    lane + 1
+                );
+            }
+        }
+    }
+    drop(h.ui);
+}
+
+/// What takes the pointer for the Missing media label follows the chip into the name's row on a
+/// short lane (#88): 24 px tall around the chip and inside the lane, and a press on the chip
+/// finds the file instead of selecting the clip.
+#[test]
+fn missing_media_label_takes_the_press_where_it_is_drawn() {
+    let h = Harness::new();
+    h.set_layers(6);
+    for lane in 0..6 {
+        let layer = format!("L{}", lane + 1);
+        let (clip, missing) = missing_clip(&h, ClipKind::Video, lane, 200.0, false, false);
+        let touch = rect_of(&h, "Timeline::missing-touch").expect("its pointer target");
+        assert_eq!(
+            touch.3,
+            24.0f32.min(clip.3),
+            "{layer}: 24 px tall, as far as the lane is"
+        );
+        assert!(
+            touch.1 >= clip.1 && touch.1 + touch.3 <= clip.1 + clip.3,
+            "{layer}: pointer target {touch:?} outside the clip {clip:?}"
+        );
+        assert!(
+            touch.1 <= missing.1 && touch.1 + touch.3 >= missing.1 + missing.3,
+            "{layer}: pointer target {touch:?} not around the chip {missing:?}"
+        );
+        h.events();
+        h.press(missing.0 + missing.2 / 2.0, missing.1 + missing.3 / 2.0);
+        h.release(missing.0 + missing.2 / 2.0, missing.1 + missing.3 / 2.0);
+        assert_eq!(h.events(), vec![Event::MissingClicked(0)], "{layer}");
     }
     drop(h.ui);
 }

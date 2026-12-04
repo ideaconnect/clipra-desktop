@@ -44,6 +44,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 - Stabilize: smooths out handheld shake. Clipra tracks the camera motion, smooths it and moves each frame onto the smooth path, zooming in just enough that no edge shows. Strength 0 to 100 (default 50) trades smoothness against crop, and the crop is shown. The analysis runs in the background; the clip plays unstabilized until it is ready.
 - Editing rules: snapping on by default; ripple delete on by default; split at playhead; trim with handles; drag between layers; drop above the top layer creates a new layer.
 - Linked clips: a caption or a sound can be linked to a source clip so they move and get cut together. Linked partners of the selected clip are outlined.
+- Missing media: a clip whose file can't be found is tinted red, and its label says "Missing media" in place of the clip's name; clicking the label opens the Missing media sheet to find the file (relink). The clip's spoken label still gives its name. Desktop: on L3, the one lane tall enough for two rows, the name stays along the top and Missing media goes along the bottom.
 - Undo and redo for every edit.
 - Desktop: **Proxies** setting Auto (default), Always, Off. Auto makes proxies only for sources the GPU cannot decode in real time (no hardware decoder for the codec or profile, Vulkan Video or VA-API, above 4K, 4:2:2 or 4:4:4) and for reversed clips; proxies are 1080p on the short side, made in the background.
 

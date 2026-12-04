@@ -271,6 +271,7 @@ export component TimelineTestWindow inherits Window {
     callback keyframe-moved(index: int, keyframe: int, dx: length);
     callback layer-moved(layer: int, to: int);
     callback layer-visibility-toggled(layer: int);
+    callback missing-clicked(index: int);
     out property <int> layer-landing: timeline.layer-landing;
     in property <bool> probe;
     in property <length> probe-x;
@@ -296,5 +297,6 @@ export component TimelineTestWindow inherits Window {
         keyframe-moved(i, k, dx) => { root.keyframe-moved(i, k, dx); }
         layer-moved(l, to) => { root.layer-moved(l, to); }
         layer-visibility-toggled(l) => { root.layer-visibility-toggled(l); }
+        missing-clicked(i) => { root.missing-clicked(i); }
     }
 }
