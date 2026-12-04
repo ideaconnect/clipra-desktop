@@ -157,6 +157,7 @@ pub fn task(mut args: Args) -> Result<()> {
         );
     }
     check_metainfo_release(&version)?;
+    check_metainfo_screenshots(&version)?;
     if !flatpak::sources_up_to_date(&util::root())? {
         bail!(
             "packaging/flatpak/cargo-sources.json or onnxruntime-source.md is stale: run \
@@ -320,6 +321,66 @@ fn check_metainfo_release(version: &str) -> Result<()> {
         bail!(
             "{} has no <release version=\"{version}\">: add the release notes first",
             path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Where the metainfo's screenshot `<image>` URLs must point (issue #85): a file of this
+/// repository, outside `design/`, pinned to the tag Flathub builds, not a branch and not the
+/// mobile design boards.
+const SCREENSHOT_URL_PREFIX: &str = "https://raw.githubusercontent.com/ideaconnect/clipra-desktop/";
+
+/// One line per `<image>` URL of `xml` that is not exactly `SCREENSHOT_URL_PREFIX` followed by
+/// `v{version}/` and a path that `exists` finds under the repository root and that is not under
+/// `design/`, plus one line when there is no `<image>` at all. A matching tag, with or without
+/// attributes (`<image>` or `<image xml:lang="pl">`), counts the same way.
+fn screenshot_problems(xml: &str, version: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
+    let prefix = format!("{SCREENSHOT_URL_PREFIX}v{version}/");
+    let mut problems = Vec::new();
+    let mut count = 0;
+    let mut rest = xml;
+    while let Some(start) = rest.find("<image") {
+        let after = &rest[start + "<image".len()..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let body = &after[open_end + 1..];
+        let Some(close) = body.find("</image>") else {
+            break;
+        };
+        let url = body[..close].trim();
+        count += 1;
+        match url.strip_prefix(&prefix) {
+            None => problems.push(format!(
+                "{url}: not a file of this repository at the tag v{version}"
+            )),
+            Some(path) if path.starts_with("design/") => {
+                problems.push(format!("{url}: a design board, not the app"))
+            }
+            Some(path) if !exists(path) => problems.push(format!("{url}: no such file")),
+            Some(_) => {}
+        }
+        rest = &body[close..];
+    }
+    if count == 0 {
+        problems.push("no screenshot".to_string());
+    }
+    problems
+}
+
+/// The metainfo's screenshots must be the app's own pictures, pinned to the tag of this release
+/// (issue #85), not the mobile design boards and not a branch Flathub would keep refetching.
+fn check_metainfo_screenshots(version: &str) -> Result<()> {
+    let path = util::root().join(format!("packaging/linux/{APP_ID}.metainfo.xml"));
+    let xml = fs::read_to_string(&path)?;
+    let root = util::root();
+    let problems = screenshot_problems(&xml, version, |rel| root.join(rel).is_file());
+    if !problems.is_empty() {
+        bail!(
+            "{} has bad screenshot URLs:\n{}",
+            path.display(),
+            problems.join("\n")
         );
     }
     Ok(())
@@ -1234,6 +1295,76 @@ mod tests {
     #[test]
     fn the_workspace_version_is_released_in_the_metainfo() {
         check_metainfo_release(&workspace_version().unwrap()).unwrap();
+    }
+
+    /// The real metainfo's screenshots at the real workspace version (issue #85).
+    #[test]
+    fn the_metainfo_screenshots_are_at_the_release_tag() {
+        check_metainfo_screenshots(&workspace_version().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn flags_a_screenshot_url_at_main() {
+        let xml = r#"<image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/crates/clipra-ui/tests/snapshots/editor.png</image>"#;
+        let problems = screenshot_problems(xml, "0.1.0", |_| true);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("not a file of this repository"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn flags_a_screenshot_url_at_another_tag() {
+        let xml = r#"<image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.0.9/crates/clipra-ui/tests/snapshots/editor.png</image>"#;
+        let problems = screenshot_problems(xml, "0.1.0", |_| true);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("not a file of this repository"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn flags_a_design_board_at_the_right_tag() {
+        let xml = r#"<image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/design/screens/tablet/TabletEditor.png</image>"#;
+        let problems = screenshot_problems(xml, "0.1.0", |_| true);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("a design board"), "{problems:?}");
+    }
+
+    #[test]
+    fn flags_a_missing_file() {
+        let xml = r#"<image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/missing.png</image>"#;
+        let problems = screenshot_problems(xml, "0.1.0", |_| false);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("no such file"), "{problems:?}");
+    }
+
+    #[test]
+    fn flags_a_polish_screenshot_at_main_beside_a_good_english_one() {
+        let xml = r#"
+            <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/editor.png</image>
+            <image xml:lang="pl">https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/crates/clipra-ui/tests/snapshots/editor.png</image>
+        "#;
+        let problems = screenshot_problems(xml, "0.1.0", |_| true);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("not a file of this repository"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn flags_no_screenshot_at_all() {
+        let problems = screenshot_problems("<screenshots></screenshots>", "0.1.0", |_| true);
+        assert_eq!(problems, vec!["no screenshot".to_string()]);
+    }
+
+    #[test]
+    fn a_good_screenshot_url_gives_no_problem() {
+        let xml = r#"<image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/editor.png</image>"#;
+        assert!(screenshot_problems(xml, "0.1.0", |_| true).is_empty());
     }
 
     /// The feature names fixed by `GLOSSARY.md`, which the metainfo must spell the way the app

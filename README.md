@@ -5,7 +5,7 @@ A desktop video editor for Linux. No account, no upload, no watermark: every AI 
 Clipra Desktop is the desktop version of [Clipra for Android](https://github.com/ideaconnect/clipra): the same features, the same project files, the tablet layout in a resizable window, with mouse and keyboard.
 
 <p>
-<img src="design/screens/tablet/TabletEditor.png" width="816" alt="Editor">
+<img src="crates/clipra-ui/tests/snapshots/editor.png" width="816" alt="Clipra Desktop's editor">
 </p>
 
 ## Features (v1)

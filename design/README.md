@@ -1,6 +1,6 @@
 # Clipra Desktop design
 
-This folder is the visual spec for Clipra Desktop. It is a copy of the mobile app's `design/` folder (`ideaconnect/clipra` at `ac5c58b`, 2026-11-30), without the ad and Clipra Pro boards, which the desktop does not have. From here on the desktop owns this copy.
+This folder is the visual spec for Clipra Desktop. It is a copy of the mobile app's `design/` folder (`ideaconnect/clipra` at `ac5c58b`, 2026-11-30), without the ad and Clipra Pro boards, which the desktop does not have. Six of the kept boards still show some of mobile's ads and Clipra Pro (the ad line on Export and on export progress, Clipra Pro on Home and on Export done) and mobile words such as "Gallery" and "Tap", none of which the desktop has (`docs/product/spec.md` sections 1 and 17, `docs/product/spec.md:14` and `docs/product/spec.md:235`); the app's own pictures are the snapshot references. From here on the desktop owns this copy.
 
 **The desktop layout is built from the tablet boards** (`screens/tablet/`, 1280×800 dp, mapped 1:1 to logical pixels at the reference window size). Phone boards are kept for behaviour that has no tablet board (New project, Cutout, Reframe, Masks, AI models, Onboarding, export progress). Desktop differences (resizable window, mouse and keyboard, no ads, no Pro) are in `docs/product/spec.md`.
 
