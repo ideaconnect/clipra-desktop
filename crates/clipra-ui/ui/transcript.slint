@@ -67,13 +67,14 @@ component CutChoice inherits Pressable {
     }
 }
 
-// A word, filler or pause: click it to cut or restore it.
+// A word, filler or pause: click it to cut or restore it. A short word ("I", "a") is centred on
+// a 24 px wide target (#94).
 component TokenChip inherits Pressable {
     in property <TranscriptTokenView> token;
     private property <bool> pause: root.token.kind == TranscriptTokenKind.pause;
     private property <color> foreground: root.token.cut ? Theme.danger : root.token.spoken ? Theme.on-accent : root.pause ? Theme.text-secondary : root.token.kind == TranscriptTokenKind.filler ? Theme.filler-underline : Theme.text-primary;
 
-    width: label.preferred-width + 2 * Theme.space-2;
+    width: max(Metrics.pointer-target, label.preferred-width + 2 * Theme.space-2);
     height: 36px;
     border-radius: Theme.radius-thumb;
     background: root.token.cut ? Theme.cut-band : root.token.spoken ? Theme.accent : root.pause ? Theme.surface-raised : root.hovered ? Theme.surface : transparent;
@@ -89,19 +90,19 @@ component TokenChip inherits Pressable {
         vertical-alignment: center;
         accessible-role: none;
     }
-    // Cut: struck through.
+    // Cut: struck through, across the text only.
     if root.token.cut: Rectangle {
-        x: Theme.space-2;
+        x: (parent.width - self.width) / 2;
         y: parent.height / 2;
-        width: parent.width - 2 * Theme.space-2;
+        width: label.preferred-width;
         height: 1.5px;
         background: Theme.danger;
     }
-    // A filler: a dotted underline.
+    // A filler: a dotted underline, under the text only.
     if !root.token.cut && root.token.kind == TranscriptTokenKind.filler: Rectangle {
-        x: Theme.space-2;
+        x: (parent.width - self.width) / 2;
         y: parent.height - 7px;
-        width: parent.width - 2 * Theme.space-2;
+        width: label.preferred-width;
         height: 2px;
         for i in floor(self.width / 4px): Rectangle {
             x: i * 4px;
