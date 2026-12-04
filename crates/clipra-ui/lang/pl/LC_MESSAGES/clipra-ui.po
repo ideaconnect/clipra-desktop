@@ -1108,6 +1108,10 @@ msgstr "Wysoka"
 msgid "Bitrate"
 msgstr "Przepływność"
 
+# The Custom bitrate's unit, as the rate line under it writes it ("{} Mbps · {}").
+msgid "Mbps"
+msgstr "Mb/s"
+
 msgid "Burn in"
 msgstr "Wtopione"
 
@@ -1215,6 +1219,11 @@ msgstr "O aplikacji"
 
 msgid "Version"
 msgstr "Wersja"
+
+# Slint's attribution (AboutSlint, imported by settings.slint) writes its own version with
+# @tr("Version {}", ...), looked up in this file (tests/translations.rs, STD_WIDGET_STRINGS).
+msgid "Version {}"
+msgstr "Wersja {}"
 
 msgid "Check for updates"
 msgstr "Sprawdź aktualizacje"
@@ -2922,3 +2931,19 @@ msgstr "Podgląd na pełnym ekranie"
 
 msgid "Leave full screen"
 msgstr "Zamknij pełny ekran"
+
+# The file types the file dialogs list (src/labels.rs, file_type); "Media" and "LUT" are above.
+msgid "Videos"
+msgstr "Filmy"
+
+msgid "Photos"
+msgstr "Zdjęcia"
+
+msgid "Sounds"
+msgstr "Dźwięki"
+
+msgid "Clipra project"
+msgstr "Projekt Clipry"
+
+msgid "Subtitles"
+msgstr "Napisy"

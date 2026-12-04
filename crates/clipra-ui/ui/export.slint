@@ -714,7 +714,7 @@ component SettingsPage inherits Rectangle {
                         if ExportState.quality == 3: NumericField {
                             label: @tr("Bitrate");
                             value: ExportState.custom-mbps;
-                            unit: "Mbps";
+                            unit: @tr("Mbps");
                             edited(text) => {
                                 ExportState.custom-mbps-edited(text);
                             }

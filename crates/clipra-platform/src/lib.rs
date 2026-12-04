@@ -17,7 +17,7 @@ pub use about::{is_flatpak, open_mailto, open_url};
 pub use control::{
     ControlListener, ControlStream, connect_control, control_address, start_detached,
 };
-pub use dialogs::{FileKind, pick_files, pick_save_path};
+pub use dialogs::{FileKind, FileType, pick_files, pick_save_path};
 pub use dirs_::AppDirs;
 pub use drm::{Dmabuf, render_node_path};
 pub use file_drop::{FileDrop, RawWindowHandle, accept_file_drops, listen_for_file_drops};

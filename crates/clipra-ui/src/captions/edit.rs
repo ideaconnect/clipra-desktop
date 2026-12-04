@@ -642,7 +642,8 @@ impl EditorVm {
     pub(super) fn pick_srt(&mut self, _ui: &Rc<Ui>) {
         let title = tr("Import .srt");
         slint::spawn_local(async move {
-            let files = pick_files(FileKind::Subtitles, &title, false).await;
+            let files =
+                pick_files(FileKind::Subtitles, &title, crate::labels::file_type, false).await;
             let Some(path) = files.into_iter().next() else {
                 return;
             };
