@@ -42,7 +42,7 @@ pub fn tools() -> Vec<Tool> {
             name: "create_project",
             title: "Create project",
             description: "Makes a new project in the library and opens it. The format is fixed \
-                for the project's life (Auto-reframe makes a copy in another ratio). With files, \
+                for the project's life (auto_reframe makes a copy in another ratio). With files, \
                 they are imported and placed as Import media places them.",
             effect: Effect::Edits,
             network: false,
@@ -250,6 +250,8 @@ fn status(call: &Call<'_>, _: &Args<'_>) -> Outcome {
             "translation_models": installed(&catalog.translations()),
             "transcription_built_in": clipra_ml::whisper::Whisper::is_available(),
             "translation_built_in": clipra_ml::Marian::is_available(),
+            // Cutout (person), Follow face and Auto-reframe (subject, face) need it.
+            "vision_available": clipra_ml::OnnxRuntime::is_available(),
             "translation_languages": CaptionTranslator::languages(),
         }),
     );
@@ -298,7 +300,7 @@ fn list_projects(call: &Call<'_>, _: &Args<'_>) -> Outcome {
     Ok(ToolResult::json(&json!({ "projects": projects })))
 }
 
-fn now_millis() -> i64 {
+pub(super) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

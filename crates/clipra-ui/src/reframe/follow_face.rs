@@ -31,9 +31,6 @@ use crate::{EditorTool, StackMaskState};
 
 /// How often a running Follow face is looked at.
 const TICK: Duration = Duration::from_millis(100);
-/// A mask on a clip without effects starts by hiding a region in Mosaic (mobile
-/// `DEFAULT_EFFECT`).
-pub(crate) const DEFAULT_EFFECT: &str = "mosaic";
 /// A new mask's feather (mobile `DEFAULT_FEATHER`).
 const DEFAULT_FEATHER: f32 = 0.04;
 
@@ -167,16 +164,6 @@ pub(crate) fn follow_status(ui: &Rc<Ui>, clip_id: &str) -> FollowStatus {
     })
 }
 
-/// The effect `clip`'s mask limits: the one it names, else the clip's filter, else Mosaic
-/// (mobile `MasksUiState.effectType`).
-pub(crate) fn effect_type(clip: &Clip) -> String {
-    clip.mask
-        .as_ref()
-        .and_then(|m| m.effect.clone())
-        .or_else(|| clip.filter().map(|f| f.r#type.clone()))
-        .unwrap_or_else(|| DEFAULT_EFFECT.to_string())
-}
-
 /// The shape's place in None, Rectangle, Oval.
 fn shape_index(mask: Option<&Mask>) -> i32 {
     match mask.map(|m| m.shape) {
@@ -238,7 +225,7 @@ impl EditorVm {
         let effect = mask
             .as_ref()
             .and_then(|m| m.effect.clone())
-            .unwrap_or_else(|| effect_type(&clip));
+            .unwrap_or_else(|| clip.mask_effect());
         let card = clip
             .effects
             .iter()
@@ -292,7 +279,7 @@ impl EditorVm {
             }
         };
         let playhead = self.playhead();
-        let effect = effect_type(&clip);
+        let effect = clip.mask_effect();
         let current = clip.mask_at(playhead - clip.start_us).unwrap_or(Mask {
             feather: DEFAULT_FEATHER,
             ..Mask::default()
@@ -340,13 +327,13 @@ impl EditorVm {
     }
 
     /// Follow face (#52) in the effect stack: on or off for the selected clip there. A mask it
-    /// makes limits [`effect_type`]: the mask's effect, else the clip's filter, else Mosaic.
+    /// makes limits [`Clip::mask_effect`]: the mask's effect, else the clip's filter, else Mosaic.
     pub(crate) fn follow_face(&mut self, ui: &Rc<Ui>, on: bool) {
         let Some(clip) = self.mask_clip(ui) else {
             return;
         };
         if on {
-            let effect = effect_type(&clip);
+            let effect = clip.mask_effect();
             self.start_follow_face(ui, clip, effect);
         } else {
             self.stop_follow_face(ui, clip);
@@ -466,21 +453,6 @@ mod tests {
         let mut clip = Clip::new("c", ClipType::Video, 0, 3_000_000);
         clip.effects = effects.iter().map(|t| Effect::new(*t, 0.8)).collect();
         clip
-    }
-
-    /// Mobile `MasksUiState.effectType`: the mask's own effect, else the clip's filter, else
-    /// Mosaic.
-    #[test]
-    fn the_mask_limits_its_effect_the_filter_or_mosaic() {
-        assert_eq!("mosaic", effect_type(&clip(&[])));
-        assert_eq!("cinematic", effect_type(&clip(&["cinematic", "blur"])));
-        let mut masked = clip(&["cinematic", "blur"]);
-        masked.mask = Some(Mask {
-            shape: MaskShape::Oval,
-            effect: Some("blur".into()),
-            ..Mask::default()
-        });
-        assert_eq!("blur", effect_type(&masked));
     }
 
     #[test]
@@ -676,7 +648,7 @@ mod tests {
         let panel = crate::masks::shown_effect(&clip, None, Some("blur"));
         assert_eq!("blur", panel);
         assert_eq!("Blur effect", crate::masks::effect_label(&panel));
-        let stack = effect_type(&clip);
+        let stack = clip.mask_effect();
         assert_eq!("cinematic", stack);
 
         for effect in [panel, stack] {
