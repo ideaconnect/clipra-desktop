@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use clipra_media::{Demuxer, MediaError, StreamKind, fingerprint};
+use clipra_media::{Demuxer, MediaError, StreamKind, fingerprint, photo_size};
 use clipra_model::{MediaAsset, MediaKind};
 
 /// Container formats that hold a still picture.
@@ -31,7 +31,7 @@ pub use clipra_platform::{file_uri, uri_path};
 /// Inspects the file at `path` for the project's media list.
 pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
     let (id, size) = fingerprint(path)?;
-    let demuxer = Demuxer::open(path)?;
+    let mut demuxer = Demuxer::open(path)?;
     let video = demuxer
         .best_stream(StreamKind::Video)
         .map(|i| demuxer.stream_info(i));
@@ -54,11 +54,14 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
         // Photos are stored upright, as they are drawn; videos keep their rotation.
         let swap = rotation % 180 != 0;
         if kind == MediaKind::Photo {
-            (asset.width, asset.height) = if swap {
+            // The size thumbnails and stills show it at (`photo_size`): a single picture's
+            // orientation (a JPEG's EXIF) is on its decoded frame, not on the stream. A first
+            // frame that does not decode keeps the stream's size, turned by its rotation.
+            (asset.width, asset.height) = photo_size(&mut demuxer).unwrap_or(if swap {
                 (height, width)
             } else {
                 (width, height)
-            };
+            });
         } else {
             asset.width = width;
             asset.height = height;

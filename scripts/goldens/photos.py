@@ -12,6 +12,10 @@ dialog offers under Photos, beside the existing photo.png.
 - photo-rot.heic, photo-grid-rot.heic: the same two marked `irot` 1 (turn 90 degrees
   anticlockwise to show), as a portrait shot stored sideways is.
 - photo-grid-reference.png: the grid's picture, 128x96, as PNG.
+- photo-exif6.jpg, photo-exif5.jpg: photo.jpg's bytes with an EXIF block right after SOI whose
+  orientation is 6 (turn 90 degrees clockwise to show) or 5 (turn 90 degrees clockwise, then
+  mirror left to right), as a camera marks a portrait shot stored sideways (#110).
+- photo-exif6.tif: photo-exif6.jpg's picture as TIFF, stored 64x48 with the same orientation.
 
 FFmpeg writes no HEIF, so the HEIF boxes (the ISO/IEC 23008-12 item layout) are written here:
 the HEVC samples and their `hvcC` boxes are taken from MP4 files FFmpeg makes with libx265.
@@ -225,6 +229,29 @@ def heic_files(work):
         )
 
 
+def exif_orientation(orientation):
+    """A JPEG APP1 segment with an EXIF block that holds only IFD0's Orientation (tag 0x0112,
+    SHORT, count 1): a big-endian TIFF header, one entry and no next IFD."""
+    tiff = b"MM" + struct.pack(">HI", 42, 8)
+    tiff += struct.pack(">H", 1) + struct.pack(">HHIH2x", 0x0112, 3, 1, orientation)
+    tiff += struct.pack(">I", 0)
+    payload = b"Exif\0\0" + tiff
+    return b"\xff\xe1" + struct.pack(">H", 2 + len(payload)) + payload
+
+
+def exif_files():
+    jpeg = open(os.path.join(OUT, "photo.jpg"), "rb").read()
+    assert jpeg[:2] == b"\xff\xd8", "photo.jpg starts with SOI"
+    for orientation in (6, 5):
+        write("photo-exif%d.jpg" % orientation, jpeg[:2] + exif_orientation(orientation) + jpeg[2:])
+    # `-noautorotate` before the input keeps the picture as stored and the orientation on the
+    # frame, which the TIFF encoder writes (as `-autorotate 0`, refused as an output option).
+    ffmpeg(
+        "-noautorotate", "-i", os.path.join(OUT, "photo-exif6.jpg"), "-pix_fmt", "rgb24",
+        os.path.join(OUT, "photo-exif6.tif"),
+    )
+
+
 def main():
     one = ["-f", "lavfi", "-i", SMALL, "-frames:v", "1"]
     for name in ("photo.jpg", "photo.bmp", "photo.gif"):
@@ -240,6 +267,7 @@ def main():
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x96", "-frames:v", "1", os.path.join(OUT, "photo-grid-reference.png"))
     with tempfile.TemporaryDirectory() as work:
         heic_files(work)
+    exif_files()
     print("made the photos in", os.path.normpath(OUT))
 
 
