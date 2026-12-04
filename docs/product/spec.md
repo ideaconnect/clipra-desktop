@@ -34,13 +34,13 @@ Screens: `TabletHome`, `NewProject`, `Main`.
 
 Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip-selected`, `Editor--after-split`.
 
-- Header: close, project name, format line (`16:9 · 4K · 30 fps`, plus `proxies` while proxies are in use), undo, redo, Export.
+- Header: close, project name, format line (`16:9 · 3840×2160 · 30 fps · auto-saved`, with `making proxies` before `auto-saved` while proxies are being made, and `proxies` while some play in the preview), undo, redo, Export.
 - Tool rail: Media, Audio, Text, Effects, Transitions, Captions. Library panel next to it, then the preview, then the inspector.
-- Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, full screen, add keyframe.
+- Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, hold to compare (while the selected clip has a filter), preview zoom, full screen. Add keyframe (Delete keyframe on a keyframe) is in the Clip tab's Transform row.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
 - Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock (drag a header up or down to reorder the layers: a line shows where the layer lands, Esc cancels; the header's right-click menu has Move layer up and Move layer down), layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
 - Timeline toolbar: Split, Delete, Duplicate, Speed, Freeze, Stabilize, Detach audio, Linked, Add layer, Snap, Ripple, zoom.
-- Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Extract, Replace.
+- Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Detach audio (the phone's Extract), Replace.
 - Stabilize: smooths out handheld shake. Clipra tracks the camera motion, smooths it and moves each frame onto the smooth path, zooming in just enough that no edge shows. Strength 0 to 100 (default 50) trades smoothness against crop, and the crop is shown. The analysis runs in the background; the clip plays unstabilized until it is ready.
 - Editing rules: snapping on by default; ripple delete on by default; split at playhead; trim with handles; drag between layers; drop above the top layer creates a new layer.
 - Linked clips: a caption or a sound can be linked to a source clip so they move and get cut together. Linked partners of the selected clip are outlined.
@@ -71,6 +71,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | N | Snap on or off |
 | Ctrl+Plus, Ctrl+Minus | Zoom the timeline |
 | F | Full-screen preview (Esc leaves it) |
+| Esc | Leave full screen; otherwise stop a Linked pick ("Click the clip to link it with") and clear the selection. On Settings, Open-source licenses, Export and Auto-reframe: go back |
 | \ (held) | Show the selected clip without its filter while held |
 | Ctrl+E | Export |
 | Ctrl+I | Import media |
@@ -130,7 +131,7 @@ Screens: `TabletEffects--transitions`, `Transitions`, `Transitions--motion`.
 
 Screens: `TabletEffects`, `Masks`, `Masks--rectangle-inverted`.
 
-- Shapes: None (whole clip), Rectangle, Oval. Invert, feather (0 to 40 px), corner radius.
+- Shapes: None (whole clip), Rectangle, Oval. Invert, feather (0 to 15% of the frame's short side, shown in px: 0 to 162 px at FHD), corner radius on a rectangle (0 to 25%).
 - A mask limits an effect (for example Mosaic over a face).
 - Follow face: the mask tracks a face frame by frame, on the machine. It shows for clips with a picture from media; without ONNX Runtime it is disabled, in the effect stack and the Mask panel alike, and says "Not available: ONNX Runtime is missing". Each clip tracks on its own (desktop): turned on for a clip while another is tracked, it starts that clip's tracking too, with its own progress and its own "No face found in this clip" or failure; clips of the same media take turns, the waiting one at 0%, and so do clips beyond what the computer tracks at once, which always leaves room for thumbnails and waveforms; turned off while it waits, a clip stops waiting at once.
 - Manual keyframes for the mask.
@@ -226,7 +227,7 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 - Also save: captions `.srt`, audio-only `.m4a`, thumbnail `.jpg`, project `.otio`.
 - Estimated size. Base H.264 bitrates at 30 fps: 720p 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps. Multipliers: frame rate above 30 ×1.5; quality ×0.6 / ×1 / ×1.6; HEVC ×0.6; AV1 ×0.5. Size = bitrate × duration / 8 + about 1.3 MB of audio.
 - Desktop: the output file is chosen with a Save dialog; the default folder is `~/Videos/Clipra`.
-- Desktop: export renders from a snapshot of the project, from original media, in the background. Editing can continue and does not change the running export. Progress shows in the header; pause, resume, cancel. One export at a time. A desktop notification says when it is done. Closing the window during an export asks "Quit and cancel export?".
+- Desktop: export renders from a snapshot of the project, from original media, in the background. Editing can continue and does not change the running export. Progress shows in the header; pause, resume, cancel. One export at a time. When the window doesn't have the keyboard focus, a desktop notification says "Video saved" with the file's name, or "The export didn't finish" with the reason. A cancelled export shows none, and neither does an export that ends while the window has the focus (the header's status and the Saved screen show it). Closing the window during an export asks "Quit and cancel export?".
 - When done: the Saved screen with play, "Show in folder", "Open", "Copy path" and Back to editing (desktop replaces Share and Open Gallery).
 
 ## 17. Ads and Clipra Pro
