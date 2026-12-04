@@ -34,7 +34,7 @@ Hardware acceleration of decode, compositing and encode is a must. The research 
 
 8. **Proxies: Auto, Always or Off**, default Auto. Auto makes proxies only for sources the GPU cannot decode in real time (no hardware decoder for the codec or profile, above 4K, 4:2:2 or 4:4:4) and for reversed clips. Proxies are 1080p on the short side, with a key frame every second, made in the background. Export always reads originals.
 9. **Audio**: FFmpeg decodes to 32-bit float at 48 kHz; layers are mixed in Rust; output and voiceover input through **cpal** (PipeWire, PulseAudio or ALSA; WASAPI later). The audio clock is the master clock of the preview. Speed changes keep pitch with a Rust port of **Sonic** (the time stretcher Media3 uses), and the mobile DSP (gain, fades, normalization, limiter, ducking, spectral gate, loudness meter) is ported as is.
-10. **Export** renders from a snapshot of the project in the background while editing continues; one export at a time; pause, resume and cancel; a desktop notification at the end. The bitrate and size formulas are the mobile ones.
+10. **Export** renders from a snapshot of the project in the background while editing continues; one export at a time; pause, resume and cancel; a desktop notification at the end when the window doesn't have the keyboard focus (spec section 16). The bitrate and size formulas are the mobile ones.
 11. Text and captions are laid out with **parley** and drawn with **vello** on the shared device; glow, shadow, neon and blur are our own shader passes. Only the three bundled OFL fonts are used.
 
 ## Consequences

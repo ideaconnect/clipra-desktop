@@ -28,7 +28,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 - **Transition**: an effect over a cut between two clips on one layer, with a type, duration and easing.
 - **Keyframe**: a value at a time for transform, opacity or a mask; values in between are interpolated.
 - **Speed**: a constant speed (0.25× to 4×) or a **speed ramp** (Montage, Hero, Bullet, Flash in, Flash out, Custom). Pitch is kept.
-- **Freeze frame**, **Reverse**, **Detach audio**, **Extract**, **Replace**: clip tools as on mobile.
+- **Freeze frame**, **Reverse**, **Detach audio** (named Extract on the phone), **Replace**: clip tools as on mobile.
 
 ## Look
 
