@@ -15,7 +15,7 @@ How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006
 | `packaging/flatpak/` | The Flathub manifest, `cargo-sources.json` and `onnxruntime-source.md` (both written by `cargo xtask flatpak-sources`) |
 | `.github/workflows/release.yml` | On a `v*` tag: the packages in a Fedora 45 container, attached to a draft release |
 
-`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, the whisper.cpp, SPIR-V headers and Marian archives that `crates/clipra-ml/build.rs` pins, that it builds the release of the workspace version (`CLIPRA_VERSION`), that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, and that the metainfo has a release entry for the workspace version.
+`cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, the whisper.cpp, SPIR-V headers and Marian archives that `crates/clipra-ml/build.rs` pins, that it builds the release of the workspace version (`CLIPRA_VERSION`), that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, that the metainfo has a release entry for the workspace version, and that the metainfo's Polish text names the fixed features the way the app's own `.po` translations do.
 
 ## The build, locally
 

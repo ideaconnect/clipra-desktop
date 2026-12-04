@@ -1235,6 +1235,246 @@ mod tests {
         check_metainfo_release(&workspace_version().unwrap()).unwrap();
     }
 
+    /// The feature names fixed by `GLOSSARY.md`, which the metainfo must spell the way the app
+    /// itself does (issue #105). A name's Polish form is the `msgstr` of the `msgid` that has
+    /// no `msgctxt`: `.po` entries that change a word's ending mid-sentence (e.g. "Klatki
+    /// kluczowe") are not in this list, only the base feature names the metainfo keeps unchanged.
+    const POLISH_FEATURE_NAMES: [&str; 8] = [
+        "Edit by text",
+        "Auto captions",
+        "Cutout",
+        "Chroma key",
+        "Noise reduction",
+        "Auto-reframe",
+        "AI models",
+        "AI voice cleanup",
+    ];
+
+    /// The metainfo elements the Polish-names check reads: each is read whole, across lines,
+    /// with whitespace collapsed, and paired with the element right after it in document order.
+    const METAINFO_NAME_TAGS: [&str; 4] = ["summary", "p", "li", "caption"];
+
+    struct MetainfoElement {
+        tag: &'static str,
+        lang_pl: bool,
+        text: String,
+        line: usize,
+    }
+
+    fn collapse_whitespace(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Every `<summary>`, `<p>`, `<li>` and `<caption>` of `xml`, in document order, with its
+    /// text collapsed to one line and whether it carries `xml:lang="pl"`.
+    fn metainfo_elements(xml: &str) -> Vec<MetainfoElement> {
+        let mut elements = Vec::new();
+        let mut pos = 0;
+        while let Some(rel) = xml[pos..].find('<') {
+            let start = pos + rel;
+            if xml[start..].starts_with("</")
+                || xml[start..].starts_with("<!")
+                || xml[start..].starts_with("<?")
+            {
+                pos = start + 1;
+                continue;
+            }
+            let after = &xml[start + 1..];
+            let Some(tag) = METAINFO_NAME_TAGS
+                .iter()
+                .copied()
+                .find(|&tag| after.starts_with(tag) && after[tag.len()..].starts_with([' ', '>']))
+            else {
+                pos = start + 1;
+                continue;
+            };
+            let Some(gt_rel) = xml[start..].find('>') else {
+                break;
+            };
+            let tag_end = start + gt_rel;
+            let lang_pl = xml[start..=tag_end].contains("xml:lang=\"pl\"");
+            let content_start = tag_end + 1;
+            let close = format!("</{tag}>");
+            let Some(close_rel) = xml[content_start..].find(&close) else {
+                pos = content_start;
+                continue;
+            };
+            let content_end = content_start + close_rel;
+            elements.push(MetainfoElement {
+                tag,
+                lang_pl,
+                text: collapse_whitespace(&xml[content_start..content_end]),
+                line: xml[..start].matches('\n').count() + 1,
+            });
+            pos = content_end + close.len();
+        }
+        elements
+    }
+
+    /// The `msgstr` of the `po` entry whose `msgid` is exactly `name` and has no `msgctxt`
+    /// right above it (comments do not count). `None` when there is no such entry, whether
+    /// `name` was never there or was renamed: a renamed `msgid` must not switch this check off.
+    fn po_translation(po: &str, name: &str) -> Option<String> {
+        let lines: Vec<&str> = po.lines().collect();
+        let needle = format!("msgid \"{name}\"");
+        for (i, line) in lines.iter().enumerate() {
+            if line.trim() != needle {
+                continue;
+            }
+            let has_msgctxt = lines[..i]
+                .iter()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .is_some_and(|l| l.trim_start().starts_with("msgctxt"));
+            if has_msgctxt {
+                continue;
+            }
+            for l in &lines[i + 1..] {
+                let t = l.trim();
+                if t.is_empty() {
+                    break;
+                }
+                if let Some(v) = t
+                    .strip_prefix("msgstr \"")
+                    .and_then(|s| s.strip_suffix('"'))
+                {
+                    return Some(v.to_string());
+                }
+            }
+            return None;
+        }
+        None
+    }
+
+    /// One line per place where `metainfo`'s Polish text does not name a fixed feature (from
+    /// `POLISH_FEATURE_NAMES`) the way the app's own `po` translations do (issue #105): the
+    /// English element's line, the feature, and what is wrong. Comparison is case-insensitive
+    /// and a substring check (rule 6 of the issue): the metainfo keeps every name in its base
+    /// form, while the app changes word endings elsewhere in a sentence.
+    fn polish_name_mismatches(metainfo: &str, po: &str) -> Vec<String> {
+        let elements = metainfo_elements(metainfo);
+        let mut problems = Vec::new();
+        for (i, element) in elements.iter().enumerate() {
+            if element.lang_pl {
+                continue;
+            }
+            let text_lower = element.text.to_lowercase();
+            let mentioned = POLISH_FEATURE_NAMES
+                .iter()
+                .copied()
+                .filter(|name| text_lower.contains(&name.to_lowercase()));
+            let partner = elements
+                .get(i + 1)
+                .filter(|next| next.tag == element.tag && next.lang_pl);
+            for name in mentioned {
+                match (po_translation(po, name), partner) {
+                    (None, _) => problems.push(format!(
+                        "{}: {name}: no msgid without msgctxt in the .po",
+                        element.line
+                    )),
+                    (Some(_), None) => problems.push(format!(
+                        "{}: {name}: no Polish <{}> right after it",
+                        element.line, element.tag
+                    )),
+                    (Some(pl), Some(partner)) => {
+                        if !partner.text.to_lowercase().contains(&pl.to_lowercase()) {
+                            problems.push(format!(
+                                "{}: {name}: the Polish <{}> at line {} does not say \"{pl}\"",
+                                element.line, element.tag, partner.line
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        problems
+    }
+
+    /// The metainfo's Polish text must name the fixed features the way the app does (issue #105).
+    fn check_polish_metainfo_names() -> Result<()> {
+        let metainfo_path = util::root().join(format!("packaging/linux/{APP_ID}.metainfo.xml"));
+        let po_path = util::root().join("crates/clipra-ui/lang/pl/LC_MESSAGES/clipra-ui.po");
+        let metainfo = fs::read_to_string(&metainfo_path)?;
+        let po = fs::read_to_string(&po_path)?;
+        let problems = polish_name_mismatches(&metainfo, &po);
+        if !problems.is_empty() {
+            bail!(
+                "{} disagrees with the app's Polish names in {}:\n{}",
+                metainfo_path.display(),
+                po_path.display(),
+                problems.join("\n")
+            );
+        }
+        Ok(())
+    }
+
+    /// The real metainfo and `.po` (issue #105): any mismatch prints as a list of problems.
+    #[test]
+    fn the_metainfo_names_features_as_the_app_does() {
+        check_polish_metainfo_names().unwrap();
+    }
+
+    #[test]
+    fn flags_a_wrong_caption_next_to_a_right_list_item() {
+        let metainfo = r#"
+            <li>Cutout, chroma key, auto-reframe and stabilization</li>
+            <li xml:lang="pl">Wycinanie tła, kluczowanie koloru, automatyczne kadrowanie i stabilizacja</li>
+            <caption>Cutout</caption>
+            <caption xml:lang="pl">Wycinanie osoby</caption>
+        "#;
+        let po = "msgid \"Cutout\"\nmsgstr \"Wycinanie tła\"\n\
+                  \nmsgid \"Chroma key\"\nmsgstr \"Kluczowanie koloru\"\n\
+                  \nmsgid \"Auto-reframe\"\nmsgstr \"Automatyczne kadrowanie\"\n";
+        let problems = polish_name_mismatches(metainfo, po);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Cutout"), "{problems:?}");
+    }
+
+    #[test]
+    fn flags_a_multiline_paragraph_pair() {
+        let metainfo = r#"
+            <p>
+              Edit by text removes words
+              and pauses.
+            </p>
+            <p xml:lang="pl">
+              Edycja tekstem usuwa słowa
+              i pauzy.
+            </p>
+        "#;
+        let po = "msgid \"Edit by text\"\nmsgstr \"Edycja przez tekst\"\n";
+        let problems = polish_name_mismatches(metainfo, po);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Edit by text"), "{problems:?}");
+    }
+
+    #[test]
+    fn flags_an_english_element_with_no_polish_partner() {
+        let metainfo = r#"
+            <li>Auto captions with Whisper</li>
+            <li>Something else entirely</li>
+        "#;
+        let po = "msgid \"Auto captions\"\nmsgstr \"Automatyczne napisy\"\n";
+        let problems = polish_name_mismatches(metainfo, po);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Auto captions"), "{problems:?}");
+        assert!(problems[0].contains("no Polish"), "{problems:?}");
+    }
+
+    #[test]
+    fn flags_a_name_missing_from_the_po() {
+        let metainfo = r#"
+            <li>Cutout, chroma key, auto-reframe and stabilization</li>
+            <li xml:lang="pl">Wycinanie tła, kluczowanie koloru, automatyczne kadrowanie i stabilizacja</li>
+        "#;
+        let po = "msgid \"Chroma key\"\nmsgstr \"Kluczowanie koloru\"\n\
+                  \nmsgid \"Auto-reframe\"\nmsgstr \"Automatyczne kadrowanie\"\n";
+        let problems = polish_name_mismatches(metainfo, po);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Cutout"), "{problems:?}");
+        assert!(problems[0].contains("no msgid"), "{problems:?}");
+    }
+
     /// ONNX Runtime is shipped by every package under the name `clipra-ml` looks for, with its
     /// license in the SBOM (issue #4).
     #[test]

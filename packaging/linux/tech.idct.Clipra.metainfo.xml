@@ -34,11 +34,11 @@
       <li>Filters, transitions, masks that follow a face, and colour grading with LUTs</li>
       <li xml:lang="pl">Filtry, przejścia, maski podążające za twarzą i korekcja kolorów z LUT</li>
       <li>Auto captions with Whisper, offline translation, and Edit by text: delete words and pauses to cut the video</li>
-      <li xml:lang="pl">Napisy automatyczne z Whisper, tłumaczenie offline i Edycja tekstem: usuń słowa i pauzy, aby przyciąć film</li>
+      <li xml:lang="pl">Automatyczne napisy z Whisper, tłumaczenie offline i Edycja przez tekst: usuń słowa i pauzy, aby przyciąć film</li>
       <li>Loudness normalization, noise reduction, AI voice cleanup, ducking and beat markers</li>
-      <li xml:lang="pl">Normalizacja głośności, redukcja szumu, czyszczenie głosu AI, wyciszanie muzyki pod głosem i znaczniki rytmu</li>
+      <li xml:lang="pl">Normalizacja głośności, redukcja szumów, czyszczenie głosu AI, wyciszanie muzyki pod głosem i znaczniki rytmu</li>
       <li>Cutout, chroma key, auto-reframe and stabilization</li>
-      <li xml:lang="pl">Wycinanie osoby, kluczowanie kolorem, automatyczne kadrowanie i stabilizacja</li>
+      <li xml:lang="pl">Wycinanie tła, kluczowanie koloru, automatyczne kadrowanie i stabilizacja</li>
       <li>Hardware-accelerated decode, effects and export to H.264, HEVC or AV1 through Vulkan Video</li>
       <li xml:lang="pl">Sprzętowe dekodowanie, efekty i eksport do H.264, HEVC lub AV1 przez Vulkan Video</li>
     </ul>
@@ -60,12 +60,12 @@
     </screenshot>
     <screenshot>
       <caption>Auto captions</caption>
-      <caption xml:lang="pl">Napisy automatyczne</caption>
+      <caption xml:lang="pl">Automatyczne napisy</caption>
       <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletCaptions.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit by text</caption>
-      <caption xml:lang="pl">Edycja tekstem</caption>
+      <caption xml:lang="pl">Edycja przez tekst</caption>
       <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletTranscript.png</image>
     </screenshot>
     <screenshot>
