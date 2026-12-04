@@ -289,10 +289,7 @@ fn ffmpeg_env(p: &Params, root: &Path, load: bool) -> Result<Vec<(String, OsStri
 
 /// The GPU tests on the software Vulkan driver (lavapipe), as CI runs them.
 fn software_gpu_env() -> Vec<(String, OsString)> {
-    let mut env = vec![
-        ("CLIPRA_ALLOW_SOFTWARE_GPU".to_string(), OsString::from("1")),
-        ("WGPU_ADAPTER_NAME".to_string(), OsString::from("llvmpipe")),
-    ];
+    let mut env = vec![("CLIPRA_ALLOW_SOFTWARE_GPU".to_string(), OsString::from("1"))];
     if let Some(icd) = environment::lavapipe_icd() {
         env.push(("VK_DRIVER_FILES".to_string(), icd.into_os_string()));
     }
@@ -1252,5 +1249,35 @@ mod tests {
             commands("clean", json!({"dist": true})),
             ["cargo clean", "rm -rf dist"]
         );
+    }
+
+    /// `software_gpu` runs the tests as CI does: it lets them accept a software rasterizer
+    /// and, where it finds lavapipe, makes it the only Vulkan driver. It sets nothing else:
+    /// the app picks its adapter itself, so a variable that names one would reach nothing.
+    #[test]
+    fn software_gpu_sets_what_ci_sets() {
+        let env = software_gpu_env();
+        let value = |name: &str| {
+            env.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            value("CLIPRA_ALLOW_SOFTWARE_GPU"),
+            Some(OsString::from("1"))
+        );
+        let icd = environment::lavapipe_icd();
+        assert_eq!(
+            value("VK_DRIVER_FILES"),
+            icd.as_ref().map(|p| p.as_os_str().to_owned())
+        );
+        let mut keys: Vec<&str> = env.iter().map(|(key, _)| key.as_str()).collect();
+        keys.sort_unstable();
+        let expected: &[&str] = if icd.is_some() {
+            &["CLIPRA_ALLOW_SOFTWARE_GPU", "VK_DRIVER_FILES"]
+        } else {
+            &["CLIPRA_ALLOW_SOFTWARE_GPU"]
+        };
+        assert_eq!(keys, expected);
     }
 }
