@@ -320,7 +320,7 @@ fn check_tools() -> Result<()> {
     if !missing.is_empty() {
         bail!(
             "missing to build FFmpeg: {}.\nOn Fedora: sudo dnf install gcc make nasm patch \
-             pkgconf-pkg-config glslang libdav1d-devel svt-av1-devel openh264-devel opus-devel \
+             pkgconf-pkg-config glslc libdav1d-devel svt-av1-devel openh264-devel opus-devel \
              libva-devel libdrm-devel vulkan-headers vulkan-loader-devel zlib-ng-compat-devel \
              bzip2-devel xz-devel (openh264-devel is in the fedora-cisco-openh264 repository)",
             missing.join(", ")

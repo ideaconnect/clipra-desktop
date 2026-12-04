@@ -22,7 +22,7 @@ How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006
 On Fedora 45 with the packages of `CLAUDE.md`, plus:
 
 ```sh
-sudo dnf install nasm patch glslang libdav1d-devel svt-av1-devel opus-devel libdrm-devel \
+sudo dnf install nasm patch libdav1d-devel svt-av1-devel opus-devel libdrm-devel \
   zlib-ng-compat-devel bzip2-devel xz-devel rpm-build dpkg flatpak-builder
 sudo dnf install --enablerepo=fedora-cisco-openh264 openh264-devel
 ```

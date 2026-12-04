@@ -31,13 +31,15 @@ Linux on x86_64 with Wayland, a GPU with Vulkan 1.3. Supported: AMD Radeon RX 60
 
 ## Build
 
-On Fedora (RPM Fusion enabled):
+On Fedora (RPM Fusion enabled), with Rust from rustup (`sudo dnf install rustup`, then `rustup-init`; `rust-toolchain.toml` picks the version, which cargo installs on its first run):
 
 ```sh
 sudo dnf install ffmpeg-devel clang-devel cmake gcc-c++ vulkan-headers vulkan-loader-devel \
-  libva-devel wayland-devel libxkbcommon-devel fontconfig-devel alsa-lib-devel
+  libva-devel wayland-devel libxkbcommon-devel fontconfig-devel alsa-lib-devel glslc
 cargo run -p clipra
 ```
+
+`CLIPRA_NO_WHISPER=1 cargo run -p clipra` builds without whisper.cpp, and so without `glslc`: such a build has no Auto captions or Edit by text.
 
 `cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, tests and `cargo deny`, as a pull request needs) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP, registered as `clipra-dev` ([docs/agents/mcp.md](docs/agents/mcp.md)).
 
