@@ -48,7 +48,8 @@ const MAINTAINER: &str = "IDCT Bartosz Pachołek <3039162+bpacholek@users.norepl
 const SUMMARY: &str = "Video editor with on-device AI: no account, no upload, no watermark";
 const DESCRIPTION: &str = "Clipra is a video editor with no account, no upload and no \
 watermark. Every AI feature (Auto captions, Edit by text, voice cleanup, Cutout, face tracking, \
-auto-reframe) runs on your machine, on the GPU. It needs a GPU with Vulkan 1.3.";
+auto-reframe) runs on your machine, on the GPU where that is faster. It needs a GPU with \
+Vulkan 1.3.";
 
 /// System libraries the .tar.gz and the .deb carry in `lib/` (their sonames differ between
 /// distributions), matched by soname prefix. The .rpm takes them from Fedora.
@@ -841,7 +842,7 @@ fn tar_readme(version: &str, glibc: &str, libs: &Libraries) -> String {
         "# Clipra {version} for Linux (x86_64)
 
 Clipra is a video editor with no account, no upload and no watermark: every AI feature runs
-on your machine, on the GPU. {HOMEPAGE}
+on your machine, on the GPU where that is faster. {HOMEPAGE}
 
 ## Run
 
