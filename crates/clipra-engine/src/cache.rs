@@ -269,7 +269,8 @@ fn frame_in(mut demuxer: Demuxer, time_us: i64) -> Result<clipra_media::Frame, M
 }
 
 /// What a file shows at a time, decoded in software: a video's frame, or a photo's whole
-/// picture, upright ([`read_photo`]: a HEIC grid put together, turned by its `irot`).
+/// picture, upright ([`read_photo`]: a HEIC grid put together and turned by its `irot`, a single
+/// picture turned and mirrored by its decoded frame's orientation, such as a JPEG's EXIF).
 pub(crate) enum Decoded {
     Frame(clipra_media::Frame),
     Photo(RgbaImage),
@@ -528,6 +529,44 @@ mod tests {
             got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 16),
             "{got:?} for {want:?}"
         );
+    }
+
+    #[test]
+    fn a_photo_turned_by_its_exif_is_upright_in_stills_and_thumbnails() {
+        // photo.png's picture as an EXIF orientation shows it: a quarter turn clockwise (6), and
+        // for 5 mirrored left to right after it. photo.png's two right corners are both cyan, so
+        // the whole picture is compared, not a corner that both shapes would get right.
+        let png = image::open(media("photo.png")).unwrap().into_rgba8();
+        let six = image::imageops::rotate90(&png);
+        let five = image::imageops::flip_horizontal(&six);
+        let off = |got: &image::RgbaImage, want: &image::RgbaImage| {
+            assert_eq!(got.dimensions(), want.dimensions());
+            let sum: u64 = got
+                .as_raw()
+                .iter()
+                .zip(want.as_raw())
+                .map(|(a, b)| a.abs_diff(*b) as u64)
+                .sum();
+            sum as f32 / got.as_raw().len() as f32
+        };
+        // What Color's Auto and the library pickers look at.
+        for (name, want) in [("photo-exif6.jpg", &six), ("photo-exif5.jpg", &five)] {
+            let still = still(&media(name), 0, 400).unwrap();
+            assert_eq!((still.width, still.height), (48, 64), "{name}");
+            let still =
+                image::RgbaImage::from_raw(still.width, still.height, still.pixels).unwrap();
+            let d = off(&still, want);
+            assert!(d < 10.0, "{name}: {d}");
+        }
+        // The library's and the timeline's thumbnail, written as a JPEG.
+        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        let thumb = thumbnail(&cache, "e", &media("photo-exif5.jpg")).unwrap();
+        let thumb = image::open(&thumb).unwrap().into_rgba8();
+        assert_eq!(thumb.dimensions(), (48, 64));
+        let d = off(&thumb, &five);
+        assert!(d < 10.0, "thumbnail: {d}");
+        cache.clear().unwrap();
     }
 
     #[test]

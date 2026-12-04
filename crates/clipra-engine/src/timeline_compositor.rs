@@ -636,7 +636,8 @@ fn upright(turn: i32) -> Mat4 {
 /// at least twice `max_side` (the mobile `inSampleSize`), and no larger than `limit`. JPEG and
 /// PNG are read with the `image` crate; the other types the import dialog offers (WebP, BMP,
 /// TIFF, GIF, AVIF, HEIC and HEIF) with FFmpeg ([`clipra_media::read_photo`]: a HEIC grid
-/// whole, turned by its `irot`), alpha kept.
+/// whole and turned by its `irot`, a single picture turned and mirrored by its decoded frame's
+/// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept.
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
@@ -782,6 +783,9 @@ mod tests {
             ("photo-grid.heic", (128, 96)),
             ("photo-rot.heic", (48, 64)),
             ("photo-grid-rot.heic", (96, 128)),
+            ("photo-exif6.jpg", (48, 64)),
+            ("photo-exif5.jpg", (48, 64)),
+            ("photo-exif6.tif", (48, 64)),
         ] {
             let photo =
                 decode_photo(&media(name), 4096, 16384).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -795,7 +799,8 @@ mod tests {
     #[test]
     fn every_photo_type_draws_its_picture() {
         // All are the same `testsrc2` picture as photo.png, encoded with loss (GIF in 256
-        // colours); the turned one a quarter anticlockwise.
+        // colours); the turned ones a quarter anticlockwise (`irot` 1), a quarter clockwise
+        // (EXIF orientation 6), or a quarter clockwise and mirrored left to right (5).
         let png = image::open(media("photo.png")).unwrap().into_rgba8();
         for (name, most) in [
             ("photo.jpg", 10.0),
@@ -806,15 +811,39 @@ mod tests {
             ("photo.avif", 6.0),
             ("photo.heic", 6.0),
             ("photo-rot.heic", 6.0),
+            ("photo-exif6.jpg", 10.0),
+            ("photo-exif5.jpg", 10.0),
+            ("photo-exif6.tif", 10.0),
         ] {
             let photo = decode_photo(&media(name), 4096, 16384).unwrap();
             let want = if name.contains("rot") {
                 image::imageops::rotate270(&png)
+            } else if name.contains("exif6") {
+                image::imageops::rotate90(&png)
+            } else if name.contains("exif5") {
+                image::imageops::flip_horizontal(&image::imageops::rotate90(&png))
             } else {
                 png.clone()
             };
             let off = mean_difference(&photo, &want);
             assert!(off < most, "{name}: {off}");
+        }
+    }
+
+    /// A photo is drawn at the size it was imported at, so the panels that lay a clip out by
+    /// its asset's size (handles, masks, Auto-reframe) see the picture the compositor draws
+    /// (#110).
+    #[test]
+    fn a_photo_draws_at_the_size_it_imports_at() {
+        for name in ["photo-exif6.jpg", "photo-exif5.jpg", "photo-exif6.tif"] {
+            let path = media(name);
+            let drawn = decode_photo(&path, 4096, 16384).unwrap().dimensions();
+            let asset = crate::import::inspect(&path).unwrap();
+            assert_eq!(
+                (drawn.0 as i32, drawn.1 as i32),
+                (asset.width, asset.height),
+                "{name}"
+            );
         }
     }
 

@@ -34,7 +34,7 @@ pub use error::MediaError;
 pub use fingerprint::{fingerprint, fingerprint_reader};
 pub use frame::{ColorInfo, Frame, VkFrameRef};
 pub use hw::HwDevice;
-pub use photo::read_photo;
+pub use photo::{photo_size, read_photo};
 pub use scale::{RgbaImage, fit, to_nv12, to_rgba};
 pub use vaapi::VaapiDevice;
 

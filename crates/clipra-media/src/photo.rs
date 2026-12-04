@@ -1,42 +1,168 @@
 //! Still pictures in memory, whole and upright, decoded with FFmpeg: the photos the `image`
 //! crate does not read (WebP, BMP, TIFF, GIF, AVIF, HEIC and HEIF, #84), for drawing, thumbnails
-//! and stills.
+//! and stills, and the size every photo is shown at, for import (#110).
 
 use crate::decode::VideoDecoder;
 use crate::demux::{Demuxer, StreamKind, TileGrid};
 use crate::error::MediaError;
 use crate::frame::Frame;
 use crate::scale::{RgbaImage, to_rgba_as_tagged};
+use clipra_media_sys as sys;
 
 /// The most pixels a tile grid's canvas may have (a 16384 x 16384 picture): a larger one is
 /// refused rather than allocated.
 const MAX_CANVAS_PIXELS: i64 = 16_384 * 16_384;
 
 /// The picture of an open still image file, whole and upright, as RGBA with its alpha. A tile
-/// grid that is the file's main picture (a phone's HEIC) is put together from its tiles and cut
-/// to the picture; anything else is the first frame of its main stream. Either is then turned by
-/// the rotation the file asks for (`irot` in HEIF). Decoded in software, from where the demuxer
-/// is (a demuxer just opened reads from the start).
+/// grid that is the file's main picture (a phone's HEIC) is put together from its tiles, cut to
+/// the picture and turned by the grid's rotation (`irot` in HEIF). Anything else is the first
+/// frame of its main stream, turned and mirrored as the decoded frame's display matrix says
+/// (where FFmpeg puts the EXIF orientation of a JPEG, PNG, WebP or TIFF, and a HEIC's `irot`),
+/// else turned by its stream's rotation. Decoded in software, from where the demuxer is (a
+/// demuxer just opened reads from the start).
 pub fn read_photo(demuxer: &mut Demuxer) -> Result<RgbaImage, MediaError> {
-    let (picture, rotation) = match demuxer.tile_grid() {
-        Some(grid) => (grid_picture(demuxer, &grid)?, grid.rotation),
+    if let Some(grid) = demuxer.tile_grid() {
+        let picture = grid_picture(demuxer, &grid)?;
+        return Ok(Upright::turned(grid.rotation).apply(picture));
+    }
+    let (stream, rotation) = main_picture(demuxer)?;
+    let mut picture = None;
+    first_frames(demuxer, &[stream], |_, frame| {
+        picture = Some((to_rgba_as_tagged(&frame)?, upright_of(&frame, rotation)));
+        Ok(())
+    })?;
+    let (picture, upright) = picture.ok_or_else(|| MediaError::Unsupported("no frame".into()))?;
+    Ok(upright.apply(picture))
+}
+
+/// The width and height of an open still image file's picture upright, as [`read_photo`] gives
+/// it, without converting or turning its pixels: a tile grid's picture turned by the grid's
+/// rotation, else the first frame of the main stream, its sides swapped when its orientation
+/// turns it a quarter. A single picture's first frame is decoded (its orientation is on the
+/// frame), from where the demuxer is.
+pub fn photo_size(demuxer: &mut Demuxer) -> Result<(i32, i32), MediaError> {
+    let (width, height, upright) = match demuxer.tile_grid() {
+        Some(grid) => (grid.width, grid.height, Upright::turned(grid.rotation)),
         None => {
-            let stream = demuxer
-                .best_stream(StreamKind::Video)
-                .ok_or_else(|| MediaError::Unsupported("no picture".into()))?;
-            let rotation = demuxer.stream_info(stream).rotation;
-            let mut picture = None;
+            let (stream, rotation) = main_picture(demuxer)?;
+            let mut size = None;
             first_frames(demuxer, &[stream], |_, frame| {
-                picture = Some(to_rgba_as_tagged(&frame)?);
+                size = Some((frame.width(), frame.height(), upright_of(&frame, rotation)));
                 Ok(())
             })?;
-            (
-                picture.ok_or_else(|| MediaError::Unsupported("no frame".into()))?,
-                rotation,
-            )
+            size.ok_or_else(|| MediaError::Unsupported("no frame".into()))?
         }
     };
-    Ok(turn(picture, rotation))
+    Ok(if upright.swaps_sides() {
+        (height, width)
+    } else {
+        (width, height)
+    })
+}
+
+/// The main picture stream of a file that is not a tile grid, and its stream's rotation.
+fn main_picture(demuxer: &Demuxer) -> Result<(usize, i32), MediaError> {
+    let stream = demuxer
+        .best_stream(StreamKind::Video)
+        .ok_or_else(|| MediaError::Unsupported("no picture".into()))?;
+    Ok((stream, demuxer.stream_info(stream).rotation))
+}
+
+/// How the single picture decoded into `frame` is shown upright, for [`read_photo`] and
+/// [`photo_size`] alike: as the frame's display matrix says when it has one (FFmpeg puts the
+/// EXIF orientation of a JPEG, PNG, WebP or TIFF there, never on the stream, and a copy of a
+/// HEIC's `irot`), else turned by `stream_rotation`. Never both: a HEIC's frame matrix is its
+/// stream's turn again.
+fn upright_of(frame: &Frame, stream_rotation: i32) -> Upright {
+    // SAFETY: the frame is valid, and its side data lives as long as it; the 36 bytes of the
+    // matrix are copied out at once.
+    let matrix = unsafe {
+        let side = sys::av_frame_get_side_data(
+            frame.raw(),
+            sys::AVFrameSideDataType::AV_FRAME_DATA_DISPLAYMATRIX,
+        );
+        if side.is_null() || (*side).size < 36 {
+            None
+        } else {
+            let bytes = std::slice::from_raw_parts((*side).data, 36);
+            let mut matrix = [0i32; 9];
+            for (value, b) in matrix.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = i32::from_ne_bytes(*b);
+            }
+            Some(matrix)
+        }
+    };
+    match matrix {
+        Some(matrix) => Upright::exif(exif_orientation(&matrix)),
+        None => Upright::turned(stream_rotation),
+    }
+}
+
+/// The EXIF orientation (1 to 8) a display matrix stands for, read as FFmpeg's
+/// `av_exif_matrix_to_orientation` reads it (FFmpeg 9.1, `libavcodec/exif.c`): its turn in
+/// quarters, and a mirror when its determinant is negative. 0 when it has no turn (a singular
+/// matrix).
+fn exif_orientation(matrix: &[i32; 9]) -> i32 {
+    // By [mirrored][quarters of the turn FFmpeg reads, anticlockwise].
+    const ORIENTATIONS: [[i32; 4]; 2] = [[1, 8, 3, 6], [4, 7, 2, 5]];
+    // SAFETY: a matrix of nine values.
+    let rotation = unsafe { sys::av_display_rotation_get(matrix.as_ptr()) };
+    if !rotation.is_finite() {
+        return 0;
+    }
+    let mirrored = (matrix[0] as i64 * matrix[4] as i64 - matrix[1] as i64 * matrix[3] as i64) < 0;
+    let quarters = ((rotation + 0.5) as i32).rem_euclid(360) / 90;
+    ORIENTATIONS[mirrored as usize][quarters as usize]
+}
+
+/// How a stored picture is shown upright: turned clockwise first, then mirrored left to right
+/// (mobile `Thumbnails.readPhoto`: `setRotate`, then `postScale(-1, 1)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Upright {
+    /// 0, 90, 180 or 270 degrees.
+    clockwise: i32,
+    mirror: bool,
+}
+
+impl Upright {
+    /// As EXIF orientation `orientation` (1 to 8) asks; anything else leaves the picture as it
+    /// is stored.
+    fn exif(orientation: i32) -> Self {
+        let (clockwise, mirror) = match orientation {
+            2 => (0, true),
+            3 => (180, false),
+            4 => (180, true),
+            5 => (90, true),
+            6 => (90, false),
+            7 => (270, true),
+            8 => (270, false),
+            _ => (0, false),
+        };
+        Self { clockwise, mirror }
+    }
+
+    /// Turned `clockwise` degrees (90, 180 or 270; anything else leaves it as it is stored).
+    fn turned(clockwise: i32) -> Self {
+        let clockwise = clockwise.rem_euclid(360);
+        Self {
+            clockwise: if matches!(clockwise, 90 | 180 | 270) {
+                clockwise
+            } else {
+                0
+            },
+            mirror: false,
+        }
+    }
+
+    /// Whether the upright picture's width is the stored picture's height.
+    fn swaps_sides(self) -> bool {
+        self.clockwise % 180 != 0
+    }
+
+    fn apply(self, image: RgbaImage) -> RgbaImage {
+        let turned = turn(image, self.clockwise);
+        if self.mirror { mirror(turned) } else { turned }
+    }
 }
 
 /// The tiles of `grid` placed on its canvas, and the picture cut from it.
@@ -179,6 +305,17 @@ fn turn(image: RgbaImage, clockwise: i32) -> RgbaImage {
     }
 }
 
+/// `image` mirrored left to right.
+fn mirror(mut image: RgbaImage) -> RgbaImage {
+    let row = image.width as usize * 4;
+    if row > 0 {
+        for line in image.pixels.chunks_exact_mut(row) {
+            line.as_chunks_mut::<4>().0.reverse();
+        }
+    }
+    image
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +357,78 @@ mod tests {
         assert_eq!(at(&three, 0, 0), [2, 0, 0, 255]);
         assert_eq!(at(&three, 0, 2), [0, 0, 0, 255]);
         assert_eq!(turn(image.clone(), 0).pixels, image.pixels);
+    }
+
+    /// The eight EXIF orientations on a 3 x 2 picture: the size and the four corners, as [x, y]
+    /// of the original, as the EXIF standard shows them (checked against Pillow's
+    /// `ImageOps.exif_transpose`; #110). 2, 4, 5 and 7 mirror the picture as well as turn it.
+    #[test]
+    fn every_exif_orientation_shows_the_picture_upright() {
+        // Top-left, top-right, bottom-left, bottom-right.
+        type Corners = [[u8; 2]; 4];
+        let table: [(i32, (u32, u32), Corners); 8] = [
+            (1, (3, 2), [[0, 0], [2, 0], [0, 1], [2, 1]]),
+            (2, (3, 2), [[2, 0], [0, 0], [2, 1], [0, 1]]),
+            (3, (3, 2), [[2, 1], [0, 1], [2, 0], [0, 0]]),
+            (4, (3, 2), [[0, 1], [2, 1], [0, 0], [2, 0]]),
+            (5, (2, 3), [[0, 0], [0, 1], [2, 0], [2, 1]]),
+            (6, (2, 3), [[0, 1], [0, 0], [2, 1], [2, 0]]),
+            (7, (2, 3), [[2, 1], [2, 0], [0, 1], [0, 0]]),
+            (8, (2, 3), [[2, 0], [2, 1], [0, 0], [0, 1]]),
+        ];
+        for (orientation, size, corners) in table {
+            let upright = Upright::exif(orientation);
+            let shown = upright.apply(numbered(3, 2));
+            assert_eq!((shown.width, shown.height), size, "{orientation}");
+            assert_eq!(upright.swaps_sides(), size.0 == 2, "{orientation}");
+            let (r, b) = (shown.width - 1, shown.height - 1);
+            for ((x, y), [ox, oy]) in [(0, 0), (r, 0), (0, b), (r, b)].into_iter().zip(corners) {
+                assert_eq!(
+                    at(&shown, x, y),
+                    [ox, oy, 0, 255],
+                    "{orientation} at {x}, {y}"
+                );
+            }
+        }
+        // Anything else leaves the picture as it is stored.
+        for orientation in [0, 9, -1] {
+            assert_eq!(Upright::exif(orientation), Upright::exif(1));
+        }
+        // A stream's turn (a HEIC's `irot`) is the orientation that only turns.
+        for (clockwise, orientation) in [(0, 1), (90, 6), (180, 3), (270, 8), (-90, 8), (45, 1)] {
+            assert_eq!(
+                Upright::turned(clockwise),
+                Upright::exif(orientation),
+                "{clockwise}"
+            );
+        }
+    }
+
+    /// A display matrix reads as the EXIF orientation FFmpeg made it from: each value through
+    /// the matrix FFmpeg's `av_exif_orientation_to_matrix` builds (FFmpeg 9.1,
+    /// `libavcodec/exif.c`: a turn, then a left-right flip for 2, 4, 5 and 7) and back.
+    #[test]
+    fn a_display_matrix_reads_as_its_exif_orientation() {
+        for (orientation, angle, flip) in [
+            (1, 0.0, false),
+            (2, 0.0, true),
+            (3, 180.0, false),
+            (4, 180.0, true),
+            (5, 90.0, true),
+            (6, 90.0, false),
+            (7, -90.0, true),
+            (8, -90.0, false),
+        ] {
+            let mut matrix = [0i32; 9];
+            // SAFETY: a matrix of nine values.
+            unsafe {
+                sys::av_display_rotation_set(matrix.as_mut_ptr(), angle);
+                sys::av_display_matrix_flip(matrix.as_mut_ptr(), flip as i32, 0);
+            }
+            assert_eq!(exif_orientation(&matrix), orientation, "{orientation}");
+        }
+        // A singular matrix has no orientation.
+        assert_eq!(exif_orientation(&[0; 9]), 0);
     }
 
     #[test]

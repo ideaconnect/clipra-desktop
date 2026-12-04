@@ -54,6 +54,11 @@ fn every_photo_type_is_a_photo() {
         ("photo-grid.heic", (128, 96)),
         ("photo-rot.heic", (48, 64)),
         ("photo-grid-rot.heic", (96, 128)),
+        // Stored 64 x 48 and marked by their EXIF orientation (6: a quarter turn clockwise;
+        // 5: the same turn and a mirror) to be shown upright as 48 x 64 (#110).
+        ("photo-exif6.jpg", (48, 64)),
+        ("photo-exif5.jpg", (48, 64)),
+        ("photo-exif6.tif", (48, 64)),
     ] {
         let photo = inspect(&media(name)).unwrap();
         assert_eq!(photo.kind, MediaKind::Photo, "{name}");
