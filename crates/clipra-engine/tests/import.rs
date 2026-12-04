@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clipra_engine::import::inspect;
-use clipra_model::MediaKind;
+use clipra_model::{ClipType, MediaAsset, MediaKind};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,4 +34,39 @@ fn a_video_a_sound_and_a_photo() {
     assert_eq!(photo.kind, MediaKind::Photo);
     assert_eq!((photo.width, photo.height), (64, 48));
     assert_eq!(photo.duration_us, 0);
+}
+
+/// Every type the import dialog offers under Photos is a photo of its upright size, placed as a
+/// photo clip (#84). HEIC and AVIF are read by FFmpeg's MP4 demuxer: their brand tells them from
+/// a video. A HEIC grid is its whole picture, not its first tile, and `irot` turns it.
+#[test]
+fn every_photo_type_is_a_photo() {
+    for (name, size) in [
+        ("photo.png", (64, 48)),
+        ("photo.jpg", (64, 48)),
+        ("photo.webp", (64, 48)),
+        ("photo-alpha.webp", (64, 48)),
+        ("photo.bmp", (64, 48)),
+        ("photo.tif", (64, 48)),
+        ("photo.gif", (64, 48)),
+        ("photo.avif", (64, 48)),
+        ("photo.heic", (64, 48)),
+        ("photo-grid.heic", (128, 96)),
+        ("photo-rot.heic", (48, 64)),
+        ("photo-grid-rot.heic", (96, 128)),
+    ] {
+        let photo = inspect(&media(name)).unwrap();
+        assert_eq!(photo.kind, MediaKind::Photo, "{name}");
+        assert_eq!((photo.width, photo.height), size, "{name}");
+        // Photos are stored upright.
+        assert_eq!(photo.rotation, 0, "{name}");
+        assert_eq!(photo.duration_us, 0, "{name}");
+        let clip = photo.clip_at("c", 0);
+        assert_eq!(clip.r#type, ClipType::Photo, "{name}");
+        assert_eq!(clip.duration_us, MediaAsset::PHOTO_DURATION_US, "{name}");
+    }
+    // HEVC in MP4 with an MP4 brand, a HEIC's nearest neighbour, stays a video.
+    let video = inspect(&media("small-hevc.mp4")).unwrap();
+    assert_eq!(video.kind, MediaKind::Video);
+    assert!(video.duration_us > 0);
 }

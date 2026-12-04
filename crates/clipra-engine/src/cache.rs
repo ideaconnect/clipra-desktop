@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use clipra_media::{
-    AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind, VideoDecoder, fit,
-    to_rgba,
+    AudioDecoder, CHANNELS, Demuxer, MediaError, RgbaImage, SAMPLE_RATE, StreamKind, VideoDecoder,
+    fit, read_photo, to_rgba,
 };
-use clipra_model::{VoiceCleanup, VoiceEngine};
+use clipra_model::{MediaKind, VoiceCleanup, VoiceEngine};
 
 /// Thumbnails fit a 320 px box (mobile `THUMBNAIL_SIZE`).
 pub const THUMBNAIL_SIZE: u32 = 320;
@@ -227,7 +227,11 @@ pub(crate) fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result
 
 /// The frame of `path` at `time_us` (or the first after it), decoded in software.
 pub(crate) fn frame_at(path: &Path, time_us: i64) -> Result<clipra_media::Frame, MediaError> {
-    let mut demuxer = Demuxer::open(path)?;
+    frame_in(Demuxer::open(path)?, time_us)
+}
+
+/// The frame of the open file at `time_us` (or the first after it), decoded in software.
+fn frame_in(mut demuxer: Demuxer, time_us: i64) -> Result<clipra_media::Frame, MediaError> {
     let stream = demuxer
         .best_stream(StreamKind::Video)
         .ok_or_else(|| MediaError::Unsupported("no picture".into()))?;
@@ -264,6 +268,41 @@ pub(crate) fn frame_at(path: &Path, time_us: i64) -> Result<clipra_media::Frame,
     }
 }
 
+/// What a file shows at a time, decoded in software: a video's frame, or a photo's whole
+/// picture, upright ([`read_photo`]: a HEIC grid put together, turned by its `irot`).
+pub(crate) enum Decoded {
+    Frame(clipra_media::Frame),
+    Photo(RgbaImage),
+}
+
+impl Decoded {
+    /// The picture's width and height.
+    pub(crate) fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Frame(frame) => (frame.width() as u32, frame.height() as u32),
+            Self::Photo(photo) => (photo.width, photo.height),
+        }
+    }
+
+    /// The picture scaled to `width` x `height`, RGBA.
+    pub(crate) fn to_rgba(&self, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
+        match self {
+            Self::Frame(frame) => to_rgba(frame, width, height),
+            Self::Photo(photo) => photo.scaled(width, height),
+        }
+    }
+}
+
+/// What `path` shows at `time_us`: a photo's one picture whatever the time, or a video's frame
+/// at `time_us` (or the first after it).
+pub(crate) fn decoded_at(path: &Path, time_us: i64) -> Result<Decoded, MediaError> {
+    let mut demuxer = Demuxer::open(path)?;
+    if crate::import::kind_of(&demuxer)? == MediaKind::Photo {
+        return read_photo(&mut demuxer).map(Decoded::Photo);
+    }
+    frame_in(demuxer, time_us).map(Decoded::Frame)
+}
+
 /// The picture of `path` at `time_us` (a photo's only one), fitting a `max_side` box: what
 /// Color's Auto looks at (#28; mobile `Thumbnails.still`). Not cached.
 pub fn still(
@@ -271,9 +310,10 @@ pub fn still(
     time_us: i64,
     max_side: u32,
 ) -> Result<clipra_media::RgbaImage, MediaError> {
-    let frame = frame_at(path, time_us.max(0))?;
-    let (w, h) = fit(frame.width() as u32, frame.height() as u32, max_side);
-    to_rgba(&frame, w, h)
+    let picture = decoded_at(path, time_us.max(0))?;
+    let (width, height) = picture.size();
+    let (w, h) = fit(width, height, max_side);
+    picture.to_rgba(w, h)
 }
 
 /// Where a video's thumbnail is taken, in order, until one is not dark: the start, then a little
@@ -290,15 +330,16 @@ pub fn thumbnail(cache: &MediaCache, media_id: &str, path: &Path) -> Result<Path
     }
     let mut tries = Vec::new();
     for at in THUMBNAIL_TRIES_US {
-        // A photo has one picture: it cannot seek, and the first try is all there is.
-        let Ok(frame) = frame_at(path, at) else {
+        let Ok(decoded) = decoded_at(path, at) else {
             break;
         };
-        let (w, h) = fit(frame.width() as u32, frame.height() as u32, THUMBNAIL_SIZE);
-        let picture = to_rgba(&frame, w, h)?;
+        let (width, height) = decoded.size();
+        let (w, h) = fit(width, height, THUMBNAIL_SIZE);
+        let picture = decoded.to_rgba(w, h)?;
         let level = mean_level(&picture);
         tries.push((level, picture));
-        if level >= DARK_LEVEL {
+        // A photo has one picture: the first try is all there is.
+        if level >= DARK_LEVEL || matches!(decoded, Decoded::Photo(_)) {
             break;
         }
     }
@@ -472,6 +513,24 @@ mod tests {
     }
 
     #[test]
+    fn a_heic_still_is_whole_and_upright() {
+        let reference = image::open(media("photo-grid-reference.png"))
+            .unwrap()
+            .into_rgba8();
+        // What Color's Auto looks at: the grid put together and turned by its `irot` (a quarter
+        // anticlockwise), so the picture's bottom-left (red) is at the bottom-right, where a
+        // clockwise turn would show its top-right (cyan).
+        let picture = still(&media("photo-grid-rot.heic"), 0, 400).unwrap();
+        assert_eq!((picture.width, picture.height), (96, 128));
+        let i = ((125 * picture.width + 93) * 4) as usize;
+        let (got, want) = (&picture.pixels[i..i + 4], reference.get_pixel(2, 93).0);
+        assert!(
+            got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 16),
+            "{got:?} for {want:?}"
+        );
+    }
+
+    #[test]
     fn thumbnails_filmstrips_and_waveforms_are_made_once() {
         let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
         let cache = MediaCache::new(&root);
@@ -483,6 +542,19 @@ mod tests {
         // A photo's thumbnail keeps it small (64 x 48 fits the box already).
         let photo = thumbnail(&cache, "p", &media("photo.png")).unwrap();
         assert_eq!(image::open(&photo).unwrap().width(), 64);
+        // A HEIC grid's thumbnail is its whole picture, not its first tile (#84): the top-right
+        // corner is in the second tile.
+        let reference = image::open(media("photo-grid-reference.png"))
+            .unwrap()
+            .into_rgba8();
+        let grid = thumbnail(&cache, "g", &media("photo-grid.heic")).unwrap();
+        let grid = image::open(&grid).unwrap().into_rgba8();
+        assert_eq!(grid.dimensions(), (128, 96));
+        let (got, want) = (grid.get_pixel(125, 2), reference.get_pixel(125, 2));
+        assert!(
+            got.0.iter().zip(want.0).all(|(a, b)| a.abs_diff(b) <= 16),
+            "{got:?} for {want:?}"
+        );
 
         let wave = waveform(&cache, "t", &media("tone-440-44k.m4a"))
             .unwrap()

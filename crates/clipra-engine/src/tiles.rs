@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use clipra_gpu::{SharedDevice, wgpu};
-use clipra_media::{MediaError, RgbaImage, to_rgba};
+use clipra_media::{MediaError, RgbaImage};
 use clipra_model::{Easing, Effect, Filters, Fit, TextSpec, Transform, Transitions};
 use clipra_text::TextRenderer;
 
-use crate::cache::{MediaCache, frame_at, write_jpeg};
+use crate::cache::{MediaCache, decoded_at, write_jpeg};
 use crate::render::timeline::{
     Picture, Region, RenderClip, RenderLayer, RenderSource, RenderTimeline, RenderTransition,
 };
@@ -50,15 +50,16 @@ pub fn still(
     if out.exists() {
         return Ok(out);
     }
-    let frame = frame_at(path, time_us.max(0))?;
-    let (fw, fh) = (frame.width().max(1) as u32, frame.height().max(1) as u32);
+    let picture = decoded_at(path, time_us.max(0))?;
+    let (fw, fh) = picture.size();
+    let (fw, fh) = (fw.max(1), fh.max(1));
     // Scaled to cover the tile, then its middle kept.
     let scale = (width as f64 / fw as f64).max(height as f64 / fh as f64);
     let (sw, sh) = (
         ((fw as f64 * scale).ceil() as u32).max(width),
         ((fh as f64 * scale).ceil() as u32).max(height),
     );
-    let scaled = to_rgba(&frame, sw, sh)?;
+    let scaled = picture.to_rgba(sw, sh)?;
     write_jpeg(&out, &centre_crop(&scaled, width, height))?;
     Ok(out)
 }

@@ -13,12 +13,17 @@ const PHOTO_FORMATS: &[&str] = &[
     "png_pipe",
     "jpeg_pipe",
     "webp_pipe",
-    "heif",
-    "avif",
     "bmp_pipe",
     "tiff_pipe",
     "gif",
     "jpegxl_pipe",
+];
+
+/// Major brands of a still image in an ISO base media file (HEIF, HEIC and AVIF), which FFmpeg
+/// reads with its MP4 demuxer. The brands of image sequences (`msf1`, `hevc`, `hevx`, `avis`)
+/// mark timed tracks: those files are videos.
+const PHOTO_BRANDS: &[&str] = &[
+    "heic", "heix", "heim", "heis", "mif1", "mif2", "avif", "avci",
 ];
 
 pub use clipra_platform::{file_uri, uri_path};
@@ -27,19 +32,11 @@ pub use clipra_platform::{file_uri, uri_path};
 pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
     let (id, size) = fingerprint(path)?;
     let demuxer = Demuxer::open(path)?;
-    let format = demuxer.format_name();
     let video = demuxer
         .best_stream(StreamKind::Video)
         .map(|i| demuxer.stream_info(i));
     let audio = demuxer.best_stream(StreamKind::Audio);
-    let is_photo = format.split(',').any(|f| PHOTO_FORMATS.contains(&f));
-    let kind = match (&video, is_photo) {
-        (Some(_), true) => MediaKind::Photo,
-        (Some(v), false) if !v.attached_picture => MediaKind::Video,
-        _ if audio.is_some() => MediaKind::Audio,
-        (Some(_), _) => MediaKind::Photo,
-        (None, _) => return Err(MediaError::Unsupported("no picture or sound".into())),
-    };
+    let kind = kind_of(&demuxer)?;
     let mut asset = MediaAsset::new(id, file_uri(path), kind);
     asset.display_name = path
         .file_name()
@@ -49,15 +46,23 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
     if let Some(v) = &video
         && kind != MediaKind::Audio
     {
+        // A tile grid (a phone's HEIC) is the picture: the stream picked is one of its tiles.
+        let (width, height, rotation) = match demuxer.tile_grid() {
+            Some(grid) => (grid.width, grid.height, grid.rotation),
+            None => (v.width, v.height, v.rotation),
+        };
         // Photos are stored upright, as they are drawn; videos keep their rotation.
-        let swap = v.rotation % 180 != 0;
-        if kind == MediaKind::Photo && swap {
-            asset.width = v.height;
-            asset.height = v.width;
+        let swap = rotation % 180 != 0;
+        if kind == MediaKind::Photo {
+            (asset.width, asset.height) = if swap {
+                (height, width)
+            } else {
+                (width, height)
+            };
         } else {
-            asset.width = v.width;
-            asset.height = v.height;
-            asset.rotation = v.rotation;
+            asset.width = width;
+            asset.height = height;
+            asset.rotation = rotation;
         }
     }
     if kind != MediaKind::Photo {
@@ -71,6 +76,29 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
             .unwrap_or(0);
     }
     Ok(asset)
+}
+
+/// What the open file is: a photo when its container holds a still picture (an image format,
+/// or the MP4 family with an image brand), else a video when it has a picture that is not cover
+/// art, else a sound; a file with only cover art is a photo.
+pub(crate) fn kind_of(demuxer: &Demuxer) -> Result<MediaKind, MediaError> {
+    let video = demuxer
+        .best_stream(StreamKind::Video)
+        .map(|i| demuxer.stream_info(i));
+    let audio = demuxer.best_stream(StreamKind::Audio);
+    let format = demuxer.format_name();
+    let is_photo = format.split(',').any(|f| PHOTO_FORMATS.contains(&f))
+        || (format.split(',').any(|f| f == "mp4")
+            && demuxer
+                .metadata("major_brand")
+                .is_some_and(|b| PHOTO_BRANDS.contains(&b.as_str())));
+    Ok(match (&video, is_photo) {
+        (Some(_), true) => MediaKind::Photo,
+        (Some(v), false) if !v.attached_picture => MediaKind::Video,
+        _ if audio.is_some() => MediaKind::Audio,
+        (Some(_), _) => MediaKind::Photo,
+        (None, _) => return Err(MediaError::Unsupported("no picture or sound".into())),
+    })
 }
 
 /// The recording date a container holds ("2026-11-05T14:30:00.000000Z", UTC), in milliseconds;
