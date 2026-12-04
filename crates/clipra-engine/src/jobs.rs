@@ -374,6 +374,11 @@ mod tests {
         assert!(jobs.add_in_turns("d", Priority::Now, media(), quick("d")));
         assert!(jobs.add("thumbnail", Priority::Background, quick("thumbnail")));
         assert_eq!(Ok("thumbnail"), runs.recv_timeout(WAIT));
+        // The thumbnail's worker counts it until its `end`, a moment after it reported.
+        let until = std::time::Instant::now() + WAIT;
+        while jobs.pending() != 4 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(4, jobs.pending());
         // Taken out while it waits: it never runs, and its key is free again.
         assert!(jobs.remove("d"));
