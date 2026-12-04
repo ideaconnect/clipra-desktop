@@ -46,31 +46,54 @@ impl From<Result<(Status, Release), CheckError>> for UpdateOutcome {
     }
 }
 
-/// What Settings shows for `outcome` of the build `version` (without the development mark):
-/// the state, the message and the release page to open.
-pub fn update_view(outcome: &UpdateOutcome, version: &str) -> (UpdateCheck, String, String) {
+/// What Settings shows for `outcome` of `build`: the state, the message and the release page
+/// to open. The build decides first: a development build always shows its build instead of
+/// comparing; a release build's `Status` then picks between up to date, available, ahead and
+/// unknown.
+pub fn update_view(outcome: &UpdateOutcome, build: &Build) -> (UpdateCheck, String, String) {
     match outcome {
         UpdateOutcome::Checking => (UpdateCheck::Checking, String::new(), String::new()),
-        UpdateOutcome::Found(Status::UpToDate, _) => (
-            UpdateCheck::UpToDate,
-            tr("Clipra is up to date"),
-            String::new(),
-        ),
-        UpdateOutcome::Found(Status::UpdateAvailable(release), _) => (
-            UpdateCheck::Available,
-            trf("Clipra {} is available", &[&tag_version(&release.tag)]),
-            release_page(release),
-        ),
-        // Development builds show their build instead of comparing (spec section 22); a
-        // pre-release newer than the latest release is shown the same way.
-        UpdateOutcome::Found(Status::Ahead | Status::Unknown, latest) => (
-            UpdateCheck::Development,
-            trf(
-                "This is a development build ({}). The latest release is {}.",
-                &[&version, &tag_version(&latest.tag)],
+        UpdateOutcome::Found(status, latest) => match build {
+            // A development build shows its build instead of comparing, whatever the check
+            // found (spec section 22).
+            Build::Development(_) => (
+                UpdateCheck::Development,
+                trf(
+                    "This is a development build ({}). The latest release is {}.",
+                    &[&build.version(), &tag_version(&latest.tag)],
+                ),
+                release_page(latest),
             ),
-            release_page(latest),
-        ),
+            Build::Release(_) => match status {
+                Status::UpToDate => (
+                    UpdateCheck::UpToDate,
+                    tr("Clipra is up to date"),
+                    String::new(),
+                ),
+                Status::UpdateAvailable(release) => (
+                    UpdateCheck::Available,
+                    trf("Clipra {} is available", &[&tag_version(&release.tag)]),
+                    release_page(release),
+                ),
+                // A release build newer than the latest published release: a pre-release of
+                // the next version, or a final release installed from its draft before
+                // publishing (spec section 22).
+                Status::Ahead => (
+                    UpdateCheck::Ahead,
+                    trf(
+                        "Clipra {} is newer than the latest published release ({}).",
+                        &[&build.version(), &tag_version(&latest.tag)],
+                    ),
+                    release_page(latest),
+                ),
+                // A release build whose latest tag cannot be read as a version.
+                Status::Unknown => (
+                    UpdateCheck::Unknown,
+                    trf("The latest release is {}.", &[&tag_version(&latest.tag)]),
+                    release_page(latest),
+                ),
+            },
+        },
         UpdateOutcome::NoRelease => (
             UpdateCheck::NoRelease,
             tr("No release has been published yet."),
@@ -333,7 +356,7 @@ fn pick_export_default(
 fn show_update(ui: &Rc<Ui>) {
     let state = ui.window.global::<SettingsState>();
     let (check, message, url) = UPDATE.with_borrow(|u| match u {
-        Some(outcome) => update_view(outcome, BUILD.version()),
+        Some(outcome) => update_view(outcome, &BUILD),
         None => (UpdateCheck::Idle, String::new(), String::new()),
     });
     state.set_update(check);
@@ -515,7 +538,7 @@ mod tests {
         let latest = release("v1.2.0");
         let (check, message, url) = update_view(
             &UpdateOutcome::Found(Status::UpdateAvailable(latest.clone()), latest.clone()),
-            "1.1.0",
+            &Build::Release("1.1.0".into()),
         );
         assert_eq!(check, UpdateCheck::Available);
         assert_eq!(message, "Clipra 1.2.0 is available");
@@ -523,7 +546,7 @@ mod tests {
 
         let (check, message, url) = update_view(
             &UpdateOutcome::Found(Status::UpToDate, latest.clone()),
-            "1.2.0",
+            &Build::Release("1.2.0".into()),
         );
         assert_eq!(check, UpdateCheck::UpToDate);
         assert_eq!(message, "Clipra is up to date");
@@ -531,7 +554,7 @@ mod tests {
 
         let (check, message, _) = update_view(
             &UpdateOutcome::Found(Status::Unknown, latest.clone()),
-            "dev",
+            &Build::Development("dev".into()),
         );
         assert_eq!(check, UpdateCheck::Development);
         assert_eq!(
@@ -540,17 +563,85 @@ mod tests {
         );
 
         assert_eq!(
-            update_view(&UpdateOutcome::Failed, "1.0.0").0,
+            update_view(&UpdateOutcome::Failed, &Build::Release("1.0.0".into())).0,
             UpdateCheck::Failed
         );
         assert_eq!(
-            update_view(&UpdateOutcome::NoRelease, "1.0.0").1,
+            update_view(&UpdateOutcome::NoRelease, &Build::Release("1.0.0".into())).1,
             "No release has been published yet."
         );
         assert_eq!(
-            update_view(&UpdateOutcome::Checking, "1.0.0").0,
+            update_view(&UpdateOutcome::Checking, &Build::Release("1.0.0".into())).0,
             UpdateCheck::Checking
         );
+    }
+
+    /// A release build newer than the latest published release (a release candidate, or a
+    /// final release installed from its draft before publishing, spec section 22) gets its own
+    /// answer; so does a release build whose latest tag is not a version.
+    #[test]
+    fn a_release_build_ahead_of_or_unknown_against_the_latest_release() {
+        let json = format!(r#"{{"tag_name":"v1.2.2","html_url":"{RELEASES_URL}/tag/v1.2.2"}}"#);
+        let github = |_: &str| Ok((200, json.clone()));
+        let latest = release("v1.2.2");
+
+        let candidate = Build::new(Some("1.2.3-rc.1"), "1.2.3");
+        let outcome = UpdateOutcome::from(updates::check_with(&candidate, &github));
+        assert_eq!(
+            update_view(&outcome, &candidate),
+            (
+                UpdateCheck::Ahead,
+                "Clipra 1.2.3-rc.1 is newer than the latest published release (1.2.2).".to_string(),
+                latest.url.clone(),
+            )
+        );
+
+        // The draft case (publishing step 7): a final release installed before its draft
+        // release is published is ahead of the latest published one too.
+        let draft_install = Build::new(Some("1.2.3"), "1.2.3");
+        let outcome = UpdateOutcome::from(updates::check_with(&draft_install, &github));
+        assert_eq!(
+            update_view(&outcome, &draft_install),
+            (
+                UpdateCheck::Ahead,
+                "Clipra 1.2.3 is newer than the latest published release (1.2.2).".to_string(),
+                latest.url.clone(),
+            )
+        );
+
+        let nightly_json =
+            format!(r#"{{"tag_name":"nightly","html_url":"{RELEASES_URL}/tag/nightly"}}"#);
+        let nightly_github = |_: &str| Ok((200, nightly_json.clone()));
+        let nightly = release("nightly");
+        let release_build = Build::new(Some("1.2.3"), "1.2.3");
+        let outcome = UpdateOutcome::from(updates::check_with(&release_build, &nightly_github));
+        assert_eq!(
+            update_view(&outcome, &release_build),
+            (
+                UpdateCheck::Unknown,
+                "The latest release is nightly.".to_string(),
+                nightly.url.clone(),
+            )
+        );
+    }
+
+    /// `Build::status` never gives a development build `Ahead`: `update_view` is handed the
+    /// shape directly here, to check that the build decides before the status does, whatever
+    /// status an outcome carries.
+    #[test]
+    fn a_development_build_shows_its_build_even_given_an_ahead_or_unknown_status() {
+        let latest = release("v1.2.0");
+        let development = Build::Development("1.2.3".into());
+        for status in [Status::Ahead, Status::Unknown] {
+            let (check, message, url) =
+                update_view(&UpdateOutcome::Found(status, latest.clone()), &development);
+            assert_eq!(check, UpdateCheck::Development);
+            assert_eq!(
+                message,
+                "This is a development build (1.2.3). The latest release is 1.2.0."
+            );
+            assert_eq!(url, latest.url);
+        }
     }
 
     /// A build with `CLIPRA_VERSION` is a release and compares; any other build is a
@@ -569,7 +660,7 @@ mod tests {
             UpdateOutcome::Found(Status::UpToDate, latest.clone())
         );
         assert_eq!(
-            update_view(&outcome, release_build.version()),
+            update_view(&outcome, &release_build),
             (
                 UpdateCheck::UpToDate,
                 "Clipra is up to date".to_string(),
@@ -585,7 +676,7 @@ mod tests {
             UpdateOutcome::Found(Status::Unknown, latest.clone())
         );
         assert_eq!(
-            update_view(&outcome, development.version()),
+            update_view(&outcome, &development),
             (
                 UpdateCheck::Development,
                 "This is a development build (0.1.0). The latest release is 0.1.0.".to_string(),
@@ -601,7 +692,7 @@ mod tests {
         let beta = Build::new(Some("0.1.0-beta.1"), "0.1.0");
         let (check, message, _) = update_view(
             &UpdateOutcome::from(updates::check_with(&beta, &github)),
-            beta.version(),
+            &beta,
         );
         assert_eq!(check, UpdateCheck::Available);
         assert_eq!(message, "Clipra 0.1.0 is available");
@@ -615,7 +706,7 @@ mod tests {
         };
         let (_, _, url) = update_view(
             &UpdateOutcome::Found(Status::UpdateAvailable(elsewhere.clone()), elsewhere),
-            "1.0.0",
+            &Build::Release("1.0.0".into()),
         );
         assert_eq!(url, RELEASES_URL);
     }

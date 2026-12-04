@@ -35,7 +35,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 pub enum Status {
     UpToDate,
     UpdateAvailable(Release),
-    /// A build newer than the latest release (a pre-release of the next version).
+    /// A build newer than the latest release: a pre-release of the next version, or a final
+    /// release installed from its draft before publishing.
     Ahead,
     /// A development build, or a version that cannot be compared.
     Unknown,

@@ -280,7 +280,7 @@ Screens: all `Tablet*` boards.
 
 - Settings, About shows the running version and a "Check for updates" button. Nothing is checked automatically or in the background.
 - About also has Open-source licenses, Releases on GitHub and Support Clipra (section 17).
-- A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page; a pre-release of X is older than X. Development builds show their build instead of comparing.
+- A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page; a pre-release of X is older than X. A release build newer than the latest published release (a release candidate, or a release installed from its draft before publishing) shows "Clipra X is newer than the latest published release (Y)."; a release build that cannot be compared with the latest release shows "The latest release is Y." Development builds show their build instead of comparing.
 - Desktop: a build is a release when `cargo xtask package` or the Flatpak built it (with `CLIPRA_VERSION`). Any other build is a development build: About shows its version with "(development build)", and Check for updates still asks GitHub but answers "This is a development build (version). The latest release is X."
 - In the Flatpak build the result adds "Update from your software centre".
 
