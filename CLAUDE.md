@@ -14,10 +14,10 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 |---|---|
 | `docs/product/spec.md` | What every feature does, with the design's numbers and the desktop differences |
 | `docs/architecture.md` | Crates, threads, engine, audio, text, AI, platform, testing |
-| `docs/adr/` | Decisions: stack, license policy, project format, media engine, AI runtimes, support tiers and packaging |
+| `docs/adr/` | Decisions: stack, license policy, project format, media engine, AI runtimes, support tiers and packaging, Wayland drops through the clipboard |
 | `docs/research/` | The research behind the ADRs (mobile inventory, desktop stack) |
 | `docs/plan/ROADMAP.md` | Milestones M0 to M11 and their tasks, with status |
-| `scripts/plan/` | `issues.json` (the plan as data) and `publish.py` (creates the issues and the project) |
+| `scripts/plan/` | `plan.py` (the plan; regenerates `issues.json` and `docs/plan/ROADMAP.md`), `status.json` (task status), `publish.py` (creates the issues and the project from `issues.json`) |
 | `design/` | The visual spec copied from mobile: tablet boards, states, static HTML, canvas sources, tokens, icons, fonts, logo |
 | `GLOSSARY.md` | The domain words. Use them in code, docs and UI |
 | `crates/` | The Cargo workspace (see `docs/architecture.md`, section 2) |
@@ -38,7 +38,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 
 ## Coding rules
 
-- **Portable to Windows.** OS-specific code lives only in `clipra-platform`, behind traits; everything else uses `std`, `directories`-style helpers and portable crates. No hardcoded `/` paths, no Linux-only syscalls outside `clipra-platform`. CI builds the workspace on Windows.
+- **Portable to Windows.** OS-specific code lives only in `clipra-platform`, behind portable functions: no other crate uses OS APIs (`std::os`, system calls, Unix sockets, portals, D-Bus). Elsewhere a check of the target OS (`cfg!`, `#[cfg]`, a build script's `CARGO_CFG_TARGET_OS`) may only pick a value per platform (a shared library's file name, the libraries a build script links, which pinned download applies, the developer cache's folder in a test) or limit a test to the platforms it runs on. The rule covers `crates/`, not `xtask/` (a developer tool, not shipped). Everything else uses `std`, `directories`-style helpers and portable crates. No hardcoded `/` paths, no Linux-only syscalls outside `clipra-platform`. CI builds the workspace on Windows.
 - **Portable to NVIDIA and Intel.** Query GPU capabilities at run time (`GpuCaps`); never branch on a vendor or driver name to choose behaviour. Prefer core Vulkan and KHR extensions.
 - **Crate boundaries.** `clipra-model` is pure (no I/O, threads or GPU). Only `clipra-ui` uses Slint. `clipra-engine` never depends on the UI.
 - **Hardware acceleration first.** Decode, compositing and encode on the GPU; software fallbacks exist but are never the default when hardware works. AI runs on the GPU unless a benchmark shows the CPU is faster (ADR 0005).
@@ -60,7 +60,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 - `clipra-ml` loads ONNX Runtime 1.31 at run time (ADR 0005): `cargo xtask onnxruntime` builds it once from source with the WebGPU provider (about half an hour; needs `git`, `patch` and Python 3 besides the packages above) into `~/.cache/clipra-dev/onnxruntime`. Without it the ONNX tests skip; `CLIPRA_NO_ONNX=1` turns it off. The DeepFilterNet and vision tests download their model and test portrait with `CLIPRA_FETCH_MODELS=1`. `cargo xtask models` converts the MediaPipe models in `assets/models/` (needs `uv`).
 - `cargo test --workspace` runs the unit and golden tests (set `WGPU_ADAPTER_NAME=llvmpipe` or use `VK_DRIVER_FILES` with lavapipe to test without a GPU).
 - `CLIPRA_HIDE_VULKAN_VIDEO=encode` hides Vulkan Video encode from the app (`GpuCaps`), so the export screen and the encoders take the fallbacks (VA-API, then software), to try them on a machine that has Vulkan Video. `decode` does the same for decoding: the decoders, proxies (Auto) and the first-run notice take VA-API, then software. FFmpeg's device is unchanged; the log says what is hidden. `dmabuf` in the list (`encode,decode,dmabuf`) also hides dma-buf sharing, so VA-API encoders take their frames in memory instead of as Vulkan images, and VA-API's decoded frames are copied through memory instead of imported. On the reference machine a VA-API encode after another one in the same process can fault the GPU and abort the app, a Mesa bug (#58, `docs/architecture.md` section 4).
-- `cargo xtask` lists the developer tasks (FFmpeg build, model conversion, goldens, hardware tests, budgets, packaging).
+- `cargo xtask` alone prints the developer tasks and their options: `theme`, `ffmpeg`, `package`, `desktop`, `flatpak-sources`, `licenses`, `budgets`, `onnxruntime`, `models` and `mcp`.
 - `cargo xtask mcp` is an MCP server (stdio) with a tool for every task of the Makefile and of `cargo xtask`, the release checks and the Flatpak; `.mcp.json` registers it as `clipra-dev`. See `docs/agents/mcp.md`.
 - `clipra --mcp` is the app's own MCP server: a tool for each editing feature (projects, media, timeline, look, Follow face, Auto-reframe, text, captions, frames, export, AI models), acting in the open window or headless (`clipra-control`); `.mcp.json` registers it as `clipra`. See `docs/agents/control.md`, whose "Not covered yet" lists the few without one.
 

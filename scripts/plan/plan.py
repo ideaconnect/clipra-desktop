@@ -3,7 +3,7 @@
 
 Run `python3 scripts/plan/plan.py` to regenerate `scripts/plan/issues.json` (read by publish.py)
 and `docs/plan/ROADMAP.md`. Edit the plan here, not in the generated files. Task status lives in
-STATUS below and is shown in the roadmap.
+`scripts/plan/status.json` (loaded into STATUS below) and is shown in the roadmap.
 """
 import json, os
 
@@ -29,7 +29,7 @@ TASKS = [
     # M0
     ("M0-workspace", "M0", "Create the Cargo workspace and crate skeletons",
      "Set up the workspace of docs/architecture.md section 2 with a rust-toolchain file, shared lints and an xtask crate.",
-     ["`cargo build --workspace` and `cargo test --workspace` pass", "Every crate of the architecture exists with a README line and a doc comment", "The dependency rules hold (only clipra-ui uses Slint, only clipra-platform has cfg(target_os))"], []),
+     ["`cargo build --workspace` and `cargo test --workspace` pass", "Every crate of the architecture exists with a README line and a doc comment", "The dependency rules hold (only clipra-ui uses Slint; in crates/, OS APIs only in clipra-platform, and elsewhere a check of the target OS only picks a value per platform or limits a test to the platforms it runs on)"], []),
     ("M0-ci", "M0", "Set up CI: format, lint, tests, licenses and a Windows build",
      "GitHub Actions on every pull request and on main.",
      ["Linux job runs fmt, clippy -D warnings, tests and cargo-deny", "Windows job builds the workspace and runs the GPU-free tests", "A pull request is ready only when CI is green"], ["M0-workspace"]),

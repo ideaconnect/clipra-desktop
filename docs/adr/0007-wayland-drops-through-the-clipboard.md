@@ -22,4 +22,4 @@ The spec (sections 2 and 3.1) has media dragged from the file manager onto the m
 - Drops work on Wayland now, on every compositor, with the pointer's place, without waiting for Slint and winit 0.31.
 - When Slint moves to another `smithay-clipboard`, the copy moves to that version with the `drop` module, or goes, if Slint then passes drops on to the app.
 - When Slint passes Wayland drops on itself (winit 0.31), this record is superseded: the copy goes and `clipra-platform` takes the drops from winit's events, as on the other platforms. Until then a winit 0.31 drag and drop would be a second taker of the same drags, so the move to it reviews this record.
-- The copy is a shipped crate like the others: in the licenses screen and the SBOM (`cargo xtask licenses`, `cargo xtask sbom` list it from `third_party`) and in `docs/third-party.md`.
+- The copy is a shipped crate like the others: in the licenses screen and the SBOM (`cargo xtask licenses`, `cargo xtask package` list it from `third_party`) and in `docs/third-party.md`.
