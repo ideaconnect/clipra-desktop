@@ -1,12 +1,18 @@
 //! Keyboard and screen reader tests (spec 3.1 and 23), on Slint's headless testing backend.
 //!
 //! - Every control on every screen and dialog has a role and a name, as AccessKit hands them to
-//!   Orca; decorative pictures are hidden from it.
+//!   Orca; decorative pictures are hidden from it. The audit also runs with the window 3000 px
+//!   tall, so a control a screen's own scrolling hides at 1280 × 800 (a tab, a radio or a switch
+//!   row below the fold) is checked too: the testing backend's element search skips anything
+//!   clipped away.
 //! - Tab reaches the controls of each screen in reading order, each one shows a focus ring, and
 //!   Tab comes back round to the shortcuts.
 //! - Dialogs keep the keyboard while they are open, Esc closes them, and the keyboard goes back
 //!   to where it was, so Space plays again.
 //! - Text fields keep their keys from the editor shortcuts, and the reverse.
+//!
+//! Left out on purpose: the developer-only windows (`SpikeWindow`, `TimelineSpikeWindow`,
+//! `TimelineTestWindow` in `app.slint`), which never ship.
 //!
 //! The focused control is read the way the AccessKit adapter reads it: the focus item, then the
 //! nearest accessible element up from it. Finding elements needs the UI's debug info, which
@@ -210,8 +216,23 @@ fn is_control(role: AccessibleRole) -> bool {
 }
 
 /// Every control on screen has a name, and pictures either say what they show or are hidden
-/// from screen readers.
+/// from screen readers, at the window's current height and again at 3000 px tall (so a control
+/// a screen's own scrolling hides is checked too; the testing backend's element search skips
+/// anything clipped away). The window goes back to the height it had before, read before the
+/// change rather than reset to `WIDTH, HEIGHT`, so a caller that picked its own size keeps it.
 fn audit(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
+    audit_shown(app, screen, problems);
+    let size = app.window().size();
+    app.window()
+        .set_size(slint::LogicalSize::new(WIDTH, 3000.0));
+    settle(app);
+    audit_shown(app, &format!("{screen} (3000 px tall)"), problems);
+    app.window().set_size(size);
+    settle(app);
+}
+
+/// `audit`'s checks, at whatever size the window currently is.
+fn audit_shown(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
     settle(app);
     for e in app.root_element().query_descendants().find_all() {
         let Some(role) = e.accessible_role() else {
@@ -679,6 +700,24 @@ fn every_control_has_a_role_and_a_name() {
     audit(&app, "Delete project", &mut problems);
     h.set_dialog(HomeDialog::None);
 
+    // The end of the first run: "Free software runs on coffee" (#101). Home's own support bar
+    // shares two of the question's button names, so "Not now" (unique to the question) is the
+    // one to check for.
+    let support = app.global::<SupportState>();
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Not now").count(),
+        0
+    );
+    support.set_asking(true);
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Not now").count(),
+        1
+    );
+    audit(&app, "Support question", &mut problems);
+    support.set_asking(false);
+    settle(&app);
+
     editor_sample(&app);
     let e = app.global::<EditorState>();
     let i = app.global::<InspectorState>();
@@ -756,6 +795,59 @@ fn every_control_has_a_role_and_a_name() {
     c.set_ask_import(true);
     audit(&app, "Replace the captions", &mut problems);
     c.set_ask_import(false);
+
+    // Editing a word (#101): "Split caption here" is unique to the word bar (the toolbar's own
+    // button is named "Split caption", not "... here"); "Merge with next" is not checked here,
+    // since the captions toolbar has one of its own and is on screen too.
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Split caption here").count(),
+        0
+    );
+    c.set_picked_word("made".into());
+    c.set_can_split(true);
+    c.set_can_merge(true);
+    c.set_picking(true);
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Split caption here").count(),
+        1
+    );
+    audit(&app, "Edit word", &mut problems);
+    c.set_picking(false);
+    settle(&app);
+
+    // Search and replace (#101).
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Close search").count(),
+        0
+    );
+    c.set_searching(true);
+    c.set_matches("3 matches".into());
+    c.set_has_matches(true);
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Close search").count(),
+        1
+    );
+    audit(&app, "Search and replace", &mut problems);
+    c.set_searching(false);
+    settle(&app);
+
+    // The captions inspector's Transcribe tab (#101); the audit above only ever saw Style.
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Generate captions").count(),
+        0
+    );
+    c.set_tab(CaptionsTab::Transcribe);
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Generate captions").count(),
+        1
+    );
+    audit(&app, "Captions, Transcribe", &mut problems);
+    c.set_tab(CaptionsTab::Style);
+    settle(&app);
+
     e.set_tool(EditorTool::Media);
 
     e.set_missing_files(model(vec![MissingFileView {
@@ -808,6 +900,24 @@ fn every_control_has_a_role_and_a_name() {
     audit(&app, "Metered prompt", &mut problems);
     app.global::<ModelsState>().set_metered_prompt(false);
 
+    // Removing an installed model (#101): `removing-id` is private to `ModelsScreen`, so open
+    // the question through the row's own button instead.
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Remove").count(),
+        0
+    );
+    ElementHandle::find_by_accessible_label(&app, "Remove Whisper Small")
+        .next()
+        .expect("the Remove Whisper Small button")
+        .invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Remove").count(),
+        1
+    );
+    audit(&app, "Remove model", &mut problems);
+    press(&app, Key::Escape);
+
     app.set_screen(Screen::Settings);
     app.global::<SettingsState>()
         .set_folders(model(vec![FolderView {
@@ -816,6 +926,28 @@ fn every_control_has_a_role_and_a_name() {
         }]));
     export_defaults_sample(&app);
     audit(&app, "Settings", &mut problems);
+
+    // "Clear proxies and caches?" (#101): `confirm-clear` is private to `SettingsScreen`, so
+    // open it through the button it answers for, as `settings_clear_says_what_it_clears` does.
+    app.global::<SettingsState>()
+        .set_cache_size("1.2 GB".into());
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Clear").count(),
+        0
+    );
+    ElementHandle::find_by_accessible_label(&app, "Clear proxies and caches")
+        .next()
+        .expect("the Clear proxies and caches button")
+        .invoke_accessible_default_action();
+    settle(&app);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Clear").count(),
+        1
+    );
+    audit(&app, "Clear proxies and caches", &mut problems);
+    press(&app, Key::Escape);
+
     for (status, enabled, name) in OPENH264_STATES {
         openh264_sample(&app, status, enabled);
         audit(&app, &format!("Settings, OpenH264 {name}"), &mut problems);
@@ -1258,6 +1390,66 @@ fn dialogs_keep_the_keyboard() {
     assert_eq!(focused_label(&app), "Name");
     press(&app, Key::Escape);
     assert_eq!(*cancelled.borrow(), 2);
+
+    // The end of the first run: "Free software runs on coffee" (#101), over Home. Its three
+    // buttons share two names with Home's own support bar behind it, so Tab is checked by
+    // staying inside the card's rectangle, not by name (`dialog_stops`'s `behind` would not
+    // catch a Tab that left the card for the bar). Which button takes the focus first is not
+    // asserted (out of scope, #101): the stops are compared as a cycle instead.
+    let support = app.global::<SupportState>();
+    let closed = Rc::new(RefCell::new(0));
+    let count = closed.clone();
+    let weak = app.as_weak();
+    support.on_closed(move || {
+        *count.borrow_mut() += 1;
+        let app = weak.unwrap();
+        app.global::<SupportState>().set_asking(false);
+        app.invoke_focus_shortcuts();
+    });
+    app.invoke_focus_shortcuts();
+    support.set_asking(true);
+    settle(&app);
+    let card = ElementHandle::find_by_accessible_label(&app, "Free software runs on coffee")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Groupbox))
+        .expect("the support card");
+    let card_rect = rect(&card);
+    let stops = dialog_stops(&app, &[]);
+    assert_eq!(stops.len(), 3, "{stops:#?}");
+    for (f, _) in &stops {
+        let (x, y, w, h) = f.rect;
+        assert!(
+            card_rect.0 <= x && x + w <= card_rect.2 && card_rect.1 <= y && y + h <= card_rect.3,
+            "{f:?} is outside the card {card_rect:?}"
+        );
+    }
+    let mut problems = Vec::new();
+    check_stops(&stops, "Support question", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    press_with(&app, Key::Shift, Key::Tab);
+    assert_eq!(
+        focus(&app).unwrap(),
+        stops.last().unwrap().0,
+        "Shift+Tab should go the other way round the cycle: {stops:#?}"
+    );
+    let before = keys.borrow().len();
+    press(&app, "s");
+    press(&app, Key::Delete);
+    assert_eq!(
+        keys.borrow().len(),
+        before,
+        "keys reached the shortcuts: {:?}",
+        keys.borrow()
+    );
+    press(&app, Key::Escape);
+    assert_eq!(*closed.borrow(), 1);
+    assert!(!support.get_asking());
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+    press(&app, " ");
+    assert_eq!(
+        keys.borrow().len(),
+        before + 1,
+        "Space should reach the shortcuts after Esc"
+    );
 
     // A dialog over the editor: the Missing media sheet.
     editor_sample(&app);
