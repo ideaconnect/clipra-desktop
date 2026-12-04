@@ -326,6 +326,109 @@ fn timeline_gestures() {
     drop(h.ui);
 }
 
+/// `width`-px clips on L1 at each of `xs` (timeline pixels), those at the indices in `selected`
+/// selected.
+fn clips_at(h: &Harness, xs: &[f32], width: f32, selected: &[usize]) {
+    h.ui.set_clips(ModelRc::new(VecModel::from(
+        xs.iter()
+            .enumerate()
+            .map(|(i, &x)| TimelineClipView {
+                x,
+                width,
+                lane: 0,
+                kind: ClipKind::Video,
+                label: "clip.mp4".into(),
+                selected: selected.contains(&i),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    h.settle();
+}
+
+/// A trim handle takes the pointer 12 px past its clip's edge too, over the neighbour's edge,
+/// so it stays 24 px wide on a clip too narrow to give it 24 px inside (#100): here a 40 px
+/// clip, under a second at the default zoom, between two others. They are drawn 121 to 159,
+/// 161 to 199 and 201 to 239 px.
+#[test]
+fn trim_handles_reach_past_a_narrow_clips_edges() {
+    let h = Harness::new();
+    clips_at(&h, &[120.0, 160.0, 200.0], 40.0, &[1]);
+
+    // Pressed 6 px left of its left edge, on its neighbour, and dragged 10 px right.
+    h.drag(
+        (155.0, L1_MIDDLE),
+        &[(160.0, L1_MIDDLE), (165.0, L1_MIDDLE)],
+    );
+    let events = h.events();
+    assert!(
+        matches!(events[..], [Event::Trimmed(1, true, dx)] if (dx - 10.0).abs() < 1.0),
+        "6 px outside the left edge: {events:?}"
+    );
+
+    // Pressed 6 px right of its right edge, on the other neighbour, and dragged 10 px left.
+    h.drag(
+        (205.0, L1_MIDDLE),
+        &[(200.0, L1_MIDDLE), (195.0, L1_MIDDLE)],
+    );
+    let events = h.events();
+    assert!(
+        matches!(events[..], [Event::Trimmed(1, false, dx)] if (dx + 10.0).abs() < 1.0),
+        "6 px outside the right edge: {events:?}"
+    );
+
+    // Past the 12 px, the neighbours have their clicks.
+    h.drag((147.0, L1_MIDDLE), &[]);
+    assert_eq!(h.events(), [Event::Clicked(0)]);
+    h.drag((213.0, L1_MIDDLE), &[]);
+    assert_eq!(h.events(), [Event::Clicked(2)]);
+
+    // A press on the clip's middle still moves it.
+    h.drag(
+        (180.0, L1_MIDDLE),
+        &[(190.0, L1_MIDDLE), (200.0, L1_MIDDLE)],
+    );
+    let events = h.events();
+    assert_eq!(events[0], Event::Clicked(1));
+    assert!(
+        matches!(events[1], Event::Moved(1, dx, 0) if (dx - 20.0).abs() < 1.0),
+        "{events:?}"
+    );
+    drop(h.ui);
+}
+
+/// Where two selected clips meet (Ctrl+A selects every clip), each one's bar trims that clip,
+/// not the neighbour whose handle reaches over it (#100). The clips are drawn 101 to 139 px and
+/// 141 to 179 px.
+#[test]
+fn where_two_selected_clips_meet_each_bar_trims_its_own_clip() {
+    let h = Harness::new();
+    clips_at(&h, &[100.0, 140.0], 40.0, &[0, 1]);
+
+    // The first clip's right bar, 2 px in from its edge.
+    h.drag(
+        (137.0, L1_MIDDLE),
+        &[(132.0, L1_MIDDLE), (127.0, L1_MIDDLE)],
+    );
+    let events = h.events();
+    assert!(
+        matches!(events[..], [Event::Trimmed(0, false, dx)] if (dx + 10.0).abs() < 1.0),
+        "the first clip's right bar: {events:?}"
+    );
+
+    // The second clip's left bar, 2 px in from its edge.
+    h.drag(
+        (143.0, L1_MIDDLE),
+        &[(148.0, L1_MIDDLE), (153.0, L1_MIDDLE)],
+    );
+    let events = h.events();
+    assert!(
+        matches!(events[..], [Event::Trimmed(1, true, dx)] if (dx - 10.0).abs() < 1.0),
+        "the second clip's left bar: {events:?}"
+    );
+    drop(h.ui);
+}
+
 /// A 10-minute clip at the default zoom is 30458 px wide, more than a GPU texture can be (16384
 /// px on most). The clip's rounded clipping renders into a layer of its own size, so it covers
 /// only the part of the clip in view; the clip still takes clicks and drags anywhere in view.
