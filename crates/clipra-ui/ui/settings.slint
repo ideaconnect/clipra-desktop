@@ -19,7 +19,7 @@ import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { CoffeeButton, SponsorButton } from "components/support.slint";
 
 // Where a click on Check for updates got to.
-export enum UpdateCheck { idle, checking, up-to-date, available, development, no-release, failed }
+export enum UpdateCheck { idle, checking, up-to-date, available, development, ahead, unknown, no-release, failed }
 
 // A folder Clipra keeps things in.
 export struct FolderView {
@@ -438,7 +438,7 @@ export component SettingsScreen inherits Rectangle {
                                     accessible-role: none;
                                 }
                             }
-                            if SettingsState.update == UpdateCheck.available || SettingsState.update == UpdateCheck.development: TextAction {
+                            if SettingsState.update == UpdateCheck.available || SettingsState.update == UpdateCheck.development || SettingsState.update == UpdateCheck.ahead || SettingsState.update == UpdateCheck.unknown: TextAction {
                                 text: @tr("Open the release page");
                                 clicked => {
                                     SettingsState.open-release();
