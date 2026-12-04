@@ -12,12 +12,12 @@ import { CaptionRowView, CaptionsPositionKind, CaptionsState, CaptionsStyleKind,
 import { CaptionField, CaptionIcons, CaptionSection, LanguageField, ModelOption, OnDeviceBadge, TextAction, TranslateToggle } from "parts.slint";
 
 // A word of a caption: click to edit it. Words to check are underlined, search matches and the
-// picked word marked.
+// picked word marked. A short word ("I", "a") is centred on a 24 px wide target (#94).
 component CaptionWord inherits Pressable {
     in property <CaptionWordView> word;
     callback picked();
 
-    width: label.preferred-width + 6px;
+    width: max(Metrics.pointer-target, label.preferred-width + 6px);
     height: label.preferred-height + 8px;
     border-radius: Theme.radius-thumb;
     background: root.word.picked ? Theme.accent-selected-border : root.word.found ? Theme.accent-chip-background : root.hovered ? Theme.surface-raised : transparent;
@@ -35,10 +35,11 @@ component CaptionWord inherits Pressable {
         vertical-alignment: center;
         accessible-role: none;
     }
+    // Under the text only, not across the wider target of a short word.
     if root.word.unsure: Rectangle {
-        x: 3px;
+        x: (parent.width - self.width) / 2;
         y: parent.height - 4px;
-        width: parent.width - 6px;
+        width: label.preferred-width;
         height: 1.5px;
         background: Theme.low-confidence-underline;
     }

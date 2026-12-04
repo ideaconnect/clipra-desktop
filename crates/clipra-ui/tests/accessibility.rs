@@ -459,6 +459,7 @@ fn editor_sample(app: &AppWindow) {
     c.set_captions(model(vec![CaptionRowView {
         time: "00:06.0".into(),
         active: true,
+        // A one-letter word: the narrowest a word gets, still a 24 x 24 target (#94).
         words: model(vec![
             CaptionWordView {
                 text: "We".into(),
@@ -467,6 +468,10 @@ fn editor_sample(app: &AppWindow) {
             CaptionWordView {
                 text: "made".into(),
                 unsure: true,
+                ..Default::default()
+            },
+            CaptionWordView {
+                text: "I".into(),
                 ..Default::default()
             },
         ]),
@@ -494,10 +499,17 @@ fn editor_sample(app: &AppWindow) {
     c.set_sources(model(vec![TranscriptSourceView {
         time: "00:00".into(),
         title: "sunset.mp4".into(),
-        tokens: model(vec![TranscriptTokenView {
-            text: "Hello".into(),
-            ..Default::default()
-        }]),
+        // A one-letter word, as in the captions above (#94).
+        tokens: model(vec![
+            TranscriptTokenView {
+                text: "Hello".into(),
+                ..Default::default()
+            },
+            TranscriptTokenView {
+                text: "I".into(),
+                ..Default::default()
+            },
+        ]),
     }]));
 
     let m = app.global::<MaskState>();
@@ -689,6 +701,10 @@ fn every_control_has_a_role_and_a_name() {
     e.set_tool(EditorTool::Captions);
     c.set_edit_by_text(true);
     audit(&app, "Edit by text", &mut problems);
+    // With a transcript, its words are controls too (#94).
+    c.set_has_transcript(true);
+    audit(&app, "Edit by text, transcribed", &mut problems);
+    c.set_has_transcript(false);
     c.set_edit_by_text(false);
     c.set_setup_open(true);
     audit(&app, "Auto captions", &mut problems);

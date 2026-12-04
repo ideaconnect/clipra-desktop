@@ -79,6 +79,9 @@ export global Metrics {
     out property <length> home-header-height: 64px;
     out property <length> new-project-width: 440px;
     out property <length> divider: 1px;
+    // The smallest a pointer target gets, both ways (spec section 23, WCAG 2.5.8): a control
+    // drawn smaller, like a one-letter word, takes the pointer on this much.
+    out property <length> pointer-target: 24px;
 }
 
 // A disabled option (design-system.md and spec section 23, Accessibility): its name keeps
