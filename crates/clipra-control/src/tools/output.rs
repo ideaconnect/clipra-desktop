@@ -6,14 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clipra_engine::export::{
-    ExportControl, ExportError, ExportServices, as_mp4, export_project, file_name, free_path,
+    ExportControl, ExportError, ExportServices, as_mp4, codec_kind, export_project, file_name,
+    free_path,
 };
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::stills::draw_project_stills;
+use clipra_media::VideoEncoder;
 use clipra_ml::{AiModel, Downloaded, ModelCatalog, ModelDownloader, ModelGroup};
-use clipra_model::SetExportSettings;
-use clipra_model::export::{CaptionMode, ExportExtra, ExportQuality, ExportSettings, VideoCodec};
+use clipra_model::export::{
+    CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
+};
+use clipra_model::{Project, SetExportSettings};
 use serde_json::{Value, json};
 
 use super::{
@@ -60,7 +64,9 @@ pub fn tools() -> Vec<Tool> {
             name: "export",
             title: "Export",
             description: "Exports the open project to an MP4 from the original media, on the \
-                GPU: the format of the last export (or the project's), changed by what is given. \
+                GPU: the settings of the project's last export, or, for its first export, the \
+                user's Export defaults at the project's format; when this machine can't encode \
+                the codec it starts from, that codec becomes H264; changed by what is given. \
                 Runs as a job; the file appears when it is complete.",
             effect: Effect::Edits,
             network: false,
@@ -80,10 +86,19 @@ pub fn tools() -> Vec<Tool> {
                         "frame_rate",
                         integer("24, 25, 30, 50 or 60 (default: the project's)"),
                     ),
-                    ("codec", one_of(&["H264", "HEVC", "AV1"], "Default H264")),
+                    (
+                        "codec",
+                        one_of(
+                            &["H264", "HEVC", "AV1"],
+                            "Default: the last export's, or the Export defaults' (H264 until changed)",
+                        ),
+                    ),
                     (
                         "quality",
-                        one_of(&["Smaller", "Recommended", "High"], "Default Recommended"),
+                        one_of(
+                            &["Smaller", "Recommended", "High"],
+                            "Default: the last export's, or the Export defaults' (Recommended until changed)",
+                        ),
                     ),
                     (
                         "mbps",
@@ -93,7 +108,8 @@ pub fn tools() -> Vec<Tool> {
                         "captions",
                         one_of(
                             &["BurnIn", "Srt", "Off"],
-                            "Draw the captions, save them as .srt, or leave them out",
+                            "Draw the captions, save them as .srt, or leave them out. Default: \
+                             the last export's, or the Export defaults' (BurnIn until changed)",
                         ),
                     ),
                     (
@@ -251,6 +267,30 @@ fn parse<T: serde::de::DeserializeOwned>(name: &str, text: &str) -> Result<T, su
     serde_json::from_value(json!(text)).map_err(|_| format!("Unknown {name} {text:?}.").into())
 }
 
+/// The settings a project's export starts from (mobile `ExportViewModel`, #99): the project's
+/// own, kept by its last export, else the Export defaults of Settings (`defaults`) at the
+/// project's resolution and frame rate. When `encodes` says this machine can't encode the
+/// codec, H.264 takes its place, keeping everything else (quality, captions, Custom bitrate,
+/// extras and cover), as the Export screen's `fit` does for the same case.
+fn starting_settings(
+    project: &Project,
+    defaults: Option<ExportDefaults>,
+    encodes: impl Fn(VideoCodec) -> bool,
+) -> ExportSettings {
+    let settings = project
+        .export_settings
+        .clone()
+        .unwrap_or_else(|| defaults.unwrap_or_default().for_project(&project.format));
+    if encodes(settings.codec) {
+        settings
+    } else {
+        ExportSettings {
+            codec: VideoCodec::H264,
+            ..settings
+        }
+    }
+}
+
 fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let project = call.project()?;
     if project.duration_us() <= 0 {
@@ -276,10 +316,11 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         )
         .into());
     }
-    let mut settings = project
-        .export_settings
-        .clone()
-        .unwrap_or_else(|| ExportSettings::for_project(&project.format));
+    let engine = call.host.engine();
+    let gpu = engine.gpu()?;
+    let mut settings = starting_settings(&project, call.host.settings().export_defaults, |codec| {
+        !VideoEncoder::available(codec_kind(codec), gpu.hw.as_deref()).is_empty()
+    });
     if let Some(name) = args.opt_str("resolution") {
         settings.resolution = describe::parse_resolution(name).ok_or("Unknown resolution.")?;
     }
@@ -312,7 +353,6 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     if let Some(cover) = args.opt_i64("cover_us") {
         settings.cover_us = cover;
     }
-    let engine = call.host.engine();
     let out = match args.opt_str("path") {
         Some(p) => {
             let path = PathBuf::from(p);
@@ -332,7 +372,6 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         call.apply(SetExportSettings::new(settings.clone()))?;
     }
     let project = call.project()?;
-    let gpu = engine.gpu()?;
     let host = call.host.clone();
     let title = format!("Export of {}", project.name);
     let job = call.jobs.start("export", title, move |job| {
@@ -503,4 +542,116 @@ fn download_model(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         }
     });
     Ok(call.wait_for(&job, wait_seconds(args)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clipra_model::{FrameRate, Resolution};
+
+    /// A format away from every default, so a test fails if a value slips through unchanged.
+    fn project() -> Project {
+        let mut project = Project::new("p", "Lisbon weekend");
+        project.format.resolution = Resolution::Uhd;
+        project.format.frame_rate = FrameRate::Fps60;
+        project
+    }
+
+    const AV1_HIGH_OFF: ExportDefaults = ExportDefaults {
+        codec: VideoCodec::Av1,
+        quality: ExportQuality::High,
+        captions: CaptionMode::Off,
+    };
+
+    const HEVC_HIGH_SRT: ExportDefaults = ExportDefaults {
+        codec: VideoCodec::Hevc,
+        quality: ExportQuality::High,
+        captions: CaptionMode::Srt,
+    };
+
+    /// A never-exported project starts from the Export defaults, at its own resolution and
+    /// frame rate; without any defaults, as `ExportSettings::for_project` (#99).
+    #[test]
+    fn a_never_exported_project_starts_from_the_export_defaults() {
+        let project = project();
+        assert_eq!(
+            starting_settings(&project, Some(AV1_HIGH_OFF), |_| true),
+            ExportSettings {
+                codec: VideoCodec::Av1,
+                quality: ExportQuality::High,
+                captions: CaptionMode::Off,
+                ..ExportSettings::for_project(&project.format)
+            }
+        );
+        assert_eq!(
+            starting_settings(&project, None, |_| true),
+            ExportSettings::for_project(&project.format)
+        );
+    }
+
+    /// A default codec this machine can't encode starts as H.264 instead, keeping the
+    /// defaults' quality and captions.
+    #[test]
+    fn a_default_codec_this_machine_cannot_encode_starts_as_h264() {
+        let project = project();
+        let started = starting_settings(&project, Some(HEVC_HIGH_SRT), |codec| {
+            codec != VideoCodec::Hevc
+        });
+        assert_eq!(
+            started,
+            ExportSettings {
+                codec: VideoCodec::H264,
+                ..HEVC_HIGH_SRT.for_project(&project.format)
+            }
+        );
+    }
+
+    /// A project with its own settings keeps them, whatever the Export defaults say.
+    #[test]
+    fn a_project_with_its_own_settings_keeps_them() {
+        let mut project = project();
+        let own = ExportSettings {
+            resolution: Resolution::Hd,
+            frame_rate: FrameRate::Fps24,
+            codec: VideoCodec::Av1,
+            quality: ExportQuality::Smaller,
+            custom_mbps: Some(9.5),
+            captions: CaptionMode::Off,
+            extras: [ExportExtra::Cover].into(),
+            cover_us: 1_000_000,
+        };
+        project.export_settings = Some(own.clone());
+        assert_eq!(
+            starting_settings(&project, Some(HEVC_HIGH_SRT), |_| true),
+            own
+        );
+    }
+
+    /// The same own settings, but with a codec this machine can't encode: only the codec moves
+    /// to H.264, everything else of the project's own settings stays.
+    #[test]
+    fn an_own_codec_this_machine_cannot_encode_becomes_h264() {
+        let mut project = project();
+        let own = ExportSettings {
+            resolution: Resolution::Hd,
+            frame_rate: FrameRate::Fps24,
+            codec: VideoCodec::Hevc,
+            quality: ExportQuality::Smaller,
+            custom_mbps: Some(9.5),
+            captions: CaptionMode::Off,
+            extras: [ExportExtra::Cover].into(),
+            cover_us: 1_000_000,
+        };
+        project.export_settings = Some(own.clone());
+        let started = starting_settings(&project, Some(HEVC_HIGH_SRT), |codec| {
+            codec != VideoCodec::Hevc
+        });
+        assert_eq!(
+            started,
+            ExportSettings {
+                codec: VideoCodec::H264,
+                ..own
+            }
+        );
+    }
 }

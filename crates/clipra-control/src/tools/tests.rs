@@ -5,6 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use clipra_engine::settings::Settings;
+use clipra_model::export::{
+    CaptionMode, ExportDefaults, ExportQuality, ExportSettings, VideoCodec,
+};
 use clipra_model::{AddLayer, EditCommand, EditRejected, Project};
 use clipra_platform::AppDirs;
 use serde_json::{Value, json};
@@ -652,4 +656,51 @@ fn an_agent_follows_a_face_and_reframes_on_it() {
     assert_eq!(reframed["state"], "done", "{reframed}");
     assert_eq!(reframed["result"]["cropped_clips"], 1);
     assert_eq!(agent.project().format.ratio.label(), "9:16");
+}
+
+/// #99: a never-exported project's export starts from the user's Export defaults, not the
+/// tool's own H.264/Recommended/Burn in.
+#[test]
+fn export_starts_from_the_export_defaults_on_a_never_exported_project() {
+    let agent = Agent::new("export-defaults");
+    let settings = Settings {
+        export_defaults: Some(ExportDefaults {
+            codec: VideoCodec::H264,
+            quality: ExportQuality::High,
+            captions: CaptionMode::Off,
+        }),
+        ..Settings::default()
+    };
+    settings
+        .save(&AppDirs::under(&agent.root).settings_file())
+        .unwrap();
+    agent.ok(
+        "create_project",
+        json!({"name": "Frames", "files": [golden("frame-numbers.mp4")]}),
+    );
+
+    let result = agent.call("export", json!({"quality": "Smaller", "wait_seconds": 0}));
+    if result.is_error && result.first_text().contains("No usable GPU") {
+        eprintln!("skipped the export: {}", result.first_text());
+        assert_eq!(agent.project().export_settings, None);
+        return;
+    }
+    assert!(!result.is_error, "{}", result.first_text());
+
+    let project = agent.project();
+    assert_eq!(
+        project.export_settings,
+        Some(ExportSettings {
+            quality: ExportQuality::Smaller,
+            captions: CaptionMode::Off,
+            ..ExportSettings::for_project(&project.format)
+        })
+    );
+
+    let listed = agent.ok("jobs", json!({}));
+    for job in listed["jobs"].as_array().unwrap() {
+        if job["state"] == "running" {
+            agent.ok("job_cancel", json!({"job_id": job["job_id"]}));
+        }
+    }
 }
