@@ -137,13 +137,14 @@ pub fn version_text(build: &Build) -> String {
 const WEBSITE_URL: &str = "https://idct.tech/";
 const REPORT_ADDRESS: &str = "clipra@idct.tech";
 
-/// The privacy policy's URL for `locale` (mobile's `settings_privacy_policy_url`, which has its
-/// own Polish page; every other locale gets the English one).
+/// The privacy policy's URL for `locale`: the desktop's own policy (issue #91), not mobile's
+/// `settings_privacy_policy_url`, which describes the Android app's ads and Google Play. It has
+/// its own Polish page; every other locale gets the English one.
 fn privacy_policy_url(locale: &str) -> &'static str {
     if locale == "pl" {
-        "https://idct.tech/clipra/prywatnosc"
+        "https://clipra.idct.tech/desktop/prywatnosc"
     } else {
-        "https://idct.tech/clipra/privacy"
+        "https://clipra.idct.tech/desktop/privacy"
     }
 }
 
@@ -781,10 +782,16 @@ mod tests {
     fn the_privacy_policy_follows_the_locale() {
         assert_eq!(
             privacy_policy_url("pl"),
-            "https://idct.tech/clipra/prywatnosc"
+            "https://clipra.idct.tech/desktop/prywatnosc"
         );
-        assert_eq!(privacy_policy_url("en"), "https://idct.tech/clipra/privacy");
-        // Mobile's English page is the fallback for every locale without its own.
-        assert_eq!(privacy_policy_url("de"), "https://idct.tech/clipra/privacy");
+        assert_eq!(
+            privacy_policy_url("en"),
+            "https://clipra.idct.tech/desktop/privacy"
+        );
+        // The English page is the fallback for every locale without its own.
+        assert_eq!(
+            privacy_policy_url("de"),
+            "https://clipra.idct.tech/desktop/privacy"
+        );
     }
 }
