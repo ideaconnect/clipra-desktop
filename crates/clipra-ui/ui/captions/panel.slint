@@ -149,7 +149,9 @@ component WordBar inherits Rectangle {
     }
 }
 
-// Search and replace in every caption, with how many places it finds.
+// Search and replace in every caption, with how many places it finds. Compact (#120): Close
+// search sits beside Find, and the match count sits beside Replace all, so the list under it
+// keeps as much room as the column can give it.
 component SearchBar inherits Rectangle {
     border-radius: Theme.radius-card;
     background: Theme.surface;
@@ -159,13 +161,18 @@ component SearchBar inherits Rectangle {
         padding-left: Theme.space-5;
         spacing: Theme.space-3;
         HorizontalLayout {
-            Text {
+            spacing: Theme.space-3;
+            find := CaptionField {
                 horizontal-stretch: 1;
-                text: CaptionsState.matches;
-                color: Theme.text-secondary;
-                font-size: Theme.section-label-size;
-                font-weight: Theme.section-label-weight;
-                vertical-alignment: center;
+                label: @tr("Find");
+                value: CaptionsState.find;
+                edited(text) => {
+                    CaptionsState.find = text;
+                    CaptionsState.find-changed(text);
+                }
+                init => {
+                    self.focus-and-select();
+                }
             }
             IconButton {
                 width: 32px;
@@ -178,20 +185,15 @@ component SearchBar inherits Rectangle {
                 }
             }
         }
-        find := CaptionField {
-            label: @tr("Find");
-            edited(text) => {
-                CaptionsState.find-changed(text);
-            }
-            init => {
-                self.focus-and-select();
-            }
-        }
         replacement := CaptionField {
             label: @tr("Replace with");
+            value: CaptionsState.replacement;
+            edited(text) => {
+                CaptionsState.replacement = text;
+            }
         }
         HorizontalLayout {
-            alignment: start;
+            spacing: Theme.space-3;
             PrimaryButton {
                 compact: true;
                 text: @tr("Replace all");
@@ -199,6 +201,16 @@ component SearchBar inherits Rectangle {
                 clicked => {
                     CaptionsState.replace-all(replacement.text);
                 }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: CaptionsState.matches;
+                color: Theme.text-secondary;
+                font-size: Theme.section-label-size;
+                font-weight: Theme.section-label-weight;
+                horizontal-alignment: right;
+                overflow: elide;
+                vertical-alignment: center;
             }
         }
     }
@@ -338,7 +350,7 @@ export component CaptionsLibrary inherits Rectangle {
             vertical-stretch: 1;
         }
 
-        if CaptionsState.captions.length > 0: HorizontalLayout {
+        if CaptionsState.captions.length > 0 && !CaptionsState.searching && !CaptionsState.picking: HorizontalLayout {
             spacing: Theme.space-3;
             alignment: start;
             OnDeviceBadge { }
@@ -358,15 +370,15 @@ export component CaptionsLibrary inherits Rectangle {
                 }
             }
         }
-        if CaptionsState.captions.length > 0: LanguageChips { }
+        if CaptionsState.captions.length > 0 && !CaptionsState.searching && !CaptionsState.picking: LanguageChips { }
         if CaptionsState.captions.length > 0 && CaptionsState.message != "": Text {
             text: CaptionsState.message;
             color: Theme.accent;
             font-size: Theme.caption-size;
             wrap: word-wrap;
         }
-        if CaptionsState.captions.length > 0 && CaptionsState.searching: SearchBar { }
-        if CaptionsState.captions.length > 0: Flickable {
+        if CaptionsState.captions.length > 0 && CaptionsState.searching && !CaptionsState.picking: SearchBar { }
+        if CaptionsState.captions.length > 0: captions-list := Flickable {
             vertical-stretch: 1;
             mouse-drag-pan-enabled: false;
             content-height: list.preferred-height;
@@ -386,7 +398,7 @@ export component CaptionsLibrary inherits Rectangle {
             }
         }
         if CaptionsState.captions.length > 0 && CaptionsState.picking: WordBar { }
-        if CaptionsState.captions.length > 0 && !CaptionsState.picking: HorizontalLayout {
+        if CaptionsState.captions.length > 0 && !CaptionsState.picking && !CaptionsState.searching: HorizontalLayout {
             spacing: Theme.space-3;
             SecondaryButton {
                 horizontal-stretch: 1;

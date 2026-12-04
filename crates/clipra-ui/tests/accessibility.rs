@@ -3115,3 +3115,143 @@ fn openh264_controls_say_what_they_are_and_work_from_the_keyboard() {
     assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
     assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
 }
+
+/// With Search and replace open, or a word being edited, the transcript column keeps room for
+/// the captions at the default window size and at the minimum (#120): the caption row shows
+/// entirely inside the captions list, and every control of the column stays inside it. Checked
+/// with the search open (T1), with the search open and a word picked (T2, the worse case: the
+/// word bar takes the search bar's place, and the Find and Replace with texts survive it), and
+/// with a word picked alone (T3).
+#[test]
+fn the_captions_list_keeps_room_while_searching_or_editing() {
+    let (app, _) = window();
+    editor_sample(&app);
+    app.global::<EditorState>().set_tool(EditorTool::Captions);
+    let c = app.global::<CaptionsState>();
+
+    let check_layout = |case: &str| {
+        settle(&app);
+        let column = ElementHandle::find_by_accessible_label(&app, "Transcript")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Groupbox))
+            .unwrap_or_else(|| panic!("{case}: no Transcript column"));
+        let column_rect = rect(&column);
+        let list = ElementHandle::find_by_element_id(&app, "CaptionsLibrary::captions-list")
+            .next()
+            .unwrap_or_else(|| panic!("{case}: no captions list"));
+        let list_rect = rect(&list);
+        let row = ElementHandle::find_by_accessible_label(&app, "00:06.0")
+            .next()
+            .unwrap_or_else(|| panic!("{case}: the caption row is clipped away entirely"));
+        let row_rect = rect(&row);
+        assert!(
+            list_rect.0 <= row_rect.0
+                && row_rect.2 <= list_rect.2
+                && list_rect.1 <= row_rect.1
+                && row_rect.3 <= list_rect.3,
+            "{case}: the caption row {row_rect:?} is not entirely inside the list {list_rect:?}"
+        );
+        for control in column.query_descendants().find_all() {
+            let Some(role) = control.accessible_role() else {
+                continue;
+            };
+            let size = control.size();
+            if !is_control(role) || size.width <= 0.0 || size.height <= 0.0 {
+                continue;
+            }
+            let r = rect(&control);
+            assert!(
+                column_rect.0 <= r.0
+                    && r.2 <= column_rect.2
+                    && column_rect.1 <= r.1
+                    && r.3 <= column_rect.3,
+                "{case}: {role:?} {:?} {r:?} is outside the column {column_rect:?}",
+                control.accessible_label()
+            );
+        }
+    };
+
+    for height in [HEIGHT, 720.0] {
+        app.window()
+            .set_size(slint::LogicalSize::new(WIDTH, height));
+        settle(&app);
+
+        // T1: searching, no word picked.
+        c.set_searching(true);
+        c.set_has_matches(true);
+        c.set_matches("3 matches".into());
+        settle(&app);
+        assert_eq!(
+            focused_label(&app),
+            "Find",
+            "{height}: Find takes the focus when the bar is made"
+        );
+        check_layout(&format!("T1 at {height} px"));
+
+        // T2: searching, with a word picked, the worse case. Find and Replace with get their
+        // texts while the search bar still shows, two Tabs apart (past Close search).
+        c.set_find("made".into());
+        settle(&app);
+        press(&app, Key::Tab);
+        assert_eq!(focused_label(&app), "Close search", "{height}");
+        press(&app, Key::Tab);
+        assert_eq!(focused_label(&app), "Replace with", "{height}");
+        press(&app, "t");
+        press(&app, "h");
+        press(&app, "e");
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Close search").count(),
+            1,
+            "{height}: the search bar still shows before a word is picked"
+        );
+
+        c.set_picked_word("made".into());
+        c.set_can_split(true);
+        c.set_can_merge(true);
+        c.set_picking(true);
+        settle(&app);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Close search").count(),
+            0,
+            "{height}: picking a word hides the search bar"
+        );
+        check_layout(&format!("T2 at {height} px"));
+
+        c.set_picking(false);
+        settle(&app);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Close search").count(),
+            1,
+            "{height}: the search bar comes back once the word bar closes"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Find")
+                .next()
+                .expect("the Find field")
+                .accessible_value()
+                .as_deref(),
+            Some("made"),
+            "{height}: Find keeps its text"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Replace with")
+                .next()
+                .expect("the Replace with field")
+                .accessible_value()
+                .as_deref(),
+            Some("the"),
+            "{height}: Replace with keeps its text"
+        );
+
+        // T3: a word picked, no search.
+        c.set_searching(false);
+        c.set_picking(true);
+        settle(&app);
+        check_layout(&format!("T3 at {height} px"));
+
+        c.set_picking(false);
+        c.set_searching(false);
+        settle(&app);
+    }
+    app.window()
+        .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
+}

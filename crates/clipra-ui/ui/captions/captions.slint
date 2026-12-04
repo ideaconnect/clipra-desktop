@@ -117,7 +117,11 @@ export global CaptionsState {
 
     // Search and replace.
     in-out property <bool> searching;
-    // "3 matches", or "Search and replace" before typing.
+    // The Find and Replace with fields' text, so a bar made again (after the word bar, or the
+    // search panel being recreated) keeps what was typed.
+    in-out property <string> find;
+    in-out property <string> replacement;
+    // "3 matches", or "" before typing.
     in property <string> matches;
     in property <bool> has-matches;
     callback toggle-search();
