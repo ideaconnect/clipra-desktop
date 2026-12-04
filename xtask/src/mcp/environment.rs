@@ -61,7 +61,6 @@ const SWITCHES: &[&str] = &[
     "CLIPRA_ONNXRUNTIME",
     "FFMPEG_DIR",
     "VK_DRIVER_FILES",
-    "WGPU_ADAPTER_NAME",
     "RUST_LOG",
     "CARGO_TARGET_DIR",
 ];
