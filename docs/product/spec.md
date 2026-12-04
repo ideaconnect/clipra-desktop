@@ -232,7 +232,7 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 
 Not on desktop. There are no ads, no consent form, no purchase and no Pro entry points.
 
-Support links, as in the mobile app's About: "Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development." Buy me a coffee (Buy Me a Coffee's yellow, the coffee icon) opens `https://buymeacoffee.com/idct`; Sponsor on GitHub (GitHub's dark button, the pink heart) opens `https://github.com/sponsors/ideaconnect`. Both open the page in the browser and unlock nothing. They are on Home (the support bar under the library), in Settings, About (Support Clipra) and in the question that ends the first run (section 19).
+Support links, as in the mobile app's About: "Clipra is free and open-source software, made in spare time and kept going by goodwill and coffee. If it saves you time, please support its development." Buy me a coffee (Buy Me a Coffee's yellow, the coffee icon) opens `https://buymeacoffee.com/idct`; Sponsor on GitHub (GitHub's dark button, the pink heart) opens `https://github.com/sponsors/ideaconnect?frequency=one-time`. Both open the page in the browser and unlock nothing. They are on Home (the support bar under the library), in Settings, About (Support Clipra) and in the question that ends the first run (section 19).
 
 ## 18. AI models
 

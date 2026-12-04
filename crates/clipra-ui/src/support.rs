@@ -12,8 +12,8 @@ use crate::app::{Ui, with_ui};
 
 /// Buy Me a Coffee's page (mobile `about_coffee_url`).
 pub const COFFEE_URL: &str = "https://buymeacoffee.com/idct";
-/// GitHub Sponsors' page.
-pub const SPONSORS_URL: &str = "https://github.com/sponsors/ideaconnect";
+/// GitHub Sponsors' page with one-time preselected (mobile `about_sponsor_url`).
+pub const SPONSORS_URL: &str = "https://github.com/sponsors/ideaconnect?frequency=one-time";
 
 /// "Free software runs on coffee" asks over Home until it is answered: when the first run ends,
 /// and on a start that opens on Home (so those whose first run came before the question see it
@@ -56,4 +56,18 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_coffee(|| with_ui(|ui| open(ui, COFFEE_URL)));
     state.on_sponsor(|| with_ui(|ui| open(ui, SPONSORS_URL)));
     state.on_closed(|| with_ui(close));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_support_links_match_mobile() {
+        assert_eq!(COFFEE_URL, "https://buymeacoffee.com/idct");
+        assert_eq!(
+            SPONSORS_URL,
+            "https://github.com/sponsors/ideaconnect?frequency=one-time"
+        );
+    }
 }
