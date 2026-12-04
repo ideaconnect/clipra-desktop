@@ -361,7 +361,7 @@ fn a_face_job_reports_progress_and_can_be_cancelled() {
     let cancel_cache = TestCache::new("cache-cancel");
     let fresh = self::tracks(&cancel_cache);
     fresh.request(&jobs, "v", FaceQuery::new(asset, clip));
-    fresh.cancel("v");
+    fresh.cancel(&jobs, "v");
     jobs.wait_idle();
     assert_eq!(None, fresh.take("v"));
     assert_eq!(None, fresh.progress("v"));

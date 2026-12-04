@@ -13,12 +13,17 @@
 //! The detector runs on ONNX Runtime, on the CPU by default (ADR 0005,
 //! [`clipra_ml::vision::DEFAULT_DEVICE`]). Frames are decoded in software and scaled with
 //! swscale, as the cutout's are.
+//!
+//! The trackings of a media take turns, as they share its face file: on the job pool
+//! ([`FaceTracks::request`]) a tracking waits for its turn in the queue, holding no worker, and
+//! face jobs never take every worker, so thumbnails and waveforms go on (#89).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use clipra_media::{Demuxer, Frame, MediaError, StreamKind, VideoDecoder, fit, to_rgba};
 use clipra_ml::onnx::{ModelOptions, OnnxError};
@@ -30,7 +35,7 @@ use clipra_platform::uri_path;
 use thiserror::Error;
 
 use crate::cache::MediaCache;
-use crate::jobs::{Jobs, Priority};
+use crate::jobs::{Jobs, Priority, Turn};
 
 /// The whole picture is looked at no larger than this; the detector sees 128 or 192 px of it
 /// anyway (mobile `FRAME_SIDE`).
@@ -39,9 +44,14 @@ const FRAME_SIDE: u32 = 480;
 const PHOTO_SIDE: u32 = 1024;
 /// The first line of a face file.
 const FILE_HEADER: &str = "clipra-faces 1";
+/// How often a run waiting for its media looks whether it was stopped.
+const WAIT_LOOK: Duration = Duration::from_millis(50);
 
 /// The faces in a frame: in all of it, and with those found in tiles too.
 type Seen = (Vec<Face>, Vec<Face>);
+
+/// The answer of a tracking ([`FaceTracks::find`]): the samples, `None` when stopped.
+type Found = Result<Option<Vec<FaceSample>>, FaceTrackError>;
 
 /// Why the faces of a clip could not be found.
 #[derive(Debug, Error)]
@@ -105,10 +115,31 @@ struct Job {
 pub struct FaceTracks {
     cache: MediaCache,
     options: ModelOptions,
-    /// One run per media at a time, as they share its face file.
-    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The media being looked at: one run per media at a time, as they share its face file.
+    busy: (Mutex<HashSet<String>>, Condvar),
     jobs: Mutex<HashMap<String, Job>>,
     generation: AtomicU64,
+}
+
+/// A media's turn ([`FaceTracks::media_turn`]), given back when dropped.
+struct MediaTurn<'a> {
+    busy: &'a (Mutex<HashSet<String>>, Condvar),
+    media_id: String,
+}
+
+impl Drop for MediaTurn<'_> {
+    fn drop(&mut self) {
+        let (busy, cv) = self.busy;
+        busy.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.media_id);
+        cv.notify_all();
+    }
+}
+
+/// The pool job of the request under `key` made `generation`.
+fn job_key(key: &str, generation: u64) -> String {
+    format!("faces {key} {generation}")
 }
 
 impl FaceTracks {
@@ -118,7 +149,7 @@ impl FaceTracks {
         Self {
             cache,
             options,
-            locks: Mutex::new(HashMap::new()),
+            busy: (Mutex::new(HashSet::new()), Condvar::new()),
             jobs: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
         }
@@ -127,8 +158,27 @@ impl FaceTracks {
     // Background jobs.
 
     /// Finds the faces of `query` on a background job under `key` (a clip id, say); a request
-    /// under a key already working replaces it, and that one's answer is dropped.
+    /// under a key already working replaces it, and that one's answer is dropped. Trackings of
+    /// the same media take turns, the waiting one queued at 0% (#89).
     pub fn request(self: &Arc<Self>, jobs: &Jobs, key: &str, query: FaceQuery) {
+        let this = self.clone();
+        let media_id = query.asset.id.clone();
+        self.track(jobs, key, &media_id, move |progress, stopped| {
+            this.find(&query, progress, stopped)
+        });
+    }
+
+    /// [`FaceTracks::request`] with the finding given: `find` gets the progress to report and
+    /// whether to stop. The job takes two turns ([`Turn`]): its media's, and the face jobs'
+    /// (all the pool's workers but one), so a tracking waiting for either holds no worker and a
+    /// worker is always left for thumbnails and waveforms (#89).
+    fn track(
+        self: &Arc<Self>,
+        jobs: &Jobs,
+        key: &str,
+        media_id: &str,
+        find: impl FnOnce(&mut dyn FnMut(f32), &dyn Fn() -> bool) -> Found + Send + 'static,
+    ) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let stop = Arc::new(AtomicBool::new(false));
         let earlier = self.jobs.lock().unwrap().insert(
@@ -142,30 +192,31 @@ impl FaceTracks {
         );
         if let Some(earlier) = earlier {
             earlier.stop.store(true, Ordering::Relaxed);
+            jobs.remove(&job_key(key, earlier.generation));
         }
+        let turns = vec![
+            Turn::new(format!("faces of {media_id}"), 1),
+            Turn::new("faces", jobs.workers().saturating_sub(1)),
+        ];
         let this = self.clone();
-        let key = key.to_owned();
-        jobs.add(
-            format!("faces {key} {generation}"),
-            Priority::Now,
-            move || {
-                let mut progress = |p: f32| this.set_progress(&key, generation, p);
-                let stopped = || stop.load(Ordering::Relaxed);
-                let outcome = match this.find(&query, &mut progress, &stopped) {
-                    Ok(Some(samples)) => FaceOutcome::Found(samples),
-                    Ok(None) => FaceOutcome::Stopped,
-                    Err(e) => {
-                        log::warn!("faces of {}: {e}", query.asset.id);
-                        FaceOutcome::Failed(e.to_string())
-                    }
-                };
-                if let Some(job) = this.jobs.lock().unwrap().get_mut(&key)
-                    && job.generation == generation
-                {
-                    job.outcome = Some(outcome);
+        let (key, media_id) = (key.to_owned(), media_id.to_owned());
+        jobs.add_in_turns(job_key(&key, generation), Priority::Now, turns, move || {
+            let mut progress = |p: f32| this.set_progress(&key, generation, p);
+            let stopped = || stop.load(Ordering::Relaxed);
+            let outcome = match find(&mut progress, &stopped) {
+                Ok(Some(samples)) => FaceOutcome::Found(samples),
+                Ok(None) => FaceOutcome::Stopped,
+                Err(e) => {
+                    log::warn!("faces of {media_id}: {e}");
+                    FaceOutcome::Failed(e.to_string())
                 }
-            },
-        );
+            };
+            if let Some(job) = this.jobs.lock().unwrap().get_mut(&key)
+                && job.generation == generation
+            {
+                job.outcome = Some(outcome);
+            }
+        });
     }
 
     /// How far the job under `key` is (0 to 1) while it is queued or running.
@@ -183,10 +234,13 @@ impl FaceTracks {
         jobs.remove(key).and_then(|j| j.outcome)
     }
 
-    /// Stops the job under `key` and forgets it.
-    pub fn cancel(&self, key: &str) {
-        if let Some(job) = self.jobs.lock().unwrap().remove(key) {
+    /// Stops the job under `key` and forgets it; one still waiting for its turn leaves `jobs`'
+    /// queue at once (#89).
+    pub fn cancel(&self, jobs: &Jobs, key: &str) {
+        let job = self.jobs.lock().unwrap().remove(key);
+        if let Some(job) = job {
             job.stop.store(true, Ordering::Relaxed);
+            jobs.remove(&job_key(key, job.generation));
         }
     }
 
@@ -200,24 +254,41 @@ impl FaceTracks {
 
     // The work.
 
+    /// Waits until no other run looks at `media_id`, then holds it until the turn is dropped;
+    /// `None` once `stopped`, which it looks at while it waits too.
+    fn media_turn(&self, media_id: &str, stopped: &dyn Fn() -> bool) -> Option<MediaTurn<'_>> {
+        let (busy, cv) = &self.busy;
+        // `stopped` is the caller's: it is never asked with the lock held.
+        while !stopped() {
+            let mut taken = busy.lock().unwrap_or_else(PoisonError::into_inner);
+            if taken.insert(media_id.to_owned()) {
+                return Some(MediaTurn {
+                    busy: &self.busy,
+                    media_id: media_id.to_owned(),
+                });
+            }
+            // Woken when a turn is given back, or after a while to look at `stopped` again.
+            let _ = cv
+                .wait_timeout(taken, WAIT_LOOK)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        None
+    }
+
     /// Where the face is along `query.clip` (clip time), sample by sample ten times a second;
     /// `None` in a sample where none was seen ([`FaceQuery`] says which face). `on_progress`
-    /// gets 0 to 1; `stopped` ends it early (`Ok(None)` comes back).
+    /// gets 0 to 1; `stopped` ends it early (`Ok(None)` comes back), also while it waits for
+    /// another run on the same media to end.
     pub fn find(
         &self,
         query: &FaceQuery,
         on_progress: &mut dyn FnMut(f32),
         stopped: &dyn Fn() -> bool,
-    ) -> Result<Option<Vec<FaceSample>>, FaceTrackError> {
+    ) -> Found {
         let asset = &query.asset;
-        let lock = self
-            .locks
-            .lock()
-            .unwrap()
-            .entry(asset.id.clone())
-            .or_default()
-            .clone();
-        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(_turn) = self.media_turn(&asset.id, stopped) else {
+            return Ok(None);
+        };
         let mut detector = FaceDetector::new(query.range, self.options)?;
         let original = uri_path(&asset.uri)
             .filter(|p| p.is_file())
@@ -679,6 +750,7 @@ fn write_faces(path: &Path, faces: &BTreeMap<i64, Vec<Face>>) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     fn face(score: f32, left: f32, top: f32, right: f32, bottom: f32) -> Face {
         Face {
@@ -764,6 +836,180 @@ mod tests {
             (left.width, left.height, reds(&left))
         );
         assert_eq!(reds(&left), reds(&at(-90)));
+    }
+
+    /// Long enough for a free worker to take a job on a loaded machine.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A face tracker whose finding is stubbed ([`FaceTracks::track`]): no model, no media.
+    fn stub_tracks() -> Arc<FaceTracks> {
+        let cache = MediaCache::new(std::env::temp_dir().join("clipra-faces-stub"));
+        Arc::new(FaceTracks::new(
+            cache,
+            ModelOptions::new(clipra_ml::vision::DEFAULT_DEVICE),
+        ))
+    }
+
+    /// Lets the stubbed trackings end.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+    impl Gate {
+        fn open(&self) {
+            *self.0.0.lock().unwrap() = true;
+            self.0.1.notify_all();
+        }
+    }
+
+    /// A stubbed finding that says when it starts and then holds its worker, at half way, until
+    /// `gate` opens (a face found in its one sample) or it is stopped. Not for ever: a test that
+    /// fails with the gate closed ends, its pool too.
+    fn held(
+        name: &'static str,
+        started: &mpsc::Sender<&'static str>,
+        gate: &Gate,
+    ) -> impl FnOnce(&mut dyn FnMut(f32), &dyn Fn() -> bool) -> Found + Send + 'static {
+        let (started, gate) = (started.clone(), gate.clone());
+        move |progress, stopped| {
+            started.send(name).ok();
+            progress(0.5);
+            let until = std::time::Instant::now() + WAIT * 2;
+            let (open, cv) = &*gate.0;
+            let mut open = open.lock().unwrap();
+            while !*open && std::time::Instant::now() < until {
+                if stopped() {
+                    return Ok(None);
+                }
+                open = cv.wait_timeout(open, WAIT_LOOK).unwrap().0;
+            }
+            Ok(Some(vec![FaceSample::new(
+                0,
+                Some(FaceBox::new(0.5, 0.5, 0.2, 0.2)),
+            )]))
+        }
+    }
+
+    /// #89, mobile has no such case: with two workers, clip A of media M tracking and clip B of M
+    /// asked for, B waits for its turn at 0% holding no worker, so a thumbnail runs before A
+    /// ends; turned off, B leaves the pool at once and never runs.
+    #[test]
+    fn a_tracking_waiting_for_its_media_holds_no_worker() {
+        let jobs = Jobs::new(2);
+        let tracks = stub_tracks();
+        let (started, starts) = mpsc::channel();
+        let gate = Gate::default();
+        tracks.track(&jobs, "a", "m", held("a", &started, &gate));
+        assert_eq!(Ok("a"), starts.recv_timeout(WAIT));
+        tracks.track(&jobs, "b", "m", held("b", &started, &gate));
+        assert_eq!(Some(0.0), tracks.progress("b"));
+        tracks.cancel(&jobs, "b");
+        assert_eq!(None, tracks.progress("b"));
+        assert_eq!(1, jobs.pending(), "only A is left");
+
+        let (shown, thumbnail) = mpsc::channel();
+        jobs.add("thumbnail", Priority::Visible, move || {
+            shown.send(()).unwrap()
+        });
+        assert_eq!(Ok(()), thumbnail.recv_timeout(WAIT), "before A ends");
+        assert_eq!(Some(0.5), tracks.progress("a"), "A is still tracking");
+
+        gate.open();
+        jobs.wait_idle();
+        assert!(starts.try_recv().is_err(), "B never ran");
+        assert!(matches!(tracks.take("a"), Some(FaceOutcome::Found(_))));
+        assert_eq!(None, tracks.take("b"));
+    }
+
+    /// #89: a clip of a busy media turned off and on again, or on twice, leaves one request; it
+    /// runs once A ends, and a worker stays free meanwhile.
+    #[test]
+    fn a_waiting_clip_turned_on_again_has_one_request() {
+        let jobs = Jobs::new(2);
+        let tracks = stub_tracks();
+        let (started, starts) = mpsc::channel();
+        let gate = Gate::default();
+        tracks.track(&jobs, "a", "m", held("a", &started, &gate));
+        assert_eq!(Ok("a"), starts.recv_timeout(WAIT));
+        tracks.track(&jobs, "b", "m", held("b", &started, &gate));
+        tracks.cancel(&jobs, "b");
+        tracks.track(&jobs, "b", "m", held("b", &started, &gate));
+        tracks.track(&jobs, "b", "m", held("b", &started, &gate));
+        assert_eq!(2, jobs.pending(), "A and one B");
+        assert!(
+            starts.recv_timeout(Duration::from_millis(200)).is_err(),
+            "B waits for A"
+        );
+        let (shown, waveform) = mpsc::channel();
+        jobs.add("waveform", Priority::Visible, move || {
+            shown.send(()).unwrap()
+        });
+        assert_eq!(Ok(()), waveform.recv_timeout(WAIT));
+
+        gate.open();
+        assert_eq!(Ok("b"), starts.recv_timeout(WAIT));
+        jobs.wait_idle();
+        assert!(starts.try_recv().is_err(), "B ran once");
+        assert!(matches!(tracks.take("a"), Some(FaceOutcome::Found(_))));
+        assert!(matches!(tracks.take("b"), Some(FaceOutcome::Found(_))));
+    }
+
+    /// #89: face jobs leave a worker of the pool to the others: with two workers, clips of two
+    /// media take turns too, and a waveform runs meanwhile.
+    #[test]
+    fn face_jobs_leave_a_worker_free() {
+        let jobs = Jobs::new(2);
+        let tracks = stub_tracks();
+        let (started, starts) = mpsc::channel();
+        let gate = Gate::default();
+        tracks.track(&jobs, "a", "m", held("a", &started, &gate));
+        tracks.track(&jobs, "c", "n", held("c", &started, &gate));
+        assert_eq!(Ok("a"), starts.recv_timeout(WAIT));
+        let (shown, waveform) = mpsc::channel();
+        jobs.add("waveform", Priority::Visible, move || {
+            shown.send(()).unwrap()
+        });
+        assert_eq!(Ok(()), waveform.recv_timeout(WAIT));
+        assert!(starts.try_recv().is_err(), "C waits");
+        assert_eq!(Some(0.0), tracks.progress("c"));
+        gate.open();
+        assert_eq!(Ok("c"), starts.recv_timeout(WAIT));
+        jobs.wait_idle();
+
+        // With three workers, both track at once and one worker is left.
+        let jobs = Jobs::new(3);
+        let gate = Gate::default();
+        tracks.track(&jobs, "a", "m", held("a", &started, &gate));
+        tracks.track(&jobs, "c", "n", held("c", &started, &gate));
+        let mut both = [starts.recv_timeout(WAIT), starts.recv_timeout(WAIT)].map(Result::ok);
+        both.sort();
+        assert_eq!([Some("a"), Some("c")], both);
+        gate.open();
+        jobs.wait_idle();
+    }
+
+    /// A run on the caller's thread waiting for a media another run looks at ends as soon as it
+    /// is stopped (#89), and takes the media once it is free.
+    #[test]
+    fn a_run_waiting_for_its_media_stops_at_once() {
+        let tracks = stub_tracks();
+        let turn = tracks.media_turn("m", &|| false).expect("m is free");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| {
+                tracks
+                    .media_turn("m", &|| stop.load(Ordering::Relaxed))
+                    .is_some()
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::Relaxed);
+            assert!(!waiting.join().unwrap(), "stopped while it waited");
+        });
+        assert!(tracks.media_turn("n", &|| false).is_some(), "another media");
+        drop(turn);
+        assert!(
+            tracks.media_turn("m", &|| false).is_some(),
+            "m is free again"
+        );
     }
 
     #[test]
