@@ -39,7 +39,7 @@ clipra-text  -> clipra-gpu -> clipra-model
 clipra-ml    -> clipra-audio, clipra-model
 ```
 
-Two edges exist for tests only and point the other way: `clipra-gpu` and `clipra-ml` use `clipra-media` in their tests and examples (`[dev-dependencies]`), to decode and encode test media; their library code does not.
+Two edges exist for tests only: `clipra-gpu` and `clipra-ml` use `clipra-media` in their tests and examples (`[dev-dependencies]`), to decode and encode test media; their library code does not. `clipra-gpu`'s points against the arrow `clipra-media -> clipra-gpu`. `clipra-ml`'s is not drawn: the diagram puts `clipra-ml` and `clipra-media` in no order.
 
 Rules:
 
@@ -174,7 +174,19 @@ An export takes a snapshot `Arc<Project>`, opens its own decoders on the origina
 - The contrast test (`crates/clipra-ui/tests/contrast.rs`) reads the theme's colours from the compiled UI and checks that `Disabled.reason`, the text that says why an option is unavailable, has at least 4.5:1 against every background it is drawn on, so a change to the tokens can't make it faint. The disabled option's own name keeps `Theme.text-disabled`.
 - The screen reader pass (`scripts/a11y/orca-pass.sh <screen> [language]`): Orca and the app in a virtual KWin session, Tab pressed through a screen, and what Orca said for each control printed (OK or MUTE). It is not in CI (it needs KWin, Xwayland and Orca); run it on the screens a change touches before a release.
 - Editing in the real app (`scripts/drive/session.sh start`, then `app`, and `drive.py` for the accessibility tree, the pointer, the keys and screenshots): the release build in a virtual KWin session on its own data, with its file dialogs on the same display, for walking a feature end to end on real media. The sample videos of 2026-11-30 (Big Buck Bunny, Tears of Steel and the Sintel trailer cut, titled, captioned, translated, reframed and exported) were made this way. Not in CI.
-- Hardware tests (Vulkan Video and VA-API decode and encode) are tests in `cargo test --workspace`, most of them in `crates/clipra-engine/tests/`, that skip without the hardware: such a test returns early, passes, and says why only on stderr. On the reference and minimum machines run them with `cargo test --workspace -- --nocapture` (without `--nocapture` the skips are not printed) and without `CLIPRA_ALLOW_SOFTWARE_GPU` (with it, a machine whose GPU is not usable tests on lavapipe instead of skipping), then read the output for skips. They are worded differently, so look for each kind: no GPU to test on, no FFmpeg device on the GPU, no VA-API on the GPU (or no render node or device file for it), VA-API or the GPU not decoding a format, no encoder for a codec (`no encoder here`), and no `ffmpeg` command to make the test media. The budgets are `cargo xtask budgets` (section 13).
+- Hardware tests (Vulkan Video and VA-API decode and encode) are tests in `cargo test --workspace`, most of them in `crates/clipra-engine/tests/`, that skip without the hardware: such a test returns early or leaves out a hardware path, passes, and says why only on stderr. On the reference and minimum machines run them against the FFmpeg the release ships: `cargo build` links the system's, which can be older (Fedora 45's is 9.0.2), and on it the tests skip what only 9.1 does. Build it with `cargo xtask ffmpeg` (`docs/release/publishing.md`), then run the tests with `--nocapture` (without it the skips are not printed) and without `CLIPRA_ALLOW_SOFTWARE_GPU` (with it, a machine whose GPU is not usable tests on lavapipe instead of skipping), and read the output for skips:
+
+  ```sh
+  FFMPEG_DIR=$PWD/target/ffmpeg-9.1 CARGO_TARGET_DIR=target/ffmpeg-9.1-tests \
+  RUSTFLAGS="-C link-arg=-Wl,--disable-new-dtags -C link-arg=-Wl,-rpath,$PWD/target/ffmpeg-9.1/lib" \
+  cargo test --workspace -- --nocapture
+  ```
+
+  The RPATH loads our FFmpeg into the tests alone, as `cargo xtask budgets` loads it into its binaries, and the target folder of their own keeps the usual one on the system FFmpeg. Don't load it with `LD_LIBRARY_PATH`, the way the app is run against it: the tests make their media with the system's `ffmpeg` command, which then loads our libraries too and fails to start, so every test that needs that media skips and tests nothing on the GPU. The skips are worded differently, so look for each kind:
+  - the hardware: no GPU to test on (or to draw on), no FFmpeg device on the GPU, no VA-API on the GPU (or no render node or device file for it), VA-API or the GPU not decoding a format (`software path checked only`, `decodes no AV1`), the GPU decoding the 4:4:4 AV1 that the fallback tests need it to refuse (`nothing refused`), and no encoder for a codec (`encoder here`, as in `no H.264 encoder here`);
+  - FFmpeg: an FFmpeg older than 9.1 (`FFmpeg before 9.1`), on which the AV1 test leaves Vulkan Video out as the app does, an FFmpeg without an AV1 hwaccel (`no AV1 hwaccel`), and an FFmpeg without the OpenH264 encoder;
+  - the files: no `ffmpeg` command to make the test media (`no ffmpeg CLI`), no OpenH264 archive in the dev cache's `openh264/` or none pinned for the platform, and a test video missing from `tests/golden/`.
+- The budgets are `cargo xtask budgets` (section 13).
 
 ## 13. Performance budgets
 
