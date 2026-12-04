@@ -18,7 +18,7 @@ Clipra Desktop is the desktop version of [Clipra for Android](https://github.com
 - Offline Whisper captions with styles, `.srt` and offline translation; edit the video by deleting words and pauses
 - Person cutout, chroma key, auto-reframe and stabilization
 - Hardware-accelerated decode, effects and export (Vulkan Video): H.264, HEVC or AV1
-- AI agents can edit with it: `clipra --mcp` is an MCP server with a tool for each feature, acting in the open window or headless ([docs/agents/control.md](docs/agents/control.md))
+- AI agents can edit with it: `clipra --mcp` is an MCP server with a tool for each editing feature, Follow face and Auto-reframe included, acting in the open window or headless ([docs/agents/control.md](docs/agents/control.md), which lists the few without one yet)
 - Free. No ads, nothing to buy
 
 ## Status

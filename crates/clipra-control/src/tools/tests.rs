@@ -457,3 +457,199 @@ fn a_panicking_command_is_refused_and_the_project_kept() {
     // And the session goes on.
     assert!(call.apply(AddLayer::new("L2")).is_ok());
 }
+
+/// #97: Follow face's checks, which need no AI. A text clip has no face, a locked layer and an
+/// unknown effect are refused, off on a mask that doesn't follow changes nothing, and
+/// `update_clip` leaves `mask.followFace` to `follow_face` (the flag alone kept the mask still).
+#[test]
+fn follow_face_is_checked_and_update_clip_leaves_it_to_its_tool() {
+    let agent = Agent::new("follow-face-checks");
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Faces", "aspect_ratio": "16:9", "files": [golden("frame-numbers.mp4")]}),
+    );
+    let clip = created["imported"][0]["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let text = agent.ok(
+        "add_text",
+        json!({"text": "Hello", "start_us": 0, "duration_us": 1_000_000}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let no_face = agent.refused("follow_face", json!({"clip_id": text}));
+    assert!(no_face.contains("video and photo"), "{no_face}");
+    let unknown = agent.refused("follow_face", json!({"clip_id": clip, "effect": "sparkle"}));
+    assert!(unknown.contains("Unknown effect"), "{unknown}");
+
+    // Off on a clip whose mask doesn't follow: nothing to stop, and no undo step.
+    let before = agent.project();
+    let off = agent.ok("follow_face", json!({"clip_id": clip, "off": true}));
+    assert_eq!(off["following"], false);
+    assert_eq!(agent.project(), before);
+
+    // The flag is follow_face's; the rest of the mask is update_clip's.
+    let flag = agent.refused(
+        "update_clip",
+        json!({"clip_id": clip, "changes": {"mask": {"shape": "Oval", "followFace": true}}}),
+    );
+    assert!(flag.contains("follow_face"), "{flag}");
+    assert_eq!(agent.project(), before);
+    agent.ok(
+        "update_clip",
+        json!({"clip_id": clip, "changes": {"mask": {"shape": "Oval", "effect": "blur"}}}),
+    );
+    let mask = agent.project().find_clip(&clip).unwrap().1.mask.clone();
+    assert!(mask.is_some_and(|m| !m.follow_face && m.effect.as_deref() == Some("blur")));
+    // A mask that limits Blur doesn't take another effect from follow_face.
+    let other = agent.refused("follow_face", json!({"clip_id": clip, "effect": "mosaic"}));
+    assert!(other.contains("limits blur"), "{other}");
+
+    let layer = agent.project().layers[0].id.clone();
+    agent.ok("set_layer", json!({"layer_id": layer, "locked": true}));
+    let locked = agent.refused("follow_face", json!({"clip_id": clip}));
+    assert!(locked.contains("locked"), "{locked}");
+}
+
+/// #97: Auto-reframe with Fixed, which needs no AI: a 9:16 copy named after its format is saved
+/// and opened, its video cropped in the middle, and the project stays as it was. The project's
+/// own ratio is refused, and with `open` false the project stays open.
+#[test]
+fn auto_reframe_makes_a_copy_in_another_ratio() {
+    let agent = Agent::new("auto-reframe");
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Lisbon weekend", "aspect_ratio": "16:9", "files": [golden("frame-numbers.mp4")]}),
+    );
+    let original = created["project_id"].as_str().unwrap().to_string();
+    let same = agent.refused("auto_reframe", json!({"aspect_ratio": "16:9"}));
+    assert!(
+        same.contains("16:9 already") && same.contains("9:16"),
+        "{same}"
+    );
+    assert!(
+        agent
+            .refused(
+                "auto_reframe",
+                json!({"aspect_ratio": "9:16", "motion": 101})
+            )
+            .contains("motion")
+    );
+
+    let made = agent.ok(
+        "auto_reframe",
+        json!({"aspect_ratio": "9:16", "follow": "fixed"}),
+    );
+    assert_eq!(made["kind"], "auto_reframe");
+    assert_eq!(made["state"], "done", "{made}");
+    let result = &made["result"];
+    assert_eq!(result["name"], "Lisbon weekend · Shorts");
+    assert_eq!(result["cropped_clips"], 1);
+    assert_eq!(result["opened"], true);
+    let copy = agent.project();
+    assert_eq!(copy.id, result["project_id"].as_str().unwrap());
+    assert_ne!(copy.id, original);
+    assert_eq!(copy.format.ratio.label(), "9:16");
+    assert_eq!(copy.layers[0].clips.len(), 1);
+    let library = &agent.host.engine().library;
+    let kept = library.load(&original).unwrap();
+    assert_eq!(kept.format.ratio.label(), "16:9");
+    assert_eq!(kept.name, "Lisbon weekend");
+
+    // From the copy, a square one that is saved but not opened.
+    let square = agent.ok(
+        "auto_reframe",
+        json!({"aspect_ratio": "1:1", "follow": "fixed", "open": false, "name": "Square cut"}),
+    );
+    assert_eq!(square["result"]["opened"], false);
+    assert_eq!(agent.project().id, copy.id);
+    let id = square["result"]["project_id"].as_str().unwrap();
+    let saved = library.load(id).unwrap();
+    assert_eq!(
+        (saved.name.as_str(), saved.format.ratio.label().as_str()),
+        ("Square cut", "1:1")
+    );
+}
+
+/// MediaPipe's test portrait from the dev cache, with ONNX Runtime to find its face; `None`
+/// (with a message) without either.
+fn portrait() -> Option<String> {
+    if let Err(e) = clipra_ml::OnnxRuntime::get() {
+        eprintln!("skipped: {e}");
+        return None;
+    }
+    let found = clipra_ml::onnx::dev_caches()
+        .into_iter()
+        .map(|c| c.join("mediapipe").join("portrait.jpg"))
+        .find(|p| p.is_file());
+    if found.is_none() {
+        eprintln!(
+            "skipped: no portrait in the dev cache (cargo xtask models, or \
+             CLIPRA_FETCH_MODELS=1 cargo test -p clipra-ml --test vision)"
+        );
+    }
+    found.map(|p| p.to_string_lossy().into_owned())
+}
+
+/// #97: Follow face and Auto-reframe from an agent, on the portrait. The mask follows the face
+/// (an oval over it, hiding it in Mosaic) in one undo step, and off stops it; a copy reframed
+/// following the face is made and opened.
+#[test]
+fn an_agent_follows_a_face_and_reframes_on_it() {
+    let Some(portrait) = portrait() else {
+        return;
+    };
+    let agent = Agent::new("follow-face");
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Portrait", "aspect_ratio": "16:9", "files": [portrait]}),
+    );
+    let clip = created["imported"][0]["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let before = agent.project();
+
+    let followed = agent.ok("follow_face", json!({"clip_id": clip}));
+    assert_eq!(followed["state"], "done", "{followed}");
+    assert_eq!(followed["result"]["effect"], "mosaic");
+    let project = agent.project();
+    let (_, followed_clip) = project.find_clip(&clip).unwrap();
+    let mask = followed_clip.mask.clone().expect("a mask over the face");
+    assert!(mask.follow_face && !followed_clip.mask_keyframes.is_empty());
+    assert_eq!(mask.shape, clipra_model::MaskShape::Oval);
+    // The portrait's face, as the engine's face tracking test finds it.
+    assert!((mask.x - 0.487).abs() < 0.05, "{mask:?}");
+    assert!(followed_clip.effects.iter().any(|e| e.r#type == "mosaic"));
+    agent.ok("undo", json!({}));
+    assert_eq!(agent.project(), before);
+    agent.ok("redo", json!({}));
+
+    // update_clip changes the rest of a following mask, not whether it follows.
+    agent.ok(
+        "update_clip",
+        json!({"clip_id": clip, "changes": {"mask": {"feather": 0.1}}}),
+    );
+    let refused = agent.refused(
+        "update_clip",
+        json!({"clip_id": clip, "changes": {"mask": {"followFace": false}}}),
+    );
+    assert!(refused.contains("off"), "{refused}");
+
+    let off = agent.ok("follow_face", json!({"clip_id": clip, "off": true}));
+    assert_eq!(off["following"], false);
+    let project = agent.project();
+    let (_, still) = project.find_clip(&clip).unwrap();
+    assert!(still.mask.as_ref().is_some_and(|m| !m.follow_face));
+    assert!(still.mask_keyframes.is_empty());
+
+    let reframed = agent.ok(
+        "auto_reframe",
+        json!({"aspect_ratio": "9:16", "follow": "face"}),
+    );
+    assert_eq!(reframed["state"], "done", "{reframed}");
+    assert_eq!(reframed["result"]["cropped_clips"], 1);
+    assert_eq!(agent.project().format.ratio.label(), "9:16");
+}

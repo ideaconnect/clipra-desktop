@@ -1,18 +1,22 @@
 //! What the tools use off the UI thread in both modes: the app's folders and library, the media
-//! cache, the models, the background sound work, and the GPU.
+//! cache, the models, the background sound and picture work (Stabilize, Cutout, Follow face,
+//! Auto-reframe), and the GPU.
 
 use std::sync::{Arc, OnceLock};
 
 use clipra_engine::FrameImporter;
 use clipra_engine::cache::MediaCache;
 use clipra_engine::cutouts::Cutouts;
+use clipra_engine::face_tracks::FaceTracks;
 use clipra_engine::library::Library;
+use clipra_engine::reframer::Reframer;
 use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::stabilize::Stabilizer;
 use clipra_engine::voice_cleaner::VoiceCleaner;
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 use clipra_ml::ModelStore;
+use clipra_ml::onnx::ModelOptions;
 use clipra_ml::vision::DEFAULT_DEVICE;
 use clipra_platform::AppDirs;
 
@@ -54,6 +58,8 @@ pub struct Engine {
     gpu: OnceLock<Result<Gpu, String>>,
     stabilizer: OnceLock<Arc<Stabilizer>>,
     cutouts: OnceLock<Arc<Cutouts>>,
+    faces: OnceLock<Arc<FaceTracks>>,
+    reframer: OnceLock<Arc<Reframer>>,
 }
 
 impl Engine {
@@ -67,6 +73,8 @@ impl Engine {
         analyzer: Arc<SoundAnalyzer>,
         stabilizer: Arc<Stabilizer>,
         cutouts: Arc<Cutouts>,
+        faces: Arc<FaceTracks>,
+        reframer: Arc<Reframer>,
         gpu: Gpu,
     ) -> Self {
         let engine = Self {
@@ -78,10 +86,14 @@ impl Engine {
             gpu: OnceLock::new(),
             stabilizer: OnceLock::new(),
             cutouts: OnceLock::new(),
+            faces: OnceLock::new(),
+            reframer: OnceLock::new(),
         };
         engine.gpu.set(Ok(gpu)).ok();
         engine.stabilizer.set(stabilizer).ok();
         engine.cutouts.set(cutouts).ok();
+        engine.faces.set(faces).ok();
+        engine.reframer.set(reframer).ok();
         engine
     }
 
@@ -101,6 +113,8 @@ impl Engine {
             gpu: OnceLock::new(),
             stabilizer: OnceLock::new(),
             cutouts: OnceLock::new(),
+            faces: OnceLock::new(),
+            reframer: OnceLock::new(),
         }
     }
 
@@ -141,7 +155,34 @@ impl Engine {
             .get_or_init(|| {
                 Arc::new(Cutouts::new(
                     self.cache.clone(),
-                    clipra_ml::ModelOptions::new(DEFAULT_DEVICE),
+                    ModelOptions::new(DEFAULT_DEVICE),
+                ))
+            })
+            .clone()
+    }
+
+    /// The faces Follow face follows, found with the face detector.
+    pub fn faces(&self) -> Arc<FaceTracks> {
+        self.faces
+            .get_or_init(|| {
+                Arc::new(FaceTracks::new(
+                    self.cache.clone(),
+                    ModelOptions::new(DEFAULT_DEVICE),
+                ))
+            })
+            .clone()
+    }
+
+    /// Auto-reframe's tracking of every shot: faces from [`Engine::faces`], people from
+    /// [`Engine::cutouts`]'s masks, so one media is never analysed twice.
+    pub fn reframer(&self) -> Arc<Reframer> {
+        self.reframer
+            .get_or_init(|| {
+                Arc::new(Reframer::new(
+                    self.cache.clone(),
+                    self.faces(),
+                    self.cutouts(),
+                    ModelOptions::new(DEFAULT_DEVICE),
                 ))
             })
             .clone()
