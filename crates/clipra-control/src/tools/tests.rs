@@ -704,3 +704,30 @@ fn export_starts_from_the_export_defaults_on_a_never_exported_project() {
         }
     }
 }
+
+/// #87: `delete_clips` takes a video and its detached sound together, and undo brings both back.
+#[test]
+fn delete_clips_takes_a_video_and_its_detached_sound_together() {
+    let agent = Agent::new("delete-clips-linked");
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Frames", "files": [golden("frame-numbers.mp4")]}),
+    );
+    let video = created["imported"][0]["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    agent.ok("detach_audio", json!({"clip_id": video}));
+    let sound = agent.project().linked_partners(&video)[0].clone();
+
+    agent.ok(
+        "delete_clips",
+        json!({"clip_ids": [video.clone(), sound.clone()], "ripple": true}),
+    );
+    assert!(agent.project().layers.iter().all(|l| l.clips.is_empty()));
+
+    agent.ok("undo", json!({}));
+    let project = agent.project();
+    assert!(project.find_clip(&video).is_some());
+    assert!(project.find_clip(&sound).is_some());
+}

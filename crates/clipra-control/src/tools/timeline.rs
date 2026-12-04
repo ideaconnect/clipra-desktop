@@ -11,7 +11,7 @@ use std::path::Path;
 use clipra_engine::import::inspect;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, AllOf, Clip, ClipType, CutChoices, CutTimeRanges,
-    DeleteClip, DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame,
+    DeleteClips, DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame,
     LayerTarget, LinkClips, MediaAsset, MediaKind, MoveClip, MoveLayer, Project, ReplaceMedia,
     SetCell, SetLayerHidden, SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed, Speed, SpeedCurve,
     SplitClip, TextCuts, TrimClip, UnlinkClip, random_id,
@@ -128,8 +128,9 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "delete_clips",
             title: "Delete clips",
-            description: "Deletes clips. With ripple, the clips after each on its layer move up \
-                to close the gap.",
+            description: "Deletes clips and the clips linked to them (a detached sound, \
+                auto captions, Linked). With ripple, the clips after each on its layer move up \
+                to close the gap. An id another clip's delete already took is skipped.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -600,15 +601,11 @@ fn split_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 
 fn delete_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let ripple = args.bool_or("ripple", false);
-    let commands: Vec<Box<dyn EditCommand>> = args
-        .strs("clip_ids")?
-        .into_iter()
-        .map(|clip_id| Box::new(DeleteClip { clip_id, ripple }) as Box<dyn EditCommand>)
-        .collect();
-    if commands.is_empty() {
+    let clip_ids = args.strs("clip_ids")?;
+    if clip_ids.is_empty() {
         return Err("clip_ids is empty.".into());
     }
-    call.edit(AllOf::new(commands))
+    call.edit(DeleteClips { clip_ids, ripple })
 }
 
 fn duplicate_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
