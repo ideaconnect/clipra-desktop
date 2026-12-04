@@ -269,3 +269,85 @@ fn a_sound_takes_the_first_free_layer_at_its_time() {
     .unwrap();
     assert_eq!("L3", layer_of(&skipped, "later"));
 }
+
+/// #87: Ctrl+A then Delete on the repo's own detached-sound project takes every clip as one
+/// undo step, ripple on or off. Ripple on refuses under the naive "order given" rule (deleting
+/// "intro" first ripples "street" and its sound onto the music), which is why `DeleteClips`
+/// takes the latest start first instead.
+#[test]
+fn ctrl_a_then_delete_takes_every_clip_ripple_on_or_off() {
+    for ripple in [true, false] {
+        let deleted = apply_and_check_inverse(
+            DeleteClips {
+                clip_ids: ["intro", "street", "song", "sound", "outro"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                ripple,
+            },
+            &detached(),
+        );
+        assert!(deleted.layers.iter().all(|l| l.clips.is_empty()));
+        assert!(deleted.links.is_empty());
+    }
+}
+
+/// Clips that start together keep the order given: whichever one is processed first gives up
+/// its own layer's ripple (`DeleteClip` only ripples the layer of the id it was given).
+#[test]
+fn tied_starts_keep_the_order_given() {
+    let detached = detached();
+
+    let sound_first = apply_and_check_inverse(
+        DeleteClips {
+            clip_ids: vec!["sound".into(), "street".into()],
+            ripple: true,
+        },
+        &detached,
+    );
+    assert_eq!(
+        DeleteClip::new("sound").apply(&detached).unwrap(),
+        sound_first
+    );
+    assert_eq!(3 * SEC, clip(&sound_first, "outro").start_us);
+
+    let street_first = apply_and_check_inverse(
+        DeleteClips {
+            clip_ids: vec!["street".into(), "sound".into()],
+            ripple: true,
+        },
+        &detached,
+    );
+    assert_eq!(
+        DeleteClip::new("street").apply(&detached).unwrap(),
+        street_first
+    );
+    assert_eq!(9 * SEC, clip(&street_first, "outro").start_us);
+
+    // Ripple off: neither order moves anything.
+    for order in [["sound", "street"], ["street", "sound"]] {
+        let deleted = apply_and_check_inverse(
+            DeleteClips {
+                clip_ids: order.into_iter().map(String::from).collect(),
+                ripple: false,
+            },
+            &detached,
+        );
+        assert_eq!(9 * SEC, clip(&deleted, "outro").start_us);
+    }
+}
+
+#[test]
+fn an_id_the_project_does_not_hold_refuses_the_whole_delete() {
+    let detached = detached();
+    let refused = DeleteClips {
+        clip_ids: vec!["street".into(), "sound".into(), "nope".into()],
+        ripple: true,
+    }
+    .apply(&detached)
+    .unwrap_err();
+    assert_eq!(Reason::ClipNotFound, refused.reason);
+    // Nothing was deleted: the check runs before any clip is removed.
+    assert!(detached.find_clip("street").is_some());
+    assert!(detached.find_clip("sound").is_some());
+}

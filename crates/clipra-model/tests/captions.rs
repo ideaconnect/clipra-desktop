@@ -284,6 +284,33 @@ fn a_deleted_caption_goes_alone_and_the_source_takes_its_captions() {
     assert!(without_source.links.is_empty());
 }
 
+/// #87: Ctrl+A then Delete takes the source and its captions together, as one undo step.
+#[test]
+fn ctrl_a_then_delete_takes_the_source_and_its_captions() {
+    let edited = CreateCaptions::new(["src"])
+        .ids(new_id())
+        .apply(&project())
+        .unwrap();
+    let captions = &edited.layers.last().unwrap().clips;
+    let clip_ids = vec![
+        "src".to_string(),
+        captions[0].id.clone(),
+        captions[1].id.clone(),
+    ];
+    for ripple in [true, false] {
+        let mut history = EditHistory::new(edited.clone());
+        let deleted = history
+            .apply(DeleteClips {
+                clip_ids: clip_ids.clone(),
+                ripple,
+            })
+            .unwrap();
+        assert!(deleted.layers.iter().all(|l| l.clips.is_empty()));
+        assert!(deleted.links.is_empty());
+        assert_eq!(edited, *history.undo());
+    }
+}
+
 #[test]
 fn captions_move_and_split_with_their_source() {
     let new_id = new_id();

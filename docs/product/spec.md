@@ -67,7 +67,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Delete, Backspace | Delete the selection (ripple when Ripple is on) |
 | Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y | Undo, redo |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D | Copy, cut, paste at the playhead, duplicate |
-| Ctrl+A | Select all clips |
+| Ctrl+A | Select all clips except those on locked layers |
 | N | Snap on or off |
 | Ctrl+Plus, Ctrl+Minus | Zoom the timeline |
 | F | Full-screen preview (Esc leaves it) |

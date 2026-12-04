@@ -248,6 +248,52 @@ impl EditCommand for DeleteClip {
     }
 }
 
+/// Deletes several clips as one undo step: Ctrl+A then Delete, Backspace, Ctrl+X and the clip
+/// menu's Cut and Delete, and the agent's `delete_clips`.
+///
+/// 1. An id the project does not hold refuses the whole edit with [`Reason::ClipNotFound`],
+///    checked before anything is deleted.
+/// 2. The clips go latest start first, with a stable sort, so clips that start together keep
+///    the order given. Deleting them in the order given (and skipping an id an earlier delete
+///    already took) is not enough: with ripple on, an earlier clip's gap can move a later one's
+///    linked partner onto another clip before its own turn comes, and the whole edit is refused.
+///    Taking the latest start first avoids that.
+/// 3. A clip an earlier delete of this command already removed (one of another clip's linked
+///    partners, or an id given twice) is skipped; every other one gets [`DeleteClip`] with
+///    `ripple`, unchanged: its own linked partners go with it, and with ripple on it closes its
+///    own gap on its own layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteClips {
+    pub clip_ids: Vec<String>,
+    pub ripple: bool,
+}
+
+impl EditCommand for DeleteClips {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let mut order = Vec::new();
+        for id in &self.clip_ids {
+            let (_, clip) = project.clip_with_layer(id)?;
+            order.push((clip.start_us, id));
+        }
+        // Latest start first; a stable sort keeps the given order for clips that start together.
+        order.sort_by_key(|(start, _)| std::cmp::Reverse(*start));
+        let mut edited = project.clone();
+        for (_, id) in order {
+            // An earlier delete of this command already took it: a linked clip, or an id given
+            // twice.
+            if edited.find_clip(id).is_none() {
+                continue;
+            }
+            edited = DeleteClip {
+                clip_id: id.clone(),
+                ripple: self.ripple,
+            }
+            .apply(&edited)?;
+        }
+        Ok(edited)
+    }
+}
+
 /// Duplicates a clip right after itself on its layer, or, when that space is taken, at the same
 /// time on a new layer above the top one.
 #[derive(Clone, Debug)]

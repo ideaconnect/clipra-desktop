@@ -23,7 +23,7 @@ use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::session::Session;
 use clipra_gpu::wgpu;
 use clipra_model::{
-    AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, DeleteClip,
+    AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, DeleteClips,
     DuplicateClip, Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget,
     LinkClips, MediaAsset, MediaKind, MoveClip, MoveKeyframe, MoveLayer, Project, Reason,
     SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip,
@@ -609,13 +609,9 @@ impl EditorVm {
                 }
             }
             TimelineTool::Delete => {
-                let ids = self.selection.clone();
-                let commands: Vec<Box<dyn EditCommand>> = ids
-                    .into_iter()
-                    .map(|clip_id| Box::new(DeleteClip { clip_id, ripple }) as Box<dyn EditCommand>)
-                    .collect();
-                if !commands.is_empty() {
-                    self.edit(ui, clipra_model::AllOf::new(commands));
+                let clip_ids = self.selection.clone();
+                if !clip_ids.is_empty() {
+                    self.edit(ui, DeleteClips { clip_ids, ripple });
                 }
             }
             TimelineTool::Duplicate => self.on_selected(ui, DuplicateClip::new),
@@ -744,13 +740,7 @@ impl EditorVm {
             _ if control && lower == "v" => self.paste(ui),
             _ if control && lower == "d" => self.tool(ui, TimelineTool::Duplicate),
             _ if control && lower == "a" => {
-                self.selection = self
-                    .project()
-                    .layers
-                    .iter()
-                    .flat_map(|l| &l.clips)
-                    .map(|c| c.id.clone())
-                    .collect();
+                self.selection = select_all(&self.project());
                 self.refresh(ui);
             }
             _ if control && (text == "+" || text == "=") => self.set_zoom(ui, self.zoom + 0.1),
@@ -1870,6 +1860,17 @@ fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
         .map(|c| c.id.clone())
 }
 
+/// Every clip id on the unlocked layers, layer by layer (Ctrl+A).
+fn select_all(project: &Project) -> Vec<String> {
+    project
+        .layers
+        .iter()
+        .filter(|l| !l.locked)
+        .flat_map(|l| &l.clips)
+        .map(|c| c.id.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2000,5 +2001,37 @@ mod tests {
         assert_eq!(fit_within((1080, 1920), PREVIEW_MAX), (404, 720));
         assert_eq!(fit_within((640, 360), PREVIEW_MAX), (640, 360));
         assert!((pixels_per_second(0.45) - BASE_PPS).abs() < 1e-3);
+    }
+
+    /// Ctrl+A then Delete on a detached sound, with a locked layer in the mix (#87): the locked
+    /// layer's clip is left out of the selection and survives the delete.
+    #[test]
+    fn select_all_leaves_out_locked_layers_and_deletes_the_rest() {
+        let mut video_layer = clipra_model::Layer::new("l1");
+        video_layer.clips = vec![Clip::new("video", ClipType::Video, 0, 4_000_000)];
+        let mut sound_layer = clipra_model::Layer::new("l2");
+        sound_layer.clips = vec![Clip::new("sound", ClipType::Audio, 0, 4_000_000)];
+        let mut locked_layer = clipra_model::Layer::new("l3");
+        locked_layer.clips = vec![Clip::new("locked", ClipType::Video, 0, 4_000_000)];
+        locked_layer.locked = true;
+        let mut project = Project::new("p", "Select all");
+        project.layers = vec![video_layer, sound_layer, locked_layer];
+        project.links = vec![clipra_model::LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["video".into(), "sound".into()],
+        }];
+
+        let selected = select_all(&project);
+        assert_eq!(vec!["video".to_string(), "sound".to_string()], selected);
+
+        let deleted = DeleteClips {
+            clip_ids: selected,
+            ripple: true,
+        }
+        .apply(&project)
+        .unwrap();
+        assert!(deleted.layers[0].clips.is_empty());
+        assert!(deleted.layers[1].clips.is_empty());
+        assert_eq!(1, deleted.layers[2].clips.len());
     }
 }
