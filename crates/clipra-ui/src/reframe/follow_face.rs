@@ -7,8 +7,10 @@
 //! Each clip has its own Follow face (#42): turned on for a clip while another is tracked, it
 //! starts its own tracking, with its own progress, no face and failure. The face tracker runs
 //! one job per clip, and one at a time per media file, so a clip of a media already at work
-//! waits at 0%. On mobile the Masks screen belongs to one clip and its tracking ends with it; on
-//! the desktop the tracking outlives the panel and the selection.
+//! waits at 0%; it waits in the job queue, holding no worker, as do clips beyond the face jobs'
+//! share of the pool (all its workers but one), and turned off it leaves the queue (#89). On
+//! mobile the Masks screen belongs to one clip and its tracking ends with it; on the desktop the
+//! tracking outlives the panel and the selection.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,7 +346,7 @@ impl EditorVm {
     /// tracking and stops following, leaving the mask where it is (mobile `followFace`).
     pub(crate) fn stop_follow_face(&mut self, ui: &Rc<Ui>, clip: Clip) {
         if STATE.with(|s| s.borrow_mut().stop(&clip.id)) {
-            ui_faces(ui).cancel(&clip.id);
+            ui_faces(ui).cancel(&ui.ctx.jobs, &clip.id);
         }
         if clip.mask.as_ref().is_some_and(|m| m.follow_face) {
             let playhead = self.playhead();
@@ -411,7 +413,7 @@ fn ui_faces(ui: &Rc<Ui>) -> std::sync::Arc<clipra_engine::face_tracks::FaceTrack
 /// The editor is gone: every running Follow face stops.
 fn stop_without_editor(ui: &Rc<Ui>) {
     for clip_id in STATE.with(|s| s.borrow_mut().stop_all()) {
-        ui_faces(ui).cancel(&clip_id);
+        ui_faces(ui).cancel(&ui.ctx.jobs, &clip_id);
     }
 }
 
