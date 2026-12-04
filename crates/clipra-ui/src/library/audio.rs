@@ -242,7 +242,7 @@ impl EditorVm {
     fn import_sound(&mut self) {
         let title = tr("Import sound");
         slint::spawn_local(async move {
-            let files = pick_files(FileKind::Sound, &title, true).await;
+            let files = pick_files(FileKind::Sound, &title, labels::file_type, true).await;
             crate::app::with_ui(|ui| import_files(ui, files));
         })
         .ok();

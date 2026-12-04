@@ -130,8 +130,13 @@ pub(crate) fn start_from_home(ui: &Rc<Ui>) {
         .set_tool(EditorTool::Captions);
     let title = crate::tr::tr("Import media");
     slint::spawn_local(async move {
-        let files =
-            clipra_platform::pick_files(clipra_platform::FileKind::Media, &title, true).await;
+        let files = clipra_platform::pick_files(
+            clipra_platform::FileKind::Media,
+            &title,
+            crate::labels::file_type,
+            true,
+        )
+        .await;
         if files.is_empty() {
             return;
         }

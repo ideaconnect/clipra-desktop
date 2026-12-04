@@ -416,7 +416,7 @@ impl EditorVm {
         };
         let title = tr("Import a .cube LUT");
         slint::spawn_local(async move {
-            let Some(file) = pick_files(FileKind::Lut, &title, false)
+            let Some(file) = pick_files(FileKind::Lut, &title, crate::labels::file_type, false)
                 .await
                 .into_iter()
                 .next()

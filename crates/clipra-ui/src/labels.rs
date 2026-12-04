@@ -3,6 +3,7 @@
 //! `HomeFormat.kt` and `HomeScreen.kt`).
 
 use clipra_model::{Format, Layout};
+use clipra_platform::FileType;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -56,6 +57,20 @@ pub fn layout_name(layout: Layout) -> String {
         Layout::Split3 => tr("Split 3"),
         Layout::Grid2x2 => "2×2".into(),
         Layout::Grid3x3 => "3×3".into(),
+    }
+}
+
+/// The name of a file type in a file dialog's list ("Videos", Polish "Filmy"); the dialogs take
+/// it with their title (`clipra_platform::pick_files`).
+pub fn file_type(file_type: FileType) -> String {
+    match file_type {
+        FileType::Media => tr("Media"),
+        FileType::Videos => tr("Videos"),
+        FileType::Photos => tr("Photos"),
+        FileType::Sounds => tr("Sounds"),
+        FileType::Project => tr("Clipra project"),
+        FileType::Lut => tr("LUT"),
+        FileType::Subtitles => tr("Subtitles"),
     }
 }
 
@@ -189,6 +204,32 @@ pub fn medium_date(date: Date) -> String {
 mod tests {
     use super::*;
     use clipra_model::{AspectRatio, Resolution};
+
+    /// Every file dialog lists its file types in the interface language: the names Clipra
+    /// passes for each kind, in English and in Polish.
+    #[test]
+    fn file_dialogs_name_their_types() {
+        use clipra_platform::FileKind;
+        let names = [
+            (FileType::Media, "Media", "Multimedia"),
+            (FileType::Videos, "Videos", "Filmy"),
+            (FileType::Photos, "Photos", "Zdjęcia"),
+            (FileType::Sounds, "Sounds", "Dźwięki"),
+            (FileType::Project, "Clipra project", "Projekt Clipry"),
+            (FileType::Lut, "LUT", "LUT"),
+            (FileType::Subtitles, "Subtitles", "Napisy"),
+        ];
+        for kind in FileKind::ALL {
+            for &t in kind.types() {
+                let (_, english, polish) = names
+                    .iter()
+                    .find(|(n, ..)| *n == t)
+                    .unwrap_or_else(|| panic!("{kind:?} lists {t:?}, which has no name here"));
+                assert_eq!(file_type(t), *english, "{kind:?}");
+                assert_eq!(crate::tr::in_polish(|| file_type(t)), *polish, "{kind:?}");
+            }
+        }
+    }
 
     #[test]
     fn durations_and_timecodes() {

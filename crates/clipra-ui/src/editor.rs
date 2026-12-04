@@ -556,7 +556,7 @@ impl EditorVm {
     pub fn import_media(&mut self, _ui: &Rc<Ui>) {
         let title = tr("Import media");
         slint::spawn_local(async move {
-            let files = pick_files(FileKind::Media, &title, true).await;
+            let files = pick_files(FileKind::Media, &title, labels::file_type, true).await;
             with_ui(|ui| import_files(ui, files));
         })
         .ok();
