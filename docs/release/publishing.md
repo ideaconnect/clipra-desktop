@@ -54,7 +54,7 @@ A new shared library stops `cargo xtask package` until it is put in a table of `
 2. Add a `<release version="1.2.3" date="YYYY-MM-DD">` entry with English and Polish notes at the top of `<releases>` in `packaging/linux/tech.idct.Clipra.metainfo.xml` (`cargo xtask package` refuses a version without one).
 3. `cargo xtask flatpak-sources` if `Cargo.lock` changed.
 4. Run the checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo test -p xtask`, `appstreamcli validate --no-net packaging/linux/tech.idct.Clipra.metainfo.xml`, `desktop-file-validate packaging/linux/tech.idct.Clipra.desktop`.
-5. Run `cargo xtask package` and install the packages on the reference machine (Fedora) and on the minimum machine (Ubuntu): `sudo dnf install ./dist/clipra-1.2.3-x86_64.rpm`, `sudo apt install ./dist/clipra-1.2.3-x86_64.deb`. Run the real-GPU tests and the budgets of ADR 0006 on both.
+5. Run `cargo xtask package` and install the packages on the reference machine (Fedora) and on the minimum machine (Ubuntu): `sudo dnf install ./dist/clipra-1.2.3-x86_64.rpm`, `sudo apt install ./dist/clipra-1.2.3-x86_64.deb`. Run the real-GPU tests (`docs/architecture.md`, section 12) and the budgets of ADR 0006 on both.
 6. Merge to `main`, then tag and push: `git tag -s v1.2.3 -m "Clipra 1.2.3" && git push origin v1.2.3`.
 7. The release workflow builds everything in `fedora:45` and attaches it to a **draft** release named "Clipra 1.2.3". Download the files, check `sha256sum -c SHA256SUMS`, install them once more, edit the notes (the metainfo notes), then publish. Drafts and pre-releases are invisible to "Check for updates", which reads the latest published release.
 8. Update Flathub (below).

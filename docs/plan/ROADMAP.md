@@ -37,7 +37,7 @@ A Cargo workspace with CI, the license policy enforced, and the mobile project m
   - Set up the workspace of docs/architecture.md section 2 with a rust-toolchain file, shared lints and an xtask crate.
   - Done when: `cargo build --workspace` and `cargo test --workspace` pass
   - Done when: Every crate of the architecture exists with a README line and a doc comment
-  - Done when: The dependency rules hold (only clipra-ui uses Slint, only clipra-platform has cfg(target_os))
+  - Done when: The dependency rules hold (only clipra-ui uses Slint; in crates/, OS APIs only in clipra-platform, and elsewhere a check of the target OS only picks a value per platform or limits a test to the platforms it runs on)
 - [x] `M0-ci` Set up CI: format, lint, tests, licenses and a Windows build - depends on M0-workspace
   - GitHub Actions on every pull request and on main.
   - Done when: Linux job runs fmt, clippy -D warnings, tests and cargo-deny
