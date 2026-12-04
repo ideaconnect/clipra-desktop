@@ -149,7 +149,7 @@ pub struct ExportResult {
     pub extras: Vec<(ExportExtra, PathBuf)>,
 }
 
-fn codec_kind(codec: VideoCodec) -> VideoCodecKind {
+pub fn codec_kind(codec: VideoCodec) -> VideoCodecKind {
     match codec {
         VideoCodec::H264 => VideoCodecKind::H264,
         VideoCodec::Hevc => VideoCodecKind::Hevc,
