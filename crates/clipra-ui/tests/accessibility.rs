@@ -252,6 +252,47 @@ fn audit(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
             ));
         }
     }
+    audit_trim_handles(app, screen, problems);
+}
+
+/// The selected clips' trim handles take the pointer on at least 24 x 24 px (WCAG 2.5.8, spec
+/// 23), the part inside the clip and the part past its edge together. Neither part is a control
+/// of its own, so the check above does not see them. The parts come in clip order, one of each
+/// per selected clip.
+fn audit_trim_handles(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
+    let parts = |id: &str| -> Vec<Rect> {
+        ElementHandle::find_by_element_id(app, &format!("Timeline::{id}"))
+            .map(|e| rect(&e))
+            .collect()
+    };
+    // Each handle's parts, left to right.
+    for (side, lefts, rights) in [
+        (
+            "left",
+            parts("trim-start-outside"),
+            parts("trim-start-inside"),
+        ),
+        ("right", parts("trim-end-inside"), parts("trim-end-outside")),
+    ] {
+        if lefts.len() != rights.len() {
+            problems.push(format!(
+                "{screen}: {} and {} parts of {side} trim handles",
+                lefts.len(),
+                rights.len()
+            ));
+            continue;
+        }
+        for (l, r) in lefts.iter().zip(&rights) {
+            let joined = (l.2 - r.0).abs() < 0.5 && l.1 == r.1 && l.3 == r.3;
+            let (width, height) = (r.2 - l.0, l.3 - l.1);
+            if !joined || width < 24.0 || height < 24.0 {
+                problems.push(format!(
+                    "{screen}: a {side} trim handle takes the pointer on {width} x {height} \
+                     ({l:?} and {r:?}), under 24 x 24 or in two pieces"
+                ));
+            }
+        }
+    }
 }
 
 // The sample data: enough for every list on every screen to show a few rows.
@@ -812,6 +853,51 @@ fn every_control_has_a_role_and_a_name() {
     audit(&app, "Auto-reframe", &mut problems);
 
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The trim handles take the pointer on at least 24 x 24 px at any clip width (#100): a clip
+/// under 72 px leaves its handles less than 24 px inside it, and they make up the rest past
+/// its edges. From 16 px (a third of a second at the default zoom) to 440 px, and on L6, the
+/// shortest lane.
+#[test]
+fn trim_handles_take_24_px_at_any_clip_width() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let clip = |x: f32, width: f32, lane: i32| TimelineClipView {
+        x,
+        width,
+        lane,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        duration: "1 second".into(),
+        selected: true,
+        ..Default::default()
+    };
+    let e = app.global::<EditorState>();
+    e.set_clips(model(vec![
+        clip(20.0, 16.0, 0),
+        clip(60.0, 40.0, 0),
+        clip(120.0, 60.0, 0),
+        clip(200.0, 72.0, 0),
+        clip(300.0, 440.0, 0),
+        clip(20.0, 16.0, 5),
+    ]));
+    settle(&app);
+    // Only the handles: a clip narrower than 24 px is itself a smaller target than the audit
+    // allows, its width being its duration.
+    let mut problems = Vec::new();
+    audit_trim_handles(&app, "Editor, selected clips", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    // Every handle was measured.
+    for id in [
+        "trim-start-outside",
+        "trim-start-inside",
+        "trim-end-inside",
+        "trim-end-outside",
+    ] {
+        let found = ElementHandle::find_by_element_id(&app, &format!("Timeline::{id}")).count();
+        assert_eq!(found, 6, "{id}");
+    }
 }
 
 /// Tab goes through Home in reading order: header, quick actions, the AI status, the projects,
