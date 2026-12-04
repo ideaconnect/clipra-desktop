@@ -1479,6 +1479,55 @@ fn the_zoom_chip_going_gives_the_keyboard_back() {
     assert_eq!(*keys.borrow(), [" "]);
 }
 
+/// The compare button going while it has the keyboard (Ctrl+Z undoing the filter, Delete
+/// removing the clip, another clip selected, an agent's edit) gives the keyboard back to the
+/// shortcuts, so Space still plays (#90).
+#[test]
+fn the_compare_button_going_gives_the_keyboard_back() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    e.set_compare_available(true);
+    settle(&app);
+    app.invoke_focus_shortcuts();
+    settle(&app);
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Hold to compare with the original" {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), "Hold to compare with the original");
+    e.set_compare_available(false);
+    settle(&app);
+    assert!(
+        focus(&app).is_some_and(|f| f.is_shortcuts()),
+        "{:?}",
+        focus(&app)
+    );
+    keys.borrow_mut().clear();
+    press(&app, " ");
+    assert_eq!(*keys.borrow(), [" "]);
+
+    // Back again, the button does not take the keyboard by itself, and leaving it by Tab before
+    // it goes leaves the keyboard where Tab put it.
+    e.set_compare_available(true);
+    settle(&app);
+    assert!(focus(&app).is_some_and(|f| f.is_shortcuts()));
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Hold to compare with the original" {
+            break;
+        }
+    }
+    press(&app, Key::Tab);
+    let next = focused_label(&app);
+    assert_ne!(next, "Hold to compare with the original");
+    e.set_compare_available(false);
+    settle(&app);
+    assert_eq!(focused_label(&app), next);
+}
+
 /// What a screen reader says about the controls whose state matters: toggles say whether they
 /// are on, tabs and choices which one is selected, sliders their value, clips their details.
 #[test]

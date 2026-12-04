@@ -129,6 +129,23 @@ export global KeyboardFocus {
     }
 }
 
+// Put beside a control that exists only while `shown` (an `if`), and have the control set
+// `focused` from its `has-focus`. When the control goes while it has the keyboard, the shortcuts
+// take the keyboard back: Slint drops the focus with the item, and keys would then reach no
+// control at all, not even Esc.
+export component FocusFallback {
+    in property <bool> shown;
+    in-out property <bool> focused;
+    width: 0;
+    height: 0;
+    changed shown => {
+        if !self.shown && self.focused {
+            self.focused = false;
+            KeyboardFocus.to-shortcuts();
+        }
+    }
+}
+
 // Put first in a dialog or a popup list: when it opens, the keyboard goes to the first control
 // after it. (A focus scope that can't take the focus passes it on to the next one.)
 export component FocusStart inherits FocusScope {
