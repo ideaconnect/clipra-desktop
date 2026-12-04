@@ -252,6 +252,47 @@ fn audit(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
             ));
         }
     }
+    audit_trim_handles(app, screen, problems);
+}
+
+/// The selected clips' trim handles take the pointer on at least 24 x 24 px (WCAG 2.5.8, spec
+/// 23), the part inside the clip and the part past its edge together. Neither part is a control
+/// of its own, so the check above does not see them. The parts come in clip order, one of each
+/// per selected clip.
+fn audit_trim_handles(app: &AppWindow, screen: &str, problems: &mut Vec<String>) {
+    let parts = |id: &str| -> Vec<Rect> {
+        ElementHandle::find_by_element_id(app, &format!("Timeline::{id}"))
+            .map(|e| rect(&e))
+            .collect()
+    };
+    // Each handle's parts, left to right.
+    for (side, lefts, rights) in [
+        (
+            "left",
+            parts("trim-start-outside"),
+            parts("trim-start-inside"),
+        ),
+        ("right", parts("trim-end-inside"), parts("trim-end-outside")),
+    ] {
+        if lefts.len() != rights.len() {
+            problems.push(format!(
+                "{screen}: {} and {} parts of {side} trim handles",
+                lefts.len(),
+                rights.len()
+            ));
+            continue;
+        }
+        for (l, r) in lefts.iter().zip(&rights) {
+            let joined = (l.2 - r.0).abs() < 0.5 && l.1 == r.1 && l.3 == r.3;
+            let (width, height) = (r.2 - l.0, l.3 - l.1);
+            if !joined || width < 24.0 || height < 24.0 {
+                problems.push(format!(
+                    "{screen}: a {side} trim handle takes the pointer on {width} x {height} \
+                     ({l:?} and {r:?}), under 24 x 24 or in two pieces"
+                ));
+            }
+        }
+    }
 }
 
 // The sample data: enough for every list on every screen to show a few rows.
@@ -459,6 +500,7 @@ fn editor_sample(app: &AppWindow) {
     c.set_captions(model(vec![CaptionRowView {
         time: "00:06.0".into(),
         active: true,
+        // A one-letter word: the narrowest a word gets, still a 24 x 24 target (#94).
         words: model(vec![
             CaptionWordView {
                 text: "We".into(),
@@ -467,6 +509,10 @@ fn editor_sample(app: &AppWindow) {
             CaptionWordView {
                 text: "made".into(),
                 unsure: true,
+                ..Default::default()
+            },
+            CaptionWordView {
+                text: "I".into(),
                 ..Default::default()
             },
         ]),
@@ -494,10 +540,17 @@ fn editor_sample(app: &AppWindow) {
     c.set_sources(model(vec![TranscriptSourceView {
         time: "00:00".into(),
         title: "sunset.mp4".into(),
-        tokens: model(vec![TranscriptTokenView {
-            text: "Hello".into(),
-            ..Default::default()
-        }]),
+        // A one-letter word, as in the captions above (#94).
+        tokens: model(vec![
+            TranscriptTokenView {
+                text: "Hello".into(),
+                ..Default::default()
+            },
+            TranscriptTokenView {
+                text: "I".into(),
+                ..Default::default()
+            },
+        ]),
     }]));
 
     let m = app.global::<MaskState>();
@@ -689,6 +742,10 @@ fn every_control_has_a_role_and_a_name() {
     e.set_tool(EditorTool::Captions);
     c.set_edit_by_text(true);
     audit(&app, "Edit by text", &mut problems);
+    // With a transcript, its words are controls too (#94).
+    c.set_has_transcript(true);
+    audit(&app, "Edit by text, transcribed", &mut problems);
+    c.set_has_transcript(false);
     c.set_edit_by_text(false);
     c.set_setup_open(true);
     audit(&app, "Auto captions", &mut problems);
@@ -812,6 +869,51 @@ fn every_control_has_a_role_and_a_name() {
     audit(&app, "Auto-reframe", &mut problems);
 
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The trim handles take the pointer on at least 24 x 24 px at any clip width (#100): a clip
+/// under 72 px leaves its handles less than 24 px inside it, and they make up the rest past
+/// its edges. From 16 px (a third of a second at the default zoom) to 440 px, and on L6, the
+/// shortest lane.
+#[test]
+fn trim_handles_take_24_px_at_any_clip_width() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let clip = |x: f32, width: f32, lane: i32| TimelineClipView {
+        x,
+        width,
+        lane,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        duration: "1 second".into(),
+        selected: true,
+        ..Default::default()
+    };
+    let e = app.global::<EditorState>();
+    e.set_clips(model(vec![
+        clip(20.0, 16.0, 0),
+        clip(60.0, 40.0, 0),
+        clip(120.0, 60.0, 0),
+        clip(200.0, 72.0, 0),
+        clip(300.0, 440.0, 0),
+        clip(20.0, 16.0, 5),
+    ]));
+    settle(&app);
+    // Only the handles: a clip narrower than 24 px is itself a smaller target than the audit
+    // allows, its width being its duration.
+    let mut problems = Vec::new();
+    audit_trim_handles(&app, "Editor, selected clips", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    // Every handle was measured.
+    for id in [
+        "trim-start-outside",
+        "trim-start-inside",
+        "trim-end-inside",
+        "trim-end-outside",
+    ] {
+        let found = ElementHandle::find_by_element_id(&app, &format!("Timeline::{id}")).count();
+        assert_eq!(found, 6, "{id}");
+    }
 }
 
 /// Tab goes through Home in reading order: header, quick actions, the AI status, the projects,
@@ -1477,6 +1579,55 @@ fn the_zoom_chip_going_gives_the_keyboard_back() {
     keys.borrow_mut().clear();
     press(&app, " ");
     assert_eq!(*keys.borrow(), [" "]);
+}
+
+/// The compare button going while it has the keyboard (Ctrl+Z undoing the filter, Delete
+/// removing the clip, another clip selected, an agent's edit) gives the keyboard back to the
+/// shortcuts, so Space still plays (#90).
+#[test]
+fn the_compare_button_going_gives_the_keyboard_back() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    e.set_compare_available(true);
+    settle(&app);
+    app.invoke_focus_shortcuts();
+    settle(&app);
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Hold to compare with the original" {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), "Hold to compare with the original");
+    e.set_compare_available(false);
+    settle(&app);
+    assert!(
+        focus(&app).is_some_and(|f| f.is_shortcuts()),
+        "{:?}",
+        focus(&app)
+    );
+    keys.borrow_mut().clear();
+    press(&app, " ");
+    assert_eq!(*keys.borrow(), [" "]);
+
+    // Back again, the button does not take the keyboard by itself, and leaving it by Tab before
+    // it goes leaves the keyboard where Tab put it.
+    e.set_compare_available(true);
+    settle(&app);
+    assert!(focus(&app).is_some_and(|f| f.is_shortcuts()));
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Hold to compare with the original" {
+            break;
+        }
+    }
+    press(&app, Key::Tab);
+    let next = focused_label(&app);
+    assert_ne!(next, "Hold to compare with the original");
+    e.set_compare_available(false);
+    settle(&app);
+    assert_eq!(focused_label(&app), next);
 }
 
 /// What a screen reader says about the controls whose state matters: toggles say whether they

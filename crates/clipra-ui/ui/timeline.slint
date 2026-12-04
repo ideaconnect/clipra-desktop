@@ -104,6 +104,26 @@ component LayerToggle inherits Pressable {
     }
 }
 
+// One part of what takes the pointer for a trim handle: a drag reports each step the pointer
+// takes (`step`), and the left button's release (`released`). It moves with the edge it trims,
+// so each step is measured from the press. Screen readers skip it, as they skip the bar.
+component TrimReach inherits TouchArea {
+    callback step(dx: length);
+    callback released();
+    mouse-cursor: MouseCursor.ew-resize;
+    accessible-role: none;
+    moved => {
+        if self.pressed {
+            self.step(self.mouse-x - self.pressed-x);
+        }
+    }
+    pointer-event(event) => {
+        if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+            self.released();
+        }
+    }
+}
+
 export component Timeline inherits Rectangle {
     in property <[TimelineClipView]> clips;
     // Hide, mute and lock per layer, index 0 = L1. Layers past the end are plain.
@@ -175,6 +195,12 @@ export component Timeline inherits Rectangle {
     // The gap the dragged layer would go into: 0 below L1, `n` above layer Ln.
     private property <int> layer-gap: root.layer-drag < 0 ? -1 : root.layer-gap-at(root.layer-drag-y);
 
+    // A trim handle being dragged: its clip (-1: none) and how far that clip's start and end
+    // have moved so far, shown live until the release sends them to `clip-trimmed`.
+    private property <int> trim-clip: -1;
+    private property <length> trim-start;
+    private property <length> trim-end;
+
     background: Theme.timeline-background;
     clip: true;
     accessible-role: list;
@@ -210,6 +236,42 @@ export component Timeline inherits Rectangle {
     // The middle of gap `gap` (see `layer-gap-at`): between the lanes, or just below L1.
     pure function layer-gap-y(gap: int) -> length {
         gap <= 0 ? root.lane-top(0) + root.lane-height(0) + 3px : (root.lane-top(gap - 1) + root.lane-top(gap) + root.lane-height(gap)) / 2
+    }
+    // Where clip `i` sits on the lanes, as far as a trim handle has moved its edges: its left
+    // edge, from its `x` in timeline pixels, and its width, from its `width`. A clip is drawn
+    // 1 px in from each end of its span.
+    pure function trimmed-left(i: int, x: length) -> length {
+        x - root.scroll + 1px + (root.trim-clip == i ? root.trim-start : 0px)
+    }
+    pure function trimmed-width(i: int, width: length) -> length {
+        max(2px, width - 2px - (root.trim-clip == i ? root.trim-start - root.trim-end : 0px))
+    }
+    // How far a trim handle takes the pointer into a clip `width` wide: its 12 px bar, and up to
+    // 24 px when the clip is wide enough to keep a middle to move it by. The handle also takes
+    // it 12 px past the clip's edge, so its area is at least 24 px wide (WCAG 2.5.8) on a clip
+    // of any width (#100).
+    pure function trim-reach(width: length) -> length {
+        max(12px, min(24px, (width - 24px) / 2))
+    }
+    // A trim handle of clip `i` (`width` wide in the model) dragged by `dx`: its start (`start`)
+    // or its end follows, as far as 14 px short of the other end.
+    function trim-by(i: int, start: bool, dx: length, width: length) {
+        root.trim-clip = i;
+        if start {
+            root.trim-start = min(root.trim-start + dx, width - 14px);
+        } else {
+            root.trim-end = max(root.trim-end + dx, 14px - width);
+        }
+    }
+    // A trim handle of clip `i` released: the clip takes the trim, if there is one.
+    function end-trim(i: int, start: bool) {
+        let dx = root.trim-clip != i ? 0px : start ? root.trim-start : root.trim-end;
+        root.trim-clip = -1;
+        root.trim-start = 0;
+        root.trim-end = 0;
+        if dx != 0 {
+            root.clip-trimmed(i, start, dx);
+        }
     }
     // Ends a layer header drag, moved or not, and gives the keyboard back to the shortcuts.
     function end-layer-drag() {
@@ -517,13 +579,13 @@ export component Timeline inherits Rectangle {
 
         for c[i] in root.clips: clip := Rectangle {
             // A drag in progress: how far along, onto which lane (-1: none), and the trim
-            // handles' offsets.
+            // handles' offsets (set by the handles' areas, which come after the clips).
             property <length> drag-dx;
             property <int> drag-lane: -1;
-            property <length> trim-start;
-            property <length> trim-end;
+            property <length> trim-start: root.trim-clip == i ? root.trim-start : 0px;
+            property <length> trim-end: root.trim-clip == i ? root.trim-end : 0px;
             property <int> lane: self.drag-lane >= 0 ? self.drag-lane : c.lane;
-            property <length> left: c.x - root.scroll + 1px + self.drag-dx + self.trim-start;
+            property <length> left: root.trimmed-left(i, c.x) + self.drag-dx;
             property <bool> on-screen: self.left + self.width > 0 && self.left < root.lanes-width;
             // The part of the clip inside the view, in clip coordinates.
             property <length> view-start: max(0px, -self.left);
@@ -535,10 +597,6 @@ export component Timeline inherits Rectangle {
             // the duration badge leaves for it on a short lane, so the two conditions cannot
             // drift apart.
             property <bool> fx: c.effect-count > 0 && c.width >= 90px;
-            // Trim handles on the selected clip: drag one to move that edge. The bars are 12 px;
-            // what takes the pointer reaches 24 px into the clip (WCAG 2.5.8) when the clip is
-            // wide enough to keep a middle to move it by.
-            property <length> trim-reach: max(12px, min(24px, (self.width - 24px) / 2));
             // The clip's current length while it is trimmed, in seconds: tracks the trim
             // handles live, before the release commits a new duration.
             property <float> duration-seconds: max(0px, c.width - self.trim-start + self.trim-end) / 1px / root.pixels-per-second;
@@ -615,7 +673,7 @@ export component Timeline inherits Rectangle {
 
             x: self.left;
             y: root.lane-top(self.lane);
-            width: max(2px, c.width - 2px - self.trim-start + self.trim-end);
+            width: root.trimmed-width(i, c.width);
             height: root.lane-height(self.lane);
             visible: self.on-screen;
             accessible-role: list-item;
@@ -1002,8 +1060,8 @@ export component Timeline inherits Rectangle {
                         x: clip.duration-x;
                         y: clip.duration-y;
                         // Stays inside the clip's visible span, and off the left trim handle's
-                        // 16 px reach (`trim-reach` can go up to 24 px, but the handle's own bar
-                        // is 12 px; 16 px leaves the badge clear of the bar with a small margin).
+                        // 16 px reach (`root.trim-reach` can go up to 24 px, but the handle's own
+                        // bar is 12 px; 16 px leaves the badge clear of the bar with a small margin).
                         visible: clip.duration-shown;
                         border-radius: Theme.radius-clip - 2px;
                         background: Theme.accent;
@@ -1078,6 +1136,8 @@ export component Timeline inherits Rectangle {
                         }
                     }
 
+                    // The selected clip's trim handles: a 12 px bar at each end. What takes the
+                    // pointer for them comes after the clips (`TrimReach`).
                     if c.selected: Rectangle {
                         x: 0;
                         width: 12px;
@@ -1098,44 +1158,6 @@ export component Timeline inherits Rectangle {
                             height: 16px;
                             border-radius: 1px;
                             background: Theme.on-accent;
-                        }
-                    }
-                    if c.selected: TouchArea {
-                        x: 0;
-                        width: clip.trim-reach;
-                        mouse-cursor: MouseCursor.ew-resize;
-                        accessible-role: none;
-                        moved => {
-                            if self.pressed {
-                                clip.trim-start = min(clip.trim-start + self.mouse-x - self.pressed-x, c.width - 14px);
-                            }
-                        }
-                        pointer-event(event) => {
-                            if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                                if clip.trim-start != 0 {
-                                    root.clip-trimmed(i, true, clip.trim-start);
-                                }
-                                clip.trim-start = 0;
-                            }
-                        }
-                    }
-                    if c.selected: TouchArea {
-                        x: parent.width - self.width;
-                        width: clip.trim-reach;
-                        mouse-cursor: MouseCursor.ew-resize;
-                        accessible-role: none;
-                        moved => {
-                            if self.pressed {
-                                clip.trim-end = max(clip.trim-end + self.mouse-x - self.pressed-x, 14px - c.width);
-                            }
-                        }
-                        pointer-event(event) => {
-                            if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                                if clip.trim-end != 0 {
-                                    root.clip-trimmed(i, false, clip.trim-end);
-                                }
-                                clip.trim-end = 0;
-                            }
                         }
                     }
 
@@ -1182,6 +1204,50 @@ export component Timeline inherits Rectangle {
                         radius: Theme.radius-clip - 3px;
                     }
                 }
+            }
+        }
+
+        // What takes the pointer for the selected clips' trim handles: the bar and up to 12 px
+        // more into the clip (`trim-reach`), and 12 px past the clip's edge, so a handle is at
+        // least 24 px wide however narrow the clip (WCAG 2.5.8, #100). Here after every clip,
+        // and outside the clip's own clipped `view`, so the part past the edge reaches over the
+        // neighbour's. The parts past the edges come first: where two selected clips meet (after
+        // Ctrl+A), each clip's own bar stays on top of the other's reach. Only the clips'
+        // positions matter here, not a drag along: that drag holds the pointer while it lasts.
+        for c[i] in root.clips: Rectangle {
+            x: root.trimmed-left(i, c.x);
+            y: root.lane-top(c.lane);
+            width: root.trimmed-width(i, c.width);
+            height: root.lane-height(c.lane);
+            if c.selected: trim-start-outside := TrimReach {
+                x: -12px;
+                width: 12px;
+                step(dx) => { root.trim-by(i, true, dx, c.width); }
+                released => { root.end-trim(i, true); }
+            }
+            if c.selected: trim-end-outside := TrimReach {
+                x: parent.width;
+                width: 12px;
+                step(dx) => { root.trim-by(i, false, dx, c.width); }
+                released => { root.end-trim(i, false); }
+            }
+        }
+        for c[i] in root.clips: Rectangle {
+            x: root.trimmed-left(i, c.x);
+            y: root.lane-top(c.lane);
+            width: root.trimmed-width(i, c.width);
+            height: root.lane-height(c.lane);
+            if c.selected: trim-start-inside := TrimReach {
+                x: 0;
+                width: root.trim-reach(parent.width);
+                step(dx) => { root.trim-by(i, true, dx, c.width); }
+                released => { root.end-trim(i, true); }
+            }
+            if c.selected: trim-end-inside := TrimReach {
+                x: parent.width - self.width;
+                width: root.trim-reach(parent.width);
+                step(dx) => { root.trim-by(i, false, dx, c.width); }
+                released => { root.end-trim(i, false); }
             }
         }
 

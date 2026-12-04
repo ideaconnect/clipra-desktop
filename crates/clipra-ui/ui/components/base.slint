@@ -79,6 +79,9 @@ export global Metrics {
     out property <length> home-header-height: 64px;
     out property <length> new-project-width: 440px;
     out property <length> divider: 1px;
+    // The smallest a pointer target gets, both ways (spec section 23, WCAG 2.5.8): a control
+    // drawn smaller, like a one-letter word, takes the pointer on this much.
+    out property <length> pointer-target: 24px;
 }
 
 // A disabled option (design-system.md and spec section 23, Accessibility): its name keeps
@@ -126,6 +129,23 @@ export global KeyboardFocus {
 
     public function to-shortcuts() {
         self.shortcuts-requests += 1;
+    }
+}
+
+// Put beside a control that exists only while `shown` (an `if`), and have the control set
+// `focused` from its `has-focus`. When the control goes while it has the keyboard, the shortcuts
+// take the keyboard back: Slint drops the focus with the item, and keys would then reach no
+// control at all, not even Esc.
+export component FocusFallback {
+    in property <bool> shown;
+    in-out property <bool> focused;
+    width: 0;
+    height: 0;
+    changed shown => {
+        if !self.shown && self.focused {
+            self.focused = false;
+            KeyboardFocus.to-shortcuts();
+        }
     }
 }
 

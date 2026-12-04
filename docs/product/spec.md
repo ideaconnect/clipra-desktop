@@ -287,7 +287,7 @@ Screens: all `Tablet*` boards.
 ## 23. Languages and accessibility
 
 - English and Polish, as on mobile: the same strings, sentence case, fixed feature names, regular hyphens. The language follows the system, with an override in Settings.
-- Pointer targets at least 24 × 24 px (WCAG 2.5.8): where a mark is drawn smaller (a keyframe diamond, a trim handle), the area that takes the pointer is 24 px around it. The accessibility tests check every control on every screen.
+- Pointer targets at least 24 × 24 px (WCAG 2.5.8): where a mark is drawn smaller (a keyframe diamond, a trim handle), the area that takes the pointer is 24 px around it. A trim handle's area also reaches 12 px past the clip's edge, over the neighbour's, so it is at least 24 px wide on a clip of any width; where two selected clips meet, each one's own bar wins. The accessibility tests check every control on every screen, and the trim handles' areas.
 - Text contrast at least 4.5:1. Icon-only controls have accessible names; timeline clips announce type, name, duration, layer, and linked or selected state; disabled options stay visible and say why.
 - Screen readers are supported through Slint's accessibility (AccessKit / AT-SPI).
 

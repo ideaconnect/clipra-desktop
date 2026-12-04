@@ -5,7 +5,7 @@
 // project state of its own.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, EditorPanes, Icons, KeyboardFocus, Metrics, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, EditorPanes, FocusFallback, Icons, Metrics, Pressable } from "components/base.slint";
 import { Splitter } from "components/splitter.slint";
 import { GhostButton, IconButton, PrimaryButton, SecondaryButton, TogglePill } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
@@ -565,14 +565,14 @@ component PreviewPane inherits Rectangle {
     private property <bool> zoom-whole: root.right-fixed + zoom-measure.preferred-width <= root.side-width;
     private property <bool> zoom-short: EditorState.zoom-short-label != "" && root.right-fixed + zoom-short-measure.preferred-width <= root.side-width;
     private property <bool> zoom-shown: root.zoom-whole || root.zoom-short;
-    // The zoom chip had the keyboard: when it goes, the shortcuts take the keyboard back, or no
-    // control would have it.
-    private property <bool> zoom-focused;
-    changed zoom-shown => {
-        if !self.zoom-shown && self.zoom-focused {
-            self.zoom-focused = false;
-            KeyboardFocus.to-shortcuts();
-        }
+    // Compare and the zoom chip come and go: compare with the selected clip's filter (Ctrl+Z,
+    // Delete or another selection takes it away while it has the keyboard, #90), the chip with
+    // the room beside it (#77). When one goes while it has the keyboard, the shortcuts take it.
+    compare-fallback := FocusFallback {
+        shown: EditorState.compare-available;
+    }
+    zoom-fallback := FocusFallback {
+        shown: root.zoom-shown;
     }
     // The Mask and Cutout panels put their own marks on the preview instead of the handles.
     private property <bool> masking: MaskState.open && EditorState.tool != EditorTool.captions;
@@ -734,6 +734,9 @@ component PreviewPane inherits Rectangle {
                 icon: Icons.filter-compare;
                 icon-size: 18px;
                 label: @tr("Hold to compare with the original");
+                changed has-focus => {
+                    compare-fallback.focused = self.has-focus;
+                }
             }
             if root.zoom-shown: SecondaryButton {
                 height: Theme.size-chip-height;
@@ -746,7 +749,7 @@ component PreviewPane inherits Rectangle {
                 font-weight: Theme.caption-weight;
                 accessible-label: @tr("Preview zoom {}", EditorState.zoom-label);
                 changed has-focus => {
-                    root.zoom-focused = self.has-focus;
+                    zoom-fallback.focused = self.has-focus;
                 }
                 clicked => {
                     EditorState.preview-zoom-clicked();
