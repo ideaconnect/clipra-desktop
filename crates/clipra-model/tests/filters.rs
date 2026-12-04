@@ -88,6 +88,18 @@ fn oval(effect: &str) -> Mask {
     }
 }
 
+/// Mobile `MasksUiState.effectType`: the mask's own effect, else the clip's filter, else
+/// Mosaic. Follow face, in the window and from an agent (#97), gives it to the mask it makes.
+#[test]
+fn a_mask_limits_its_effect_the_filter_or_mosaic() {
+    let mut clip = clip("a", ClipType::Video);
+    assert_eq!("mosaic", clip.mask_effect());
+    clip.effects = vec![Effect::new("cinematic", 0.8), Effect::new("blur", 0.8)];
+    assert_eq!("cinematic", clip.mask_effect());
+    clip.mask = Some(oval("blur"));
+    assert_eq!("blur", clip.mask_effect());
+}
+
 #[test]
 fn picking_a_filter_replaces_the_old_one_and_keeps_other_effects() {
     let warm = SetFilter::new("a", Some("warm"), 0.8)

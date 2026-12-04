@@ -45,13 +45,13 @@ fn services<T>(ui: &Rc<Ui>, f: impl FnOnce(&Services) -> T) -> T {
     })
 }
 
-/// The app's face tracker.
-fn faces(ui: &Rc<Ui>) -> Arc<FaceTracks> {
+/// The app's face tracker (shared with the agents' tools, #97).
+pub(crate) fn faces(ui: &Rc<Ui>) -> Arc<FaceTracks> {
     services(ui, |s| s.faces.clone())
 }
 
-/// The app's reframer.
-fn reframer(ui: &Rc<Ui>) -> Arc<Reframer> {
+/// The app's reframer (shared with the agents' tools, #97).
+pub(crate) fn reframer(ui: &Rc<Ui>) -> Arc<Reframer> {
     services(ui, |s| s.reframer.clone())
 }
 

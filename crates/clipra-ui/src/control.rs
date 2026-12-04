@@ -169,6 +169,8 @@ pub fn start(ui: &Rc<Ui>) -> bool {
         ctx.analyzer.clone(),
         ctx.stabilizer.clone(),
         crate::cutout::cutouts(ui),
+        crate::reframe::faces(ui),
+        crate::reframe::reframer(ui),
         gpu,
     );
     let host: Arc<dyn Host> = Arc::new(LiveHost { engine });

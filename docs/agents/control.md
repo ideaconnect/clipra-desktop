@@ -42,17 +42,17 @@ The window takes precedence. When it opens while a project is open headless, tha
 - Layers go bottom up: L1 is the first in `get_project`, higher layers cover lower ones. Any content goes on any layer; a layer only hides, mutes and locks. Everything else is set per clip.
 - One call is one undo step. An edit the editor refuses (a locked layer, an overlap, a value out of range) changes nothing and says why.
 - `list_catalog` gives the ids the tools take: filters and effects, transitions, animations, text templates and effects, fonts, blend modes, LUTs, speed ramps, caption styles, audio options, formats, export options.
-- `update_clip` takes a JSON merge patch over the clip's fields as `get_clip` shows them (the project file's names): `{"audio": {"volume": 0.3}}` changes the volume and leaves the rest. With `at_us`, transform and opacity set the keyframe there.
+- `update_clip` takes a JSON merge patch over the clip's fields as `get_clip` shows them (the project file's names): `{"audio": {"volume": 0.3}}` changes the volume and leaves the rest. With `at_us`, transform and opacity set the keyframe there. Whether a mask follows a face (`mask.followFace`) is `follow_face`'s, which tracks the face first: `update_clip` refuses to change it.
 - Tools that take a time default to the playhead; `playback` moves it.
 
 ## Tools
 
 | Area | Tools |
 |---|---|
-| App and projects | `status`, `list_projects`, `create_project` (with `files` to import), `open_project`, `close_project`, `rename_project`, `duplicate_project`, `delete_project`, `undo`, `redo`, `playback`, `select_clips`, `open_window` |
+| App and projects | `status`, `list_projects`, `create_project` (with `files` to import), `open_project`, `close_project`, `rename_project`, `duplicate_project`, `auto_reframe` (a copy in another ratio), `delete_project`, `undo`, `redo`, `playback`, `select_clips`, `open_window` |
 | Reading | `get_project`, `get_clip`, `get_transcript`, `list_catalog` |
 | Timeline | `import_media`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `delete_clips`, `duplicate_clip`, `replace_media`, `freeze_frame`, `detach_audio`, `link_clips`, `unlink_clip`, `set_speed`, `cut_ranges`, `edit_by_text`, `add_layer`, `delete_layer`, `move_layer`, `set_layer`, `set_layout`, `set_cell` |
-| Look and sound | `update_clip` (transform, opacity, blend, effects, mask, color and LUT, audio and voice cleanup, text, animation), `set_filter`, `add_effect`, `remove_effect`, `set_transition`, `add_adjustment`, `add_text`, `apply_text_template`, `stabilize`, `cutout` |
+| Look and sound | `update_clip` (transform, opacity, blend, effects, mask, color and LUT, audio and voice cleanup, text, animation), `set_filter`, `add_effect`, `remove_effect`, `set_transition`, `add_adjustment`, `add_text`, `apply_text_template`, `stabilize`, `cutout`, `follow_face` |
 | Captions | `auto_captions`, `translate_captions`, `show_caption_language`, `import_captions`, `save_captions`, `set_caption_look`, `replace_in_captions`, `edit_caption_word`, `split_caption`, `merge_captions` |
 | Output | `render_frame` (pictures of the project at given times), `export`, `jobs`, `job_wait`, `job_cancel`, `list_models`, `download_model` |
 
@@ -60,15 +60,15 @@ Arguments are checked against each tool's schema before anything runs: a misspel
 
 ## Jobs
 
-Long work runs as a job: `export`, `auto_captions`, `translate_captions`, `stabilize`, `cutout` (person) and `download_model`. The call waits `wait_seconds` (50 by default, 0 answers at once) and answers with the result, or with the job's id and progress while it runs on. `job_wait` waits again, `job_cancel` stops it, `jobs` lists them. A job's result goes into the project it started on, as one undo step; if that project was closed meanwhile, nothing is added and the job says so. Progress goes to the client as MCP progress notifications when it asks for them.
+Long work runs as a job: `export`, `auto_captions`, `translate_captions`, `stabilize`, `cutout` (person), `follow_face`, `auto_reframe` and `download_model`. The call waits `wait_seconds` (50 by default, 0 answers at once) and answers with the result, or with the job's id and progress while it runs on. `job_wait` waits again, `job_cancel` stops it, `jobs` lists them. A job's result goes into the project it started on, as one undo step; if that project was closed meanwhile, nothing is added and the job says so. `auto_reframe` is the exception: its result is a new project, saved in the library and opened when the job ends (unless `open` is false, or another project or screen was opened meanwhile); the project it started on stays as it was. Progress goes to the client as MCP progress notifications when it asks for them.
 
 ## What stays on the machine
 
-The server sends nothing anywhere: it answers the agent's client, and what the client does with the answers (project names, transcripts, frames) is the user's choice in connecting it. Transcription, translation, voice cleanup, cutout and stabilization run on this machine. The only network use is `download_model`, which fetches a model from its official source, pinned and checked against its SHA-256, as the AI models screen does; on a metered connection it asks first when the user's settings say so (`allow_metered` once the user agreed).
+The server sends nothing anywhere: it answers the agent's client, and what the client does with the answers (project names, transcripts, frames) is the user's choice in connecting it. Transcription, translation, voice cleanup, cutout, stabilization, face tracking and reframing run on this machine. The only network use is `download_model`, which fetches a model from its official source, pinned and checked against its SHA-256, as the AI models screen does; on a metered connection it asks first when the user's settings say so (`allow_metered` once the user agreed).
 
 ## Not covered yet
 
-Voiceover recording, Follow face, Auto-reframe, relinking missing media, keyframe easing on its own, and the settings screen have no tools yet; they stay with the window. Each gets a tool the same way as the others.
+Voiceover recording, relinking missing media, keyframe easing on its own, and the settings screen have no tools yet; they stay with the window. Each gets a tool the same way as the others.
 
 ## Adding a tool
 
