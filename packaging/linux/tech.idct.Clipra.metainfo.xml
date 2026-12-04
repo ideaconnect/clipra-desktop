@@ -52,31 +52,33 @@
     </p>
   </description>
 
+  <!-- These are Clipra Desktop's own window, from crates/clipra-ui/tests/snapshots/ at the
+       release's tag (docs/release/publishing.md); cargo test -p xtask checks the URLs. -->
   <screenshots>
     <screenshot type="default">
       <caption>The editor with its layered timeline</caption>
       <caption xml:lang="pl">Edytor z osią czasu i warstwami</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletEditor.png</image>
-    </screenshot>
-    <screenshot>
-      <caption>Auto captions</caption>
-      <caption xml:lang="pl">Automatyczne napisy</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletCaptions.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/editor.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit by text</caption>
       <caption xml:lang="pl">Edycja przez tekst</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletTranscript.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Auto captions</caption>
+      <caption xml:lang="pl">Automatyczne napisy</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/captions.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Cutout</caption>
+      <caption xml:lang="pl">Wycinanie tła</caption>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
     </screenshot>
     <screenshot>
       <caption>Effects</caption>
       <caption xml:lang="pl">Efekty</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletEffects.png</image>
-    </screenshot>
-    <screenshot>
-      <caption>Export</caption>
-      <caption xml:lang="pl">Eksport</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/main/design/screens/tablet/TabletExport.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/library-effects.png</image>
     </screenshot>
   </screenshots>
 
