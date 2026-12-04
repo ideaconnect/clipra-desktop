@@ -8,9 +8,13 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 |---|---|---|
 | Rust crates (resolved in `Cargo.lock`) | Everything in `crates/` | The ADR 0002 allowlist, checked by cargo-deny; the crates the app ships, each with its own license file, are generated into the Open source licenses screen by `cargo xtask licenses` (`crates/clipra-ui/src/licenses/crates.rs`; CI runs it with `--check`) |
 | FFmpeg 9.1 (libavformat, libavcodec, libavutil, libswresample, libswscale), built by `cargo xtask ffmpeg` from the release tarball with `packaging/ffmpeg/patches`, without GPL, version 3 or nonfree parts, linked dynamically and shipped in every package | Demux, decode, encode, mux, hardware video through Vulkan Video and VA-API (`clipra-media`) | LGPL-2.1-or-later (reviewed exception, ADR 0002) |
-| Slint (`slint` and its `i-slint-*` crates) | The UI (`clipra-ui`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (reviewed exception, ADR 0002) |
+| Slint (`slint`, `slint-build` and its `i-slint-*` crates) | The UI, compiled at build time by `slint-build` (`clipra-ui`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (reviewed exception, ADR 0002) |
 | wgpu, wgpu-hal, naga | GPU rendering and compute on Vulkan (`clipra-gpu`) | MIT or Apache-2.0 |
 | ash | Vulkan bindings (`clipra-gpu`) | MIT or Apache-2.0 |
+| pollster 0.4 | Blocks on wgpu's future that lists the Vulkan adapters, so GPU setup can run synchronously (`clipra-gpu`) | MIT or Apache-2.0 (published as `Apache-2.0/MIT`) |
+| thiserror 2 | Error types (`clipra-model` and seven more crates) | MIT or Apache-2.0 |
+| anyhow 1 | Errors in the `clipra` binary, `clipra-bench` and `xtask` | MIT or Apache-2.0 |
+| log 0.4 and env_logger 0.11 | Log messages in most crates; `clipra` and `clipra-bench` print them, filtered by `RUST_LOG` | MIT or Apache-2.0 |
 | whisper.cpp v1.9.6 (ggml-org/whisper.cpp, release tarball SHA-256 `7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445`), with ggml, built by `crates/clipra-ml/build.rs` with the Vulkan backend and the CPU backend as the fallback, linked statically | Speech to text, language detection, translate to English (`clipra-ml`) | MIT |
 | SPIRV-Headers `vulkan-sdk-1.4.363.0` (KhronosGroup/SPIRV-Headers, tarball SHA-256 `5b3a0d099f5c7649e29c0938476c462e71d66ad89a0bde42fa1ba3eb476956c9`), header only, at build time | Included by ggml's Vulkan backend (`clipra-ml` build) | MIT (Khronos variant) |
 | ureq 3.5 and ureq-proto, with rustls 0.23, rustls-webpki, ring 0.17 and webpki-roots 1.0 (the Mozilla CA roots) | Model downloads over HTTPS with resumable range requests (`clipra-ml`); the "Check for updates" request to GitHub (`clipra-engine`) | MIT or Apache-2.0; rustls Apache-2.0, ISC or MIT; rustls-webpki ISC; ring Apache-2.0 and ISC; webpki-roots CDLA-Permissive-2.0 |
@@ -44,7 +48,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | jiff | Local calendar days and dates for "Edited yesterday" on Home, and the time in a saved `.srt` file's name (`clipra-ui`) | MIT or Unlicense |
 | sys-locale | The system language, so the view models' words follow it as Slint's do (`clipra-ui`) | MIT or Apache-2.0 |
 | sha2 | Media fingerprints and model checksums (`clipra-media`) | MIT or Apache-2.0 |
-| bindgen (build time) | Generates the FFmpeg bindings (`clipra-media-sys`) | BSD-3-Clause |
+| bindgen and pkg-config 0.3 (build time) | Generates the FFmpeg bindings; pkg-config finds FFmpeg on Linux (`clipra-media-sys`) | BSD-3-Clause; pkg-config MIT or Apache-2.0 |
 | tf2onnx 1.17.0, TensorFlow (CPU) 2.21.0, onnx 1.23.2, LiteRT (`ai-edge-litert`) 2.4.1, onnxruntime 1.31.0 (Python), NumPy, Pillow and their dependencies, pinned with hashes in `xtask/models/requirements.txt` (developer tool, not shipped) | Convert the MediaPipe models to ONNX and check them (`cargo xtask models`) | Apache-2.0; Apache-2.0; Apache-2.0; Apache-2.0; MIT; BSD-3-Clause; MIT-CMU |
 | tiny-skia, png (tests only) | Rebuild the mobile golden scenes, read and write golden images | BSD-3-Clause; MIT or Apache-2.0 |
 | `i-slint-backend-testing` and `i-slint-core` 1.19.1 (tests only, pinned to the Slint release) | Slint's headless testing backend: the keyboard and screen reader tests of the UI find elements by accessible name and role, press keys and read the focused element as AccessKit does (`clipra-ui/tests/accessibility.rs`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0, as Slint (reviewed exception, ADR 0002) |
@@ -56,7 +60,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | OpenAI Whisper, ggml conversions (tiny, base, small, large-v3-turbo q5_0), `ggerganov/whisper.cpp` on Hugging Face, pinned | Auto captions, Edit by text | MIT | Downloaded at run time, SHA-256 checked |
 | DeepFilterNet 3 (`Rikorose/DeepFilterNet` v0.5.6, ONNX) | AI voice cleanup | MIT or Apache-2.0 | Downloaded at run time, SHA-256 checked |
 | MediaPipe selfie segmenter (`selfie_segmenter/float16/1`), BlazeFace short range (`blaze_face_short_range/float16/1`), BlazeFace full range (`face_detection_full_range_sparse.tflite`, MediaPipe's pinned generation) | Cutout, Follow face, Reframe | Apache-2.0 | Converted to ONNX by `cargo xtask models`, committed in `assets/models/` and built into the app, with their provenance (`assets/models/PROVENANCE.md`, ADR 0005) |
-| Mozilla Firefox Translations models (en-pl, en-de) | Offline caption translation | MPL-2.0 (model data) | Downloaded at run time from Mozilla, unmodified (ADR 0002) |
+| Mozilla Firefox Translations models (en-pl, pl-en, en-de, de-en) | Offline caption translation | MPL-2.0 (model data) | Downloaded at run time from Mozilla, unmodified (ADR 0002) |
 
 ## Test media
 
@@ -110,4 +114,4 @@ What each package carries besides Clipra itself (`cargo xtask package`, `packagi
 
 OpenH264 is never shipped or linked: Cisco's patent license covers only the binaries Cisco distributes, downloaded separately to the user's device, and the user must be able to turn them on and off. Our FFmpeg loads it at run time (`packaging/ffmpeg/patches/0002`), and no package depends on it. Every package carries the license texts (`THIRD-PARTY-LICENSES.txt`, generated from the dependency tree), ONNX Runtime's license folder with `SOURCE.md` (the Flatpak in `/app/share/licenses/tech.idct.Clipra/onnxruntime`), the FFmpeg configure line and patches, and the FFmpeg source offer; the release page carries the FFmpeg source (`clipra-<version>-ffmpeg-source.tar`) and the SPDX SBOM.
 
-Build tools whose output is redistributed: rpmbuild and dpkg-deb (GPL tools; they only archive our files), flatpak-builder (LGPL-2.1-or-later). The developer tasks in `xtask` use `anyhow`, `serde_json` and `sha2` (MIT or Apache-2.0) and are not shipped; neither is `clipra-bench` (the budgets' runs), which uses only crates listed above. `cargo xtask flatpak-sources` writes the format of flatpak-cargo-generator (`flatpak/flatpak-builder-tools`, MIT) without using it.
+Build tools whose output is redistributed: rpmbuild and dpkg-deb (GPL tools; they only archive our files), flatpak-builder (LGPL-2.1-or-later). The developer tasks in `xtask` use `serde_json` and `sha2` (MIT or Apache-2.0) and are not shipped; neither is `clipra-bench` (the budgets' runs), which uses only crates listed above. `cargo xtask flatpak-sources` writes the format of flatpak-cargo-generator (`flatpak/flatpak-builder-tools`, MIT) without using it.
