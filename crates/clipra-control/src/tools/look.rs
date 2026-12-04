@@ -28,8 +28,8 @@ use super::{
 use crate::describe;
 use crate::jobs::JobEnd;
 
-/// The fields `update_clip` changes, in the order it applies them. Stabilize and Cutout need
-/// an analysis first and have tools of their own.
+/// The fields `update_clip` changes, in the order it applies them. Stabilize, Cutout and
+/// Follow face need an analysis first and have tools of their own.
 const FIELDS: [&str; 9] = [
     "transform",
     "opacity",
@@ -57,7 +57,8 @@ pub fn tools() -> Vec<Tool> {
                 fadeInUs, fadeOutUs, loudnessTarget, noiseReduction, voiceCleanup, ducking, \
                 duckUnderSpeech, beats}, text {text, font, weight, size, color, background, \
                 align, effect}, animation {enter, exit, loop, enterUs, exitUs}. null removes \
-                mask, color or animation (stabilize and cutout have tools of their own). \
+                mask, color or animation (stabilize, cutout and follow_face, which makes the \
+                mask follow a face, have tools of their own). \
                 With at_us, transform and opacity set the keyframe at that time; give \
                 {\"value\": ..., \"keyframes\": [{timeUs, value, easing}]} to set the keyframes \
                 themselves (times from the clip's start). One undo step.",
@@ -458,8 +459,8 @@ fn update_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     if let Some(unknown) = changes.keys().find(|k| !FIELDS.contains(&k.as_str())) {
         return Err(format!(
             "update_clip doesn't change {unknown:?}. It changes: {}. Timing, speed, \
-             placement, stabilization and cutout have tools of their own (move_clip, trim_clip, \
-             set_speed, set_cell, stabilize, cutout).",
+             placement, stabilization, cutout and Follow face have tools of their own \
+             (move_clip, trim_clip, set_speed, set_cell, stabilize, cutout, follow_face).",
             FIELDS.join(", ")
         )
         .into());
@@ -521,6 +522,15 @@ fn update_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             }
             "mask" => {
                 let mask: Option<Mask> = patched_option(field, clip.mask.as_ref(), patch)?;
+                // The flag alone would leave the mask still: following is follow_face's (#97).
+                let follows = |m: Option<&Mask>| m.is_some_and(|m| m.follow_face);
+                if mask.is_some() && follows(mask.as_ref()) != follows(clip.mask.as_ref()) {
+                    return Err(
+                        "mask.followFace is follow_face's: it finds the face along the \
+                         clip and makes the mask follow it, and with off stops following."
+                            .into(),
+                    );
+                }
                 if let Some(effect) = mask.as_ref().and_then(|m| m.effect.as_ref())
                     && !Filters::is_filter(effect)
                 {
@@ -698,7 +708,7 @@ fn add_adjustment(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 }
 
 /// The clip `id` of the open project with its media, for the analyses.
-fn clip_with_media(
+pub(super) fn clip_with_media(
     project: &Project,
     id: &str,
 ) -> Result<(Clip, clipra_model::MediaAsset), ToolError> {

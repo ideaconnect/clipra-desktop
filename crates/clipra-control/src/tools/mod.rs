@@ -11,6 +11,7 @@ mod captions;
 mod catalog;
 mod look;
 mod output;
+mod reframe;
 mod session;
 mod timeline;
 
@@ -154,6 +155,7 @@ pub fn catalog() -> &'static [Tool] {
         tools.extend(catalog::tools());
         tools.extend(timeline::tools());
         tools.extend(look::tools());
+        tools.extend(reframe::tools());
         tools.extend(captions::tools());
         tools.extend(output::tools());
         tools
