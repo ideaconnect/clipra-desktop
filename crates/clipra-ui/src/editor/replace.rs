@@ -59,7 +59,7 @@ impl EditorVm {
         let clip_id = clip.id.clone();
         let title = tr("Replace");
         slint::spawn_local(async move {
-            let picked = pick_files(FileKind::Media, &title, false).await;
+            let picked = pick_files(FileKind::Media, &title, crate::labels::file_type, false).await;
             let Some(file) = picked.into_iter().next() else {
                 return;
             };

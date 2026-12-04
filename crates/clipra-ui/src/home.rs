@@ -347,7 +347,8 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_import_project(|| {
         let title = tr("Import project");
         slint::spawn_local(async move {
-            let files: Vec<PathBuf> = pick_files(FileKind::Project, &title, false).await;
+            let files: Vec<PathBuf> =
+                pick_files(FileKind::Project, &title, labels::file_type, false).await;
             with_ui(|ui| {
                 for file in files {
                     match ui.ctx.library.import(&file, &new_id()) {

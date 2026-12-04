@@ -275,7 +275,7 @@ Screens: all `Tablet*` boards.
 - Storage: "Proxies and caches" with their size and "Clear" (named "Clear proxies and caches" for screen readers), which asks "Clear proxies and caches?" first; models (section 18).
 - AI models: metered-connection prompt, Use the GPU.
 - Desktop: H.264 encoding: the switch "OpenH264 Video Codec provided by Cisco Systems, Inc." (default on; downloading turns it on; off, Clipra never loads OpenH264, downloaded or not), Download with its size or Remove, and what Clipra uses (section 16). Turning it off keeps the file; Remove deletes it.
-- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, Slint's attribution, and Cisco's OpenH264 binary license in full, always shown), privacy notes, a privacy policy link, who makes Clipra (IDCT: name, what it is, its address, and a link to idct.tech), and "Ideas and bugs", which opens the mail program with the running version in the subject.
+- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, Slint's attribution, and Cisco's OpenH264 binary license in full, always shown), privacy notes, a privacy policy link (desktop: the desktop's own policy, not the Android app's: `https://clipra.idct.tech/desktop/privacy`, in Polish `https://clipra.idct.tech/desktop/prywatnosc`, which names every host the app contacts, as listed in sections 1, 16, 18 and 22), who makes Clipra (IDCT: name, what it is, its address, and a link to idct.tech), and "Ideas and bugs", which opens the mail program with the running version in the subject.
 
 ## 22. Check for updates
 
