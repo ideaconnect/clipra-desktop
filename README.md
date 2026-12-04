@@ -1,6 +1,6 @@
 # Clipra Desktop
 
-A desktop video editor for Linux. No account, no upload, no watermark: every AI feature (Whisper captions, edit by text, voice cleanup, cutout, face tracking, auto-reframe) runs on your machine, on the GPU.
+A desktop video editor for Linux. No account, no upload, no watermark: every AI feature (Whisper captions, edit by text, voice cleanup, cutout, face tracking, auto-reframe) runs on your machine, on the GPU where that is faster.
 
 Clipra Desktop is the desktop version of [Clipra for Android](https://github.com/ideaconnect/clipra): the same features, the same project files, the tablet layout in a resizable window, with mouse and keyboard.
 
