@@ -1,8 +1,9 @@
 //! The mobile `CaptionCommandsTest`: how words become captions (`CaptionSegments`, #45), and
 //! `CreateCaptions`, `DeleteClip`, `MoveClip`, `SplitClip` and `SetCaptionLook` on captions.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use clipra_model::captions::{CaptionSegments, CaptionStyles};
 use clipra_model::*;
@@ -22,6 +23,17 @@ fn filler(text: &str, start: f64, end: f64) -> Word {
 fn new_id() -> impl Fn() -> String + Clone + Send + Sync + 'static {
     let ids = Arc::new(AtomicUsize::new(0));
     move || format!("id{}", ids.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Explicit ids for a command, so they cannot collide with `new_id`'s own counter.
+fn ids(values: &[&str]) -> impl Fn() -> String + Send + Sync + 'static {
+    let queue = Mutex::new(
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<VecDeque<_>>(),
+    );
+    move || queue.lock().unwrap().pop_front().expect("an id")
 }
 
 // A clip on the timeline at 10 s that plays its media from 2 s to 12 s.
@@ -333,6 +345,75 @@ fn captions_move_and_split_with_their_source() {
     assert_eq!(0, caption(&parts[1]).words[0].start_us);
     // The right part of the source keeps the transcript.
     assert_eq!(2, split.transcripts.len());
+}
+
+/// #139: `split_clip` without `clip_id` must split the source and the caption under the time
+/// together, in either order (the caption is linked to the source, not transitively through
+/// `SplitClip`); the other caption is untouched and keeps its place in the source's own group.
+#[test]
+fn split_clips_takes_the_source_and_its_caption_together() {
+    for reversed in [false, true] {
+        let edited = CreateCaptions::new(["src"])
+            .ids(new_id())
+            .apply(&project())
+            .unwrap();
+        let caption0 = edited.layers.last().unwrap().clips[0].id.clone();
+        let caption1 = edited.layers.last().unwrap().clips[1].id.clone();
+        let mut clip_ids = vec!["src".to_string(), caption0.clone()];
+        if reversed {
+            clip_ids.reverse();
+        }
+        let mut history = EditHistory::new(edited.clone());
+        let split = history
+            .apply(SplitClips::new(clip_ids, 11_000_000).ids(ids(&["src-2", "cap-2", "g2"])))
+            .unwrap();
+        let src_right = split.layers[0]
+            .clips
+            .iter()
+            .find(|c| c.start_us == 11_000_000)
+            .unwrap()
+            .id
+            .clone();
+        let caption_right = split
+            .layers
+            .last()
+            .unwrap()
+            .clips
+            .iter()
+            .find(|c| c.start_us == 11_000_000)
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(
+            vec![caption_right.clone()],
+            split.linked_partners(&src_right)
+        );
+        assert_eq!(
+            vec![src_right.clone()],
+            split.linked_partners(&caption_right)
+        );
+        // The other caption is untouched and stays in the source's own group.
+        let other = split
+            .layers
+            .last()
+            .unwrap()
+            .clips
+            .iter()
+            .find(|c| c.id == caption1)
+            .unwrap();
+        assert_eq!(15_000_000, other.end_us());
+        assert_eq!(2, split.links.len());
+        let old_group = split
+            .links
+            .iter()
+            .find(|g| g.clip_ids.contains(&"src".to_string()))
+            .unwrap();
+        assert_eq!(
+            std::collections::BTreeSet::from(["src", caption0.as_str(), caption1.as_str()]),
+            ids_of(old_group)
+        );
+        assert_eq!(edited, *history.undo());
+    }
 }
 
 #[test]

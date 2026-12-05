@@ -121,6 +121,74 @@ fn rate(rate: f64) -> Speed {
     }
 }
 
+fn caption_clip(id: &str, start: i64, end: i64) -> Clip {
+    Clip {
+        caption: Some(CaptionSpec::new(vec![Word::new("x", 0, end - start)])),
+        ..Clip::new(id, ClipType::Caption, start, end - start)
+    }
+}
+
+/// `project` with a caption layer for `source_id`'s captions, linked to it as `CreateCaptions`
+/// links them (one group, the source first): `captions` as `(id, start_us, end_us)`.
+fn with_captions(
+    mut project: Project,
+    source_id: &str,
+    layer_id: &str,
+    group_id: &str,
+    captions: &[(&str, i64, i64)],
+) -> Project {
+    let clips: Vec<Clip> = captions
+        .iter()
+        .map(|(id, start, end)| caption_clip(id, *start, *end))
+        .collect();
+    let mut clip_ids = vec![source_id.to_string()];
+    clip_ids.extend(clips.iter().map(|c| c.id.clone()));
+    project.layers.push(Layer {
+        clips,
+        ..Layer::new(layer_id)
+    });
+    project.links.push(LinkGroup {
+        id: group_id.to_string(),
+        clip_ids,
+    });
+    project
+}
+
+/// The clip on `left_id`'s own layer that starts at `at_us`: the right part a split made there.
+fn right_of<'a>(project: &'a Project, left_id: &str, at_us: i64) -> &'a Clip {
+    let layer_id = layer_of(project, left_id).to_string();
+    project
+        .layers
+        .iter()
+        .find(|l| l.id == layer_id)
+        .unwrap()
+        .clips
+        .iter()
+        .find(|c| c.start_us == at_us)
+        .unwrap()
+}
+
+/// Every ordering of `items`, so a test can check a result that must not depend on order.
+fn permutations(items: &[&str]) -> Vec<Vec<String>> {
+    fn permute(prefix: &mut Vec<String>, remaining: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        if remaining.is_empty() {
+            out.push(prefix.clone());
+            return;
+        }
+        for i in 0..remaining.len() {
+            let item = remaining.remove(i);
+            prefix.push(item.clone());
+            permute(prefix, remaining, out);
+            prefix.pop();
+            remaining.insert(i, item);
+        }
+    }
+    let mut out = Vec::new();
+    let mut remaining: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+    permute(&mut Vec::new(), &mut remaining, &mut out);
+    out
+}
+
 #[test]
 fn the_sound_lands_on_a_free_layer_linked() {
     let detached = detached();
@@ -350,4 +418,193 @@ fn an_id_the_project_does_not_hold_refuses_the_whole_delete() {
     // Nothing was deleted: the check runs before any clip is removed.
     assert!(detached.find_clip("street").is_some());
     assert!(detached.find_clip("sound").is_some());
+}
+
+/// #139: `split_clip` without `clip_id` must split a video and its detached sound together,
+/// not one `SplitClip` per id (which refuses as soon as the first split already cut the other).
+#[test]
+fn split_clips_takes_a_video_and_its_detached_sound_together() {
+    for order in [["street", "sound"], ["sound", "street"]] {
+        let detached = detached();
+        let clip_ids = order.iter().map(|s| s.to_string()).collect();
+        let split = apply_and_check_inverse(
+            SplitClips::new(clip_ids, 5 * SEC).ids(ids(&["street-2", "sound-2", "g2"])),
+            &detached,
+        );
+        assert_eq!(5 * SEC, clip(&split, "street").end_us());
+        assert_eq!(5 * SEC, clip(&split, "sound").end_us());
+        assert_eq!(vec!["sound"], split.linked_partners("street"));
+        let street_right = right_of(&split, "street", 5 * SEC).id.clone();
+        let sound_right = right_of(&split, "sound", 5 * SEC).id.clone();
+        assert_eq!(
+            vec![sound_right.clone()],
+            split.linked_partners(&street_right)
+        );
+        assert_eq!(
+            vec![street_right.clone()],
+            split.linked_partners(&sound_right)
+        );
+        assert_in_sync(&split, &street_right, &sound_right, 6 * SEC);
+    }
+}
+
+/// #139: a detached sound's own captions are one `LinkGroup` with the sound (Voiceover),
+/// not transitive through `SplitClip`, so every order of the three ids must end with the three
+/// right parts in one group.
+#[test]
+fn split_clips_links_a_video_sound_and_its_captions_whichever_order() {
+    let base = with_captions(
+        detached(),
+        "sound",
+        "L3",
+        "gcap",
+        &[
+            ("cap1", 2 * SEC, 4 * SEC),
+            ("cap2", 4 * SEC, 6 * SEC),
+            ("cap3", 6 * SEC, 8 * SEC),
+        ],
+    );
+    for order in permutations(&["street", "sound", "cap2"]) {
+        let split = apply_and_check_inverse(
+            SplitClips::new(order, 5 * SEC).ids(ids(&["street-2", "sound-2", "cap2-2", "g2"])),
+            &base,
+        );
+        let right_ids: Vec<String> = ["street", "sound", "cap2"]
+            .iter()
+            .map(|id| right_of(&split, id, 5 * SEC).id.clone())
+            .collect();
+        for id in &right_ids {
+            let mut partners = split.linked_partners(id);
+            partners.sort();
+            let mut expected: Vec<String> = right_ids
+                .iter()
+                .filter(|other| *other != id)
+                .cloned()
+                .collect();
+            expected.sort();
+            assert_eq!(expected, partners);
+        }
+        // Farther than 33 ms from 5 s: untouched.
+        assert_eq!(2 * SEC, clip(&split, "cap1").duration_us);
+        assert_eq!(2 * SEC, clip(&split, "cap3").duration_us);
+    }
+}
+
+/// #139: with captions on both the video (Main clips) and its detached sound (Voiceover), the
+/// two groups are linked only through the video and the sound, not to each other directly; every
+/// order of the four ids must still end with one group of the four right parts.
+#[test]
+fn split_clips_links_every_layers_captions_whichever_order() {
+    let base = with_captions(
+        with_captions(
+            detached(),
+            "sound",
+            "L3",
+            "gcap",
+            &[
+                ("cap1", 2 * SEC, 4 * SEC),
+                ("cap2", 4 * SEC, 6 * SEC),
+                ("cap3", 6 * SEC, 8 * SEC),
+            ],
+        ),
+        "street",
+        "L4",
+        "gcap2",
+        &[("capm", 4 * SEC, 6 * SEC)],
+    );
+    for order in permutations(&["street", "sound", "cap2", "capm"]) {
+        let split = apply_and_check_inverse(
+            SplitClips::new(order, 5 * SEC)
+                .ids(ids(&["street-2", "sound-2", "cap2-2", "capm-2", "g2"])),
+            &base,
+        );
+        let right_ids: Vec<String> = ["street", "sound", "cap2", "capm"]
+            .iter()
+            .map(|id| right_of(&split, id, 5 * SEC).id.clone())
+            .collect();
+        for id in &right_ids {
+            let mut partners = split.linked_partners(id);
+            partners.sort();
+            let mut expected: Vec<String> = right_ids
+                .iter()
+                .filter(|other| *other != id)
+                .cloned()
+                .collect();
+            expected.sort();
+            assert_eq!(expected, partners);
+        }
+    }
+}
+
+#[test]
+fn an_unknown_id_refuses_the_whole_split() {
+    let detached = detached();
+    let refused = SplitClips::new(vec!["nope".into(), "street".into()], 5 * SEC)
+        .apply(&detached)
+        .unwrap_err();
+    assert_eq!(Reason::ClipNotFound, refused.reason);
+    // Nothing was split: the check runs before anything is cut.
+    assert_eq!(8 * SEC, clip(&detached, "street").end_us());
+}
+
+/// Suseł's case 2 from #139: a clip ending exactly at the time refuses the whole split, even
+/// though the other id given could be split there.
+#[test]
+fn a_clip_ending_at_the_time_refuses_the_whole_split() {
+    let refused = SplitClips::new(vec!["intro".into(), "song".into()], SEC)
+        .apply(&project())
+        .unwrap_err();
+    assert_eq!(Reason::OutOfRange, refused.reason);
+}
+
+/// A linked caption that starts exactly at the time leaves nothing on its left: #139's shape
+/// refuses the whole split, as a single `SplitClip` on it would.
+#[test]
+fn a_linked_caption_starting_at_the_time_refuses_the_whole_split() {
+    let captioned = with_captions(
+        project(),
+        "street",
+        "L3",
+        "gcap",
+        &[("cap4", 4 * SEC, 6 * SEC)],
+    );
+    let refused = SplitClips::new(vec!["street".into(), "cap4".into()], 4 * SEC)
+        .apply(&captioned)
+        .unwrap_err();
+    assert_eq!(Reason::OutOfRange, refused.reason);
+}
+
+/// Suseł's case 4 from #139: a clip ending 10 ms after the time refuses the whole split.
+#[test]
+fn a_clip_ending_just_after_the_time_refuses_the_whole_split() {
+    let refused = SplitClips::new(vec!["intro".into(), "song".into()], 990_000)
+        .apply(&project())
+        .unwrap_err();
+    assert_eq!(Reason::OutOfRange, refused.reason);
+}
+
+/// #139: a linked partner on a locked layer still refuses the whole split, even though the id
+/// given is on an unlocked one.
+#[test]
+fn a_locked_partners_layer_refuses_the_whole_split() {
+    let detached = detached();
+    let locked = SetLayerLocked::new("L2", true).apply(&detached).unwrap();
+    let refused = SplitClips::new(vec!["street".into()], 5 * SEC)
+        .apply(&locked)
+        .unwrap_err();
+    assert_eq!(Reason::LayerLocked, refused.reason);
+}
+
+/// #139: an id given twice (or taken earlier as a linked partner) is split only once.
+#[test]
+fn an_id_given_twice_splits_it_only_once() {
+    let detached = detached();
+    let before: usize = detached.layers.iter().map(|l| l.clips.len()).sum();
+    let split = apply_and_check_inverse(
+        SplitClips::new(vec!["street".into(), "street".into()], 5 * SEC)
+            .ids(ids(&["street-2", "sound-2", "g2"])),
+        &detached,
+    );
+    let after: usize = split.layers.iter().map(|l| l.clips.len()).sum();
+    assert_eq!(before + 2, after);
 }
