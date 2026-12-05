@@ -136,6 +136,16 @@ pub(crate) fn split_index(clip: &Clip, at_us: i64) -> Option<usize> {
         .filter(|&i| i > 0)
 }
 
+/// The match count shown beside Replace all: "" before typing (so a search shows nothing to
+/// replace until there is a query), then "0 matches", "1 match", "3 matches".
+pub(crate) fn matches_text(query: &str, matches: usize) -> String {
+    if query.trim().is_empty() {
+        String::new()
+    } else {
+        tr_n("{n} match", "{n} matches", matches as i64)
+    }
+}
+
 fn style_kind(style: CaptionStyle) -> CaptionsStyleKind {
     match style {
         CaptionStyle::Clean => CaptionsStyleKind::Clean,
@@ -271,19 +281,16 @@ impl EditorVm {
         // Search.
         let searching = self.captions.editing.find.is_some();
         state.set_searching(searching);
+        state.set_find(query.clone().into());
+        if !searching {
+            state.set_replacement(String::new().into());
+        }
         let matches: usize = captions
             .iter()
             .filter_map(|c| c.caption.as_ref())
             .map(|c| CaptionText::matches(&c.words, &query).len())
             .sum();
-        state.set_matches(
-            if query.trim().is_empty() {
-                tr("Search and replace")
-            } else {
-                tr_n("{n} match", "{n} matches", matches as i64)
-            }
-            .into(),
-        );
+        state.set_matches(matches_text(&query, matches).into());
         state.set_has_matches(matches > 0);
 
         // The note.
@@ -780,6 +787,15 @@ mod tests {
         assert_eq!("00:08.30", clock(8_300_000, false));
         assert_eq!("00:06.0", clock(6_000_000, true));
         assert_eq!("01:02.5", clock(62_500_000, true));
+    }
+
+    #[test]
+    fn matches_text_counts_only_once_typing_starts() {
+        assert_eq!("", matches_text("", 3));
+        assert_eq!("", matches_text("   ", 1));
+        assert_eq!("0 matches", matches_text("a", 0));
+        assert_eq!("1 match", matches_text("a", 1));
+        assert_eq!("3 matches", matches_text("a", 3));
     }
 
     #[test]
