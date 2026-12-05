@@ -1,9 +1,22 @@
 //! The mobile `RelinkMediaTest`: missing media pointed at a file picked to stand for it (#216).
 
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
 use clipra_model::speed_curve::SpeedCurve;
 use clipra_model::*;
 
 const SEC: i64 = 1_000_000;
+
+fn ids(values: &[&str]) -> impl Fn() -> String + Send + Sync + 'static {
+    let queue = Mutex::new(
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<VecDeque<_>>(),
+    );
+    move || queue.lock().unwrap().pop_front().expect("an id")
+}
 
 fn tram() -> MediaAsset {
     MediaAsset {
@@ -249,6 +262,87 @@ fn another_file_keeps_each_in_point_where_it_is_long_enough() {
         MediaRef::new("tram-hd", SEC, 3 * SEC),
         source(&edited, "tram-slow")
     );
+}
+
+#[test]
+fn another_file_takes_a_freeze_frames_part_along() {
+    // tram-a frozen at 2 s: the still holds media 2 s and is steadied over 0-2 s (#143).
+    let frozen = FreezeFrame::new("tram-a", 2 * SEC)
+        .ids(ids(&["tram-a-2", "still"]))
+        .apply(&project())
+        .unwrap();
+    assert_eq!(
+        Some(MediaRef::new("tram", 0, 2 * SEC)),
+        of(&frozen, "still").frozen_from
+    );
+    let other = other("tram-hd", "content://84", 12 * SEC);
+
+    let edited = RelinkMedia::new("tram", other).apply(&frozen).unwrap();
+
+    let still = of(&edited, "still");
+    assert_eq!(
+        Some(MediaRef::new("tram-hd", 2 * SEC, 2 * SEC)),
+        still.source
+    );
+    assert_eq!(
+        Some(MediaRef::new("tram-hd", 0, 2 * SEC)),
+        still.frozen_from
+    );
+}
+
+#[test]
+fn a_shorter_file_fits_a_freeze_frames_part_as_the_left_part() {
+    // tram-a as 4 s playing media 1-5 s, frozen at 3 s: the left part plays 1-4 s and the
+    // still holds 4 s, or reversed 2-5 s and 2 s. Each file below is too short for the left
+    // part's out point, so that part moves back or covers the whole file, and the still is
+    // steadied over what the left part plays then (#143).
+    let cases = [
+        // Long enough for the left part, not for the held frame.
+        (
+            false,
+            3_500_000,
+            MediaRef::new("tram-cut", 500_000, 3_500_000),
+        ),
+        // Shorter than the left part.
+        (false, 2_500_000, MediaRef::new("tram-cut", 0, 2_500_000)),
+        (
+            true,
+            4_500_000,
+            MediaRef::new("tram-cut", 1_500_000, 4_500_000),
+        ),
+        (true, 2_500_000, MediaRef::new("tram-cut", 0, 2_500_000)),
+    ];
+    for (reverse, length, part) in cases {
+        let walk = Clip {
+            duration_us: 4 * SEC,
+            source: Some(MediaRef::new("tram", SEC, 5 * SEC)),
+            speed: Speed {
+                reverse,
+                ..Speed::default()
+            },
+            ..of(&project(), "tram-a").clone()
+        };
+        let frozen = FreezeFrame::new("tram-a", 3 * SEC)
+            .ids(ids(&["tram-a-2", "still"]))
+            .apply(&project().replace_clip(&walk))
+            .unwrap();
+        let other = other("tram-cut", "content://85", length);
+
+        let edited = RelinkMedia::new("tram", other).apply(&frozen).unwrap();
+
+        let case = format!("reverse {reverse}, file {length} us");
+        assert_eq!(Some(&part), of(&edited, "tram-a").source.as_ref(), "{case}");
+        assert_eq!(
+            Some(&part),
+            of(&edited, "still").frozen_from.as_ref(),
+            "{case}"
+        );
+        assert_eq!(
+            of(&frozen, "still").duration_us,
+            of(&edited, "still").duration_us,
+            "{case}"
+        );
+    }
 }
 
 #[test]

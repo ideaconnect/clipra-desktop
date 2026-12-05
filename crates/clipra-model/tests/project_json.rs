@@ -2,6 +2,9 @@
 //! (kotlinx.serialization, `encodeDefaults = true`, `explicitNulls = false`) read here, and
 //! documents written here are the same JSON trees.
 
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
 use clipra_model::*;
 use serde_json::Value;
 
@@ -88,6 +91,16 @@ fn tree(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
+fn ids(values: &[&str]) -> impl Fn() -> String + Send + Sync + 'static {
+    let queue = Mutex::new(
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<VecDeque<_>>(),
+    );
+    move || queue.lock().unwrap().pop_front().expect("an id")
+}
+
 #[test]
 fn reads_a_mobile_document() {
     let project = ProjectJson::new()
@@ -118,6 +131,10 @@ fn every_field_round_trips() {
         -10.0
     );
     assert_eq!(v1.cutout.as_ref().unwrap().key.unwrap().similarity, 0.42);
+    assert_eq!(
+        v1.frozen_from,
+        Some(MediaRef::new("m1", 1_000_000, 4_000_000))
+    );
     let settings = project.export_settings.as_ref().unwrap();
     assert_eq!(settings.codec, export::VideoCodec::Av1);
     assert!(settings.extras.contains(&export::ExportExtra::Project));
@@ -159,6 +176,45 @@ fn missing_fields_take_the_mobile_defaults() {
     assert!(project.caption_options.highlight_words);
     assert_eq!(project.version, 1);
     assert_eq!(Project::new("e", "Empty").layers[0].id, "L1");
+}
+
+#[test]
+fn a_freeze_frames_part_round_trips_and_other_clips_write_none() {
+    // c1 (media 0.5-9.7 s) frozen at 3.5 s: the still holds media 4 s, steadied over the left
+    // part's 0.5-4 s (#143, mobile #318).
+    let with_still = FreezeFrame::new("c1", 3_500_000)
+        .ids(ids(&["c1-2", "s1"]))
+        .apply(&lisbon())
+        .unwrap();
+    let json = ProjectJson::new();
+
+    let text = json.encode(&with_still);
+
+    assert_eq!(with_still, json.decode(&text).unwrap());
+    let document = tree(&text);
+    let clips: Vec<&Value> = document["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|layer| layer["clips"].as_array().unwrap())
+        .collect();
+    let clip = |id: &str| {
+        clips
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()
+            .as_object()
+            .unwrap()
+    };
+    assert_eq!(
+        Some(&tree(
+            r#"{"mediaId":"sha256-abc","inPointUs":500000,"outPointUs":4000000}"#
+        )),
+        clip("s1").get("frozenFrom")
+    );
+    for id in ["c1", "c1-2", "t1"] {
+        assert!(!clip(id).contains_key("frozenFrom"), "{id}");
+    }
 }
 
 #[test]

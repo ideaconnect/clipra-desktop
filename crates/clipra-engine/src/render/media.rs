@@ -74,9 +74,10 @@ impl CameraMotion {
         ))
     }
 
-    /// The steps into the frames `clip` plays.
+    /// The steps into the frames `clip` plays, or, for a freeze frame's still, those of the part
+    /// it was frozen from (#143).
     pub fn played_by(&self, clip: &Clip) -> Vec<CameraStep> {
-        let Some(source) = &clip.source else {
+        let Some(source) = clip.frozen_from.as_ref().or(clip.source.as_ref()) else {
             return Vec::new();
         };
         let from = source.in_point_us.min(source.out_point_us);
@@ -91,7 +92,14 @@ impl CameraMotion {
 
 #[cfg(test)]
 mod tests {
-    use clipra_model::{MediaRef, Stabilization};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use clipra_model::stabilizing::Correction;
+    use clipra_model::{
+        EditCommand, FreezeFrame, Layer, MediaAsset, MediaKind, MediaRef, Project, ReplaceMedia,
+        SetStabilize, Speed, Stabilization,
+    };
 
     use super::*;
 
@@ -143,5 +151,123 @@ mod tests {
         // Only video is steadied.
         clip.r#type = ClipType::Photo;
         assert_eq!(None, motion.over(&clip));
+    }
+
+    // Ported from the mobile `CameraMotionTest`: a freeze frame's still (#143, mobile #318) is
+    // steadied over the part it was frozen from, so it looks as that part's last frame does.
+
+    const SEC: i64 = 1_000_000;
+
+    /// 10 s at 30 fps of a camera shaking sideways, 16:9.
+    fn shaking() -> CameraMotion {
+        CameraMotion {
+            aspect: 16.0 / 9.0,
+            steps: (0..300i64)
+                .map(|i| {
+                    CameraStep::new(i * SEC / 30, 0.02 * (0.9 * i as f32).sin(), 0.0, 0.0, 1.0)
+                })
+                .collect(),
+        }
+    }
+
+    /// walk: 0-4 s playing media 1-5 s, steadied at 50.
+    fn walk(speed: Speed) -> Project {
+        let mut media = MediaAsset::new("walk", "content://1", MediaKind::Video);
+        media.duration_us = 10 * SEC;
+        let mut walk = Clip::new("walk", ClipType::Video, 0, 4 * SEC);
+        walk.source = Some(MediaRef::new("walk", SEC, 5 * SEC));
+        walk.speed = speed;
+        walk.stabilize = Some(Stabilization { strength: 50 });
+        let mut layer = Layer::new("L1");
+        layer.clips.push(walk);
+        Project {
+            media: vec![media],
+            layers: vec![layer],
+            ..Project::new("p", "Walk")
+        }
+    }
+
+    /// walk frozen at 1 s for 2 s: the left part is "walk", the still "still".
+    fn frozen(speed: Speed) -> Project {
+        let ids = Mutex::new(VecDeque::from(["walk-2", "still"]));
+        FreezeFrame {
+            duration_us: 2 * SEC,
+            ..FreezeFrame::new("walk", SEC)
+        }
+        .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
+        .apply(&walk(speed))
+        .unwrap()
+    }
+
+    fn clip<'a>(project: &'a Project, id: &str) -> &'a Clip {
+        project.find_clip(id).unwrap().1
+    }
+
+    #[test]
+    fn a_still_is_steadied_as_the_part_it_was_frozen_from() {
+        let motion = shaking();
+        let reversed = Speed {
+            reverse: true,
+            ..Speed::default()
+        };
+        for speed in [Speed::default(), reversed] {
+            let edited = frozen(speed);
+            let left = clip(&edited, "walk");
+            let still = clip(&edited, "still");
+
+            assert_eq!(motion.played_by(left), motion.played_by(still));
+            assert_eq!(motion.over(left), motion.over(still));
+            // Only a shaky part needs a zoom, so a motion without shake can't pass.
+            let steadied = motion.over(still).unwrap();
+            assert!(steadied.zoom > 1.05, "zoom {}", steadied.zoom);
+            let held = still.source.as_ref().unwrap().in_point_us;
+            assert_ne!(Correction::NONE, steadied.at(held));
+        }
+    }
+
+    #[test]
+    fn a_still_keeps_its_part_when_stabilize_changes() {
+        let motion = shaking();
+        let edited = frozen(Speed::default());
+        let left = clip(&edited, "walk");
+
+        // The Stabilize panel's slider sends a new strength.
+        let stronger = SetStabilize::new("still", Some(Stabilization { strength: 70 }))
+            .apply(&edited)
+            .unwrap();
+        assert_eq!(
+            motion.over(&Clip {
+                stabilize: Some(Stabilization { strength: 70 }),
+                ..left.clone()
+            }),
+            motion.over(clip(&stronger, "still"))
+        );
+
+        // Its switch turns it off and on again with the default.
+        let off = SetStabilize::new("still", None).apply(&edited).unwrap();
+        let on = SetStabilize::new("still", Some(Stabilization::default()))
+            .apply(&off)
+            .unwrap();
+        assert_eq!(motion.over(left), motion.over(clip(&on, "still")));
+    }
+
+    #[test]
+    fn a_replaced_still_is_steadied_over_what_it_plays() {
+        let motion = shaking();
+        // The same media: the clip plays its first 2 s now, not the frame.
+        let replaced = ReplaceMedia::new("still", "walk")
+            .apply(&frozen(Speed::default()))
+            .unwrap();
+
+        let steps = motion.played_by(clip(&replaced, "still"));
+
+        let first: Vec<CameraStep> = motion
+            .steps
+            .iter()
+            .filter(|s| (0..=2 * SEC).contains(&s.time_us))
+            .copied()
+            .collect();
+        assert_eq!(first, steps);
+        assert_eq!(61, steps.len());
     }
 }
