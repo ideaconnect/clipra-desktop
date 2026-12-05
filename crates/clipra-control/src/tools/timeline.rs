@@ -329,7 +329,8 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "delete_layer",
             title: "Delete layer",
-            description: "Deletes a layer with its clips (not the last layer).",
+            description: "Deletes an empty layer (not the last one); delete_clips empties it \
+                first.",
             effect: Effect::Edits,
             network: false,
             schema: schema(vec![("layer_id", string("The layer"))], &["layer_id"]),

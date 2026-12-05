@@ -114,7 +114,9 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "import_captions",
             title: "Import captions",
-            description: "Adds captions from an .srt file, one caption clip per cue.",
+            description: "Puts the captions of an .srt file in place of the project's \
+                captions, one caption clip per cue; a cue shorter than a frame or without words \
+                is left out.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -476,10 +478,9 @@ fn import_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     if cues.is_empty() {
         return Err(format!("{path:?} has no captions an .srt file would have.").into());
     }
-    let count = cues.len();
     let edited = call.apply(ImportCaptions::new(cues))?;
     let mut answer = edited.summary();
-    answer["captions"] = count.into();
+    answer["captions"] = edited.added_clips().len().into();
     Ok(ToolResult::json(&answer))
 }
 
