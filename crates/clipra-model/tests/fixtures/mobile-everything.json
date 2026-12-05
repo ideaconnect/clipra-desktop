@@ -17,6 +17,7 @@
     "audio": {"volume": 0.8, "fadeInUs": 200000, "fadeOutUs": 300000, "loudnessTarget": -16, "measuredLufs": -20.5, "truePeakDb": -2.0, "noiseReduction": 0.4, "voiceCleanup": {"engine": "RNNoise", "strength": 0.7}, "ducking": 12.0, "duckUnderSpeech": 6.0, "beats": true},
     "animation": {"enter": "fade", "loop": "kenBurns"},
     "stabilize": {"strength": 70},
+    "frozenFrom": {"mediaId": "m1", "inPointUs": 1000000, "outPointUs": 4000000},
     "cutout": {"behind": "Color", "edgeRefine": 0.4, "hairDetail": 0.7, "color": 4279728474, "key": {"color": 4282102602, "similarity": 0.42, "smoothness": 0.18, "spill": 0.6}},
     "cell": 3}
   ]},

@@ -545,6 +545,7 @@ impl EditCommand for FreezeFrame {
         // The frame on screen at the cut, at any speed, forwards or reversed (#22).
         let before = clip.played(0, cut).source;
         let frame = before
+            .as_ref()
             .map(|b| {
                 if clip.speed.reverse {
                     b.in_point_us
@@ -608,7 +609,9 @@ impl EditCommand for FreezeFrame {
                 edited = edited.add_link(self.new_id.next(), ids);
             }
         }
-        // The still holds the clip as it looks at the cut.
+        // The still holds the clip as it looks at the cut, and its steadied look: it is stabilized
+        // over what the left part plays (#143), or over the first part when the clip is a still
+        // already, since its own part is a single moment.
         let still = Clip {
             id: self.new_id.next(),
             start_us: at_us,
@@ -626,6 +629,7 @@ impl EditCommand for FreezeFrame {
             opacity: Keyframed::new(clip.opacity_at(cut)),
             mask: clip.mask_at(cut),
             mask_keyframes: Vec::new(),
+            frozen_from: clip.frozen_from.clone().or(before),
             ..clip.clone()
         };
         edited.with_clip_on(&layer.id, &still)
@@ -743,6 +747,8 @@ impl EditCommand for ReplaceMedia {
                 },
             )),
             speed: Speed::default(),
+            // It plays the new media from its start: no longer a still (#143).
+            frozen_from: None,
             // Stabilization (#54) is for video only.
             stabilize: clip.stabilize.filter(|_| r#type == ClipType::Video),
             ..clip.clone()

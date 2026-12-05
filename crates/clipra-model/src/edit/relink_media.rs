@@ -33,42 +33,54 @@ impl RelinkMedia {
     /// with the same effects. Where `asset` is long enough for the clip's out point, it plays the
     /// same part; where it is long enough for the part's length only, the part moves back just
     /// enough to end with `asset`; where it is shorter still, the clip plays all of it and gets
-    /// shorter. A photo has no part to fit.
+    /// shorter. A photo has no part to fit. A freeze frame's still fits the part it was frozen
+    /// from (#143, mobile #318) by the same rule, so that it stays the part the left part plays
+    /// in `asset`; the still itself is a held frame and keeps its length.
     pub fn fit(clip: &Clip, asset: &MediaAsset) -> Clip {
         let Some(source) = &clip.source else {
             return clip.clone();
         };
-        let same = MediaRef {
-            media_id: asset.id.clone(),
-            ..source.clone()
-        };
-        let with_source = |source: MediaRef| Clip {
-            source: Some(source),
+        let fitted = Clip {
+            source: Some(Self::fit_part(source, asset)),
+            frozen_from: clip
+                .frozen_from
+                .as_ref()
+                .map(|part| Self::fit_part(part, asset)),
             ..clip.clone()
         };
-        if asset.kind == MediaKind::Photo {
-            return with_source(same);
-        }
         let length = asset.duration_us;
-        let span = source.out_point_us - source.in_point_us;
-        if source.out_point_us <= length {
-            with_source(same)
-        } else if span <= length {
-            with_source(MediaRef {
-                in_point_us: length - span,
-                out_point_us: length,
-                ..same
-            })
-        } else if clip.speed.ramp.is_none() && clip.speed.rate <= 0.0 {
-            // A held frame (speed 0) keeps its length; anything else plays all of `asset`.
-            with_source(MediaRef::new(asset.id.clone(), 0, length))
+        if asset.kind == MediaKind::Photo
+            || source.out_point_us - source.in_point_us <= length
+            // Shorter than the part, so it plays all of `asset`: a held frame (speed 0) keeps its
+            // length, anything else gets shorter.
+            || (clip.speed.ramp.is_none() && clip.speed.rate <= 0.0)
+        {
+            fitted
         } else {
             Clip {
                 duration_us: clip
                     .duration_us
                     .min(MIN_CLIP_US.max(SpeedCurve::timeline_duration(&clip.speed, length))),
-                ..with_source(MediaRef::new(asset.id.clone(), 0, length))
+                ..fitted
             }
+        }
+    }
+
+    /// `part` of the missing media in `asset`: the same points where `asset` is long enough for
+    /// its out point, moved back just enough to end with `asset` where it is long enough for its
+    /// length, all of `asset` where it is shorter still. A photo keeps the points.
+    fn fit_part(part: &MediaRef, asset: &MediaAsset) -> MediaRef {
+        let length = asset.duration_us;
+        let span = part.out_point_us - part.in_point_us;
+        if asset.kind == MediaKind::Photo || part.out_point_us <= length {
+            MediaRef {
+                media_id: asset.id.clone(),
+                ..part.clone()
+            }
+        } else if span <= length {
+            MediaRef::new(asset.id.clone(), length - span, length)
+        } else {
+            MediaRef::new(asset.id.clone(), 0, length)
         }
     }
 

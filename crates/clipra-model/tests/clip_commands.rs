@@ -78,7 +78,11 @@ fn project() -> Project {
 
 /// Applies through the history and checks that undo and redo give back both projects.
 fn apply_and_check_inverse(command: impl EditCommand) -> Project {
-    let project = project();
+    apply_and_check_inverse_on(command, project())
+}
+
+/// [`apply_and_check_inverse`] on `project`.
+fn apply_and_check_inverse_on(command: impl EditCommand, project: Project) -> Project {
     let mut history = EditHistory::new(project.clone());
     let edited = history.apply(command).unwrap();
     assert!(history.can_undo());
@@ -207,6 +211,148 @@ fn freeze_frame_holds_a_frame_and_pushes_the_rest() {
     );
     assert_eq!(3 * SEC, clip(&edited, "sunset-2").start_us);
     assert_eq!(5 * SEC, clip(&edited, "tram").start_us);
+}
+
+/// `project()` with sunset changed by `change`.
+fn sunset_as(change: impl Fn(Clip) -> Clip) -> Project {
+    let mut project = project();
+    for c in project.layers.iter_mut().flat_map(|l| &mut l.clips) {
+        if c.id == "sunset" {
+            *c = change(c.clone());
+        }
+    }
+    project
+}
+
+/// Freezes sunset's frame at 2 s for 1 s; the still is "still".
+fn freeze_sunset() -> FreezeFrame {
+    FreezeFrame {
+        duration_us: SEC,
+        ..FreezeFrame::new("sunset", 2 * SEC)
+    }
+    .ids(ids(&["sunset-2", "still"]))
+}
+
+fn reversed(reverse: bool) -> Speed {
+    Speed {
+        reverse,
+        ..Speed::default()
+    }
+}
+
+#[test]
+fn freeze_frame_stabilizes_the_still_over_the_left_part() {
+    // Sunset plays media 1-5 s, so the left part plays 1-3 s, or 3-5 s reversed (#143).
+    let parts = [
+        (false, MediaRef::new("sunset", SEC, 3 * SEC)),
+        (true, MediaRef::new("sunset", 3 * SEC, 5 * SEC)),
+    ];
+    for (reverse, part) in parts {
+        let stabilized = sunset_as(|c| Clip {
+            stabilize: Some(Stabilization { strength: 50 }),
+            speed: reversed(reverse),
+            ..c
+        });
+        let edited = apply_and_check_inverse_on(freeze_sunset(), stabilized);
+        let still = clip(&edited, "still");
+        assert_eq!(Some(&part), clip(&edited, "sunset").source.as_ref());
+        assert_eq!(Some(&part), still.frozen_from.as_ref());
+        assert_eq!(Some(Stabilization { strength: 50 }), still.stabilize);
+        // The right part is no still.
+        assert_eq!(None, clip(&edited, "sunset-2").frozen_from);
+    }
+}
+
+#[test]
+fn freeze_frame_keeps_the_part_for_a_clip_without_stabilize() {
+    // So that turning Stabilize on for the still later steadies it as the left part.
+    for reverse in [false, true] {
+        let edited = apply_and_check_inverse_on(
+            freeze_sunset(),
+            sunset_as(|c| Clip {
+                speed: reversed(reverse),
+                ..c
+            }),
+        );
+        let still = clip(&edited, "still");
+        assert_eq!(clip(&edited, "sunset").source, still.frozen_from);
+        assert_eq!(None, still.stabilize);
+    }
+}
+
+#[test]
+fn freezing_a_still_again_keeps_the_first_part() {
+    let once = freeze_sunset()
+        .apply(&sunset_as(|c| Clip {
+            stabilize: Some(Stabilization { strength: 50 }),
+            ..c
+        }))
+        .unwrap();
+    // The still is at 2-3 s; its own part is the single moment at 3 s.
+    let twice = apply_and_check_inverse_on(
+        FreezeFrame {
+            duration_us: SEC,
+            ..FreezeFrame::new("still", 2_500_000)
+        }
+        .ids(ids(&["still-2", "still-3"])),
+        once,
+    );
+    for id in ["still", "still-2", "still-3"] {
+        assert_eq!(
+            Some(MediaRef::new("sunset", SEC, 3 * SEC)),
+            clip(&twice, id).frozen_from,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn replacing_a_stills_media_makes_it_no_still() {
+    let frozen = freeze_sunset()
+        .apply(&sunset_as(|c| Clip {
+            stabilize: Some(Stabilization { strength: 50 }),
+            ..c
+        }))
+        .unwrap();
+    // The same media: the clip now plays it from its start, so the old part is gone.
+    let replaced = apply_and_check_inverse_on(ReplaceMedia::new("still", "sunset"), frozen);
+    let still = clip(&replaced, "still");
+    assert_eq!(Some(MediaRef::new("sunset", 0, SEC)), still.source);
+    assert_eq!(Speed::default(), still.speed);
+    assert_eq!(None, still.frozen_from);
+}
+
+#[test]
+fn copies_of_a_still_keep_its_part() {
+    // Split and Trim cut the still with `Clip::played`; Duplicate and Extract audio copy it
+    // (#143). Each keeps the part it was frozen from.
+    let frozen = freeze_sunset().apply(&project()).unwrap();
+    let part = Some(MediaRef::new("sunset", SEC, 3 * SEC));
+
+    let split = SplitClip::new("still", 2_500_000)
+        .ids(ids(&["still-r"]))
+        .apply(&frozen)
+        .unwrap();
+    assert_eq!(part, clip(&split, "still").frozen_from);
+    assert_eq!(part, clip(&split, "still-r").frozen_from);
+
+    let trimmed = TrimClip::new("still", Edge::End, 2_500_000)
+        .apply(&frozen)
+        .unwrap();
+    assert_eq!(500_000, clip(&trimmed, "still").duration_us);
+    assert_eq!(part, clip(&trimmed, "still").frozen_from);
+
+    let duplicated = DuplicateClip::new("still")
+        .ids(ids(&["still-copy", "L4"]))
+        .apply(&frozen)
+        .unwrap();
+    assert_eq!(part, clip(&duplicated, "still-copy").frozen_from);
+
+    let extracted = ExtractAudio::new("still")
+        .ids(ids(&["still-audio", "g9"]))
+        .apply(&frozen)
+        .unwrap();
+    assert_eq!(part, clip(&extracted, "still-audio").frozen_from);
 }
 
 #[test]

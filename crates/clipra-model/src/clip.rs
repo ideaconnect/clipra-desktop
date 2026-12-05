@@ -58,6 +58,16 @@ pub struct Clip {
     pub animation: Option<Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stabilize: Option<Stabilization>,
+    /// For a still made by Freeze frame: the part of the media the left part of the cut plays,
+    /// up to the held frame. The still is steadied over that part, so it keeps the steadied look
+    /// of the frame it holds (#143, mobile #318). Copies of a still keep it (the halves of a
+    /// split, a duplicate, Extract audio's sound clip); every other clip has `None`.
+    #[serde(
+        default,
+        rename = "frozenFrom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub frozen_from: Option<MediaRef>,
     /// Person cutout (#50): the background behind the people in the picture goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutout: Option<Cutout>,
@@ -89,6 +99,7 @@ impl Clip {
             caption: None,
             animation: None,
             stabilize: None,
+            frozen_from: None,
             cutout: None,
             cell: None,
         }
