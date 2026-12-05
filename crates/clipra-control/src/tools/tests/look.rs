@@ -56,7 +56,8 @@ fn add_adjustment_adds_a_clip_on_a_new_layer() {
     let clip_id = added["clip_id"].as_str().unwrap().to_string();
     assert_eq!(added["added_layers"].as_array().unwrap().len(), 1);
     let project = agent.project();
-    let (_, clip) = project.find_clip(&clip_id).unwrap();
+    let (layer, clip) = project.find_clip(&clip_id).unwrap();
+    assert_eq!(layer.id, project.layers.last().unwrap().id, "not on top");
     assert_eq!(clip.duration_us, 5_000_000);
     assert_eq!(clip.r#type, clipra_model::ClipType::Adjustment);
     assert_eq!(agent.host.view().unwrap().selection, vec![clip_id.clone()]);
@@ -144,6 +145,11 @@ fn cutout_keys_out_a_colour_or_takes_it_off() {
     assert!(
         agent
             .refused("cutout", json!({"clip_id": text, "mode": "chroma_key"}))
+            .contains("The clip has no media of its own.")
+    );
+    assert!(
+        agent
+            .refused("cutout", json!({"clip_id": text, "mode": "person"}))
             .contains("The clip has no media of its own.")
     );
     assert!(

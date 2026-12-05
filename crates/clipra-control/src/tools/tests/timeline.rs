@@ -396,9 +396,15 @@ fn get_transcript_and_edit_by_text_cut_by_token() {
 
     // The only auto-cut candidate (the long pause) is kept, and nothing else is picked: the
     // project is unchanged, so the tool answers text, not JSON.
-    let kept_pause = agent.ok(
+    let before = agent.project();
+    let kept_pause = agent.call(
         "edit_by_text",
         json!({"pauses": true, "keep": [format!("{clip}:p3")]}),
     );
-    assert_eq!(kept_pause, Value::Null);
+    assert!(!kept_pause.is_error, "{}", kept_pause.first_text());
+    assert_eq!(
+        kept_pause.first_text(),
+        "Nothing to cut: the project is unchanged."
+    );
+    assert_eq!(agent.project(), before);
 }

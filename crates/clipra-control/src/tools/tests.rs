@@ -56,18 +56,52 @@ impl Agent {
 
     /// The JSON a call answered, which must not be an error.
     fn ok(&self, tool: &str, arguments: Value) -> Value {
+        let before = self.host.project().unwrap();
         let result = self.call(tool, arguments);
         assert!(!result.is_error, "{tool}: {}", result.first_text());
+        self.undo_and_redo(tool, before);
         serde_json::from_str(result.first_text()).unwrap_or(Value::Null)
+    }
+
+    /// When `tool` changed the open project, one undo gives `before` back and a redo the
+    /// project after the call.
+    fn undo_and_redo(&self, tool: &str, before: Option<Arc<Project>>) {
+        if matches!(tool, "undo" | "redo") {
+            return;
+        }
+        let (Some(before), Some(after)) = (before, self.host.project().unwrap()) else {
+            return;
+        };
+        if before.id != after.id || before == after {
+            return;
+        }
+        self.host.undo().unwrap();
+        assert_eq!(
+            self.project(),
+            before,
+            "{tool}: one undo does not give the project before the call back"
+        );
+        self.host.redo().unwrap();
+        assert_eq!(
+            self.project(),
+            after,
+            "{tool}: redo does not give the project after the call back"
+        );
     }
 
     /// The text of a call that must fail.
     fn refused(&self, tool: &str, arguments: Value) -> String {
+        let before = self.host.project().unwrap();
         let result = self.call(tool, arguments);
         assert!(
             result.is_error,
             "{tool} went through: {}",
             result.first_text()
+        );
+        assert_eq!(
+            self.host.project().unwrap(),
+            before,
+            "{tool}: the refused call changed the project"
         );
         result.first_text().to_string()
     }
