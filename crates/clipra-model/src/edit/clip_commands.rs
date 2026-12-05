@@ -161,25 +161,25 @@ impl SplitClip {
     }
 }
 
-impl EditCommand for SplitClip {
-    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
-        let at_us = self.at_us;
-        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
-        layer.require_unlocked()?;
-        if at_us - clip.start_us < MIN_CLIP_US || clip.end_us() - at_us < MIN_CLIP_US {
-            return rejected(Reason::OutOfRange);
-        }
-        let partners: Vec<&Clip> = project
-            .linked_partners(&self.clip_id)
-            .iter()
-            .filter_map(|id| project.find_clip(id).map(|(_, c)| c))
-            .filter(|c| at_us - c.start_us >= MIN_CLIP_US && c.end_us() - at_us >= MIN_CLIP_US)
-            .collect();
-        let mut edited = project.clone();
+impl SplitClip {
+    /// Whether `clip` can be split at `at_us`: at least [`MIN_CLIP_US`] of it on each side.
+    pub fn can_split(clip: &Clip, at_us: i64) -> bool {
+        at_us - clip.start_us >= MIN_CLIP_US && clip.end_us() - at_us >= MIN_CLIP_US
+    }
+
+    /// Splits `pieces` at `at_us` into `edited`, each on its own layer, and links their right
+    /// parts in one new group when there are two or more.
+    fn split_together(
+        project: &Project,
+        mut edited: Project,
+        pieces: &[&Clip],
+        at_us: i64,
+        new_id: &NewId,
+    ) -> Result<Project, EditRejected> {
         let mut right_ids = Vec::new();
-        for piece in std::iter::once(clip).chain(partners) {
+        for piece in pieces {
             let piece_layer = project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
-            let (left, right) = Self::split_at(piece, at_us, self.new_id.next());
+            let (left, right) = Self::split_at(piece, at_us, new_id.next());
             edited = edited
                 .replace_clip(&left)
                 .with_clip_on(&piece_layer.id, &right)?;
@@ -193,10 +193,106 @@ impl EditCommand for SplitClip {
             right_ids.push(right.id);
         }
         Ok(if right_ids.len() > 1 {
-            edited.add_link(self.new_id.next(), right_ids)
+            edited.add_link(new_id.next(), right_ids)
         } else {
             edited
         })
+    }
+}
+
+impl EditCommand for SplitClip {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let at_us = self.at_us;
+        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
+        layer.require_unlocked()?;
+        if !Self::can_split(clip, at_us) {
+            return rejected(Reason::OutOfRange);
+        }
+        let partners = project.linked_partners(&self.clip_id);
+        let pieces: Vec<&Clip> = std::iter::once(clip)
+            .chain(
+                partners
+                    .iter()
+                    .filter_map(|id| project.find_clip(id).map(|(_, c)| c))
+                    .filter(|c| Self::can_split(c, at_us)),
+            )
+            .collect();
+        Self::split_together(project, project.clone(), &pieces, at_us, &self.new_id)
+    }
+}
+
+/// Splits several clips at one time as one undo step: the agent's `split_clip` without
+/// `clip_id` (#139).
+///
+/// 1. Every id must be a clip on an unlocked layer that [`SplitClip`] can split at `at_us`,
+///    checked before anything is split; otherwise the whole edit is refused, as `SplitClip`
+///    refuses it.
+/// 2. Each clip is split with every clip linked to it that can be split at `at_us`, directly or
+///    through another such clip, and their right parts get one new link group. A clip an earlier
+///    id already took (linked to it, or given twice) is skipped, so the result does not depend
+///    on the order of the ids. `AllOf` of `SplitClip` refuses the partner an earlier split has
+///    already cut, and skipping that partner is not enough: a caption linked to a detached sound
+///    (not to its video) would be split alone when the video comes first.
+#[derive(Clone, Debug)]
+pub struct SplitClips {
+    pub clip_ids: Vec<String>,
+    pub at_us: i64,
+    pub new_id: NewId,
+}
+
+impl SplitClips {
+    pub fn new(clip_ids: Vec<String>, at_us: i64) -> Self {
+        Self {
+            clip_ids,
+            at_us,
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The command with its new ids from `new_id`.
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for SplitClips {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let at_us = self.at_us;
+        for id in &self.clip_ids {
+            let (layer, clip) = project.clip_with_layer(id)?;
+            layer.require_unlocked()?;
+            if !SplitClip::can_split(clip, at_us) {
+                return rejected(Reason::OutOfRange);
+            }
+        }
+        let mut edited = project.clone();
+        let mut taken: HashSet<String> = HashSet::new();
+        for id in &self.clip_ids {
+            if taken.contains(id) {
+                continue;
+            }
+            // The clip and every clip linked to it that can be split here, directly or through
+            // another one.
+            let mut pieces: Vec<&Clip> = vec![project.clip_with_layer(id)?.1];
+            let mut next = 0;
+            while next < pieces.len() {
+                for partner in project.linked_partners(&pieces[next].id) {
+                    if let Some((_, c)) = project.find_clip(&partner)
+                        && SplitClip::can_split(c, at_us)
+                        && !pieces.iter().any(|p| p.id == c.id)
+                    {
+                        pieces.push(c);
+                    }
+                }
+                next += 1;
+            }
+            taken.extend(pieces.iter().map(|p| p.id.clone()));
+            edited = SplitClip::split_together(project, edited, &pieces, at_us, &self.new_id)?;
+        }
+        Ok(edited)
     }
 }
 

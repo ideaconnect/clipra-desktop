@@ -797,6 +797,71 @@ fn delete_clips_takes_a_video_and_its_detached_sound_together() {
     assert!(project.find_clip(&sound).is_some());
 }
 
+/// #139: `split_clip` without `clip_id` must split a video and its detached sound together,
+/// not refuse the whole call as soon as the sound is linked to it.
+#[test]
+fn split_clip_without_an_id_takes_a_video_and_its_detached_sound_together() {
+    let agent = Agent::new("split-clip-linked");
+    let (video, _) = opened_clip(&agent);
+    agent.ok("detach_audio", json!({"clip_id": video.clone()}));
+    let sound = agent.project().linked_partners(&video)[0].clone();
+
+    let split = agent.ok("split_clip", json!({"at_us": 1_500_000}));
+    let added: Vec<String> = split["added_clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(2, added.len());
+
+    let project = agent.project();
+    assert_eq!(1_500_000, project.find_clip(&video).unwrap().1.end_us());
+    assert_eq!(1_500_000, project.find_clip(&sound).unwrap().1.end_us());
+    let video_right = added
+        .iter()
+        .find(|id| project.find_clip(id).unwrap().1.r#type == clipra_model::ClipType::Video)
+        .unwrap();
+    let sound_right = added
+        .iter()
+        .find(|id| project.find_clip(id).unwrap().1.r#type == clipra_model::ClipType::Audio)
+        .unwrap();
+    assert_eq!(
+        vec![sound_right.clone()],
+        project.linked_partners(video_right)
+    );
+}
+
+/// #139: `split_clip` without `clip_id` skips a clip too close to its edge instead of refusing
+/// everything, and refuses only when none is left.
+#[test]
+fn split_clip_without_an_id_skips_a_clip_too_close_to_its_edge() {
+    let agent = Agent::new("split-clip-edges");
+    let (video, _) = opened_clip(&agent);
+    let added = agent.ok(
+        "add_text",
+        json!({"text": "Day one", "start_us": 0, "duration_us": 1_510_000}),
+    );
+    let text = added["clip_id"].as_str().unwrap().to_string();
+
+    let split = agent.ok("split_clip", json!({"at_us": 1_500_000}));
+    assert_eq!(1, split["added_clips"].as_array().unwrap().len());
+    assert_eq!(
+        1_510_000,
+        agent.project().find_clip(&text).unwrap().1.duration_us
+    );
+    assert_eq!(
+        1_500_000,
+        agent.project().find_clip(&video).unwrap().1.end_us()
+    );
+
+    let refused = agent.refused("split_clip", json!({"at_us": 1_505_000}));
+    assert!(
+        refused.contains("1505000") && refused.contains("33334"),
+        "{refused}"
+    );
+}
+
 /// docs/agents/control.md says the tests run every tool, so each one is called by a test.
 #[test]
 fn every_tool_is_called_by_a_test() {

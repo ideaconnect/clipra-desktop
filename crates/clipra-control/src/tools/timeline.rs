@@ -14,7 +14,7 @@ use clipra_model::{
     DeleteClips, DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame,
     LayerTarget, LinkClips, MediaAsset, MediaKind, MoveClip, MoveLayer, Project, ReplaceMedia,
     SetCell, SetLayerHidden, SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed, Speed, SpeedCurve,
-    SplitClip, TextCuts, TrimClip, UnlinkClip, random_id,
+    SplitClip, SplitClips, TextCuts, TrimClip, UnlinkClip, random_id,
 };
 use serde_json::{Value, json};
 
@@ -112,8 +112,10 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "split_clip",
             title: "Split clip",
-            description: "Splits a clip in two at a time on the timeline. Without clip_id it \
-                splits every clip under that time on the unlocked layers.",
+            description: "Splits a clip in two at a time on the timeline, with the clips linked \
+                to it (a detached sound, auto captions, Linked). Without clip_id it splits every \
+                clip under that time on the unlocked layers, except a clip that starts or ends \
+                less than 33 ms from it, and refuses only when no clip is left.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -579,25 +581,26 @@ fn split_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         Some(t) => t,
         None => call.host.view()?.playhead_us,
     };
-    let ids: Vec<String> = match args.opt_str("clip_id") {
-        Some(id) => vec![id.to_string()],
-        None => project
-            .layers
-            .iter()
-            .filter(|l| !l.locked)
-            .flat_map(|l| &l.clips)
-            .filter(|c| c.start_us < at && at < c.end_us())
-            .map(|c| c.id.clone())
-            .collect(),
-    };
-    if ids.is_empty() {
-        return Err(format!("No clip on an unlocked layer is under {at} µs.").into());
+    if let Some(id) = args.opt_str("clip_id") {
+        return call.edit(SplitClip::new(id, at));
     }
-    let commands: Vec<Box<dyn EditCommand>> = ids
-        .into_iter()
-        .map(|id| Box::new(SplitClip::new(id, at)) as Box<dyn EditCommand>)
+    let ids: Vec<String> = project
+        .layers
+        .iter()
+        .filter(|l| !l.locked)
+        .flat_map(|l| &l.clips)
+        .filter(|c| SplitClip::can_split(c, at))
+        .map(|c| c.id.clone())
         .collect();
-    call.edit(AllOf::new(commands))
+    if ids.is_empty() {
+        return Err(format!(
+            "No clip on an unlocked layer can be split at {at} µs: a split leaves at least \
+             {} µs of the clip on each side.",
+            clipra_model::MIN_CLIP_US
+        )
+        .into());
+    }
+    call.edit(SplitClips::new(ids, at))
 }
 
 fn delete_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {
