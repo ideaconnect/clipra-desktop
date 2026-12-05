@@ -1,0 +1,404 @@
+//! The timeline and layer tools no other test calls: add_layer, move_layer, delete_layer,
+//! set_layout, set_cell, move_clip, trim_clip, duplicate_clip, freeze_frame, link_clips,
+//! unlink_clip, cut_ranges, get_transcript, edit_by_text.
+
+use super::*;
+
+#[test]
+fn layers_are_added_moved_and_deleted() {
+    let agent = Agent::new("layers");
+    assert!(
+        agent
+            .refused("add_layer", json!({}))
+            .contains("No project is open")
+    );
+
+    let (_clip, _media) = opened_clip(&agent);
+    let l1 = agent.project().layers[0].id.clone();
+
+    let added = agent.ok("add_layer", json!({}));
+    let new_layer = added["layer_id"].as_str().unwrap().to_string();
+    assert_eq!(agent.project().layers.len(), 2);
+    assert_eq!(agent.project().layers[1].id, new_layer);
+    assert!(agent.project().layers[1].clips.is_empty());
+
+    // L1 still holds the clip, so deleting it is refused while it is not empty.
+    assert!(
+        agent
+            .refused("delete_layer", json!({"layer_id": l1}))
+            .contains("outside")
+    );
+    assert!(
+        agent
+            .refused("delete_layer", json!({"layer_id": "nope"}))
+            .contains("there is no layer with that id")
+    );
+
+    agent.ok("move_layer", json!({"layer_id": new_layer, "to_index": 0}));
+    assert_eq!(
+        agent
+            .project()
+            .layers
+            .iter()
+            .map(|l| l.id.clone())
+            .collect::<Vec<_>>(),
+        vec![new_layer.clone(), l1.clone()]
+    );
+    assert!(
+        agent
+            .refused("move_layer", json!({"layer_id": new_layer, "to_index": 5}))
+            .contains("outside what the clip or project allows")
+    );
+    assert!(
+        agent
+            .refused(
+                "move_layer",
+                json!({"layer_id": new_layer, "to_index": 4_294_967_296i64})
+            )
+            .contains("to_index is too large")
+    );
+
+    agent.ok("delete_layer", json!({"layer_id": new_layer}));
+    assert_eq!(agent.project().layers.len(), 1);
+    assert_eq!(agent.project().layers[0].id, l1);
+
+    // Now L1 is the only layer, so deleting it is refused for being the last one.
+    assert!(
+        agent
+            .refused("delete_layer", json!({"layer_id": l1}))
+            .contains("outside")
+    );
+}
+
+#[test]
+fn set_layout_and_set_cell_place_a_clip_in_the_mosaic() {
+    let agent = Agent::new("mosaic");
+    let (clip, _media) = opened_clip(&agent);
+
+    assert!(
+        agent
+            .refused("set_layout", json!({"layout": "split9"}))
+            .contains("layout is one of: single, split2, split3, grid2x2, grid3x3.")
+    );
+    agent.ok("set_layout", json!({"layout": "split2"}));
+    assert_eq!(agent.project().format.layout, clipra_model::Layout::Split2);
+
+    agent.ok("set_cell", json!({"clip_id": clip, "cell": 1}));
+    assert_eq!(agent.project().find_clip(&clip).unwrap().1.cell, Some(1));
+    assert!(
+        agent
+            .refused("set_cell", json!({"clip_id": clip, "cell": 2}))
+            .contains("outside")
+    );
+    assert!(
+        agent
+            .refused(
+                "set_cell",
+                json!({"clip_id": clip, "cell": 4_294_967_296i64})
+            )
+            .contains("cell is too large")
+    );
+    agent.ok("set_cell", json!({"clip_id": clip}));
+    assert_eq!(agent.project().find_clip(&clip).unwrap().1.cell, None);
+}
+
+#[test]
+fn move_clip_moves_a_clip_in_time_and_to_a_new_layer() {
+    let agent = Agent::new("move-clip");
+    let (clip, _media) = opened_clip(&agent);
+
+    let moved = agent.ok(
+        "move_clip",
+        json!({"clip_id": clip, "start_us": 10_000_000}),
+    );
+    assert_eq!(moved["project_duration_us"], 13_000_000);
+
+    let on_new_layer = agent.ok(
+        "move_clip",
+        json!({"clip_id": clip, "start_us": 10_000_000, "new_layer": true}),
+    );
+    assert!(!on_new_layer["added_layers"].as_array().unwrap().is_empty());
+
+    assert!(
+        agent
+            .refused(
+                "move_clip",
+                json!({"clip_id": clip, "start_us": 0, "layer_id": "nope", "new_layer": true})
+            )
+            .contains("Give layer_id or new_layer, not both.")
+    );
+}
+
+#[test]
+fn trim_clip_moves_an_edge_within_the_media() {
+    let agent = Agent::new("trim-clip");
+    let (clip, _media) = opened_clip(&agent);
+
+    let trimmed = agent.ok(
+        "trim_clip",
+        json!({"clip_id": clip, "edge": "start", "to_us": 500_000}),
+    );
+    assert_eq!(trimmed["project_duration_us"], 3_000_000);
+    let project = agent.project();
+    let (_, clip_after) = project.find_clip(&clip).unwrap();
+    assert_eq!(clip_after.start_us, 500_000);
+    assert_eq!(clip_after.duration_us, 2_500_000);
+    let source = clip_after.source.as_ref().unwrap();
+    assert_eq!(source.in_point_us, 500_000);
+    assert_eq!(source.out_point_us, 3_000_000);
+
+    assert!(
+        agent
+            .refused(
+                "trim_clip",
+                json!({"clip_id": clip, "edge": "end", "to_us": 9_000_000})
+            )
+            .contains("outside")
+    );
+    // The schema's enum refuses an unknown edge before trim_clip's own fallback ever runs.
+    assert!(
+        agent
+            .refused(
+                "trim_clip",
+                json!({"clip_id": clip, "edge": "middle", "to_us": 1_000_000})
+            )
+            .contains("edge is one of: start, end.")
+    );
+}
+
+#[test]
+fn duplicate_clip_copies_a_clip_right_after_it() {
+    let agent = Agent::new("duplicate-clip");
+    let (clip, _media) = opened_clip(&agent);
+
+    let first = agent.ok("duplicate_clip", json!({"clip_id": clip}));
+    let added = first["added_clips"].as_array().unwrap();
+    assert_eq!(added.len(), 1);
+    let copy = added[0].as_str().unwrap().to_string();
+    assert_eq!(agent.project().duration_us(), 6_000_000);
+    assert_eq!(
+        agent.project().find_clip(&copy).unwrap().1.start_us,
+        3_000_000
+    );
+    assert_eq!(agent.project().layers.len(), 1);
+
+    // 3 000 000 is taken now, so the second copy goes on a new layer, over the original.
+    let second = agent.ok("duplicate_clip", json!({"clip_id": clip}));
+    let added_layers = second["added_layers"].as_array().unwrap();
+    assert_eq!(added_layers.len(), 1);
+    let new_layer_id = added_layers[0].as_str().unwrap();
+    let project = agent.project();
+    let new_layer = project
+        .layers
+        .iter()
+        .find(|l| l.id == new_layer_id)
+        .unwrap();
+    assert_eq!(new_layer.clips.len(), 1);
+    assert_eq!(new_layer.clips[0].start_us, 0);
+
+    let layer = agent.project().layers[0].id.clone();
+    agent.ok("set_layer", json!({"layer_id": layer, "locked": true}));
+    assert!(
+        agent
+            .refused("duplicate_clip", json!({"clip_id": clip}))
+            .contains("locked")
+    );
+}
+
+#[test]
+fn freeze_frame_holds_a_frame_and_pushes_the_rest_later() {
+    let agent = Agent::new("freeze-frame");
+    let (clip, media) = opened_clip(&agent);
+    let second = agent.ok(
+        "add_clip",
+        json!({"media_id": media, "start_us": 3_000_000, "in_us": 0, "out_us": 1_000_000}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let frozen = agent.ok("freeze_frame", json!({"clip_id": clip, "at_us": 1_000_000}));
+    assert_eq!(frozen["added_clips"].as_array().unwrap().len(), 2);
+    let project = agent.project();
+    let mut clips = project.layers[0].clips.clone();
+    clips.sort_by_key(|c| c.start_us);
+    assert_eq!((clips[0].start_us, clips[0].duration_us), (0, 1_000_000));
+    assert_eq!(
+        (clips[1].start_us, clips[1].duration_us),
+        (1_000_000, 2_000_000)
+    );
+    assert_eq!(clips[1].speed.rate, 0.0);
+    assert_eq!(
+        (clips[2].start_us, clips[2].duration_us),
+        (3_000_000, 2_000_000)
+    );
+    assert_eq!(project.find_clip(&second).unwrap().1.start_us, 5_000_000);
+
+    assert!(
+        agent
+            .refused(
+                "freeze_frame",
+                json!({"clip_id": clip, "at_us": 20_000_000})
+            )
+            .contains("outside")
+    );
+}
+
+#[test]
+fn link_clips_and_unlink_clip() {
+    let agent = Agent::new("links");
+    let (clip, _media) = opened_clip(&agent);
+    let text = agent.ok(
+        "add_text",
+        json!({"text": "Hi", "start_us": 0, "duration_us": 1_000_000}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    agent.ok(
+        "link_clips",
+        json!({"clip_id": clip, "other_clip_id": text}),
+    );
+    let project = agent.project();
+    assert_eq!(project.links.len(), 1);
+    let mut linked = project.links[0].clip_ids.clone();
+    linked.sort();
+    let mut expected = vec![clip.clone(), text.clone()];
+    expected.sort();
+    assert_eq!(linked, expected);
+    assert!(
+        agent
+            .refused(
+                "link_clips",
+                json!({"clip_id": clip, "other_clip_id": clip})
+            )
+            .contains("outside")
+    );
+
+    agent.ok("unlink_clip", json!({"clip_id": text}));
+    assert!(agent.project().linked_partners(&text).is_empty());
+    assert!(
+        agent
+            .refused("unlink_clip", json!({"clip_id": "nope"}))
+            .contains("there is no clip with that id")
+    );
+}
+
+#[test]
+fn cut_ranges_removes_a_stretch_and_closes_the_gap() {
+    let agent = Agent::new("cut-ranges");
+    let (_clip, _media) = opened_clip(&agent);
+
+    assert!(
+        agent
+            .refused("cut_ranges", json!({"ranges": []}))
+            .contains("ranges is empty")
+    );
+    assert!(
+        agent
+            .refused(
+                "cut_ranges",
+                json!({"ranges": [{"start_us": 2_000_000, "end_us": 1_000_000}]})
+            )
+            .contains("Each range has start_us before end_us, both 0 or more.")
+    );
+
+    agent.ok(
+        "cut_ranges",
+        json!({"ranges": [{"start_us": 1_000_000, "end_us": 2_000_000}]}),
+    );
+    let project = agent.project();
+    assert_eq!(project.duration_us(), 2_000_000);
+    assert_eq!(project.layers[0].clips.len(), 2);
+    assert_eq!(project.layers[0].clips[0].start_us, 0);
+    assert_eq!(project.layers[0].clips[0].duration_us, 1_000_000);
+    assert_eq!(project.layers[0].clips[1].start_us, 1_000_000);
+    assert_eq!(project.layers[0].clips[1].duration_us, 1_000_000);
+}
+
+#[test]
+fn get_transcript_and_edit_by_text_cut_by_token() {
+    let agent = Agent::new("edit-by-text");
+    let (clip, _media) = opened_clip(&agent);
+
+    assert!(
+        agent
+            .refused("get_transcript", json!({}))
+            .contains("Nothing is transcribed yet")
+    );
+
+    let words = vec![
+        clipra_model::Word::new("Hello", 0, 400_000),
+        clipra_model::Word {
+            kind: clipra_model::WordKind::Filler,
+            ..clipra_model::Word::new("um", 400_000, 700_000)
+        },
+        clipra_model::Word::new("world", 700_000, 1_000_000),
+        clipra_model::Word::new("again", 2_000_000, 2_500_000),
+    ];
+    let transcript = clipra_model::Transcript::new(clip.clone(), "en", words);
+    agent
+        .host
+        .apply(Box::new(clipra_model::SetTranscripts::new(
+            vec![transcript],
+            clipra_model::CaptionOptions::default(),
+        )))
+        .unwrap();
+
+    let read = agent.ok("get_transcript", json!({}));
+    let first = &read["clips"][0];
+    assert_eq!(first["clip_id"], clip);
+    assert_eq!(first["text"], "Hello um world again");
+    assert_eq!(read["fillers"], 1);
+    assert_eq!(read["long_pauses"], 1);
+    assert_eq!(read["pause_threshold_us"], 500_000);
+    let tokens = first["tokens"].as_array().unwrap();
+    assert_eq!(tokens.len(), 5);
+    assert_eq!(tokens[0]["id"], format!("{clip}:w0"));
+    assert_eq!(tokens[0]["kind"], "word");
+    assert_eq!(tokens[1]["id"], format!("{clip}:w1"));
+    assert_eq!(tokens[1]["kind"], "filler");
+    assert_eq!(tokens[2]["id"], format!("{clip}:w2"));
+    assert_eq!(tokens[2]["kind"], "word");
+    assert_eq!(tokens[3]["id"], format!("{clip}:p3"));
+    assert_eq!(tokens[3]["kind"], "pause");
+    assert_eq!(tokens[3]["start_us"], 1_000_000);
+    assert_eq!(tokens[3]["end_us"], 2_000_000);
+    assert_eq!(tokens[4]["id"], format!("{clip}:w3"));
+
+    let without_pauses = agent.ok("get_transcript", json!({"include_pauses": false}));
+    let tokens = without_pauses["clips"][0]["tokens"].as_array().unwrap();
+    assert!(tokens.iter().all(|t| t["kind"] != "pause"));
+
+    assert!(
+        agent
+            .refused("edit_by_text", json!({"cut": ["nope"]}))
+            .contains("There is no token")
+    );
+    assert!(
+        agent
+            .refused("edit_by_text", json!({"pause_threshold_us": 100}))
+            .contains("pause_threshold_us is between 300000 and 2000000")
+    );
+
+    let fillers = agent.ok("edit_by_text", json!({"fillers": true}));
+    assert_eq!(fillers["cuts"], 1);
+    assert_eq!(fillers["cut_us"], 300_000);
+    assert_eq!(fillers["project_duration_us"], 2_700_000);
+    agent.ok("undo", json!({}));
+
+    let cut_word = agent.ok("edit_by_text", json!({"cut": [format!("{clip}:w2")]}));
+    assert_eq!(cut_word["cuts"], 1);
+    assert_eq!(cut_word["cut_us"], 300_000);
+    assert_eq!(cut_word["project_duration_us"], 2_700_000);
+    agent.ok("undo", json!({}));
+
+    // The only auto-cut candidate (the long pause) is kept, and nothing else is picked: the
+    // project is unchanged, so the tool answers text, not JSON.
+    let kept_pause = agent.ok(
+        "edit_by_text",
+        json!({"pauses": true, "keep": [format!("{clip}:p3")]}),
+    );
+    assert_eq!(kept_pause, Value::Null);
+}

@@ -18,6 +18,11 @@ use crate::headless::HeadlessHost;
 use crate::host::Host;
 use crate::jobs::Jobs;
 
+mod captions;
+mod look;
+mod session;
+mod timeline;
+
 struct Agent {
     host: Arc<dyn Host>,
     jobs: Arc<Jobs>,
@@ -90,6 +95,32 @@ fn golden(name: &str) -> String {
         .join(name)
         .to_string_lossy()
         .into_owned()
+}
+
+/// Opens a project with `frame-numbers.mp4` on L1 from 0 to 3 000 000, and returns its clip and
+/// media ids.
+fn opened_clip(agent: &Agent) -> (String, String) {
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Clip", "files": [golden("frame-numbers.mp4")]}),
+    );
+    let imported = &created["imported"][0];
+    (
+        imported["clip_id"].as_str().unwrap().to_string(),
+        imported["media_id"].as_str().unwrap().to_string(),
+    )
+}
+
+/// The JSON a job tool answered. While the job runs, the first content item is the note
+/// `with_note` puts first, so the JSON is the last item instead of the first `Agent::ok` reads.
+fn job_json(result: &ToolResult) -> Value {
+    result
+        .content
+        .last()
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str)
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or(Value::Null)
 }
 
 #[test]
@@ -730,4 +761,32 @@ fn delete_clips_takes_a_video_and_its_detached_sound_together() {
     let project = agent.project();
     assert!(project.find_clip(&video).is_some());
     assert!(project.find_clip(&sound).is_some());
+}
+
+/// docs/agents/control.md says the tests run every tool, so each one is called by a test.
+#[test]
+fn every_tool_is_called_by_a_test() {
+    let sources = [
+        include_str!("tests.rs"),
+        include_str!("tests/timeline.rs"),
+        include_str!("tests/look.rs"),
+        include_str!("tests/captions.rs"),
+        include_str!("tests/session.rs"),
+    ];
+    // Whitespace out, so a call rustfmt breaks over lines counts.
+    let code: String = sources
+        .concat()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let missing: Vec<&str> = catalog()
+        .iter()
+        .map(|t| t.name)
+        .filter(|name| {
+            ![".ok(", ".refused(", ".call("]
+                .iter()
+                .any(|call| code.contains(&format!("{call}\"{name}\"")))
+        })
+        .collect();
+    assert!(missing.is_empty(), "no test calls {missing:?}");
 }
