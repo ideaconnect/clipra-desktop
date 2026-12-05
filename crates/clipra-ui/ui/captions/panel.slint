@@ -174,14 +174,17 @@ component SearchBar inherits Rectangle {
                     self.focus-and-select();
                 }
             }
-            IconButton {
-                width: 32px;
-                height: 32px;
-                icon: Icons.close;
-                icon-size: 16px;
-                label: @tr("Close search");
-                clicked => {
-                    CaptionsState.toggle-search();
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    width: 32px;
+                    height: 32px;
+                    icon: Icons.close;
+                    icon-size: 16px;
+                    label: @tr("Close search");
+                    clicked => {
+                        CaptionsState.toggle-search();
+                    }
                 }
             }
         }

@@ -3170,10 +3170,31 @@ fn the_captions_list_keeps_room_while_searching_or_editing() {
         }
     };
 
+    let count_label_in_column = |label: &str| -> usize {
+        let column = ElementHandle::find_by_accessible_label(&app, "Transcript")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Groupbox))
+            .expect("no Transcript column");
+        column
+            .query_descendants()
+            .match_accessible_label(label)
+            .find_all()
+            .len()
+    };
+
     for height in [HEIGHT, 720.0] {
         app.window()
             .set_size(slint::LogicalSize::new(WIDTH, height));
         settle(&app);
+        assert_eq!(
+            count_label_in_column("Translate"),
+            1,
+            "{height}: the language chips show before the search opens"
+        );
+        assert_eq!(
+            count_label_in_column("On-device"),
+            1,
+            "{height}: the count row shows before the search opens"
+        );
 
         // T1: searching, no word picked.
         c.set_searching(true);
@@ -3186,6 +3207,23 @@ fn the_captions_list_keeps_room_while_searching_or_editing() {
             "{height}: Find takes the focus when the bar is made"
         );
         check_layout(&format!("T1 at {height} px"));
+        let find_rect = rect(
+            &ElementHandle::find_by_accessible_label(&app, "Find")
+                .next()
+                .expect("the Find field"),
+        );
+        let close_search_rect = rect(
+            &ElementHandle::find_by_accessible_label(&app, "Close search")
+                .next()
+                .expect("the Close search button"),
+        );
+        assert!(
+            (((find_rect.1 + find_rect.3) / 2.0)
+                - ((close_search_rect.1 + close_search_rect.3) / 2.0))
+                .abs()
+                <= 1.0,
+            "{height}: Close search {close_search_rect:?} is not centred on Find {find_rect:?}"
+        );
 
         // T2: searching, with a word picked, the worse case. Find and Replace with get their
         // texts while the search bar still shows, two Tabs apart (past Close search).
@@ -3215,6 +3253,16 @@ fn the_captions_list_keeps_room_while_searching_or_editing() {
             "{height}: picking a word hides the search bar"
         );
         check_layout(&format!("T2 at {height} px"));
+        assert_eq!(
+            count_label_in_column("Translate"),
+            0,
+            "{height}: T2: the language chips step aside while picking"
+        );
+        assert_eq!(
+            count_label_in_column("On-device"),
+            0,
+            "{height}: T2: the count row steps aside while picking"
+        );
 
         c.set_picking(false);
         settle(&app);
@@ -3247,6 +3295,16 @@ fn the_captions_list_keeps_room_while_searching_or_editing() {
         c.set_picking(true);
         settle(&app);
         check_layout(&format!("T3 at {height} px"));
+        assert_eq!(
+            count_label_in_column("Translate"),
+            0,
+            "{height}: T3: the language chips step aside while picking"
+        );
+        assert_eq!(
+            count_label_in_column("On-device"),
+            0,
+            "{height}: T3: the count row steps aside while picking"
+        );
 
         c.set_picking(false);
         c.set_searching(false);
