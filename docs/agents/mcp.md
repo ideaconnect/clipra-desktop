@@ -41,7 +41,7 @@ Commands get `CARGO_TERM_COLOR=never`, `GIT_TERMINAL_PROMPT=0`, `~/.cargo/bin` o
 |---|---|
 | `environment` | Reads the checkout, the toolchain, what is built (the app, our FFmpeg, ONNX Runtime, `dist/`), the models in the developer cache, the environment switches, the programs each tool needs and the running jobs. The first call of a session |
 | `build` | `cargo build`, by default `-p clipra`; `release` as `make build`; `packages`, `workspace`, `all_targets`, `features`, `ffmpeg_dir` |
-| `run` | Builds and starts the app (`make run`), with `files` to open; answers once it has run for `settle_seconds`, and runs until it is closed or cancelled |
+| `run` | Builds and starts the app (`make run`), with `files` to open; answers once it has run for `settle_seconds`, and runs until it is closed or cancelled; `release`, `build`, `ffmpeg_dir` |
 | `test` | `cargo test`, by default the workspace; `packages`, `exclude`, `test`, `lib`, `filter`, `exact`, `ignored`, `nocapture`, `test_threads`; `software_gpu` (lavapipe, as CI), `update_snapshots`, `fetch_models`, `ffmpeg_dir` |
 | `fmt`, `lint`, `deny` | `make fmt` (or `--check`), `make lint`, `make deny` (`checks` to choose) |
 | `check` | What CI runs: format, clippy, `cargo xtask licenses --check`, the tests, cargo deny; `release` adds the desktop file and metainfo validation; `keep_going` |
@@ -53,6 +53,16 @@ Commands get `CARGO_TERM_COLOR=never`, `GIT_TERMINAL_PROMPT=0`, `~/.cargo/bin` o
 | `job_list`, `job_wait`, `job_log`, `job_cancel` | The jobs |
 
 Arguments are checked against each tool's schema: a misspelt name is refused with the list of names the tool takes.
+
+## Our FFmpeg (`ffmpeg_dir`)
+
+`build`, `run` and `test` take `ffmpeg_dir`: an FFmpeg prefix to build against instead of the system's, usually `target/ffmpeg-9.1`, which the `ffmpeg` tool builds (a relative path is in the repository, `~/` is the home folder). The tests then run against the FFmpeg the release ships (`docs/architecture.md`, section 12). For cargo it sets:
+
+- `FFMPEG_DIR` to the prefix;
+- `CARGO_TARGET_DIR` to a target folder of its own, `target/with-` and the prefix's folder name (`target/with-ffmpeg-9.1`), shared by the three tools: the usual `target/` stays on the system's FFmpeg, and neither rebuilds for the other. `run` starts the app from there (`target/with-ffmpeg-9.1/debug/clipra`);
+- `CARGO_ENCODED_RUSTFLAGS` with an RPATH to the prefix's `lib/`: `-C link-arg=-Wl,--disable-new-dtags -C link-arg=-Wl,-rpath,<prefix>/lib`, after the flags of `RUSTFLAGS` in `env` or in the server's environment. `--disable-new-dtags` makes it a DT_RPATH, which also finds the libraries' own dependencies (with a DT_RUNPATH, libavformat could pick up the system's libavcodec). Give more compiler flags as `RUSTFLAGS`: `CARGO_ENCODED_RUSTFLAGS` in `env` is refused with `ffmpeg_dir`, since it would replace the RPATH.
+
+It leaves the library path (`LD_LIBRARY_PATH`) alone. The binaries load our FFmpeg through their RPATH, and the programs they start keep the system's: with our libraries on the library path, the system's `ffmpeg` command that the tests make their media with fails to start (`symbol lookup error`), so those tests skip with `no ffmpeg CLI` and test nothing on the GPU, and a video player the app opens can fail the same way (Haruna on Fedora 45 does). On macOS the RPATH goes without `--disable-new-dtags`. Windows has no RPATH: there the prefix's `bin/` goes first on `PATH` for the tests and the app.
 
 ## What stays with a person
 
