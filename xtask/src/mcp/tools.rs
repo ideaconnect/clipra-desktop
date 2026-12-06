@@ -23,6 +23,12 @@ const APP_LOG: &str = "info,zbus=warn,tracing=warn";
 const DESKTOP_FILE: &str = "packaging/linux/tech.idct.Clipra.desktop";
 const METAINFO: &str = "packaging/linux/tech.idct.Clipra.metainfo.xml";
 const FLATPAK_MANIFEST: &str = "packaging/flatpak/tech.idct.Clipra.yml";
+/// `ffmpeg_dir` of `build`, `run` and `test`.
+const FFMPEG_DIR: &str = "Build against this FFmpeg prefix instead of the system's, for example \
+    target/ffmpeg-9.1, which the ffmpeg tool builds: FFMPEG_DIR, in a target folder of its own \
+    (target/with-ffmpeg-9.1, shared by build, run and test) with an RPATH to the prefix's lib/. \
+    The binaries load our FFmpeg through the RPATH; the library path is left alone, so the \
+    programs they start (the system's ffmpeg command, a video player) keep the system's.";
 
 pub struct Ctx<'a> {
     pub jobs: &'a Jobs,
@@ -250,11 +256,35 @@ fn packages(args: &mut Vec<String>, p: &Params, default: &[&str]) -> Result<()> 
     Ok(())
 }
 
-/// The variables that build against the FFmpeg prefix of `ffmpeg_dir`, and with `load` also
-/// load it (the library path).
-fn ffmpeg_env(p: &Params, root: &Path, load: bool) -> Result<Vec<(String, OsString)>> {
+/// The build against the FFmpeg prefix of `ffmpeg_dir` (`build`, `run` and `test`), as
+/// `docs/architecture.md` section 12 and `cargo xtask budgets` make it: in a target folder of
+/// its own, with an RPATH to the prefix's libraries. Never the library path: the programs the
+/// binaries start (the system's `ffmpeg` command the tests make their media with, the video
+/// player the app opens an export in) would load our libraries too and can fail to start.
+struct FfmpegBuild {
+    /// The target folder, `target/with-<prefix name>`, relative to the repository: the usual
+    /// one stays on the system's FFmpeg, and neither rebuilds for the other.
+    target: PathBuf,
+    /// For cargo: `FFMPEG_DIR`, `CARGO_TARGET_DIR` and the linker flags of the RPATH.
+    build: Vec<(String, OsString)>,
+    /// For the binaries: on Windows, which has no RPATH, the prefix's `bin/` first on `PATH`;
+    /// elsewhere nothing.
+    load: Vec<(String, OsString)>,
+}
+
+impl FfmpegBuild {
+    /// The binary `name` of `profile` in the target folder.
+    fn binary(&self, profile: &str, name: &str) -> PathBuf {
+        self.target
+            .join(profile)
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+}
+
+/// `ffmpeg_dir`, when the call gives it.
+fn ffmpeg_build(p: &Params, root: &Path) -> Result<Option<FfmpegBuild>> {
     let Some(dir) = p.string("ffmpeg_dir") else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let prefix = path_arg(root, &dir);
     if !prefix.join("lib").is_dir() && !prefix.join("bin").is_dir() {
@@ -264,27 +294,71 @@ fn ffmpeg_env(p: &Params, root: &Path, load: bool) -> Result<Vec<(String, OsStri
             crate::ffmpeg::VERSION
         );
     }
-    let mut env = vec![("FFMPEG_DIR".to_string(), prefix.clone().into_os_string())];
-    if load {
-        let (var, dir) = if cfg!(windows) {
-            ("PATH", prefix.join("bin"))
-        } else if cfg!(target_os = "macos") {
-            ("DYLD_LIBRARY_PATH", prefix.join("lib"))
-        } else {
-            ("LD_LIBRARY_PATH", prefix.join("lib"))
-        };
-        let current = if var == "PATH" {
-            Some(jobs::search_path())
-        } else {
-            std::env::var_os(var)
-        };
-        let mut dirs = vec![dir];
-        if let Some(current) = current {
-            dirs.extend(std::env::split_paths(&current));
+    let name = prefix
+        .file_name()
+        .map_or_else(|| "ffmpeg".into(), |n| n.to_string_lossy().into_owned());
+    let target = Path::new("target").join(format!("with-{name}"));
+    let mut build = vec![
+        ("FFMPEG_DIR".to_string(), prefix.clone().into_os_string()),
+        (
+            "CARGO_TARGET_DIR".to_string(),
+            root.join(&target).into_os_string(),
+        ),
+    ];
+    let mut load = Vec::new();
+    if cfg!(windows) {
+        let mut dirs = vec![prefix.join("bin")];
+        dirs.extend(std::env::split_paths(&jobs::search_path()));
+        load.push(("PATH".to_string(), std::env::join_paths(dirs)?));
+    } else {
+        let lib = prefix.join("lib");
+        let lib = lib
+            .to_str()
+            .with_context(|| format!("{} is not UTF-8", lib.display()))?;
+        let mut flags = rustflags(p)?;
+        if !cfg!(target_os = "macos") {
+            // A DT_RPATH, which unlike a DT_RUNPATH also finds the libraries' own
+            // dependencies: libavformat then takes our libavcodec, not the system's.
+            flags.extend(["-C".into(), "link-arg=-Wl,--disable-new-dtags".into()]);
         }
-        env.push((var.to_string(), std::env::join_paths(dirs)?));
+        flags.extend(["-C".into(), format!("link-arg=-Wl,-rpath,{lib}")]);
+        // The encoded form keeps a path with spaces in one argument.
+        build.push(("CARGO_ENCODED_RUSTFLAGS".into(), flags.join("\x1f").into()));
     }
-    Ok(env)
+    Ok(Some(FfmpegBuild {
+        target,
+        build,
+        load,
+    }))
+}
+
+/// The compiler flags cargo would take from the environment, which the RPATH adds to:
+/// `CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`, from the call's `env` or the server's own.
+fn rustflags(p: &Params) -> Result<Vec<String>> {
+    let env = p.env();
+    if env
+        .iter()
+        .any(|(name, _)| name == "CARGO_ENCODED_RUSTFLAGS")
+    {
+        bail!("ffmpeg_dir sets CARGO_ENCODED_RUSTFLAGS: give more compiler flags as RUSTFLAGS");
+    }
+    let var = |name: &str| {
+        env.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(name))
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    let (flags, separator) = match var("CARGO_ENCODED_RUSTFLAGS") {
+        Some(flags) => (flags, '\x1f'),
+        None => (var("RUSTFLAGS").unwrap_or_default(), ' '),
+    };
+    Ok(flags
+        .split(separator)
+        .map(str::trim)
+        .filter(|flag| !flag.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The GPU tests on the software Vulkan driver (lavapipe), as CI runs them.
@@ -328,35 +402,44 @@ fn plan_build(p: &Params, ctx: &Ctx) -> Result<Plan> {
         args.push("--features".into());
         args.push(features.join(","));
     }
-    Plan::steps(vec![cargo(args).with_env(&ffmpeg_env(
-        p,
-        ctx.root(),
-        false,
-    )?)])
+    let mut build = cargo(args);
+    if let Some(ffmpeg) = ffmpeg_build(p, ctx.root())? {
+        build.add_env(&ffmpeg.build);
+    }
+    Plan::steps(vec![build])
 }
 
 fn plan_run(p: &Params, ctx: &Ctx) -> Result<Plan> {
     let release = p.flag("release");
-    let ffmpeg = ffmpeg_env(p, ctx.root(), true)?;
+    let ffmpeg = ffmpeg_build(p, ctx.root())?;
     let mut steps = Vec::new();
     if p.flag_or("build", true) {
         let mut args = vec!["build", "-p", "clipra"];
         if release {
             args.push("--release");
         }
-        steps.push(cargo(args).with_env(&ffmpeg));
+        let mut build = cargo(args);
+        if let Some(ffmpeg) = &ffmpeg {
+            build.add_env(&ffmpeg.build);
+        }
+        steps.push(build);
     }
     let profile = if release { "release" } else { "debug" };
-    let binary = Path::new("target")
-        .join(profile)
-        .join(format!("clipra{}", std::env::consts::EXE_SUFFIX));
+    let (binary, mut env) = match &ffmpeg {
+        Some(ffmpeg) => (ffmpeg.binary(profile, "clipra"), ffmpeg.load.clone()),
+        None => (
+            Path::new("target")
+                .join(profile)
+                .join(format!("clipra{}", std::env::consts::EXE_SUFFIX)),
+            Vec::new(),
+        ),
+    };
     let mut args = p.strings("args");
     args.extend(
         p.strings("files")
             .iter()
             .map(|f| path_arg(ctx.root(), f).display().to_string()),
     );
-    let mut env = ffmpeg;
     if let Some(filter) = p.string("rust_log") {
         env.push(("RUST_LOG".into(), filter.into()));
     } else if std::env::var_os("RUST_LOG").is_none() {
@@ -422,7 +505,11 @@ fn plan_test(p: &Params, ctx: &Ctx) -> Result<Plan> {
         args.push("--".into());
         args.extend(harness);
     }
-    let mut env = ffmpeg_env(p, ctx.root(), true)?;
+    let mut env = Vec::new();
+    if let Some(ffmpeg) = ffmpeg_build(p, ctx.root())? {
+        env.extend(ffmpeg.build);
+        env.extend(ffmpeg.load);
+    }
     if p.flag("software_gpu") {
         env.extend(software_gpu_env());
     }
@@ -747,7 +834,7 @@ pub fn catalog() -> Vec<Tool> {
                 "workspace": {"type": "boolean", "description": "Build every crate of the workspace."},
                 "all_targets": {"type": "boolean", "description": "Also the tests, benches and examples (--all-targets)."},
                 "features": {"type": "array", "items": {"type": "string"}, "description": "Cargo features to turn on."},
-                "ffmpeg_dir": {"type": "string", "description": "Build against this FFmpeg prefix instead of the system's (FFMPEG_DIR), for example target/ffmpeg-9.1, which the ffmpeg tool builds."},
+                "ffmpeg_dir": {"type": "string", "description": FFMPEG_DIR},
             }),
             required: &[],
             effect: Effect::Runs,
@@ -765,7 +852,7 @@ pub fn catalog() -> Vec<Tool> {
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Media files to open in a new project."},
                 "args": {"type": "array", "items": {"type": "string"}, "description": "Other arguments: --version, --timeline-spike, --spike <video>."},
                 "build": {"type": "boolean", "description": "Build first (default true)."},
-                "ffmpeg_dir": {"type": "string", "description": "Build against and load this FFmpeg prefix (FFMPEG_DIR and the library path), for example target/ffmpeg-9.1."},
+                "ffmpeg_dir": {"type": "string", "description": FFMPEG_DIR},
                 "rust_log": {"type": "string", "description": format!("The log filter (RUST_LOG); default {APP_LOG}.")},
                 "settle_seconds": {"type": "integer", "minimum": 0, "maximum": 600, "description": "How long the app runs before the call answers (default 5)."},
             }),
@@ -794,7 +881,7 @@ pub fn catalog() -> Vec<Tool> {
                 "software_gpu": {"type": "boolean", "description": "Run the GPU tests on the software Vulkan driver (lavapipe), as CI does: for a machine without a usable GPU, or to rule the driver out."},
                 "update_snapshots": {"type": "boolean", "description": "Rewrite the UI snapshot references (UPDATE_SNAPSHOTS=1) after a deliberate visual change."},
                 "fetch_models": {"type": "boolean", "description": "Download the models the ML tests need into the developer cache (CLIPRA_FETCH_MODELS=1); without them those tests skip."},
-                "ffmpeg_dir": {"type": "string", "description": "Build and run against this FFmpeg prefix, for example target/ffmpeg-9.1."},
+                "ffmpeg_dir": {"type": "string", "description": FFMPEG_DIR},
             }),
             required: &[],
             effect: Effect::Runs,
@@ -1156,8 +1243,8 @@ mod tests {
         }
     }
 
-    /// The commands a tool would run, without running them.
-    fn commands(name: &str, arguments: Value) -> Vec<String> {
+    /// What a tool would do, without doing it.
+    fn plan(name: &str, arguments: Value) -> Result<Plan> {
         let tools = catalog();
         let tool = tools.iter().find(|t| t.name == name).unwrap();
         let jobs = Jobs::new(&util::root());
@@ -1167,10 +1254,23 @@ mod tests {
             watch: &NoWatch,
         };
         let params = Params::parse(Some(&arguments), &tool.properties(50), tool.required).unwrap();
-        match (tool.plan)(&params, &ctx).unwrap() {
-            Plan::Job { steps, .. } => steps.into_iter().map(|s| s.label).collect(),
+        (tool.plan)(&params, &ctx)
+    }
+
+    /// The steps a tool would run, without running them.
+    fn steps(name: &str, arguments: Value) -> Vec<Step> {
+        match plan(name, arguments).unwrap() {
+            Plan::Job { steps, .. } => steps,
             _ => panic!("{name} plans no job"),
         }
+    }
+
+    /// The commands a tool would run, without running them.
+    fn commands(name: &str, arguments: Value) -> Vec<String> {
+        steps(name, arguments)
+            .into_iter()
+            .map(|s| s.label)
+            .collect()
     }
 
     #[test]
@@ -1248,6 +1348,176 @@ mod tests {
         assert_eq!(
             commands("clean", json!({"dist": true})),
             ["cargo clean", "rm -rf dist"]
+        );
+    }
+
+    /// An empty FFmpeg prefix, `ffmpeg-9.1/lib` in a scratch folder of the test's own.
+    struct Prefix(PathBuf);
+
+    impl Prefix {
+        fn new(test: &str) -> Self {
+            let scratch =
+                std::env::temp_dir().join(format!("clipra-mcp-{test}-{}", std::process::id()));
+            std::fs::create_dir_all(scratch.join("ffmpeg-9.1").join("lib")).unwrap();
+            Self(scratch)
+        }
+
+        fn path(&self) -> PathBuf {
+            self.0.join("ffmpeg-9.1")
+        }
+    }
+
+    impl Drop for Prefix {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The flags of `CARGO_ENCODED_RUSTFLAGS`.
+    fn rustflags(step: &Step) -> Vec<String> {
+        step.var("CARGO_ENCODED_RUSTFLAGS")
+            .map(|flags| {
+                flags
+                    .to_str()
+                    .unwrap()
+                    .split('\x1f')
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The linker flags of the RPATH to `lib`, as `cargo xtask budgets` builds with them.
+    fn rpath(lib: &Path) -> Vec<String> {
+        let mut flags = Vec::new();
+        if cfg!(windows) {
+            return flags;
+        }
+        if !cfg!(target_os = "macos") {
+            flags.extend(["-C".into(), "link-arg=-Wl,--disable-new-dtags".into()]);
+        }
+        flags.extend([
+            "-C".into(),
+            format!("link-arg=-Wl,-rpath,{}", lib.display()),
+        ]);
+        flags
+    }
+
+    /// `ffmpeg_dir` builds the tests against the prefix in a target folder of their own, with
+    /// an RPATH to its libraries, and leaves the library path alone (#123). With the prefix on
+    /// `LD_LIBRARY_PATH`, the system's `ffmpeg` command that the tests make their media with
+    /// loaded our libraries too and failed to start, and every test that needs that media
+    /// skipped (`no ffmpeg CLI`).
+    #[test]
+    fn ffmpeg_dir_links_the_tests_to_the_prefix() {
+        let scratch = Prefix::new("ffmpeg-dir-test");
+        let prefix = scratch.path();
+        let steps = steps(
+            "test",
+            json!({"test": "av1_fallback", "nocapture": true, "ffmpeg_dir": prefix.display().to_string()}),
+        );
+        let [test] = &steps[..] else {
+            panic!("one step");
+        };
+        assert_eq!(
+            test.label,
+            "cargo test --workspace --test av1_fallback -- --nocapture"
+        );
+        assert_eq!(
+            test.var("FFMPEG_DIR"),
+            Some(&prefix.clone().into_os_string())
+        );
+        assert_eq!(
+            test.var("CARGO_TARGET_DIR"),
+            Some(
+                &util::root()
+                    .join("target")
+                    .join("with-ffmpeg-9.1")
+                    .into_os_string()
+            )
+        );
+        assert_eq!(test.var("LD_LIBRARY_PATH"), None);
+        assert_eq!(test.var("DYLD_LIBRARY_PATH"), None);
+        let flags = rustflags(test);
+        let rpath = rpath(&prefix.join("lib"));
+        assert!(flags.ends_with(&rpath), "{flags:?}");
+        if cfg!(windows) {
+            // No RPATH there: the test binaries find the DLLs on PATH.
+            let path = test.var("PATH").expect("PATH");
+            assert_eq!(std::env::split_paths(path).next(), Some(prefix.join("bin")));
+        } else {
+            assert_eq!(test.var("PATH"), None);
+        }
+    }
+
+    /// `run` builds the app as `test` builds the tests, in the same target folder, and starts
+    /// it from there without the library path: the programs it opens (a video player for
+    /// "Open", the file manager) keep the system's FFmpeg. `build` builds the same binary.
+    #[test]
+    fn ffmpeg_dir_runs_the_app_with_its_rpath() {
+        let scratch = Prefix::new("ffmpeg-dir-run");
+        let prefix = scratch.path();
+        let ffmpeg_dir = prefix.display().to_string();
+        let target = util::root().join("target").join("with-ffmpeg-9.1");
+        let run = steps("run", json!({"ffmpeg_dir": ffmpeg_dir}));
+        let [build, app] = &run[..] else {
+            panic!("two steps");
+        };
+        assert_eq!(build.label, "cargo build -p clipra");
+        assert_eq!(
+            build.var("CARGO_TARGET_DIR"),
+            Some(&target.clone().into_os_string())
+        );
+        assert_eq!(
+            build.var("FFMPEG_DIR"),
+            Some(&prefix.clone().into_os_string())
+        );
+        assert!(rustflags(build).ends_with(&rpath(&prefix.join("lib"))));
+        let binary = Path::new("target")
+            .join("with-ffmpeg-9.1")
+            .join("debug")
+            .join(format!("clipra{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(app.label, binary.display().to_string());
+        for name in [
+            "FFMPEG_DIR",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "CARGO_TARGET_DIR",
+        ] {
+            assert_eq!(app.var(name), None, "{name}");
+        }
+        assert_eq!(app.var("PATH").is_some(), cfg!(windows));
+
+        let only = steps("build", json!({"ffmpeg_dir": ffmpeg_dir}));
+        assert_eq!(
+            only[0].var("CARGO_TARGET_DIR"),
+            Some(&target.into_os_string())
+        );
+        assert_eq!(rustflags(&only[0]), rustflags(build));
+    }
+
+    /// The RPATH adds to the compiler flags the call asks for; it can't add to an encoded list
+    /// given in `env`, which would replace it.
+    #[test]
+    fn ffmpeg_dir_keeps_the_rustflags() {
+        if cfg!(windows) {
+            return;
+        }
+        let scratch = Prefix::new("ffmpeg-dir-flags");
+        let ffmpeg_dir = scratch.path().display().to_string();
+        let test = steps(
+            "test",
+            json!({"ffmpeg_dir": ffmpeg_dir, "env": {"RUSTFLAGS": " -C  target-cpu=native "}}),
+        );
+        let flags = rustflags(&test[0]);
+        assert_eq!(flags[..2], ["-C", "target-cpu=native"], "{flags:?}");
+        assert!(flags.ends_with(&rpath(&scratch.path().join("lib"))));
+        assert!(
+            plan(
+                "test",
+                json!({"ffmpeg_dir": ffmpeg_dir, "env": {"CARGO_ENCODED_RUSTFLAGS": "-Dwarnings"}})
+            )
+            .is_err()
         );
     }
 

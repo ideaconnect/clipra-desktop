@@ -79,6 +79,16 @@ impl Step {
             env.extend(vars.iter().cloned());
         }
     }
+
+    /// The value the program gets for `name` from the step (the last one given), not from
+    /// the server's own environment.
+    #[cfg(test)]
+    pub fn var(&self, name: &str) -> Option<&OsString> {
+        match &self.action {
+            Action::Run { env, .. } => env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v),
+            Action::Internal(_) => None,
+        }
+    }
 }
 
 /// The call that waits for a job: whether its client cancelled it, and where progress goes.

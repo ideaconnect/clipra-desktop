@@ -259,11 +259,12 @@ pub fn build(opts: &Options) -> Result<()> {
     verify_prefix(prefix)?;
     util::write_file(&key_file, format!("{key}\n"), 0o644)?;
     println!("FFmpeg {VERSION} installed in {}", prefix.display());
-    println!("  build Clipra with FFMPEG_DIR={}", prefix.display());
     println!(
-        "  run it with LD_LIBRARY_PATH={}",
+        "  build Clipra with FFMPEG_DIR={} and an RPATH to {} (docs/architecture.md, section 12),",
+        prefix.display(),
         prefix.join("lib").display()
     );
+    println!("  or with ffmpeg_dir in the build, run and test tools of cargo xtask mcp");
     Ok(())
 }
 
