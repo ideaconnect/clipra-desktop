@@ -76,6 +76,88 @@ fn project() -> Project {
     }
 }
 
+/// A video clip of its own media asset "talk", playing `in_point`-relative media of `duration`.
+fn talk_clip(start: i64, in_point: i64, duration: i64) -> Clip {
+    Clip {
+        source: Some(MediaRef::new("talk", in_point, in_point + duration)),
+        ..Clip::new("talk", ClipType::Video, start, duration)
+    }
+}
+
+/// A caption clip with `words` timed from its own start.
+fn caption_with_words(id: &str, start: i64, end: i64, words: Vec<Word>) -> Clip {
+    Clip {
+        caption: Some(CaptionSpec::new(words)),
+        ..Clip::new(id, ClipType::Caption, start, end - start)
+    }
+}
+
+fn caption(clip: &Clip) -> &CaptionSpec {
+    clip.caption.as_ref().unwrap()
+}
+
+fn ids_of(group: &LinkGroup) -> std::collections::BTreeSet<&str> {
+    group.clip_ids.iter().map(String::as_str).collect()
+}
+
+// L1: talk (10-20 s, its own media 0-10 s) then tram (20-22 s). L2: c0 (10-11.5 s, "Hi"), c1
+// (11.5-13 s, "We made it") and c2 (13-15 s, "Finally here"), all linked to talk in one group.
+fn captioned() -> Project {
+    Project {
+        media: vec![
+            asset("talk", "content://talk", MediaKind::Video, 10 * SEC),
+            asset("tram", "content://tram", MediaKind::Video, 2 * SEC),
+        ],
+        layers: vec![
+            layer(
+                "L1",
+                vec![
+                    talk_clip(10 * SEC, 0, 10 * SEC),
+                    Clip {
+                        source: Some(MediaRef::new("tram", 0, 2 * SEC)),
+                        ..Clip::new("tram", ClipType::Video, 20 * SEC, 2 * SEC)
+                    },
+                ],
+            ),
+            layer(
+                "L2",
+                vec![
+                    caption_with_words(
+                        "c0",
+                        10 * SEC,
+                        11_500_000,
+                        vec![Word::new("Hi", 0, 500_000)],
+                    ),
+                    caption_with_words(
+                        "c1",
+                        11_500_000,
+                        13 * SEC,
+                        vec![
+                            Word::new("We", 0, 400_000),
+                            Word::new("made", 400_000, 800_000),
+                            Word::new("it", 1_200_000, 1_400_000),
+                        ],
+                    ),
+                    caption_with_words(
+                        "c2",
+                        13 * SEC,
+                        15 * SEC,
+                        vec![
+                            Word::new("Finally", 0, 900_000),
+                            Word::new("here", 900_000, 1_600_000),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+        links: vec![LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["talk".into(), "c0".into(), "c1".into(), "c2".into()],
+        }],
+        ..Project::new("p", "Lisbon talk")
+    }
+}
+
 /// Applies through the history and checks that undo and redo give back both projects.
 fn apply_and_check_inverse(command: impl EditCommand) -> Project {
     apply_and_check_inverse_on(command, project())
@@ -126,6 +208,193 @@ fn split_at_the_playhead_cuts_the_source_and_the_linked_caption() {
 #[test]
 fn splits_too_close_to_an_edge_are_refused() {
     assert!(SplitClip::new("sunset", 10_000).apply(&project()).is_err());
+}
+
+#[test]
+fn split_hands_each_linked_caption_to_the_part_it_plays_in() {
+    let edited = apply_and_check_inverse_on(
+        SplitClip::new("talk", 12_500_000).ids(ids(&["talk-2", "c1-2", "g2"])),
+        captioned(),
+    );
+    // c0 is wholly before the cut: untouched, still with talk's own group.
+    assert_eq!(
+        vec!["c0".to_string(), "c1".to_string()],
+        edited.linked_partners("talk")
+    );
+    assert_eq!("We made", caption(clip(&edited, "c1")).text());
+    assert_eq!("it", caption(clip(&edited, "c1-2")).text());
+    // c2 is wholly after the cut: it is not split, and it joins the right parts' group.
+    assert_eq!(2 * SEC, clip(&edited, "c2").duration_us);
+    assert_eq!(
+        vec!["c1-2".to_string(), "c2".to_string()],
+        edited.linked_partners("talk-2")
+    );
+}
+
+#[test]
+fn a_caption_part_left_without_words_goes() {
+    let edited = apply_and_check_inverse_on(
+        SplitClip::new("talk", 12_950_000).ids(ids(&["talk-2", "c1-2", "g2"])),
+        captioned(),
+    );
+    // c1's right part keeps no word past 12.95 s, so it goes.
+    assert!(edited.find_clip("c1-2").is_none());
+    assert_eq!("We made it", caption(clip(&edited, "c1")).text());
+    assert_eq!(
+        vec!["c0".to_string(), "c1".to_string()],
+        edited.linked_partners("talk")
+    );
+    assert_eq!(vec!["c2".to_string()], edited.linked_partners("talk-2"));
+}
+
+#[test]
+fn a_partner_the_cut_barely_misses_goes_with_the_part_it_mostly_plays_in() {
+    let edited = apply_and_check_inverse_on(
+        SplitClip::new("talk", 13_020_000).ids(ids(&["talk-2", "g2"])),
+        captioned(),
+    );
+    // c1 ends just before the cut and c2 starts just after it: neither can be split there, and
+    // c2's middle is after the cut, so only c2 moves.
+    assert_eq!(
+        vec!["c0".to_string(), "c1".to_string()],
+        edited.linked_partners("talk")
+    );
+    assert_eq!(vec!["c2".to_string()], edited.linked_partners("talk-2"));
+    assert_eq!(2 * SEC, clip(&edited, "c2").duration_us);
+}
+
+#[test]
+fn a_clip_can_be_split_only_a_frame_inside_it() {
+    let c = Clip::new("c", ClipType::Video, 0, 1_000_000);
+    assert!(SplitClip::can_split(&c, MIN_CLIP_US));
+    assert!(!SplitClip::can_split(&c, MIN_CLIP_US - 1));
+    assert!(SplitClip::can_split(&c, 1_000_000 - MIN_CLIP_US));
+    assert!(!SplitClip::can_split(&c, 1_000_000 - MIN_CLIP_US + 1));
+    assert!(!SplitClip::can_split(&c, 0));
+    assert!(!SplitClip::can_split(&c, 1_000_000));
+    assert!(SplitClip::can_split(&c, 500_000));
+}
+
+/// The other side of
+/// [`a_partner_the_cut_barely_misses_goes_with_the_part_it_mostly_plays_in`]: a partner that
+/// ends just after the cut is not split either, but its middle is before the cut, so it stays.
+#[test]
+fn a_partner_that_ends_just_after_the_cut_stays_where_it_is() {
+    let edited = apply_and_check_inverse_on(
+        SplitClip::new("talk", 12_980_000).ids(ids(&["talk-2", "g2"])),
+        captioned(),
+    );
+    // c1 (11.5-13 s) mostly plays before the cut and is not split: it stays at its full length.
+    assert_eq!(1_500_000, clip(&edited, "c1").duration_us);
+    assert_eq!(
+        vec!["c0".to_string(), "c1".to_string()],
+        edited.linked_partners("talk")
+    );
+    // c2 (13-15 s) is missed too, but its middle is after the cut: it goes right.
+    assert_eq!(vec!["c2".to_string()], edited.linked_partners("talk-2"));
+}
+
+/// The issue's own ask (#147): after the 12.5 s split, the right part's captions follow it
+/// through delete, move and ripple delete, instead of staying with the left part.
+#[test]
+fn deleting_moving_or_rippling_the_right_part_takes_its_captions_with_it() {
+    let split = SplitClip::new("talk", 12_500_000)
+        .ids(ids(&["talk-2", "c1-2", "g2"]))
+        .apply(&captioned())
+        .unwrap();
+
+    let deleted = apply_and_check_inverse_on(
+        DeleteClip {
+            ripple: false,
+            ..DeleteClip::new("talk")
+        },
+        split.clone(),
+    );
+    assert!(deleted.find_clip("talk").is_none());
+    assert!(deleted.find_clip("c1-2").is_some());
+    assert!(deleted.find_clip("c2").is_some());
+
+    let moved = apply_and_check_inverse_on(MoveClip::new("talk-2", 30 * SEC), split.clone());
+    assert_eq!(30 * SEC, clip(&moved, "c1-2").start_us);
+    assert_eq!(30_500_000, clip(&moved, "c2").start_us);
+
+    let rippled = apply_and_check_inverse_on(DeleteClip::new("talk-2"), split);
+    assert!(rippled.find_clip("c1-2").is_none());
+    assert!(rippled.find_clip("c2").is_none());
+    assert_eq!(12_500_000, clip(&rippled, "tram").start_us);
+}
+
+/// A left part without words goes, even when it is the only part split (#147).
+#[test]
+fn a_left_part_without_words_goes() {
+    let base = Project {
+        media: vec![asset("talk", "content://talk", MediaKind::Video, 10 * SEC)],
+        layers: vec![
+            layer("L1", vec![talk_clip(10 * SEC, 0, 10 * SEC)]),
+            layer(
+                "L2",
+                vec![caption_with_words(
+                    "lw",
+                    10 * SEC,
+                    12 * SEC,
+                    vec![Word::new("x", 500_000, 1_000_000)],
+                )],
+            ),
+        ],
+        links: vec![LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["talk".into(), "lw".into()],
+        }],
+        ..Project::new("p", "LeftWordless")
+    };
+    let edited = apply_and_check_inverse_on(
+        SplitClip::new("lw", 10_250_000).ids(ids(&["lw-2", "talk-2", "g2"])),
+        base,
+    );
+    assert!(edited.find_clip("lw").is_none());
+    let right = clip(&edited, "lw-2");
+    assert_eq!(1, caption(right).words.len());
+    assert_eq!(250_000, caption(right).words[0].start_us);
+    assert_eq!(750_000, caption(right).words[0].end_us);
+    assert_eq!(1, edited.links.len());
+    assert_eq!(
+        std::collections::BTreeSet::from(["lw-2", "talk-2"]),
+        ids_of(&edited.links[0])
+    );
+}
+
+/// A group left with one clip goes (#147).
+#[test]
+fn a_group_left_with_one_clip_goes() {
+    let base = Project {
+        media: vec![asset("talk", "content://talk", MediaKind::Video, 10 * SEC)],
+        layers: vec![
+            layer("L1", vec![talk_clip(10 * SEC, 0, 10 * SEC)]),
+            layer(
+                "L2",
+                vec![caption_with_words(
+                    "c",
+                    13 * SEC,
+                    15 * SEC,
+                    vec![Word::new("x", 0, 2 * SEC)],
+                )],
+            ),
+        ],
+        links: vec![LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["talk".into(), "c".into()],
+        }],
+        ..Project::new("p", "OneLeft")
+    };
+    let edited = apply_and_check_inverse_on(
+        SplitClip::new("talk", 12 * SEC).ids(ids(&["talk-2", "g2"])),
+        base,
+    );
+    assert_eq!(1, edited.links.len());
+    assert_eq!(
+        std::collections::BTreeSet::from(["talk-2", "c"]),
+        ids_of(&edited.links[0])
+    );
 }
 
 #[test]

@@ -347,9 +347,35 @@ fn captions_move_and_split_with_their_source() {
     assert_eq!(2, split.transcripts.len());
 }
 
+/// Suseł's evidence (#147): a split that lands in a caption's hold, after its last word and
+/// before the next caption starts, must not leave an empty caption clip behind.
+#[test]
+fn a_split_in_a_captions_hold_leaves_no_empty_caption() {
+    let edited = CreateCaptions::new(["src"])
+        .ids(new_id())
+        .apply(&project())
+        .unwrap();
+    let first = edited.layers.last().unwrap().clips[0].clone();
+    // The first caption's last word ends at 12.0 s; it holds up to the next caption at 13.0 s.
+    assert!(first.end_us() > 12_500_000);
+    let split = SplitClip::new(first.id.clone(), 12_500_000)
+        .ids(ids(&["hold-2", "src-2", "g2"]))
+        .apply(&edited)
+        .unwrap();
+    assert!(
+        split
+            .layers
+            .iter()
+            .flat_map(|l| &l.clips)
+            .filter(|c| c.r#type == ClipType::Caption)
+            .all(|c| !caption(c).words.is_empty())
+    );
+}
+
 /// #139: `split_clip` without `clip_id` must split the source and the caption under the time
 /// together, in either order (the caption is linked to the source, not transitively through
-/// `SplitClip`); the other caption is untouched and keeps its place in the source's own group.
+/// `SplitClip`); the other caption, wholly after the cut, leaves the source's group and joins
+/// the right parts' one (#147).
 #[test]
 fn split_clips_takes_the_source_and_its_caption_together() {
     for reversed in [false, true] {
@@ -385,14 +411,15 @@ fn split_clips_takes_the_source_and_its_caption_together() {
             .id
             .clone();
         assert_eq!(
-            vec![caption_right.clone()],
+            vec![caption_right.clone(), caption1.clone()],
             split.linked_partners(&src_right)
         );
         assert_eq!(
-            vec![src_right.clone()],
+            vec![src_right.clone(), caption1.clone()],
             split.linked_partners(&caption_right)
         );
-        // The other caption is untouched and stays in the source's own group.
+        // caption1 is wholly after the cut: it leaves the source's group and joins the right
+        // parts' one, but it is not itself split.
         let other = split
             .layers
             .last()
@@ -401,6 +428,7 @@ fn split_clips_takes_the_source_and_its_caption_together() {
             .iter()
             .find(|c| c.id == caption1)
             .unwrap();
+        assert_eq!(13_000_000, other.start_us);
         assert_eq!(15_000_000, other.end_us());
         assert_eq!(2, split.links.len());
         let old_group = split
@@ -409,7 +437,7 @@ fn split_clips_takes_the_source_and_its_caption_together() {
             .find(|g| g.clip_ids.contains(&"src".to_string()))
             .unwrap();
         assert_eq!(
-            std::collections::BTreeSet::from(["src", caption0.as_str(), caption1.as_str()]),
+            std::collections::BTreeSet::from(["src", caption0.as_str()]),
             ids_of(old_group)
         );
         assert_eq!(edited, *history.undo());
