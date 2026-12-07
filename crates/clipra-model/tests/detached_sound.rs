@@ -307,6 +307,62 @@ fn a_freeze_frame_holds_the_sound_too() {
     assert_eq!(10 * SEC, clip(&frozen, "outro").start_us);
 }
 
+/// #149: once trimmed apart, the sound no longer plays in step with the video, so a later
+/// freeze of the video no longer carries the rest of its layer (`outro` stays); the sound
+/// itself is still linked, so it is still cut and its right part still follows.
+#[test]
+fn a_freeze_frame_holds_a_sound_trimmed_apart_too() {
+    let trimmed = TrimClip::new("sound", Edge::Start, 3 * SEC)
+        .apply(&detached())
+        .unwrap();
+    let frozen = apply_and_check_inverse(
+        FreezeFrame {
+            duration_us: SEC,
+            ..FreezeFrame::new("street", 4 * SEC)
+        }
+        .ids(ids(&["street-2", "sound-2", "g2", "still"])),
+        &trimmed,
+    );
+    assert_eq!(SEC, clip(&frozen, "sound").duration_us);
+    assert_eq!(5 * SEC, clip(&frozen, "sound-2").start_us);
+    assert_eq!(vec!["sound-2"], frozen.linked_partners("street-2"));
+    assert_in_sync(&frozen, "street-2", "sound-2", 7 * SEC);
+    assert_eq!(9 * SEC, clip(&frozen, "outro").start_us);
+}
+
+/// #149 (desktop): a detached sound's own caption (#139) is cut by the freeze too, as the
+/// video's own captions are.
+#[test]
+fn a_freeze_frame_cuts_the_sounds_own_captions_too() {
+    let base = with_captions(
+        detached(),
+        "sound",
+        "L3",
+        "gcap",
+        &[
+            ("cap1", 2 * SEC, 4 * SEC),
+            ("cap2", 4 * SEC, 6 * SEC),
+            ("cap3", 6 * SEC, 8 * SEC),
+        ],
+    );
+    let frozen = apply_and_check_inverse(
+        FreezeFrame {
+            duration_us: SEC,
+            ..FreezeFrame::new("street", 5 * SEC)
+        }
+        .ids(ids(&["street-2", "sound-2", "cap2-2", "g2", "still"])),
+        &base,
+    );
+    assert_eq!(5 * SEC, clip(&frozen, "cap2").end_us());
+    assert_eq!(6 * SEC, clip(&frozen, "cap2-2").start_us);
+    assert_eq!(7 * SEC, clip(&frozen, "cap3").start_us);
+    assert_eq!(2 * SEC, clip(&frozen, "cap1").start_us);
+    let mut street_partners = frozen.linked_partners("street-2");
+    street_partners.sort();
+    assert_eq!(vec!["cap2-2", "cap3", "sound-2"], street_partners);
+    assert_in_sync(&frozen, "street-2", "sound-2", 7 * SEC);
+}
+
 #[test]
 fn a_sound_takes_the_first_free_layer_at_its_time() {
     let voice = Clip {

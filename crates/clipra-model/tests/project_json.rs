@@ -183,7 +183,7 @@ fn a_freeze_frames_part_round_trips_and_other_clips_write_none() {
     // c1 (media 0.5-9.7 s) frozen at 3.5 s: the still holds media 4 s, steadied over the left
     // part's 0.5-4 s (#143, mobile #318).
     let with_still = FreezeFrame::new("c1", 3_500_000)
-        .ids(ids(&["c1-2", "s1"]))
+        .ids(ids(&["c1-2", "t1-2", "g2", "s1"]))
         .apply(&lisbon())
         .unwrap();
     let json = ProjectJson::new();

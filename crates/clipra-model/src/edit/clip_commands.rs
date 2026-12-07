@@ -546,8 +546,11 @@ impl EditCommand for TrimClip {
     }
 }
 
-/// Holds the frame at `at_us` for `duration_us`: splits the clip there and inserts a still of
-/// that frame (speed 0), pushing the rest of the layer later.
+/// Holds the frame at `at_us` for `duration_us`: cuts the clip there as [`SplitClips`] cuts one
+/// clip (its linked clips across the time and theirs, the transcript, the way in kept on the
+/// left part and the way out on the right) and inserts a still of that frame (speed 0, no way in
+/// or out). The right parts, the rest of the clip's layer and of an in-step detached sound's
+/// layer, and their linked clips, move later (#149). Refused where Split is.
 #[derive(Clone, Debug)]
 pub struct FreezeFrame {
     pub clip_id: String,
@@ -581,7 +584,8 @@ impl EditCommand for FreezeFrame {
         let (at_us, duration_us) = (self.at_us, self.duration_us);
         let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
         layer.require_unlocked()?;
-        if clip.r#type != ClipType::Video || !clip.contains(at_us) {
+        // Where Split can't cut, the still would run into the clip itself.
+        if clip.r#type != ClipType::Video || !SplitClip::can_split(clip, at_us) {
             return rejected(Reason::OutOfRange);
         }
         let cut = at_us - clip.start_us;
@@ -597,64 +601,43 @@ impl EditCommand for FreezeFrame {
                 }
             })
             .unwrap_or(0);
-        let later: Vec<String> = layer
-            .clips
+        // The detached sound (#41) holds still too: it is cut there and the rest of its layer
+        // waits.
+        let mut layer_ids = HashSet::from([layer.id.clone()]);
+        for sound in project
+            .in_step(clip)
             .iter()
-            .filter(|c| c.start_us > at_us)
+            .filter(|c| c.r#type == ClipType::Audio)
+        {
+            layer_ids.insert(project.clip_with_layer(&sound.id)?.0.id.clone());
+        }
+        // Cut as Split cuts: linked clips across the time, the transcript, the way in on the left
+        // part and the way out on the right; a detached sound's own captions too (#149).
+        let split = SplitClips {
+            clip_ids: vec![self.clip_id.clone()],
+            at_us,
+            new_id: self.new_id.clone(),
+        }
+        .apply(project)?;
+        // The right parts and what comes after them wait, with their linked partners. Read the
+        // partners after the split: the right parts' link group exists only there.
+        let waiting: HashSet<String> = split
+            .layers
+            .iter()
+            .filter(|l| layer_ids.contains(&l.id))
+            .flat_map(|l| &l.clips)
+            .filter(|c| c.start_us >= at_us)
             .map(|c| c.id.clone())
             .collect();
-        // The detached sound (#41) holds still too: it is cut there and the rest waits.
-        let sounds: Vec<Clip> = project
-            .in_step(clip)
-            .into_iter()
-            .filter(|c| c.r#type == ClipType::Audio)
-            .collect();
-        let mut moving = id_set(&later);
-        for sound in &sounds {
-            let (sound_layer, _) = project.clip_with_layer(&sound.id)?;
-            moving.extend(
-                sound_layer
-                    .clips
-                    .iter()
-                    .filter(|c| c.start_us > at_us)
-                    .map(|c| c.id.clone()),
-            );
+        let mut moving = waiting.clone();
+        for id in &waiting {
+            moving.extend(split.linked_partners(id));
         }
-        let mut shifted = moving.clone();
-        for id in &moving {
-            shifted.extend(project.linked_partners(id));
-        }
-        let mut edited = project.clone().shift_clips(&shifted, duration_us)?;
-        let right_id = self.new_id.next();
-        let splits_here = cut >= MIN_CLIP_US && clip.end_us() - at_us >= MIN_CLIP_US;
-        if splits_here {
-            let left = clip.played(0, cut);
-            let mut right = clip
-                .played(cut, clip.duration_us)
-                .with_keyframes_shifted(-cut);
-            right.id = right_id.clone();
-            right.start_us = at_us + duration_us;
-            edited = edited.replace_clip(&left).with_clip_on(&layer.id, &right)?;
-            let mut sound_rights = Vec::new();
-            for sound in &sounds {
-                let sound_layer = project.clip_with_layer(&sound.id)?.0.require_unlocked()?;
-                let mut sound_right = sound.played(cut, sound.duration_us);
-                sound_right.id = self.new_id.next();
-                sound_right.start_us = at_us + duration_us;
-                edited = edited
-                    .replace_clip(&sound.played(0, cut))
-                    .with_clip_on(&sound_layer.id, &sound_right)?;
-                sound_rights.push(sound_right.id);
-            }
-            if !sound_rights.is_empty() {
-                let mut ids = vec![right_id];
-                ids.extend(sound_rights);
-                edited = edited.add_link(self.new_id.next(), ids);
-            }
-        }
+        let edited = split.shift_clips(&moving, duration_us)?;
         // The still holds the clip as it looks at the cut, and its steadied look: it is stabilized
         // over what the left part plays (#143), or over the first part when the clip is a still
-        // already, since its own part is a single moment.
+        // already, since its own part is a single moment. It keeps a loop, as both parts do, but
+        // neither comes in nor goes out.
         let still = Clip {
             id: self.new_id.next(),
             start_us: at_us,
@@ -672,6 +655,17 @@ impl EditCommand for FreezeFrame {
             opacity: Keyframed::new(clip.opacity_at(cut)),
             mask: clip.mask_at(cut),
             mask_keyframes: Vec::new(),
+            animation: clip
+                .animation
+                .as_ref()
+                .map(|a| Animation {
+                    enter: None,
+                    enter_us: None,
+                    exit: None,
+                    exit_us: None,
+                    ..a.clone()
+                })
+                .filter(|a| !a.is_empty()),
             frozen_from: clip.frozen_from.clone().or(before),
             ..clip.clone()
         };

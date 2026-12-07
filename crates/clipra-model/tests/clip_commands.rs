@@ -158,6 +158,17 @@ fn captioned() -> Project {
     }
 }
 
+/// Freezes talk's frame at 12.5 s for 1 s. c1 (across the point) is cut too, so the right
+/// parts and c2 (wholly after it) get their own link group (#149); this is mobile's
+/// `freezeTalk()`.
+fn freeze_talk() -> FreezeFrame {
+    FreezeFrame {
+        duration_us: SEC,
+        ..FreezeFrame::new("talk", 12_500_000)
+    }
+    .ids(ids(&["talk-2", "c1-2", "g2", "still"]))
+}
+
 /// Applies through the history and checks that undo and redo give back both projects.
 fn apply_and_check_inverse(command: impl EditCommand) -> Project {
     apply_and_check_inverse_on(command, project())
@@ -469,7 +480,7 @@ fn freeze_frame_holds_a_frame_and_pushes_the_rest() {
             duration_us: SEC,
             ..FreezeFrame::new("sunset", 2 * SEC)
         }
-        .ids(ids(&["sunset-2", "still"])),
+        .ids(ids(&["sunset-2", "cap-2", "g2", "still"])),
     );
     let still = clip(&edited, "still");
     assert_eq!(2 * SEC, still.start_us);
@@ -479,7 +490,224 @@ fn freeze_frame_holds_a_frame_and_pushes_the_rest() {
         still.source
     );
     assert_eq!(3 * SEC, clip(&edited, "sunset-2").start_us);
+    // The caption linked to sunset is cut at the freeze point too, and its right part follows
+    // sunset's right part (#149).
+    assert_eq!(3 * SEC, clip(&edited, "cap-2").start_us);
+    assert_eq!(vec!["cap-2"], edited.linked_partners("sunset-2"));
     assert_eq!(5 * SEC, clip(&edited, "tram").start_us);
+}
+
+#[test]
+fn freeze_frame_cuts_the_captions_and_keeps_the_later_ones_on_their_words() {
+    let edited = apply_and_check_inverse_on(freeze_talk(), captioned());
+    let mut talk_partners = edited.linked_partners("talk");
+    talk_partners.sort();
+    assert_eq!(vec!["c0", "c1"], talk_partners);
+    let mut right_partners = edited.linked_partners("talk-2");
+    right_partners.sort();
+    assert_eq!(vec!["c1-2", "c2"], right_partners);
+    assert_eq!(
+        vec![
+            Word::new("We", 0, 400_000),
+            Word::new("made", 400_000, 800_000),
+        ],
+        caption(clip(&edited, "c1")).words
+    );
+    assert_eq!(12_500_000, clip(&edited, "c1").end_us());
+    assert_eq!(
+        vec![Word::new("it", 200_000, 400_000)],
+        caption(clip(&edited, "c1-2")).words
+    );
+    assert_eq!(13_500_000, clip(&edited, "c1-2").start_us);
+    assert_eq!(14 * SEC, clip(&edited, "c2").start_us);
+    assert_eq!(21 * SEC, clip(&edited, "tram").start_us);
+}
+
+#[test]
+fn freeze_frame_keeps_the_right_parts_words_for_edit_by_text() {
+    let mut project = captioned();
+    project.transcripts.push(Transcript::new(
+        "talk",
+        "en",
+        vec![
+            Word::new("Hi", 0, 500_000),
+            Word::new("We", 1_500_000, 1_900_000),
+            Word::new("made", 1_900_000, 2_300_000),
+            Word::new("it", 2_700_000, 2_900_000),
+            Word::new("Finally", 3_000_000, 3_900_000),
+            Word::new("here", 3_900_000, 4_600_000),
+        ],
+    ));
+    let edited = apply_and_check_inverse_on(freeze_talk(), project);
+
+    let mut transcript_ids: Vec<&str> = edited
+        .transcripts
+        .iter()
+        .map(|t| t.clip_id.as_str())
+        .collect();
+    transcript_ids.sort();
+    assert_eq!(vec!["talk", "talk-2"], transcript_ids);
+    let words = |id: &str| -> &Vec<Word> {
+        &edited
+            .transcripts
+            .iter()
+            .find(|t| t.clip_id == id)
+            .unwrap()
+            .words
+    };
+    assert_eq!(words("talk"), words("talk-2"));
+
+    let sources = TextCuts::sources(&edited);
+    let right = sources.iter().find(|s| s.clip.id == "talk-2").unwrap();
+    let tokens: Vec<(&str, i64)> = right
+        .tokens
+        .iter()
+        .map(|t| (t.text.as_str(), t.start_us))
+        .collect();
+    assert_eq!(
+        vec![
+            ("it", 13_700_000),
+            ("Finally", 14_000_000),
+            ("here", 14_900_000)
+        ],
+        tokens
+    );
+}
+
+#[test]
+fn freeze_frame_keeps_the_way_in_on_the_left_and_the_way_out_on_the_right() {
+    // Mobile's two cases.
+    for (animation, left, right, still_animation) in [
+        (
+            Animation {
+                enter: Some("fade".into()),
+                exit: Some("fade".into()),
+                r#loop: Some("ken_burns".into()),
+                ..Default::default()
+            },
+            Animation {
+                enter: Some("fade".into()),
+                r#loop: Some("ken_burns".into()),
+                ..Default::default()
+            },
+            Animation {
+                exit: Some("fade".into()),
+                r#loop: Some("ken_burns".into()),
+                ..Default::default()
+            },
+            Some(Animation {
+                r#loop: Some("ken_burns".into()),
+                ..Default::default()
+            }),
+        ),
+        (
+            Animation {
+                enter: Some("fade".into()),
+                exit: Some("zoom_out".into()),
+                ..Default::default()
+            },
+            Animation {
+                enter: Some("fade".into()),
+                ..Default::default()
+            },
+            Animation {
+                exit: Some("zoom_out".into()),
+                ..Default::default()
+            },
+            None,
+        ),
+    ] {
+        let edited = apply_and_check_inverse_on(
+            freeze_sunset(),
+            sunset_as(|c| Clip {
+                animation: Some(animation.clone()),
+                ..c
+            }),
+        );
+        assert_eq!(Some(left), clip(&edited, "sunset").animation);
+        assert_eq!(Some(right), clip(&edited, "sunset-2").animation);
+        assert_eq!(still_animation, clip(&edited, "still").animation);
+    }
+
+    // Desktop: enter_us and exit_us (clip.rs:792-798) split the same way; a loop keeps the
+    // still's animation from being dropped entirely, so this is the only case that catches a
+    // still that keeps the lengths.
+    let desktop = Animation {
+        enter: Some("fade".into()),
+        enter_us: Some(400_000),
+        exit: Some("zoom_out".into()),
+        exit_us: Some(300_000),
+        r#loop: Some("ken_burns".into()),
+    };
+    let edited = apply_and_check_inverse_on(
+        freeze_sunset(),
+        sunset_as(|c| Clip {
+            animation: Some(desktop.clone()),
+            ..c
+        }),
+    );
+    assert_eq!(
+        Some(Animation {
+            enter: Some("fade".into()),
+            enter_us: Some(400_000),
+            r#loop: Some("ken_burns".into()),
+            ..Default::default()
+        }),
+        clip(&edited, "sunset").animation
+    );
+    assert_eq!(
+        Some(Animation {
+            exit: Some("zoom_out".into()),
+            exit_us: Some(300_000),
+            r#loop: Some("ken_burns".into()),
+            ..Default::default()
+        }),
+        clip(&edited, "sunset-2").animation
+    );
+    assert_eq!(
+        Some(Animation {
+            r#loop: Some("ken_burns".into()),
+            ..Default::default()
+        }),
+        clip(&edited, "still").animation
+    );
+}
+
+#[test]
+fn freeze_frame_is_refused_where_split_is() {
+    for at_us in [0, 10_000, 4 * SEC - 10_000] {
+        let error = FreezeFrame::new("sunset", at_us)
+            .apply(&project())
+            .unwrap_err();
+        assert_eq!(Reason::OutOfRange, error.reason);
+    }
+}
+
+#[test]
+fn freeze_frame_is_refused_when_its_captions_are_locked() {
+    let locked = SetLayerLocked::new("L2", true).apply(&captioned()).unwrap();
+    let error = freeze_talk().apply(&locked).unwrap_err();
+    assert_eq!(Reason::LayerLocked, error.reason);
+}
+
+/// #149: the partners to carry along are read after the split, from the right parts' own link
+/// group; a clip that already existed (`tram`) has no partners there before the split.
+#[test]
+fn freeze_frame_moves_a_later_clips_own_captions_with_it() {
+    let mut project = captioned();
+    project.layers[1].clips.push(caption_with_words(
+        "tc",
+        20_500_000,
+        21_500_000,
+        vec![Word::new("x", 0, 1_000_000)],
+    ));
+    project.links.push(LinkGroup {
+        id: "g-tc".into(),
+        clip_ids: vec!["tram".into(), "tc".into()],
+    });
+    let edited = apply_and_check_inverse_on(freeze_talk(), project);
+    assert_eq!(21 * SEC, clip(&edited, "tram").start_us);
+    assert_eq!(21_500_000, clip(&edited, "tc").start_us);
 }
 
 /// `project()` with sunset changed by `change`.
@@ -493,13 +721,14 @@ fn sunset_as(change: impl Fn(Clip) -> Clip) -> Project {
     project
 }
 
-/// Freezes sunset's frame at 2 s for 1 s; the still is "still".
+/// Freezes sunset's frame at 2 s for 1 s; the still is "still". The caption linked to sunset
+/// (1-3 s) is cut there too, so the right parts get their own link group (#149).
 fn freeze_sunset() -> FreezeFrame {
     FreezeFrame {
         duration_us: SEC,
         ..FreezeFrame::new("sunset", 2 * SEC)
     }
-    .ids(ids(&["sunset-2", "still"]))
+    .ids(ids(&["sunset-2", "cap-2", "g2", "still"]))
 }
 
 fn reversed(reverse: bool) -> Speed {
