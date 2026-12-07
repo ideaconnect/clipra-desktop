@@ -123,7 +123,10 @@ fn rate(rate: f64) -> Speed {
 
 fn caption_clip(id: &str, start: i64, end: i64) -> Clip {
     Clip {
-        caption: Some(CaptionSpec::new(vec![Word::new("x", 0, end - start)])),
+        caption: Some(CaptionSpec::new(vec![
+            Word::new("x", 0, (end - start) / 2),
+            Word::new("y", (end - start) / 2, end - start),
+        ])),
         ..Clip::new(id, ClipType::Caption, start, end - start)
     }
 }
@@ -469,10 +472,12 @@ fn split_clips_links_a_video_sound_and_its_captions_whichever_order() {
             SplitClips::new(order, 5 * SEC).ids(ids(&["street-2", "sound-2", "cap2-2", "g2"])),
             &base,
         );
-        let right_ids: Vec<String> = ["street", "sound", "cap2"]
+        let mut right_ids: Vec<String> = ["street", "sound", "cap2"]
             .iter()
             .map(|id| right_of(&split, id, 5 * SEC).id.clone())
             .collect();
+        // cap3 is wholly after the cut: it is not split, and it joins the right parts' group.
+        right_ids.push("cap3".to_string());
         for id in &right_ids {
             let mut partners = split.linked_partners(id);
             partners.sort();
@@ -484,6 +489,9 @@ fn split_clips_links_a_video_sound_and_its_captions_whichever_order() {
             expected.sort();
             assert_eq!(expected, partners);
         }
+        let mut sound_partners = split.linked_partners("sound");
+        sound_partners.sort();
+        assert_eq!(vec!["cap1", "cap2", "street"], sound_partners);
         // Farther than 33 ms from 5 s: untouched.
         assert_eq!(2 * SEC, clip(&split, "cap1").duration_us);
         assert_eq!(2 * SEC, clip(&split, "cap3").duration_us);
@@ -518,10 +526,12 @@ fn split_clips_links_every_layers_captions_whichever_order() {
                 .ids(ids(&["street-2", "sound-2", "cap2-2", "capm-2", "g2"])),
             &base,
         );
-        let right_ids: Vec<String> = ["street", "sound", "cap2", "capm"]
+        let mut right_ids: Vec<String> = ["street", "sound", "cap2", "capm"]
             .iter()
             .map(|id| right_of(&split, id, 5 * SEC).id.clone())
             .collect();
+        // cap3 is wholly after the cut: it is not split, and it joins the right parts' group.
+        right_ids.push("cap3".to_string());
         for id in &right_ids {
             let mut partners = split.linked_partners(id);
             partners.sort();
@@ -534,6 +544,34 @@ fn split_clips_links_every_layers_captions_whichever_order() {
             assert_eq!(expected, partners);
         }
     }
+}
+
+/// #147: a caption linked only through the detached sound, wholly after the cut, is not a
+/// direct partner of the video (`street`) but still joins the right parts' group when `street`
+/// alone is split; one not reachable that way (`cap2`) stays untouched.
+#[test]
+fn a_caption_reached_only_through_the_sound_joins_the_right_parts_on_a_plain_split() {
+    let base = with_captions(
+        detached(),
+        "sound",
+        "L3",
+        "gcap",
+        &[
+            ("cap1", 2 * SEC, 4 * SEC),
+            ("cap2", 4 * SEC, 6 * SEC),
+            ("cap3", 6 * SEC, 8 * SEC),
+        ],
+    );
+    let split = apply_and_check_inverse(
+        SplitClip::new("street", 5 * SEC).ids(ids(&["street-2", "sound-2", "g2"])),
+        &base,
+    );
+    let mut street_partners = split.linked_partners("street-2");
+    street_partners.sort();
+    assert_eq!(vec!["cap3", "sound-2"], street_partners);
+    let mut sound_partners = split.linked_partners("sound");
+    sound_partners.sort();
+    assert_eq!(vec!["cap1", "cap2", "street"], sound_partners);
 }
 
 #[test]

@@ -94,7 +94,9 @@ impl Clip {
 }
 
 /// Splits a clip at `at_us` into two, and its linked partners with it. The right parts get new
-/// ids and a new link group of their own.
+/// ids and a new link group of their own. Partners across the cut are cut too; one the cut
+/// misses goes with the part it mostly plays in, so a caption after the cut moves and goes with
+/// the right part (#147). A caption part left without words goes.
 #[derive(Clone, Debug)]
 pub struct SplitClip {
     pub clip_id: String,
@@ -169,7 +171,14 @@ impl SplitClip {
     }
 
     /// Splits `pieces` at `at_us` into `edited`, each on its own layer, and links their right
-    /// parts in one new group when there are two or more.
+    /// parts in one new group (#147):
+    ///
+    /// 1. A clip linked to a piece that the cut misses (one [`Self::can_split`] refuses at
+    ///    `at_us`) is not cut. It goes with the part it mostly plays in: when its middle is at or
+    ///    after `at_us`, it leaves every link group that holds a piece and joins the right parts'
+    ///    group. A group left with one clip goes.
+    /// 2. A caption part left without words (the time a caption stays up after its last word)
+    ///    has nothing to show, and goes.
     fn split_together(
         project: &Project,
         mut edited: Project,
@@ -178,6 +187,7 @@ impl SplitClip {
         new_id: &NewId,
     ) -> Result<Project, EditRejected> {
         let mut right_ids = Vec::new();
+        let mut wordless = HashSet::new();
         for piece in pieces {
             let piece_layer = project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
             let (left, right) = Self::split_at(piece, at_us, new_id.next());
@@ -191,13 +201,43 @@ impl SplitClip {
                     ..transcript.clone()
                 });
             }
+            for part in [&left, &right] {
+                if part.caption.as_ref().is_some_and(|c| c.words.is_empty()) {
+                    wordless.insert(part.id.clone());
+                }
+            }
             right_ids.push(right.id);
         }
-        Ok(if right_ids.len() > 1 {
-            edited.add_link(new_id.next(), right_ids)
+        // Missed by the cut and mostly after it: its middle is there.
+        let mut after: Vec<String> = Vec::new();
+        for piece in pieces {
+            for id in project.linked_partners(&piece.id) {
+                if let Some((_, c)) = project.find_clip(&id)
+                    && !Self::can_split(c, at_us)
+                    && c.start_us + c.end_us() >= 2 * at_us
+                    && !after.contains(&id)
+                {
+                    after.push(id);
+                }
+            }
+        }
+        if !after.is_empty() {
+            for group in &mut edited.links {
+                if pieces.iter().any(|p| group.clip_ids.contains(&p.id)) {
+                    group.clip_ids.retain(|id| !after.contains(id));
+                }
+            }
+            edited.links.retain(|g| g.clip_ids.len() > 1);
+        }
+        right_ids.extend(after);
+        if right_ids.len() > 1 {
+            edited = edited.add_link(new_id.next(), right_ids);
+        }
+        if wordless.is_empty() {
+            Ok(edited)
         } else {
-            edited
-        })
+            edited.remove_clips(&wordless)
+        }
     }
 }
 
@@ -229,11 +269,13 @@ impl EditCommand for SplitClip {
 ///    checked before anything is split; otherwise the whole edit is refused, as `SplitClip`
 ///    refuses it.
 /// 2. Each clip is split with every clip linked to it that can be split at `at_us`, directly or
-///    through another such clip, and their right parts get one new link group. A clip an earlier
-///    id already took (linked to it, or given twice) is skipped, so the result does not depend
-///    on the order of the ids. `AllOf` of `SplitClip` refuses the partner an earlier split has
-///    already cut, and skipping that partner is not enough: a caption linked to a detached sound
-///    (not to its video) would be split alone when the video comes first.
+///    through another such clip, and their right parts get one new link group; a clip linked to
+///    one of the split pieces that the time misses goes with the part it mostly plays in, as
+///    [`SplitClip`] does (#147). A clip an earlier id already took (linked to it, or given
+///    twice) is skipped, so the result does not depend on the order of the ids. `AllOf` of
+///    `SplitClip` refuses the partner an earlier split has already cut, and skipping that
+///    partner is not enough: a caption linked to a detached sound (not to its video) would be
+///    split alone when the video comes first.
 #[derive(Clone, Debug)]
 pub struct SplitClips {
     pub clip_ids: Vec<String>,
