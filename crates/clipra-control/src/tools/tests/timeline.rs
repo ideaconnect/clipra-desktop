@@ -1,6 +1,6 @@
 //! The timeline and layer tools no other test calls: add_layer, move_layer, delete_layer,
-//! set_layout, set_cell, move_clip, trim_clip, duplicate_clip, freeze_frame, link_clips,
-//! unlink_clip, cut_ranges, get_transcript, edit_by_text.
+//! set_layout, set_cell, move_clip, trim_clip, duplicate_clip, freeze_frame, set_speed,
+//! link_clips, unlink_clip, cut_ranges, get_transcript, edit_by_text.
 
 use super::*;
 
@@ -407,4 +407,47 @@ fn get_transcript_and_edit_by_text_cut_by_token() {
         "Nothing to cut: the project is unchanged."
     );
     assert_eq!(agent.project(), before);
+}
+
+#[test]
+fn set_speed_retimes_linked_captions() {
+    let agent = Agent::new("set-speed-captions");
+    let (clip, _media) = opened_clip(&agent);
+
+    // One word spanning the whole clip, so the single caption Auto captions makes starts at
+    // the clip's own start and ends at its own end (#148).
+    let words = vec![clipra_model::Word::new("Hello", 0, 3_000_000)];
+    let transcript = clipra_model::Transcript::new(clip.clone(), "en", words);
+    agent
+        .host
+        .apply(Box::new(clipra_model::SetTranscripts::new(
+            vec![transcript],
+            clipra_model::CaptionOptions::default(),
+        )))
+        .unwrap();
+    agent
+        .host
+        .apply(Box::new(clipra_model::CreateCaptions::new([clip.clone()])))
+        .unwrap();
+
+    let captions_in = |project: &clipra_model::Project| -> Vec<(i64, i64)> {
+        project
+            .layers
+            .iter()
+            .flat_map(|l| l.clips.iter())
+            .filter(|c| c.r#type == clipra_model::ClipType::Caption)
+            .map(|c| (c.start_us, c.end_us()))
+            .collect()
+    };
+    let before = captions_in(&agent.project());
+    assert!(!before.is_empty());
+
+    agent.ok("set_speed", json!({"clip_id": clip, "rate": 2}));
+
+    let after = captions_in(&agent.project());
+    assert_eq!(before.len(), after.len());
+    for ((before_start, before_end), (after_start, after_end)) in before.iter().zip(&after) {
+        assert_eq!(before_start / 2, *after_start);
+        assert_eq!(before_end / 2, *after_end);
+    }
 }

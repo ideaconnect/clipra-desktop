@@ -56,6 +56,7 @@ Rules:
 - The mobile schema, version 1 (ADR 0003): `Project`, `Format`, `Layer`, `Clip`, `MediaAsset`, `Transition`, `LinkGroup`, `Transcript`, `CaptionOptions`, `ExportSettings` and their parts, with the mobile JSON names, defaults and omission rules (`serde` with `#[serde(default)]`, skip `None`).
 - Times are microseconds (`i64`), colours ARGB (`i64` in JSON, as Kotlin `Long`).
 - Edits are `EditCommand`s: a command takes a `Project` and returns a new `Project` or an `EditRejected`. `EditHistory` keeps stacks of immutable projects (unlimited undo, as on mobile). Projects are shared as `Arc<Project>`; commands clone only what they change.
+- A speed change, Reverse included, moves every word of the clip's linked captions (translations too) to where the clip now plays it; after a J or L cut they stay with the detached sound; a change that would start a caption before 0 s is refused; Auto captions on a reversed clip list the words in play order.
 - Also here: keyframe interpolation, clip animations, speed curves and ramps, transition ids and easing, filter recipes, colour maths (the CPU reference of the grade shader), `.cube` LUT parsing and built-in LUTs, cutout and chroma maths, stabilization and face tracking smoothing, reframe paths, captions, `.srt`, edit by text cuts, fillers, text templates, export settings and size estimate, `.otio` writer, clip geometry (quad corners shared by preview handles and the compositor).
 
 ## 4. Media (`clipra-media`)

@@ -150,11 +150,13 @@ impl EditCommand for CreateCaptions {
             else {
                 continue;
             };
-            let words: Vec<Word> = CaptionSegments::without_sound_tags(&transcript.words)
+            let mut words: Vec<Word> = CaptionSegments::without_sound_tags(&transcript.words)
                 .iter()
                 .filter(|w| !(options.remove_fillers && w.kind == WordKind::Filler))
                 .filter_map(|w| Self::timeline_word(source, w))
                 .collect();
+            // A reversed clip says them last first (#148).
+            words.sort_by_key(|w| w.start_us);
             let segments = CaptionSegments::readable(
                 &CaptionSegments::split(&words, max_chars),
                 max_chars,

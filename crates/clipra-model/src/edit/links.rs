@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use crate::clip::{Clip, ClipType};
 use crate::edit::edit_command::{EditRejected, Reason, rejected};
-use crate::project::{LinkGroup, Project};
+use crate::project::{Layer, LinkGroup, Project};
 
 impl Project {
     /// The other clips in `clip_id`'s link groups: a set, in the order the groups list them.
@@ -75,6 +75,42 @@ impl Project {
             if layer.clips.windows(2).any(|w| w[0].overlaps(&w[1])) {
                 return rejected(Reason::Overlap);
             }
+        }
+        Ok(self)
+    }
+
+    /// Puts `moved` in their new places on their own layers, refusing overlaps, locked layers
+    /// and a start before 0 (#148), the same way [`Self::shift_clips`] does.
+    pub(crate) fn place_clips(mut self, moved: &[Clip]) -> Result<Project, EditRejected> {
+        if moved.is_empty() {
+            return Ok(self);
+        }
+        let ids: HashSet<&str> = moved.iter().map(|c| c.id.as_str()).collect();
+        for layer in &mut self.layers {
+            let mine: Vec<&Clip> = moved
+                .iter()
+                .filter(|m| layer.clips.iter().any(|c| c.id == m.id))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            layer.require_unlocked()?;
+            if mine.iter().any(|c| c.start_us < 0) {
+                return rejected(Reason::OutOfRange);
+            }
+            let mut placed = Layer {
+                clips: layer
+                    .clips
+                    .iter()
+                    .filter(|c| !ids.contains(c.id.as_str()))
+                    .cloned()
+                    .collect(),
+                ..layer.clone()
+            };
+            for clip in mine {
+                placed = placed.with_clip(clip.clone())?;
+            }
+            *layer = placed;
         }
         Ok(self)
     }
