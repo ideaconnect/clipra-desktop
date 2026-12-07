@@ -451,3 +451,75 @@ fn set_speed_retimes_linked_captions() {
         assert_eq!(before_end / 2, *after_end);
     }
 }
+
+/// #149: a caption across the freeze point is cut there too, so the words after it keep their
+/// place on the timeline instead of showing early.
+#[test]
+fn freeze_frame_cuts_a_linked_caption_too() {
+    let agent = Agent::new("freeze-frame-captions");
+    let (clip, _media) = opened_clip(&agent);
+
+    let words = vec![
+        clipra_model::Word::new("one", 0, 300_000),
+        clipra_model::Word::new("two", 400_000, 800_000),
+        clipra_model::Word::new("three", 1_100_000, 1_500_000),
+        clipra_model::Word::new("four", 1_600_000, 2_000_000),
+    ];
+    let transcript = clipra_model::Transcript::new(clip.clone(), "en", words);
+    agent
+        .host
+        .apply(Box::new(clipra_model::SetTranscripts::new(
+            vec![transcript],
+            clipra_model::CaptionOptions::default(),
+        )))
+        .unwrap();
+    agent
+        .host
+        .apply(Box::new(clipra_model::CreateCaptions::new([clip.clone()])))
+        .unwrap();
+
+    let captions_in = |project: &clipra_model::Project| -> Vec<(i64, i64)> {
+        let mut spans: Vec<(i64, i64)> = project
+            .layers
+            .iter()
+            .flat_map(|l| l.clips.iter())
+            .filter(|c| c.r#type == clipra_model::ClipType::Caption)
+            .map(|c| (c.start_us, c.end_us()))
+            .collect();
+        spans.sort();
+        spans
+    };
+    let word_at = |project: &clipra_model::Project, text: &str| -> i64 {
+        project
+            .layers
+            .iter()
+            .flat_map(|l| l.clips.iter())
+            .filter(|c| c.r#type == clipra_model::ClipType::Caption)
+            .find_map(|c| {
+                c.caption
+                    .as_ref()
+                    .unwrap()
+                    .words
+                    .iter()
+                    .find(|w| w.text == text)
+                    .map(|w| c.start_us + w.start_us)
+            })
+            .unwrap()
+    };
+    assert_eq!(vec![(0, 2_500_000)], captions_in(&agent.project()));
+
+    let frozen = agent.ok("freeze_frame", json!({"clip_id": clip, "at_us": 1_000_000}));
+    assert_eq!(3, frozen["added_clips"].as_array().unwrap().len());
+
+    let project = agent.project();
+    // Before the freeze point: unchanged. From it on: later by the freeze's 2 s.
+    assert_eq!(0, word_at(&project, "one"));
+    assert_eq!(400_000, word_at(&project, "two"));
+    assert_eq!(3_100_000, word_at(&project, "three"));
+    assert_eq!(3_600_000, word_at(&project, "four"));
+    // One caption ends at 1 s and one starts at 3 s; none spans the still between them.
+    assert_eq!(
+        vec![(0, 1_000_000), (3_000_000, 4_500_000)],
+        captions_in(&project)
+    );
+}

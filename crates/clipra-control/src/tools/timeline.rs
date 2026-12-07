@@ -179,8 +179,10 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "freeze_frame",
             title: "Freeze frame",
-            description: "Holds a video clip's frame at a time for 2 seconds, pushing the rest \
-                of the layer later.",
+            description: "Holds a video clip's frame at a time for 2 seconds. The clip is cut \
+                there with the clips linked to it, as split_clip cuts it, and the right part, \
+                the rest of the layer and their linked clips move later. Refused less than 33 \
+                ms from either end of the clip.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
