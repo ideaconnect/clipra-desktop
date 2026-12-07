@@ -8,6 +8,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::captions::CaptionSpec;
 use crate::clip::{
     Animation, AudioSettings, BlendMode, Clip, ClipType, Keyframed, MediaRef, Speed, Transform,
     VoiceCleanup,
@@ -16,7 +17,7 @@ use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, R
 use crate::edit::layer_commands::AddClip;
 use crate::edit::links::id_set;
 use crate::kotlin::coerce_in;
-use crate::project::{CaptionOptions, MediaKind, Project, Transcript};
+use crate::project::{CaptionOptions, MediaKind, Project, Transcript, Word};
 use crate::speed_curve::SpeedCurve;
 
 /// The shortest a clip can get by trimming or splitting: about one frame at 30 fps.
@@ -1032,11 +1033,6 @@ impl EditCommand for SetSpeed {
                     .map(|c| c.id.clone()),
             );
         }
-        let mut with_partners = id_set(&later);
-        for id in &later {
-            with_partners.extend(project.linked_partners(id));
-        }
-        with_partners.retain(|id| !ids.contains(id.as_str()));
         let changed: Vec<Clip> = together
             .iter()
             .map(|c| Clip {
@@ -1045,20 +1041,92 @@ impl EditCommand for SetSpeed {
                 ..c.clone()
             })
             .collect();
+        // The captions said in the clip (#148) go where their words play now. After a J or L
+        // cut they stay with the detached sound, which keeps its speed.
+        let mut partners: Vec<&Clip> = Vec::new();
+        for piece in &together {
+            for id in project.linked_partners(&piece.id) {
+                if ids.contains(id.as_str()) || partners.iter().any(|c| c.id == id) {
+                    continue;
+                }
+                if let Some((_, c)) = project.find_clip(&id) {
+                    partners.push(c);
+                }
+            }
+        }
+        let apart = partners.iter().any(|c| {
+            c.r#type == ClipType::Audio
+                && c.source
+                    .as_ref()
+                    .is_some_and(|s| s.media_id == media.media_id)
+        });
+        let captions: Vec<Clip> = partners
+            .iter()
+            .filter(|c| !apart && c.r#type == ClipType::Caption && c.overlaps(clip))
+            .map(|c| retimed(c, clip, &changed[0]))
+            .collect();
+        let mut with_partners = id_set(&later);
+        for id in &later {
+            with_partners.extend(project.linked_partners(id));
+        }
+        with_partners
+            .retain(|id| !ids.contains(id.as_str()) && !captions.iter().any(|c| c.id == *id));
         // Make room first when the clip gets longer; close up after when it gets shorter.
         if delta > 0 {
             let mut edited = project.clone().shift_clips(&with_partners, delta)?;
             for c in &changed {
                 edited = edited.replace_clip(c);
             }
-            Ok(edited)
+            edited.place_clips(&captions)
         } else {
             let mut edited = project.clone();
             for c in &changed {
                 edited = edited.replace_clip(c);
             }
-            edited.shift_clips(&with_partners, delta)
+            edited
+                .place_clips(&captions)?
+                .shift_clips(&with_partners, delta)
         }
+    }
+}
+
+/// `caption` with every word where `after` plays the media `before` played under it (#148).
+fn retimed(caption: &Clip, before: &Clip, after: &Clip) -> Clip {
+    let moved = |at_us: i64| -> i64 {
+        before
+            .media_time_at(at_us - before.start_us)
+            .and_then(|media| after.timeline_at(media))
+            .unwrap_or(at_us)
+    };
+    let a = moved(caption.start_us);
+    let b = moved(caption.end_us());
+    let start = a.min(b);
+    let spec = caption.caption.as_ref().map(|spec| {
+        let mut words: Vec<Word> = spec
+            .words
+            .iter()
+            .map(|w| {
+                let from = moved(caption.start_us + w.start_us);
+                let to = moved(caption.start_us + w.end_us);
+                Word {
+                    start_us: from.min(to) - start,
+                    end_us: from.max(to) - start,
+                    ..w.clone()
+                }
+            })
+            .collect();
+        // A reversed clip says them last first.
+        words.sort_by_key(|w| w.start_us);
+        CaptionSpec {
+            words,
+            ..spec.clone()
+        }
+    });
+    Clip {
+        start_us: start,
+        duration_us: (a.max(b) - start).max(1),
+        caption: spec,
+        ..caption.clone()
     }
 }
 

@@ -1,10 +1,11 @@
 //! The mobile `SpeedTest` (#22): `SetSpeed` with its ripple and undo, the speed maths of
 //! `SpeedCurve`, and `SplitClip`, `TrimClip` and `FreezeFrame` at a speed.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use clipra_model::speed_curve::SpeedCurve;
+use clipra_model::text_cuts::TokenKind;
 use clipra_model::*;
 
 const SEC: i64 = 1_000_000;
@@ -374,4 +375,439 @@ fn a_window_of_a_ramp_plays_every_moment_as_the_whole_did() {
         assert_near("start", SEC, *range.start());
         assert_near("end", 5 * SEC, *range.end());
     }
+}
+
+// Ported from mobile's `SpeedTest` (#148): `SetSpeed` retimes the clip's linked captions, and
+// `CreateCaptions` sorts a reversed clip's words.
+
+// L1: talk (10-20 s, media 0-10 s), then tram (20-22 s). L2: talk's Auto captions, one link
+// group: c0 (10-11.5 s), c1 (11.5-13 s; "it" at 12.7 s, shown until 13 s), c2 (13-15 s).
+// talk's transcript (#148) carries the same six words, in media time.
+fn captioned() -> Project {
+    Project {
+        media: vec![
+            MediaAsset {
+                duration_us: 30 * SEC,
+                ..MediaAsset::new("talk", "content://4", MediaKind::Video)
+            },
+            MediaAsset {
+                duration_us: 3 * SEC,
+                ..MediaAsset::new("tram", "content://2", MediaKind::Video)
+            },
+        ],
+        layers: vec![
+            Layer {
+                clips: vec![
+                    video("talk", 10 * SEC, MediaRef::new("talk", 0, 10 * SEC)),
+                    video("tram", 20 * SEC, MediaRef::new("tram", 0, 2 * SEC)),
+                ],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![
+                    caption("c0", 10.0, 11.5, &[word("Hi", 0.0, 0.5)]),
+                    caption(
+                        "c1",
+                        11.5,
+                        13.0,
+                        &[
+                            word("We", 0.0, 0.4),
+                            word("made", 0.4, 0.8),
+                            word("it", 1.2, 1.4),
+                        ],
+                    ),
+                    caption(
+                        "c2",
+                        13.0,
+                        15.0,
+                        &[word("Finally", 0.0, 0.9), word("here", 0.9, 1.6)],
+                    ),
+                ],
+                ..Layer::new("L2")
+            },
+        ],
+        links: vec![LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["talk".into(), "c0".into(), "c1".into(), "c2".into()],
+        }],
+        transcripts: vec![Transcript::new(
+            "talk",
+            "en",
+            vec![
+                word("Hi", 0.0, 0.5),
+                word("We", 1.5, 1.9),
+                word("made", 1.9, 2.3),
+                word("it", 2.7, 2.9),
+                word("Finally", 3.0, 3.9),
+                word("here", 3.9, 4.6),
+            ],
+        )],
+        ..Project::new("c", "Interview")
+    }
+}
+
+/// `text` said from `from_s` to `to_s` seconds, after a caption's start or in media time.
+fn word(text: &str, from_s: f64, to_s: f64) -> Word {
+    Word::new(
+        text,
+        (from_s * SEC as f64).round() as i64,
+        (to_s * SEC as f64).round() as i64,
+    )
+}
+
+fn caption(id: &str, start_s: f64, end_s: f64, words: &[Word]) -> Clip {
+    let start = (start_s * SEC as f64).round() as i64;
+    let end = (end_s * SEC as f64).round() as i64;
+    Clip {
+        caption: Some(CaptionSpec::new(words.to_vec())),
+        ..Clip::new(id, ClipType::Caption, start, (end - start).max(1))
+    }
+}
+
+/// The clips of layer `layer_id`, so the tests can compare them without borrowing `project`.
+fn layer_clips(project: &Project, layer_id: &str) -> Vec<Clip> {
+    project.layer(layer_id).unwrap().clips.clone()
+}
+
+/// Each caption word's text to its start and end on the timeline, in every layer.
+fn shown_words(project: &Project) -> HashMap<String, (i64, i64)> {
+    project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .flat_map(|clip| {
+            clip.caption
+                .iter()
+                .flat_map(|c| c.words.iter())
+                .map(move |w| {
+                    (
+                        w.text.clone(),
+                        (clip.start_us + w.start_us, clip.start_us + w.end_us),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The same map, built from what `TextCuts::sources` says the transcripts are heard at.
+fn heard_words(project: &Project) -> HashMap<String, (i64, i64)> {
+    TextCuts::sources(project)
+        .into_iter()
+        .flat_map(|s| s.tokens)
+        .filter(|t| t.kind != TokenKind::Pause)
+        .map(|t| (t.text, (t.start_us, t.end_us)))
+        .collect()
+}
+
+fn assert_shown_equals_heard(project: &Project) {
+    assert_eq!(heard_words(project), shown_words(project));
+}
+
+/// Within a millisecond of each other (`assert_near`'s tolerance): a ramp's steps round.
+fn assert_shown_near_heard(project: &Project) {
+    let heard = heard_words(project);
+    let shown = shown_words(project);
+    let heard_keys: HashSet<&String> = heard.keys().collect();
+    let shown_keys: HashSet<&String> = shown.keys().collect();
+    assert_eq!(heard_keys, shown_keys);
+    for (text, at_heard) in &heard {
+        let at_shown = shown[text];
+        assert_near(&format!("{text} start"), at_heard.0, at_shown.0);
+        assert_near(&format!("{text} end"), at_heard.1, at_shown.1);
+    }
+}
+
+/// talk's captions (hand-checked, not derived) after it plays at 2x; see the fixture above.
+fn fast_captions() -> Vec<Clip> {
+    vec![
+        caption("c0", 10.0, 10.75, &[word("Hi", 0.0, 0.25)]),
+        caption(
+            "c1",
+            10.75,
+            11.5,
+            &[
+                word("We", 0.0, 0.2),
+                word("made", 0.2, 0.4),
+                word("it", 0.6, 0.7),
+            ],
+        ),
+        caption(
+            "c2",
+            11.5,
+            12.5,
+            &[word("Finally", 0.0, 0.45), word("here", 0.45, 0.8)],
+        ),
+    ]
+}
+
+#[test]
+fn constant_speeds_retime_captions_through_the_mapping() {
+    let slow = apply_and_check_inverse(SetSpeed::new("talk", rate(0.5)), &captioned());
+    assert_eq!(
+        vec![
+            caption("c0", 10.0, 13.0, &[word("Hi", 0.0, 1.0)]),
+            caption(
+                "c1",
+                13.0,
+                16.0,
+                &[
+                    word("We", 0.0, 0.8),
+                    word("made", 0.8, 1.6),
+                    word("it", 2.4, 2.8)
+                ],
+            ),
+            caption(
+                "c2",
+                16.0,
+                20.0,
+                &[word("Finally", 0.0, 1.8), word("here", 1.8, 3.2)],
+            ),
+        ],
+        layer_clips(&slow, "L2"),
+    );
+    assert_eq!(30 * SEC, clip(&slow, "tram").start_us);
+    assert_shown_equals_heard(&slow);
+
+    let fast = apply_and_check_inverse(SetSpeed::new("talk", rate(2.0)), &captioned());
+    assert_eq!(fast_captions(), layer_clips(&fast, "L2"));
+    assert_eq!(15 * SEC, clip(&fast, "tram").start_us);
+    assert_eq!(captioned().links, fast.links);
+    assert_shown_equals_heard(&fast);
+
+    assert_eq!(
+        layer_clips(&captioned(), "L2"),
+        layer_clips(
+            &SetSpeed::new("talk", Speed::default())
+                .apply(&fast)
+                .unwrap(),
+            "L2",
+        ),
+    );
+}
+
+#[test]
+fn a_ramp_moves_captions_within_a_rounding_tolerance() {
+    let ramped = apply_and_check_inverse(SetSpeed::new("talk", ramp("hero")), &captioned());
+    assert_shown_near_heard(&ramped);
+}
+
+#[test]
+fn reverse_lists_caption_words_in_play_order() {
+    let reversed_project = apply_and_check_inverse(SetSpeed::new("talk", reversed()), &captioned());
+    assert_eq!(
+        vec![
+            caption(
+                "c2",
+                15.0,
+                17.0,
+                &[word("here", 0.4, 1.1), word("Finally", 1.1, 2.0)],
+            ),
+            caption(
+                "c1",
+                17.0,
+                18.5,
+                &[
+                    word("it", 0.1, 0.3),
+                    word("made", 0.7, 1.1),
+                    word("We", 1.1, 1.5)
+                ],
+            ),
+            caption("c0", 18.5, 20.0, &[word("Hi", 1.0, 1.5)]),
+        ],
+        layer_clips(&reversed_project, "L2"),
+    );
+    for caption_clip in layer_clips(&reversed_project, "L2") {
+        let words = caption_clip.caption.unwrap().words;
+        let mut sorted = words.clone();
+        sorted.sort_by_key(|w| w.start_us);
+        assert_eq!(sorted, words);
+    }
+    assert_shown_equals_heard(&reversed_project);
+
+    let forward = SetSpeed::new("talk", Speed::default())
+        .apply(&reversed_project)
+        .unwrap();
+    assert_eq!(layer_clips(&captioned(), "L2"), layer_clips(&forward, "L2"));
+}
+
+#[test]
+fn a_detached_sound_of_the_same_media_keeps_captions_with_the_sound_after_a_j_or_l_cut() {
+    let extracted = ExtractAudio::new("talk")
+        .ids(ids(&["S", "L3", "gS"]))
+        .apply(&captioned())
+        .unwrap();
+    assert_eq!(
+        fast_captions(),
+        layer_clips(
+            &SetSpeed::new("S", rate(2.0)).apply(&extracted).unwrap(),
+            "L2"
+        ),
+    );
+    assert_eq!(
+        fast_captions(),
+        layer_clips(
+            &SetSpeed::new("talk", rate(2.0)).apply(&extracted).unwrap(),
+            "L2",
+        ),
+    );
+
+    let trimmed = TrimClip::new("S", Edge::Start, 11 * SEC)
+        .apply(&extracted)
+        .unwrap();
+    let before = layer_clips(&captioned(), "L2");
+    assert_eq!(
+        before,
+        layer_clips(
+            &SetSpeed::new("S", rate(2.0)).apply(&trimmed).unwrap(),
+            "L2"
+        ),
+    );
+    assert_eq!(
+        before,
+        layer_clips(
+            &SetSpeed::new("talk", rate(2.0)).apply(&trimmed).unwrap(),
+            "L2",
+        ),
+    );
+}
+
+#[test]
+fn the_linked_tool_shifts_another_clips_captions_instead() {
+    let d0 = caption("d0", 20.0, 21.5, &[word("Tram", 0.0, 0.5)]);
+    let with_d0 = {
+        let mut p = captioned()
+            .try_update_layer("L2", |l| l.with_clip(d0.clone()))
+            .unwrap();
+        p.links.push(LinkGroup {
+            id: "gd".into(),
+            clip_ids: vec!["tram".into(), "d0".into()],
+        });
+        p
+    };
+    let linked = LinkClips::new("talk", "tram").apply(&with_d0).unwrap();
+
+    let fast = SetSpeed::new("talk", rate(2.0)).apply(&linked).unwrap();
+    let without_d0: Vec<Clip> = layer_clips(&fast, "L2")
+        .into_iter()
+        .filter(|c| c.id != "d0")
+        .collect();
+    assert_eq!(fast_captions(), without_d0);
+    assert_eq!(
+        caption("d0", 15.0, 16.5, &[word("Tram", 0.0, 0.5)]),
+        clip(&fast, "d0").clone(),
+    );
+    assert_eq!(15 * SEC, clip(&fast, "tram").start_us);
+
+    let slow = SetSpeed::new("talk", rate(0.5)).apply(&linked).unwrap();
+    assert_eq!(30 * SEC, clip(&slow, "d0").start_us);
+}
+
+#[test]
+fn a_locked_captions_layer_refuses_the_speed_change() {
+    let locked = captioned().update_layer("L2", |l| Layer { locked: true, ..l });
+    let rejected = SetSpeed::new("talk", rate(2.0)).apply(&locked).unwrap_err();
+    assert_eq!(Reason::LayerLocked, rejected.reason);
+}
+
+#[test]
+fn a_clip_in_the_way_refuses_an_overlap_at_placement() {
+    let x = caption("x", 15.0, 15.5, &[]);
+    let with_x = captioned()
+        .try_update_layer("L2", |l| l.with_clip(x.clone()))
+        .unwrap();
+
+    let rejected = SetSpeed::new("talk", rate(0.5)).apply(&with_x).unwrap_err();
+    assert_eq!(Reason::Overlap, rejected.reason);
+
+    let fast = SetSpeed::new("talk", rate(2.0)).apply(&with_x).unwrap();
+    assert_eq!(x, *clip(&fast, "x"));
+}
+
+#[test]
+fn auto_captions_on_a_reversed_clip_lists_words_in_play_order() {
+    let reversed_project = SetSpeed::new("talk", reversed())
+        .apply(&captioned())
+        .unwrap();
+    let recaptioned = CreateCaptions::new(["talk"])
+        .apply(&reversed_project)
+        .unwrap();
+
+    let caption_clips: Vec<Clip> = recaptioned
+        .layers
+        .iter()
+        .flat_map(|l| l.clips.iter())
+        .filter(|c| c.r#type == ClipType::Caption)
+        .cloned()
+        .collect();
+    assert!(!caption_clips.is_empty());
+    for caption_clip in caption_clips {
+        let duration = caption_clip.duration_us;
+        let words = caption_clip.caption.unwrap().words;
+        let mut sorted = words.clone();
+        sorted.sort_by_key(|w| w.start_us);
+        assert_eq!(sorted, words);
+        for w in &words {
+            assert!(w.start_us >= 0);
+            assert!(w.end_us <= duration);
+        }
+    }
+    assert_shown_equals_heard(&recaptioned);
+}
+
+#[test]
+fn translated_captions_stay_in_step_with_the_captions_as_heard() {
+    let mut texts = HashMap::new();
+    texts.insert("c0".to_string(), "Hej".to_string());
+    texts.insert("c1".to_string(), "Zrobiliśmy to".to_string());
+    texts.insert("c2".to_string(), "Nareszcie tutaj".to_string());
+    let translated = TranslateCaptions::new("pl", texts)
+        .ids(ids(&["t0", "t1", "t2", "TL"]))
+        .apply(&captioned())
+        .unwrap();
+
+    for speed in [rate(2.0), rate(0.5), ramp("hero"), reversed()] {
+        let moved = SetSpeed::new("talk", speed).apply(&translated).unwrap();
+        for (original_id, copy_id) in [("c0", "t0"), ("c1", "t1"), ("c2", "t2")] {
+            let original = clip(&moved, original_id);
+            let copy = clip(&moved, copy_id);
+            assert_eq!(original.start_us, copy.start_us, "{copy_id}");
+            assert_eq!(original.duration_us, copy.duration_us, "{copy_id}");
+        }
+    }
+}
+
+#[test]
+fn a_slow_down_that_would_start_a_caption_before_zero_is_refused() {
+    let project = Project {
+        media: vec![MediaAsset {
+            duration_us: 10 * SEC,
+            ..MediaAsset::new("v", "content://v", MediaKind::Video)
+        }],
+        layers: vec![
+            Layer {
+                clips: vec![video("talk", 0, MediaRef::new("v", 0, 10 * SEC))],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![caption("c0", 0.0, 1.5, &[])],
+                ..Layer::new("L2")
+            },
+        ],
+        links: vec![LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["talk".into(), "c0".into()],
+        }],
+        ..Project::new("p2", "Trim")
+    };
+    let trimmed = TrimClip::new("talk", Edge::Start, SEC)
+        .apply(&project)
+        .unwrap();
+
+    let rejected = SetSpeed::new("talk", rate(0.5))
+        .apply(&trimmed)
+        .unwrap_err();
+    assert_eq!(Reason::OutOfRange, rejected.reason);
+
+    let fast = SetSpeed::new("talk", rate(2.0)).apply(&trimmed).unwrap();
+    assert_eq!(caption("c0", 0.5, 1.25, &[]), clip(&fast, "c0").clone());
 }
