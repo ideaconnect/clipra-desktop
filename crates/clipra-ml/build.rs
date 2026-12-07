@@ -388,6 +388,9 @@ fn build(source: &Path, spirv: Option<&Path>, out: &Path) -> PathBuf {
     }
     run(&mut configure);
     let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "4".to_owned());
+    if spirv.is_some() {
+        drop_stale_shaders(&build, &jobs);
+    }
     run(Command::new("cmake").arg("--build").arg(&build).args([
         "--config",
         "Release",
@@ -395,6 +398,68 @@ fn build(source: &Path, spirv: Option<&Path>, out: &Path) -> PathBuf {
         &jobs,
     ]));
     build.join("lib")
+}
+
+/// Deletes the Vulkan shaders ggml generated with an earlier `vulkan-shaders-gen`, so that the
+/// build generates them again. ggml's CMake regenerates them only when their sources change,
+/// not when the generator does, and the generator changes with `glslc`: ggml checks which
+/// shader types `glslc` supports at configure time and builds the generator with them. After
+/// an update to a `glslc` with the FP4 types, `ggml-vulkan.cpp` asks for shaders the old header
+/// doesn't have and fails ("'arr_dmmv_mxfp4_f32_f32_ocp_len' was not declared"). So the
+/// generator is built first, and the shaders are deleted when its SHA-256 differs from the one
+/// they were generated with; a build folder from before this check has none, and regenerates
+/// them once.
+fn drop_stale_shaders(build: &Path, jobs: &str) {
+    run(Command::new("cmake").arg("--build").arg(build).args([
+        "--config",
+        "Release",
+        "--parallel",
+        jobs,
+        "--target",
+        "vulkan-shaders-gen",
+    ]));
+    // Where ggml installs it: `<build folder>/<config>` (`_ggml_vk_genshaders_dir`).
+    let generator = build
+        .join("Release")
+        .join(format!("vulkan-shaders-gen{}", env::consts::EXE_SUFFIX));
+    assert!(
+        generator.is_file(),
+        "vulkan-shaders-gen is not at {}: update drop_stale_shaders in build.rs for this whisper.cpp",
+        generator.display()
+    );
+    let hash = sha256(&generator);
+    let stamp = build.join("vulkan-shaders-gen.sha256");
+    if fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == hash) {
+        return;
+    }
+    let generated = build
+        .join("whisper")
+        .join("ggml")
+        .join("src")
+        .join("ggml-vulkan");
+    let mut dropped = 0;
+    for entry in fs::read_dir(&generated).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let removed = if name == "vulkan-shaders.spv" {
+            fs::remove_dir_all(&path)
+        } else if name == "ggml-vulkan-shaders.hpp"
+            || name.ends_with(".comp.cpp")
+            || name.ends_with(".comp.cpp.d")
+        {
+            fs::remove_file(&path)
+        } else {
+            continue;
+        };
+        removed.unwrap_or_else(|e| panic!("delete {}: {e}", path.display()));
+        dropped += 1;
+    }
+    if dropped > 0 {
+        println!(
+            "cargo::warning=vulkan-shaders-gen changed (a new glslc?): generating whisper.cpp's Vulkan shaders again"
+        );
+    }
+    fs::write(&stamp, &hash).unwrap_or_else(|e| panic!("write {}: {e}", stamp.display()));
 }
 
 fn has_ninja() -> bool {
