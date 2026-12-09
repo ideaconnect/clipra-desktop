@@ -176,6 +176,9 @@ fn a_cancel_during_the_render_saves_nothing() {
     let Some((gpu, hw, importer)) = gpu_and_importer() else {
         return;
     };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
     let dir = export_dir("e1");
     let out = dir.join("video.mp4");
     let extras = [
@@ -211,11 +214,7 @@ fn a_cancel_during_the_render_saves_nothing() {
             }
         },
     );
-    match result {
-        Err(ExportError::Cancelled) => {}
-        Err(ExportError::Media(e)) => return eprintln!("no H.264 encoder here: {e}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
     assert!(!out.exists());
     assert!(!dir.join("video.mp4.part").exists());
     for extra in [
@@ -236,6 +235,9 @@ fn a_cancel_after_the_last_frame_saves_nothing() {
     let Some((gpu, hw, importer)) = gpu_and_importer() else {
         return;
     };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
     let dir = export_dir("e2");
     let out = dir.join("video.mp4");
     let extras = [
@@ -271,11 +273,7 @@ fn a_cancel_after_the_last_frame_saves_nothing() {
             }
         },
     );
-    match result {
-        Err(ExportError::Cancelled) => {}
-        Err(ExportError::Media(e)) => return eprintln!("no H.264 encoder here: {e}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
     assert!(!out.exists());
     assert!(!dir.join("video.mp4.part").exists());
     for extra in [
@@ -330,12 +328,16 @@ fn a_failed_rename_leaves_no_partial_file() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Mobile `ExportManagerTest.aCancelKeepsFilesTheExportDidNotWrite`.
+/// A cancel deletes only what this export wrote: an older `video.mp4` and `video.srt` keep
+/// their bytes (#166).
 #[test]
 fn a_cancel_keeps_files_the_export_did_not_write() {
     let Some((gpu, hw, importer)) = gpu_and_importer() else {
         return;
     };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
     let dir = export_dir("e4");
     let out = dir.join("video.mp4");
     let srt = out.with_extension("srt");
@@ -367,11 +369,7 @@ fn a_cancel_keeps_files_the_export_did_not_write() {
             }
         },
     );
-    match result {
-        Err(ExportError::Cancelled) => {}
-        Err(ExportError::Media(e)) => return eprintln!("no H.264 encoder here: {e}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
     assert_eq!(std::fs::read(&out).unwrap(), b"old video bytes");
     assert_eq!(std::fs::read(&srt).unwrap(), b"old captions bytes");
     std::fs::remove_dir_all(&dir).ok();
@@ -428,6 +426,9 @@ fn a_finished_export_keeps_its_files() {
     let Some((gpu, hw, importer)) = gpu_and_importer() else {
         return;
     };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
     let dir = export_dir("e6");
     let out = dir.join("video.mp4");
     let extras = [
@@ -459,11 +460,7 @@ fn a_finished_export_keeps_its_files() {
         &control,
         &mut |_| {},
     );
-    let done = match result {
-        Ok(r) => r,
-        Err(ExportError::Media(e)) => return eprintln!("no H.264 encoder here: {e}"),
-        Err(e) => panic!("{e}"),
-    };
+    let done = result.unwrap_or_else(|e| panic!("{e}"));
     assert!(out.exists());
     assert_eq!(done.extras.len(), 4);
     for (_, path) in &done.extras {

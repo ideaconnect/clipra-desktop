@@ -306,24 +306,36 @@ mod tests {
         let dir = scratch_dir("u4");
         let video = dir.join("video.mp4");
         let srt = dir.join("video.srt");
+        let otio = dir.join("video.otio");
         std::fs::write(&video, b"v").unwrap();
         std::fs::write(&srt, b"s").unwrap();
+        std::fs::write(&otio, b"o").unwrap();
         let done = ExportResult {
             path: video.clone(),
             frames: 30,
             encoder: "test",
             elapsed: Duration::from_secs(1),
-            extras: vec![(ExportExtra::Captions, srt.clone())],
+            extras: vec![
+                (ExportExtra::Captions, srt.clone()),
+                (ExportExtra::Project, otio.clone()),
+            ],
         };
         match ended(false, Ok(done)) {
             Ended::Saved(saved) => {
                 assert_eq!(saved.path, video);
-                assert_eq!(saved.extras, vec![(ExportExtra::Captions, srt.clone())]);
+                assert_eq!(
+                    saved.extras,
+                    vec![
+                        (ExportExtra::Captions, srt.clone()),
+                        (ExportExtra::Project, otio.clone()),
+                    ]
+                );
             }
             other => panic!("{other:?}"),
         }
         assert!(video.exists());
         assert!(srt.exists());
+        assert!(otio.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
