@@ -200,6 +200,9 @@ pub fn export(
         std::fs::create_dir_all(parent).map_err(MediaError::from)?;
     }
     let tmp = partial_path(&request.out);
+    // Declared before the muxer: an early return drops (closes) the muxer first, so the
+    // `.part` can be deleted on Windows too, where FFmpeg opens it without delete sharing.
+    let mut written = Written(vec![tmp.clone()]);
     let mut muxer = Muxer::create(&tmp)?;
     let vs = muxer.add_video(&video)?;
     let as_ = muxer.add_audio(&audio)?;
@@ -335,23 +338,50 @@ pub fn export(
     })();
 
     drop(sources);
-    match result {
-        Ok(()) => {
-            muxer.finish()?;
-            std::fs::rename(&tmp, &request.out).map_err(MediaError::from)?;
-            let extras = save_extras(request, cover.as_ref());
-            Ok(ExportResult {
-                path: request.out.clone(),
-                frames: total,
-                encoder: video.name,
-                elapsed: started.elapsed(),
-                extras,
-            })
-        }
-        Err(e) => {
-            drop(muxer);
-            std::fs::remove_file(&tmp).ok();
-            Err(e)
+    result?;
+    if control.is_cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    muxer.finish()?;
+    std::fs::rename(&tmp, &request.out).map_err(MediaError::from)?;
+    written.0 = vec![request.out.clone()];
+    let extras = save_extras(
+        request,
+        cover.as_ref(),
+        &|| control.is_cancelled(),
+        &mut written,
+    );
+    if control.is_cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    written.keep();
+    Ok(ExportResult {
+        path: request.out.clone(),
+        frames: total,
+        encoder: video.name,
+        elapsed: started.elapsed(),
+        extras,
+    })
+}
+
+/// The files an export has made so far (#166): dropped before [`Written::keep`], it deletes
+/// them, so a failed or cancelled export leaves the folder as it was.
+struct Written(Vec<PathBuf>);
+
+impl Written {
+    fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            if let Err(e) = std::fs::remove_file(path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("can't delete {}: {e}", path.display());
+            }
         }
     }
 }
@@ -389,9 +419,14 @@ fn still_target(gpu: &SharedDevice, w: u32, h: u32) -> wgpu::Texture {
 fn save_extras(
     request: &ExportRequest,
     cover: Option<&clipra_media::RgbaImage>,
+    cancelled: &dyn Fn() -> bool,
+    written: &mut Written,
 ) -> Vec<(ExportExtra, PathBuf)> {
     let mut saved = Vec::new();
     for extra in &request.extras {
+        if cancelled() {
+            break;
+        }
         let path = request.out.with_extension(extra.extension());
         let result: Result<bool, String> = match extra {
             ExportExtra::Captions => match &request.project {
@@ -415,7 +450,10 @@ fn save_extras(
             },
         };
         match result {
-            Ok(true) => saved.push((*extra, path)),
+            Ok(true) => {
+                written.0.push(path.clone());
+                saved.push((*extra, path));
+            }
             Ok(false) => {}
             Err(e) => log::warn!("export extra {extra:?}: {e}"),
         }
@@ -572,5 +610,35 @@ pub fn as_mp4(path: PathBuf) -> PathBuf {
             name.push(".mp4");
             path.with_file_name(name)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn written_deletes_what_it_holds_unless_kept() {
+        let dir = std::env::temp_dir().join(format!("clipra-written-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let missing = dir.join("missing");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+
+        // Dropped without `keep()`: both files go, and the missing one is no panic.
+        drop(Written(vec![a.clone(), b.clone(), missing]));
+        assert!(!a.exists());
+        assert!(!b.exists());
+
+        // Kept: both stay.
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        Written(vec![a.clone(), b.clone()]).keep();
+        assert!(a.exists());
+        assert!(b.exists());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -59,6 +59,42 @@ pub fn failure_of(error: &ExportError) -> Option<Failure> {
     })
 }
 
+/// How an export run ended, as the Export screen shows it (#166, mobile `ExportManager`).
+#[derive(Debug)]
+pub enum Ended {
+    Saved(ExportResult),
+    Failed(Failure),
+    /// Nothing is kept, whatever step the export was in.
+    Cancelled,
+}
+
+/// The end of a run; `cancelled`: Cancel (or Stop export) was pressed for it. A cancelled run
+/// keeps nothing: a video and extras that the engine finished after its last look at the cancel
+/// are deleted here (a delete that fails for another reason than a missing file is logged), and
+/// a failure after the cancel is no failure (mobile `aStepThatMissesTheCancelSavesNothing`,
+/// `aStepThatFailsAfterTheCancelIsNoFailure`).
+pub fn ended(cancelled: bool, result: Result<ExportResult, ExportError>) -> Ended {
+    match (cancelled, result) {
+        (true, Ok(done)) => {
+            let paths = std::iter::once(&done.path).chain(done.extras.iter().map(|(_, p)| p));
+            for path in paths {
+                if let Err(e) = std::fs::remove_file(path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("can't delete {} of a cancelled export: {e}", path.display());
+                }
+            }
+            Ended::Cancelled
+        }
+        (true, Err(_)) | (false, Err(ExportError::Cancelled)) => Ended::Cancelled,
+        (false, Ok(done)) => Ended::Saved(done),
+        (false, Err(e)) => {
+            log::warn!("export failed: {e}");
+            Ended::Failed(failure_of(&e).unwrap_or(Failure::Other))
+        }
+    }
+}
+
 /// The file the engine writes into until the video is complete (`export::partial_path`).
 pub fn partial_path(out: &std::path::Path) -> PathBuf {
     let mut name = out
@@ -150,6 +186,7 @@ pub fn stills(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_model::export::ExportExtra;
 
     #[test]
     fn failures_say_what_went_wrong() {
@@ -189,5 +226,112 @@ mod tests {
             partial_path(&out),
             std::path::Path::new("videos").join("lisbon-weekend.mp4.part")
         );
+    }
+
+    /// A fresh folder under the system temp dir, for a test to write real files into.
+    fn scratch_dir(test: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("clipra-export-run-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn storage_full() -> ExportError {
+        ExportError::Media(MediaError::Io(std::io::Error::from(
+            std::io::ErrorKind::StorageFull,
+        )))
+    }
+
+    #[test]
+    fn a_step_that_misses_the_cancel_saves_nothing() {
+        let dir = scratch_dir("u1");
+        let video = dir.join("video.mp4");
+        let srt = dir.join("video.srt");
+        let otio = dir.join("video.otio");
+        std::fs::write(&video, b"v").unwrap();
+        std::fs::write(&srt, b"s").unwrap();
+        std::fs::write(&otio, b"o").unwrap();
+        let done = ExportResult {
+            path: video.clone(),
+            frames: 30,
+            encoder: "test",
+            elapsed: Duration::from_secs(1),
+            extras: vec![
+                (ExportExtra::Captions, srt.clone()),
+                (ExportExtra::Project, otio.clone()),
+            ],
+        };
+        assert!(matches!(ended(true, Ok(done)), Ended::Cancelled));
+        assert!(!video.exists());
+        assert!(!srt.exists());
+        assert!(!otio.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cancelled_run_deletes_the_extras_when_the_video_is_gone_already() {
+        let dir = scratch_dir("u2");
+        let video = dir.join("video.mp4"); // never made it to disk
+        let srt = dir.join("video.srt");
+        let otio = dir.join("video.otio");
+        std::fs::write(&srt, b"s").unwrap();
+        std::fs::write(&otio, b"o").unwrap();
+        let done = ExportResult {
+            path: video.clone(),
+            frames: 30,
+            encoder: "test",
+            elapsed: Duration::from_secs(1),
+            extras: vec![
+                (ExportExtra::Captions, srt.clone()),
+                (ExportExtra::Project, otio.clone()),
+            ],
+        };
+        assert!(matches!(ended(true, Ok(done)), Ended::Cancelled));
+        assert!(!srt.exists());
+        assert!(!otio.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_step_that_fails_after_the_cancel_is_no_failure() {
+        assert!(matches!(ended(true, Err(storage_full())), Ended::Cancelled));
+        assert!(matches!(
+            ended(false, Err(ExportError::Cancelled)),
+            Ended::Cancelled
+        ));
+    }
+
+    #[test]
+    fn a_finished_export_keeps_its_files() {
+        let dir = scratch_dir("u4");
+        let video = dir.join("video.mp4");
+        let srt = dir.join("video.srt");
+        std::fs::write(&video, b"v").unwrap();
+        std::fs::write(&srt, b"s").unwrap();
+        let done = ExportResult {
+            path: video.clone(),
+            frames: 30,
+            encoder: "test",
+            elapsed: Duration::from_secs(1),
+            extras: vec![(ExportExtra::Captions, srt.clone())],
+        };
+        match ended(false, Ok(done)) {
+            Ended::Saved(saved) => {
+                assert_eq!(saved.path, video);
+                assert_eq!(saved.extras, vec![(ExportExtra::Captions, srt.clone())]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(video.exists());
+        assert!(srt.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_step_that_fails_without_a_cancel_fails() {
+        assert!(matches!(
+            ended(false, Err(storage_full())),
+            Ended::Failed(Failure::Storage)
+        ));
     }
 }
