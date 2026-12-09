@@ -324,6 +324,7 @@ impl<'t> FramePlan<'t> {
         Some(FillDraw {
             picture,
             size,
+            corners,
             crop,
             opacity,
             cell,

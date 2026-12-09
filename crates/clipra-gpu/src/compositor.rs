@@ -79,13 +79,17 @@ pub struct ClipDraw<'a> {
     pub look: Look<'a>,
 }
 
-/// The Blur background (#93) of a region: a clip's picture through its look, cropped, scaled to
-/// cover the frame or its mosaic cell (centred) and blurred, drawn at `opacity`.
+/// The Blur background (#93) of a region: a clip's picture through its look, cropped, turned
+/// and mirrored as the clip is, scaled to cover the frame or its mosaic cell (centred) and
+/// blurred, drawn at `opacity`.
 pub struct FillDraw<'a> {
     /// Upright, straight alpha.
     pub picture: &'a wgpu::TextureView,
     /// The picture's size in pixels, as [`ClipDraw::size`].
     pub size: [u32; 2],
+    /// Where the clip's own picture lands, as [`ClipDraw::corners`]: the fill is turned and
+    /// mirrored as they place it.
+    pub corners: [[f32; 2]; 4],
     /// Left, top, right, bottom, in fractions of the picture.
     pub crop: [f32; 4],
     /// 0 to 1.
@@ -305,15 +309,18 @@ impl Compositor {
         if region.width == 0 || region.height == 0 {
             return;
         }
+        let small = [
+            (region.width / FILL_SCALE).max(2),
+            (region.height / FILL_SCALE).max(2),
+        ];
+        let Some(corners) = fill_corners(fill.corners, small) else {
+            return;
+        };
         let look = Look {
             cutout: None,
             ..fill.look.clone()
         };
         let picture = self.looked(device, encoder, fill.picture, fill.size, &look, time);
-        let small = [
-            (region.width / FILL_SCALE).max(2),
-            (region.height / FILL_SCALE).max(2),
-        ];
         let key = (small[0], small[1]);
         self.fill_sizes_used.insert(key);
         let targets = self.fill_targets.entry(key).or_insert_with(|| {
@@ -327,7 +334,7 @@ impl Compositor {
             &a,
             Load::TRANSPARENT,
             &picture.view,
-            &cover_quad(fill.size, fill.crop, [region.width, region.height]),
+            &Quad::placed(corners, small[0], small[1], fill.crop),
             1.0,
             ClipBlend::Replace,
             None,
@@ -778,35 +785,38 @@ fn filters_of(effects: &[Effect]) -> Vec<(&'static FilterRecipe, &Effect)> {
         .collect()
 }
 
-/// A quad over its whole target showing the middle of a `size` picture cropped by `crop` (left,
-/// top, right, bottom, fractions), as much of it as has the `target` size's shape: the picture
-/// scaled to cover the target, centred.
-fn cover_quad(size: [u32; 2], crop: [f32; 4], target: [u32; 2]) -> Quad {
-    let [left, top, right, bottom] = crop;
-    // GL unit coordinates: origin at the picture's bottom-left.
-    let (mut u0, mut u1) = (left, 1.0 - right);
-    let (mut v0, mut v1) = (bottom, 1.0 - top);
-    let shown = ((u1 - u0) * size[0] as f32).max(f32::MIN_POSITIVE)
-        / ((v1 - v0) * size[1] as f32).max(f32::MIN_POSITIVE);
-    let wanted = target[0].max(1) as f32 / target[1].max(1) as f32;
-    let narrow = |from: &mut f32, to: &mut f32, keep: f32| {
-        let (middle, half) = ((*from + *to) / 2.0, (*to - *from) * keep / 2.0);
-        (*from, *to) = (middle - half, middle + half);
+/// Where the Blur background (#93) draws its picture on a `target`-sized texture: the clip's own
+/// `corners` (as [`ClipDraw::corners`]) moved to the target's middle and scaled about it as little
+/// as covers the target, so the fill keeps the clip's turn and flips. `None` when they span
+/// nothing.
+fn fill_corners(corners: [[f32; 2]; 4], target: [u32; 2]) -> Option<[[f32; 2]; 4]> {
+    let [top_left, top_right, bottom_left, _] = corners;
+    // The picture's sides: along its top, left to right, and down its left.
+    let across = [top_right[0] - top_left[0], top_right[1] - top_left[1]];
+    let down = [bottom_left[0] - top_left[0], bottom_left[1] - top_left[1]];
+    let det = across[0] * down[1] - across[1] * down[0];
+    if det.abs() < f32::EPSILON {
+        return None;
+    }
+    let (width, height) = (target[0] as f32, target[1] as f32);
+    // Each corner of the target from its middle, in sides of the picture: the farthest sets the
+    // scale (the opposite corners reach as far).
+    let scale = [[-0.5f32, -0.5f32], [0.5, -0.5]]
+        .iter()
+        .map(|&[x, y]| {
+            let (x, y) = (x * width, y * height);
+            let a = (x * down[1] - y * down[0]) / det;
+            let b = (across[0] * y - across[1] * x) / det;
+            2.0 * a.abs().max(b.abs())
+        })
+        .fold(0.0, f32::max);
+    let at = |a: f32, b: f32| {
+        [
+            width / 2.0 + scale * (a * across[0] + b * down[0]),
+            height / 2.0 + scale * (a * across[1] + b * down[1]),
+        ]
     };
-    if shown > wanted {
-        narrow(&mut u0, &mut u1, wanted / shown);
-    } else {
-        narrow(&mut v0, &mut v1, shown / wanted);
-    }
-    Quad {
-        corners: [
-            [-1.0, -1.0, u0, v0],
-            [1.0, -1.0, u1, v0],
-            [-1.0, 1.0, u0, v1],
-            [1.0, 1.0, u1, v1],
-        ],
-        matrix: IDENTITY,
-    }
+    Some([at(-0.5, -0.5), at(0.5, -0.5), at(-0.5, 0.5), at(0.5, 0.5)])
 }
 
 /// Clears `target` to `color` (straight RGBA).
@@ -864,6 +874,8 @@ pub fn stabilization_matrix(correction: &Correction, zoom: f32, aspect: f32) -> 
 
 #[cfg(test)]
 mod tests {
+    use clipra_model::{ClipGeometry, Fit, Size, Transform};
+
     use super::*;
 
     #[test]
@@ -874,29 +886,136 @@ mod tests {
         }
     }
 
-    /// #93: the Blur background shows the middle of the cropped picture, as wide or as tall as
-    /// the region's shape allows.
+    /// The upright corners of a `size` picture cropped by `crop` (left, top, right, bottom,
+    /// fractions), as [`ClipGeometry::corners`] would place them at scale 1, unrotated.
+    fn upright(size: [f32; 2], crop: [f32; 4]) -> [[f32; 2]; 4] {
+        let [w, h] = size;
+        let [left, top, right, bottom] = crop;
+        let (x0, x1) = (left * w, (1.0 - right) * w);
+        let (y0, y1) = (top * h, (1.0 - bottom) * h);
+        [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]
+    }
+
+    /// Where `point` lands in `corners`' own sides: 0 at `corners[0]`/`corners[2]`, 1 at
+    /// `corners[1]`/`corners[3]`. The inverse of the placement `fill_corners` computes.
+    fn window(corners: [[f32; 2]; 4], point: [f32; 2]) -> (f32, f32) {
+        let [top_left, top_right, bottom_left, _] = corners;
+        let across = [top_right[0] - top_left[0], top_right[1] - top_left[1]];
+        let down = [bottom_left[0] - top_left[0], bottom_left[1] - top_left[1]];
+        let det = across[0] * down[1] - across[1] * down[0];
+        let rel = [point[0] - top_left[0], point[1] - top_left[1]];
+        (
+            (rel[0] * down[1] - rel[1] * down[0]) / det,
+            (across[0] * rel[1] - across[1] * rel[0]) / det,
+        )
+    }
+
+    /// #93, ported from the old `cover_quad` test: for an upright picture, the window
+    /// `fill_corners` shows is the one `cover_quad` used to crop its texture coordinates to.
     #[test]
-    fn a_fill_covers_its_region_with_the_pictures_middle() {
-        let units = |q: Quad| q.corners.map(|c| [c[2], c[3]]);
-        // A 16:9 picture filling a 9:16 frame: its middle columns, the whole height.
-        let [bl, br, tl, tr] = units(cover_quad([1920, 1080], [0.0; 4], [1080, 1920]));
+    fn an_upright_fill_covers_its_region_with_the_pictures_middle() {
         let width = (9.0f32 / 16.0) / (16.0 / 9.0);
-        assert!((br[0] - bl[0] - width).abs() < 1e-6);
-        assert!(((bl[0] + br[0]) / 2.0 - 0.5).abs() < 1e-6);
-        assert_eq!((bl[1], tl[1]), (0.0, 1.0));
-        assert_eq!((tl[0], tr[0]), (bl[0], br[0]));
-        // A 9:16 picture filling a 16:9 cell: its middle rows, the whole width.
-        let [bl, br, tl, _] = units(cover_quad([1080, 1920], [0.0; 4], [1920, 1080]));
-        assert_eq!((bl[0], br[0]), (0.0, 1.0));
-        assert!((tl[1] - bl[1] - width).abs() < 1e-6);
-        // Cropped (a quarter off the left), the rest is what is shown: a square of 1600 x 1200
-        // becomes 1200 x 1200, the middle of the 0.25 to 1 part.
-        let [bl, br, tl, _] = units(cover_quad([1600, 1200], [0.25, 0.0, 0.0, 0.0], [500, 500]));
-        assert!((bl[0] - 0.25).abs() < 1e-6 && (br[0] - 1.0).abs() < 1e-6);
-        assert_eq!((bl[1], tl[1]), (0.0, 1.0));
-        let [bl, br, _, _] = units(cover_quad([2000, 1000], [0.0; 4], [1000, 1000]));
-        assert!((bl[0] - 0.25).abs() < 1e-6 && (br[0] - 0.75).abs() < 1e-6);
+        // A 16:9 picture filling a 9:16 target: its middle columns, the whole height.
+        let out = fill_corners(upright([1920.0, 1080.0], [0.0; 4]), [1080, 1920]).unwrap();
+        let (u0, v0) = window(out, [0.0, 0.0]);
+        let (u1, v1) = window(out, [1080.0, 1920.0]);
+        assert!((u1 - u0 - width).abs() < 1e-4, "{u0} {u1}");
+        assert!(((u0 + u1) / 2.0 - 0.5).abs() < 1e-4);
+        assert!((v0).abs() < 1e-4 && (v1 - 1.0).abs() < 1e-4);
+        // A 9:16 picture filling a 16:9 target: its middle rows, the whole width.
+        let out = fill_corners(upright([1080.0, 1920.0], [0.0; 4]), [1920, 1080]).unwrap();
+        let (u0, v0) = window(out, [0.0, 0.0]);
+        let (u1, v1) = window(out, [1920.0, 1080.0]);
+        assert!((u0).abs() < 1e-4 && (u1 - 1.0).abs() < 1e-4);
+        assert!((v1 - v0 - width).abs() < 1e-4, "{v0} {v1}");
+        // Cropped (a quarter off the left): a square of 1600 x 1200 becomes 1200 x 1200, which
+        // exactly fits a square target, so nothing more is cropped.
+        let out =
+            fill_corners(upright([1600.0, 1200.0], [0.25, 0.0, 0.0, 0.0]), [500, 500]).unwrap();
+        let (u0, v0) = window(out, [0.0, 0.0]);
+        let (u1, v1) = window(out, [500.0, 500.0]);
+        assert!((u0).abs() < 1e-4 && (u1 - 1.0).abs() < 1e-4);
+        assert!((v0).abs() < 1e-4 && (v1 - 1.0).abs() < 1e-4);
+        // A 2:1 picture filling a square target: its middle half, the whole height.
+        let out = fill_corners(upright([2000.0, 1000.0], [0.0; 4]), [1000, 1000]).unwrap();
+        let (u0, v0) = window(out, [0.0, 0.0]);
+        let (u1, v1) = window(out, [1000.0, 1000.0]);
+        assert!((u0 - 0.25).abs() < 1e-4 && (u1 - 0.75).abs() < 1e-4);
+        assert!((v0).abs() < 1e-4 && (v1 - 1.0).abs() < 1e-4);
+    }
+
+    /// #168: at any rotation and flip, the fill's own sides point the same way as the clip's
+    /// (so it is turned and mirrored the same way), and the scaled fill just covers the target,
+    /// its farthest corner on the edge.
+    #[test]
+    fn a_turned_or_flipped_fill_keeps_the_clips_sense_and_covers_its_region() {
+        let frame = Size::new(720, 1280);
+        let source = Size::new(320, 180);
+        let target = [180u32, 320u32];
+        let cases = [
+            (0.0, false, false),
+            (30.0, false, false),
+            (45.0, false, false),
+            (90.0, false, false),
+            (-90.0, false, false),
+            (180.0, false, false),
+            (0.0, true, false),
+            (0.0, false, true),
+            (90.0, true, false),
+            (135.0, true, false),
+            (10.0, false, true),
+        ];
+        for (rotation, flip_horizontal, flip_vertical) in cases {
+            let transform = Transform {
+                rotation,
+                flip_horizontal,
+                flip_vertical,
+                fit: Fit::Fit,
+                ..Transform::default()
+            };
+            let corners = ClipGeometry::corners(&transform, frame, source).map(|p| [p.x, p.y]);
+            let out = fill_corners(corners, target)
+                .unwrap_or_else(|| panic!("{rotation} {flip_horizontal} {flip_vertical}: None"));
+            let what = format!("rotation {rotation}, flipped {flip_horizontal} {flip_vertical}");
+
+            // (a) the fill's top side and left side point the same way as the clip's own:
+            // parallel, with the same sense.
+            let side = |c: [[f32; 2]; 4], from: usize, to: usize| {
+                [c[to][0] - c[from][0], c[to][1] - c[from][1]]
+            };
+            for (from, to) in [(0, 1), (0, 2)] {
+                let clip_side = side(corners, from, to);
+                let fill_side = side(out, from, to);
+                let cross = clip_side[0] * fill_side[1] - clip_side[1] * fill_side[0];
+                let length = (clip_side[0].powi(2) + clip_side[1].powi(2)).sqrt();
+                assert!(
+                    cross.abs() < 1e-2 * length,
+                    "{what}: not parallel ({cross})"
+                );
+                let dot = clip_side[0] * fill_side[0] + clip_side[1] * fill_side[1];
+                assert!(dot > 0.0, "{what}: sense flipped");
+            }
+
+            // (b) the fill is centred on the target, every corner of the target lies inside
+            // it, and the farthest lies on its edge.
+            let (w, h) = (target[0] as f32, target[1] as f32);
+            let mut farthest = 0.0f32;
+            for point in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
+                let (u, v) = window(out, point);
+                let reach = (u - 0.5).abs().max((v - 0.5).abs());
+                assert!(reach < 0.5 + 1e-4, "{what}: outside at {point:?} ({reach})");
+                farthest = farthest.max(reach);
+            }
+            assert!(
+                (farthest - 0.5).abs() < 1e-4,
+                "{what}: nothing touches the edge ({farthest})"
+            );
+        }
+    }
+
+    #[test]
+    fn four_equal_corners_give_no_fill() {
+        assert!(fill_corners([[12.0, 34.0]; 4], [100, 200]).is_none());
     }
 
     #[test]

@@ -19,11 +19,24 @@ use clipra_model::{
 use common::*;
 
 const RED: [u8; 3] = [230, 40, 30];
+const GREEN: [u8; 3] = [40, 200, 60];
 const BLUE: [u8; 3] = [30, 60, 220];
+const YELLOW: [u8; 3] = [240, 210, 40];
 
 /// A 16:9 picture, red on its left half and blue on its right.
 fn wide() -> Image {
     Image::from_fn(320, 180, |x, _| if x < 160 { RED } else { BLUE })
+}
+
+/// A 16:9 picture in quarters: top left red, top right green, bottom left blue, bottom right
+/// yellow. Unlike [`wide`], it tells a mirror from a half turn.
+fn quartered() -> Image {
+    Image::from_fn(320, 180, |x, y| match (x < 160, y < 90) {
+        (true, true) => RED,
+        (false, true) => GREEN,
+        (true, false) => BLUE,
+        (false, false) => YELLOW,
+    })
 }
 
 /// Every photo is [`wide`].
@@ -36,6 +49,23 @@ impl MediaResolver for Resolver {
 
     fn image(&self, _asset: &MediaAsset) -> Option<Picture> {
         Some(photo(&wide()))
+    }
+
+    fn text(&self, _spec: &Arc<TextSpec>, _card: bool, _w: i32, _h: i32) -> Option<Picture> {
+        None
+    }
+}
+
+/// Every photo is [`quartered`].
+struct QuarteredResolver;
+
+impl MediaResolver for QuarteredResolver {
+    fn source(&self, _asset: &MediaAsset) -> Option<PathBuf> {
+        None
+    }
+
+    fn image(&self, _asset: &MediaAsset) -> Option<Picture> {
+        Some(photo(&quartered()))
     }
 
     fn text(&self, _spec: &Arc<TextSpec>, _card: bool, _w: i32, _h: i32) -> Option<Picture> {
@@ -73,6 +103,11 @@ fn project(background: Background, layout: Layout, cell: Option<i32>) -> Project
 /// `project` drawn at `width` x `height`, as the preview draws it at its panel's size.
 fn drawn(project: &Project, width: i32, height: i32) -> RenderTimeline {
     ProjectRender::timeline_with(project, &Resolver, width, height, 30)
+}
+
+/// `project` drawn with [`quartered`] as its picture, as [`drawn`] draws it with [`wide`].
+fn drawn_quartered(project: &Project, width: i32, height: i32) -> RenderTimeline {
+    ProjectRender::timeline_with(project, &QuarteredResolver, width, height, 30)
 }
 
 fn near(what: &str, actual: [i32; 3], expected: [u8; 3], tolerance: i32) {
@@ -180,6 +215,75 @@ fn a_blur_project_fills_around_a_picture_with_it_blurred() {
     // Nothing to blur (after the photo): the colour, black.
     let after = render_once(gpu, &drawn(&blur, 270, 480), 1_200_000);
     near("after the photo", after.rgb(135, 240), [0, 0, 0], 2);
+}
+
+/// #168: the fill follows the clip's own flip and turn, so it continues the sharp picture
+/// instead of showing it upright and unmirrored underneath. Every point checked is outside the
+/// sharp picture and at least 40 px from a line between two of its quarters, so the blur does
+/// not reach it and the fill reads the quarter's colour exactly.
+#[test]
+fn the_fill_follows_the_clips_flip_and_turn() {
+    let Some(gpu) = gpu() else { return };
+    let turned = |rotation: f32, flip_horizontal: bool, flip_vertical: bool| {
+        let mut project = project(Background::Blur, Layout::Single, None);
+        project.layers[0].clips[0].transform = Keyframed::new(Transform {
+            fit: Fit::Fit,
+            rotation,
+            flip_horizontal,
+            flip_vertical,
+            ..Transform::default()
+        });
+        render_once(gpu, &drawn_quartered(&project, 270, 480), 500_000)
+    };
+
+    let frame = turned(0.0, true, false);
+    near("flipped horizontally", frame.rgb(34, 82), GREEN, 12);
+    near("flipped horizontally", frame.rgb(236, 82), RED, 12);
+    near("flipped horizontally", frame.rgb(34, 398), YELLOW, 12);
+    near("flipped horizontally", frame.rgb(236, 398), BLUE, 12);
+
+    let frame = turned(90.0, false, false);
+    near("turned 90", frame.rgb(30, 120), BLUE, 12);
+    near("turned 90", frame.rgb(240, 120), RED, 12);
+    near("turned 90", frame.rgb(30, 360), YELLOW, 12);
+    near("turned 90", frame.rgb(240, 360), GREEN, 12);
+
+    let frame = turned(90.0, true, false);
+    near(
+        "flipped horizontally, turned 90",
+        frame.rgb(30, 120),
+        YELLOW,
+        12,
+    );
+    near(
+        "flipped horizontally, turned 90",
+        frame.rgb(240, 120),
+        GREEN,
+        12,
+    );
+    near(
+        "flipped horizontally, turned 90",
+        frame.rgb(30, 360),
+        BLUE,
+        12,
+    );
+    near(
+        "flipped horizontally, turned 90",
+        frame.rgb(240, 360),
+        RED,
+        12,
+    );
+
+    let frame = turned(30.0, false, false);
+    near("turned 30", frame.rgb(180, 82), RED, 12);
+    for (x, y) in [(0, 0), (269, 0), (0, 479), (269, 479)] {
+        let [r, g, b] = frame.rgb(x, y);
+        assert!(
+            r >= 100 || g >= 100 || b >= 100,
+            "turned 30: corner ({x}, {y}) is black: {:?}",
+            frame.rgb(x, y)
+        );
+    }
 }
 
 /// A picture that covers the frame (Fill, the default) hides its fill: the frame is as on Black.
