@@ -144,6 +144,67 @@ fn import_captions_reads_an_srt_file_and_save_captions_writes_one() {
 }
 
 #[test]
+fn import_captions_decodes_the_file_under_the_interface_language() {
+    use clipra_engine::settings::Language;
+
+    let agent = Agent::new("import-captions-legacy-encoding");
+    agent.ok("create_project", json!({}));
+
+    let settings_file = agent.host.engine().dirs.settings_file();
+    Settings {
+        language: Language::Polish,
+        ..Settings::default()
+    }
+    .save(&settings_file)
+    .unwrap();
+    let polish_path = agent.root.join("polish.srt");
+    std::fs::write(
+        &polish_path,
+        b"1\r\n00:00:01,000 --> 00:00:02,000\r\nZa\xBF\xF3\xB3\xE6 g\xEA\x9Cl\xB9 ja\x9F\xF1\r\n\r\n\
+          2\r\n00:00:03,000 --> 00:00:04,000\r\n\xA3\xF3d\x9F, \x9Croda\r\n\r\n"
+            .as_slice(),
+    )
+    .unwrap();
+    agent.ok(
+        "import_captions",
+        json!({"path": polish_path.to_string_lossy()}),
+    );
+    let polish_texts: Vec<String> = agent
+        .project()
+        .original_captions()
+        .iter()
+        .map(|c| c.caption.as_ref().unwrap().text())
+        .collect();
+    assert_eq!(polish_texts, vec!["Zażółć gęślą jaźń", "Łódź, środa"]);
+
+    Settings {
+        language: Language::English,
+        ..Settings::default()
+    }
+    .save(&settings_file)
+    .unwrap();
+    let english_path = agent.root.join("english.srt");
+    std::fs::write(
+        &english_path,
+        b"1\r\n00:00:01,000 --> 00:00:02,000\r\nCaf\xE9, na\xEFve\r\n\r\n\
+          2\r\n00:00:03,000 --> 00:00:04,000\r\nd\xE9j\xE0 vu\r\n\r\n"
+            .as_slice(),
+    )
+    .unwrap();
+    agent.ok(
+        "import_captions",
+        json!({"path": english_path.to_string_lossy()}),
+    );
+    let english_texts: Vec<String> = agent
+        .project()
+        .original_captions()
+        .iter()
+        .map(|c| c.caption.as_ref().unwrap().text())
+        .collect();
+    assert_eq!(english_texts, vec!["Café, naïve", "déjà vu"]);
+}
+
+#[test]
 fn set_caption_look_restyles_every_caption() {
     let agent = Agent::new("set-caption-look");
     agent.ok("create_project", json!({}));

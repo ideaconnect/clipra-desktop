@@ -56,16 +56,7 @@ pub(crate) fn in_polish<R>(f: impl FnOnce() -> R) -> R {
 /// Chooses the language of the interface. Call after the first window is created, so the Slint
 /// strings follow.
 pub fn select(language: Language) {
-    let locale = match language {
-        Language::English => "en".to_string(),
-        Language::Polish => "pl".to_string(),
-        Language::System => sys_locale::get_locale().unwrap_or_default(),
-    };
-    let base = locale
-        .split(['-', '_', '.', '@'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let base = language.code();
     let index = CATALOGS
         .iter()
         .position(|(l, _)| *l == base)
