@@ -78,7 +78,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Ctrl+, | Settings |
 | Menu, Shift+F10 | The right-click menu of the focused clip or project |
 
-- Focus: Tab and Shift+Tab move through the controls in reading order (on the timeline: the layers' toggles, then the clips); Space or Enter presses the focused control. Esc on a control, or a click on the preview or the timeline, gives the keyboard back to the shortcuts, so Space plays again. A text field keeps its keys: typing never reaches the shortcuts, except Ctrl+E, Ctrl+I and Ctrl+,.
+- Focus: Tab and Shift+Tab move through the controls in reading order (on the timeline: the layers' toggles, then the clips); Space or Enter presses the focused control. Esc on a control, or a click on the preview or the timeline, gives the keyboard back to the shortcuts, so Space plays again. When a pressed control gives way to another (Download to Cancel), that one takes the keyboard; when nothing takes its place, the shortcuts do. A text field keeps its keys: typing never reaches the shortcuts, except Ctrl+E, Ctrl+I and Ctrl+,.
 - Dialogs keep the keyboard while they are open: their first control takes the focus, Tab goes round their controls only, Esc closes them, and the focus goes back where it was. A dropdown opens onto its first entry.
 
 - Files open with native dialogs (the file chooser portal on Linux). Touchscreens are not a v1 target.

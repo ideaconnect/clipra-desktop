@@ -7,7 +7,7 @@
 // The Rust view model (src/export_vm.rs) fills `ExportState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Disabled, Divider, FocusRing, Icons, Pressable } from "components/base.slint";
+import { DialogKeys, Disabled, Divider, FocusFallback, FocusRing, Icons, Pressable } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { SegmentedControl, SegmentItem } from "components/segmented.slint";
 import { ChoiceCard } from "components/cards.slint";
@@ -489,6 +489,15 @@ component Filmstrip inherits Rectangle {
 component SettingsPage inherits Rectangle {
     background: Theme.background;
 
+    // The offer comes and goes with the codec (#165): when it goes while it has the keyboard
+    // (Cancel, or Turn on OpenH264 making it unneeded), the shortcuts take it back, same as the
+    // preview's compare button (#90). Kept outside every spaced layout, like `compare-fallback`
+    // and `zoom-fallback` in editor.slint: a 0 x 0 sibling inside one still counts for its
+    // spacing and would move the codec column's options down.
+    openh264-fallback := FocusFallback {
+        shown: ExportState.codec-needs-openh264;
+    }
+
     VerticalLayout {
         ExportHeader {
             title: @tr("Screen" => "Export");
@@ -688,7 +697,15 @@ component SettingsPage inherits Rectangle {
                         font-size: Theme.caption-size;
                         wrap: word-wrap;
                     }
-                    if ExportState.codec-needs-openh264: OpenH264Offer { }
+                    // The offer comes and goes with the codec (#165): when it goes while it has
+                    // the keyboard (Cancel, or Turn on OpenH264 making it unneeded), the
+                    // shortcuts take it back (`openh264-fallback`, declared above, outside this
+                    // spaced layout).
+                    if ExportState.codec-needs-openh264: OpenH264Offer {
+                        changed has-keyboard => {
+                            openh264-fallback.focused = self.has-keyboard;
+                        }
+                    }
                 }
                 HorizontalLayout {
                     vertical-stretch: 0;

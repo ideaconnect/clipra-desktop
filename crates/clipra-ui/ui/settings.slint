@@ -113,6 +113,9 @@ component Labelled inherits VerticalLayout {
 
 export component SettingsScreen inherits Rectangle {
     private property <bool> confirm-clear;
+    // Which of H.264 encoding's Download/Retry (1), Cancel (2) or Remove (3) has the keyboard,
+    // -1 for none (spec 3.1): a press that gives way to the counterpart hands it on (#165).
+    private property <int> keyboard-at: -1;
 
     background: Theme.background;
     accessible-role: groupbox;
@@ -300,6 +303,19 @@ export component SettingsScreen inherits Rectangle {
                         if OpenH264State.status == OpenH264Status.missing || OpenH264State.status == OpenH264Status.failed: TextAction {
                             text: OpenH264State.status == OpenH264Status.failed ? @tr("Retry") : @tr("Download");
                             accessible-label: @tr("Download OpenH264, {}", OpenH264State.size);
+                            init => {
+                                if root.keyboard-at >= 0 && root.keyboard-at != 1 {
+                                    root.keyboard-at = 1;
+                                    self.focus();
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.keyboard-at = 1;
+                                } else if root.keyboard-at == 1 {
+                                    root.keyboard-at = -1;
+                                }
+                            }
                             clicked => {
                                 OpenH264State.download();
                             }
@@ -308,6 +324,19 @@ export component SettingsScreen inherits Rectangle {
                             text: @tr("Cancel");
                             text-color: Theme.text-primary;
                             accessible-label: @tr("Cancel the OpenH264 download");
+                            init => {
+                                if root.keyboard-at >= 0 && root.keyboard-at != 2 {
+                                    root.keyboard-at = 2;
+                                    self.focus();
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.keyboard-at = 2;
+                                } else if root.keyboard-at == 2 {
+                                    root.keyboard-at = -1;
+                                }
+                            }
                             clicked => {
                                 OpenH264State.cancel();
                             }
@@ -316,6 +345,19 @@ export component SettingsScreen inherits Rectangle {
                             text: @tr("Remove");
                             text-color: Theme.text-primary;
                             accessible-label: @tr("Remove OpenH264");
+                            init => {
+                                if root.keyboard-at >= 0 && root.keyboard-at != 3 {
+                                    root.keyboard-at = 3;
+                                    self.focus();
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.keyboard-at = 3;
+                                } else if root.keyboard-at == 3 {
+                                    root.keyboard-at = -1;
+                                }
+                            }
                             clicked => {
                                 OpenH264State.remove();
                             }
