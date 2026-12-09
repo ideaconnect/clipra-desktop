@@ -27,7 +27,6 @@ clipra-platform.workspace = true
 image.workspace = true
 log.workspace = true
 jiff.workspace = true
-sys-locale.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

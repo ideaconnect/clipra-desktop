@@ -30,6 +30,7 @@ serde_json.workspace = true
 image.workspace = true
 flate2.workspace = true
 ureq.workspace = true
+sys-locale.workspace = true
 # Export file names: "Żółta łódź" becomes "zolta-lodz.mp4" (the build has it through parley).
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 

@@ -18,6 +18,28 @@ pub enum Language {
     Polish,
 }
 
+impl Language {
+    /// The language's code (ISO 639-1): "en" or "pl", or for `System` the system's language
+    /// with any region or variant removed ("pl-PL", "cs_CZ.UTF-8"), in lower case; "" when the
+    /// system names none.
+    pub fn code(self) -> String {
+        match self {
+            Language::English => "en".to_string(),
+            Language::Polish => "pl".to_string(),
+            Language::System => base_locale(&sys_locale::get_locale().unwrap_or_default()),
+        }
+    }
+}
+
+/// `locale` before its first `-`, `_`, `.` or `@`, in lower case.
+fn base_locale(locale: &str) -> String {
+    locale
+        .split(['-', '_', '.', '@'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "ProxyMode")]
 enum ProxyModeDef {
@@ -130,6 +152,16 @@ mod tests {
     use clipra_model::export::{CaptionMode, ExportQuality, VideoCodec};
 
     use super::*;
+
+    #[test]
+    fn the_language_code_is_en_or_pl_and_the_system_locale_is_parsed_to_its_base() {
+        assert_eq!("en", Language::English.code());
+        assert_eq!("pl", Language::Polish.code());
+        assert_eq!("pl", base_locale("pl-PL"));
+        assert_eq!("cs", base_locale("cs_CZ.UTF-8"));
+        assert_eq!("sr", base_locale("sr@latin"));
+        assert_eq!("", base_locale(""));
+    }
 
     #[test]
     fn defaults_round_trip_and_unknown_keys() {

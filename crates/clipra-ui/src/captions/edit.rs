@@ -646,15 +646,16 @@ impl EditorVm {
     }
 
     /// The file dialog, then the captions of the file picked in place of the project's.
-    pub(super) fn pick_srt(&mut self, _ui: &Rc<Ui>) {
+    pub(super) fn pick_srt(&mut self, ui: &Rc<Ui>) {
         let title = tr("Import .srt");
+        let language = ui.ctx.settings.borrow().language;
         slint::spawn_local(async move {
             let files =
                 pick_files(FileKind::Subtitles, &title, crate::labels::file_type, false).await;
             let Some(path) = files.into_iter().next() else {
                 return;
             };
-            let cues = srt_files::read(&path);
+            let cues = srt_files::read(&path, language);
             with_editor(|e, ui| e.import_cues(ui, cues));
         })
         .ok();

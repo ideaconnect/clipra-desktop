@@ -473,8 +473,9 @@ fn show_caption_language(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 fn import_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     call.project()?;
     let path = args.str("path")?;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path:?} can't be read: {e}"))?;
-    let cues = Srt::read(&text);
+    let bytes = std::fs::read(path).map_err(|e| format!("{path:?} can't be read: {e}"))?;
+    let language = call.host.settings().language.code();
+    let cues = Srt::read(&Srt::decode(&bytes, Srt::legacy_encoding(&language)));
     if cues.is_empty() {
         return Err(format!("{path:?} has no captions an .srt file would have.").into());
     }

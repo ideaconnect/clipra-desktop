@@ -51,7 +51,7 @@ pub use project::{
     Transition, Word, WordKind,
 };
 pub use speed_curve::SpeedCurve;
-pub use srt::{Cue, Srt};
+pub use srt::{Cue, LegacyEncoding, Srt};
 pub use text_cuts::{CutChoices, TextCuts};
 pub use text_templates::{TextTemplate, TextTemplates};
 pub use time::Microseconds;

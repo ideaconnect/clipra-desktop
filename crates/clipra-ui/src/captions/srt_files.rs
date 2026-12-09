@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use clipra_engine::settings::Language;
 use clipra_model::{Cue, Project, Srt};
 
 /// No caption file is this big; anything larger isn't one.
@@ -44,19 +45,22 @@ pub(crate) fn write(path: &Path, project: &Project) -> std::io::Result<()> {
     std::fs::write(path, Srt::write(&Srt::cues(project)))
 }
 
-/// The cues in the file at `path`, or none when it isn't captions.
-pub(crate) fn read(path: &Path) -> Vec<Cue> {
+/// The cues in the file at `path`, or none when it isn't captions. Decodes the bytes with
+/// [`Srt::decode`]: UTF-8 with or without a byte order mark; UTF-16 with a mark, or
+/// recognised by its NUL bytes; otherwise the legacy Windows code page of `language`.
+pub(crate) fn read(path: &Path, language: Language) -> Vec<Cue> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() <= MAX_BYTES => {}
         _ => return Vec::new(),
     }
     match std::fs::read(path) {
-        Ok(bytes) => Srt::read(&String::from_utf8_lossy(&bytes)),
+        Ok(bytes) => Srt::read(&Srt::decode(&bytes, Srt::legacy_encoding(&language.code()))),
         Err(_) => Vec::new(),
     }
 }
 
-/// Ported from the mobile `SrtFilesTest`: each language and each save gets its own name.
+/// Ported from the mobile `SrtFilesTest` and `SrtFilesReadTest`: each language and each save
+/// gets its own name, and reading a file decodes its bytes under the interface language.
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -192,11 +196,64 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("not.srt");
         std::fs::write(&file, "hello").unwrap();
-        assert!(read(&file).is_empty());
+        assert!(read(&file, Language::English).is_empty());
         let saved = dir.join("saved.srt");
         write(&saved, &project("Trip", "en")).unwrap();
-        assert_eq!(2, read(&saved).len());
-        assert!(read(&dir.join("missing.srt")).is_empty());
+        assert_eq!(2, read(&saved, Language::English).len());
+        assert!(read(&dir.join("missing.srt"), Language::English).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of its own (`clipra-srt-read-<id>`), not the pid-keyed one
+    /// `a_file_that_is_not_captions_has_no_cues` uses.
+    fn read_test_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "clipra-srt-read-{}",
+            clipra_engine::library::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn cue_texts(cues: &[Cue]) -> Vec<&str> {
+        cues.iter().map(|c| c.text.as_str()).collect()
+    }
+
+    #[test]
+    fn windows1250_file_under_the_polish_locale() {
+        let dir = read_test_dir();
+        let bytes: &[u8] =
+            b"1\r\n00:00:01,000 --> 00:00:02,000\r\nZa\xBF\xF3\xB3\xE6 g\xEA\x9Cl\xB9 ja\x9F\xF1\r\n\r\n\
+              2\r\n00:00:03,000 --> 00:00:04,000\r\n\xA3\xF3d\x9F, \x9Croda\r\n\r\n";
+        let file = dir.join("probe-1250.srt");
+        std::fs::write(&file, bytes).unwrap();
+        let cues = read(&file, Language::Polish);
+        assert_eq!(vec!["Zażółć gęślą jaźń", "Łódź, środa"], cue_texts(&cues));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn utf16_le_file_with_a_mark() {
+        let dir = read_test_dir();
+        let text = "1\r\n00:00:01,000 --> 00:00:02,000\r\nZażółć gęślą jaźń\r\n\r\n\
+                     2\r\n00:00:03,000 --> 00:00:04,000\r\nŁódź, środa\r\n\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let file = dir.join("probe-utf16le.srt");
+        std::fs::write(&file, &bytes).unwrap();
+        let cues = read(&file, Language::English);
+        assert_eq!(vec!["Zażółć gęślą jaźń", "Łódź, środa"], cue_texts(&cues));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows1252_file_under_the_default_locale() {
+        let dir = read_test_dir();
+        let bytes: &[u8] = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nCaf\xE9, na\xEFve\r\n\r\n";
+        let file = dir.join("probe-1252.srt");
+        std::fs::write(&file, bytes).unwrap();
+        let cues = read(&file, Language::English);
+        assert_eq!(vec!["Café, naïve"], cue_texts(&cues));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
