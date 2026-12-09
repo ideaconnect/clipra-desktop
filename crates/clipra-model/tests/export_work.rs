@@ -210,10 +210,11 @@ fn a_pause_during_the_preparation_resumed_before_the_first_progress_does_not_cou
     let mut clock = ExportClock::default();
     let mut now = Instant::now();
 
-    clock.pause(now); // Paused during the preparation, before any progress.
-    now += Duration::from_secs(30);
+    now += Duration::from_secs(10); // 10 s of preparation before the pause.
+    clock.pause(now);
+    now += Duration::from_secs(15); // Paused for 15 s.
     clock.resume(now); // Resumed before the render's first frame: still not started.
-    now += Duration::from_secs(5); // More preparation after the resume.
+    now += Duration::from_secs(10); // 10 s more preparation after the resume.
     clock.progressed(now); // The first progress starts the clock now.
 
     let left = rendered(&mut clock, &time_left, &mut now);
@@ -232,11 +233,12 @@ fn a_pause_while_the_first_progress_arrives_starts_the_clock_at_the_resume() {
     let mut clock = ExportClock::default();
     let mut now = Instant::now();
 
+    now += Duration::from_secs(5); // 5 s of preparation before the pause.
     clock.pause(now);
-    now += Duration::from_secs(10);
     clock.progressed(now); // A stray first progress while paused: it starts nothing yet.
-    now += Duration::from_secs(20);
+    now += Duration::from_secs(15); // Paused for 15 s.
     clock.resume(now); // The clock starts here.
+    clock.progressed(now); // A second progress right after the resume.
 
     let left = rendered(&mut clock, &time_left, &mut now);
     assert!(close(left[0].unwrap(), 49.0, 0.25), "at 2 %: {:?}", left[0]);

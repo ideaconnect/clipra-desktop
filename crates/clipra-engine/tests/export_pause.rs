@@ -56,7 +56,7 @@ fn ask(control: &Arc<ExportControl>) -> mpsc::Receiver<bool> {
 // E1-E4: ExportControl::stop_check, mobile PauseGateTest's four cases.
 
 #[test]
-fn a_running_check_answers_false_at_once() {
+fn a_running_check_does_not_wait() {
     let control = Arc::new(ExportControl::default());
     let answer = ask(&control);
     assert!(!answer.recv_timeout(Duration::from_secs(1)).unwrap());
@@ -237,9 +237,18 @@ fn a_paused_preparation_holds_until_it_resumes() {
     );
 
     // A paused export holds no lock of a media it has not started (mobile T3): the same media's
-    // cleanup still runs, directly, on another thread.
-    let direct = voices
-        .prepare(&asset, Some(cleanup), None, &never)
+    // cleanup still runs, on its own thread. `recv_timeout` turns a held lock into a failure
+    // instead of a hang until the suite's own time limit (the resume that would release it comes
+    // only after this call).
+    let (direct_tx, direct_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        direct_tx
+            .send(voices.prepare(&asset, Some(cleanup), None, &never))
+            .ok();
+    });
+    let direct = direct_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the cleanup did not finish: a paused export held the media's lock")
         .expect("the cleanup");
     assert!(direct.is_some(), "the cleanup could not run while paused");
 
