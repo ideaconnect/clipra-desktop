@@ -113,9 +113,12 @@ impl Cut<'_> {
     }
 }
 
-/// Clips that can take transitions: those with a picture of their own.
+/// Clips that can take transitions: those with a picture of their own. An adjustment clip has
+/// none (#23): it changes the layers below it, and a transition there dropped its look (#160).
 fn has_picture(clip: &Clip) -> bool {
-    clip.r#type != ClipType::Audio && clip.r#type != ClipType::Caption
+    clip.r#type != ClipType::Audio
+        && clip.r#type != ClipType::Caption
+        && clip.r#type != ClipType::Adjustment
 }
 
 impl Project {

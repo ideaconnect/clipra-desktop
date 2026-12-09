@@ -70,6 +70,32 @@ fn add_adjustment_adds_a_clip_on_a_new_layer() {
 }
 
 #[test]
+fn set_transition_finds_no_cut_next_to_an_adjustment_clip() {
+    let agent = Agent::new("transition-adjustment");
+    let (clip, _media) = opened_clip(&agent);
+
+    // Right where the clip ends, on its own layer (the top one, free there).
+    let added = agent.ok("add_adjustment", json!({"start_us": 3_000_000}));
+    let fx = added["clip_id"].as_str().unwrap().to_string();
+    let project = agent.project();
+    assert_eq!(
+        project.find_clip(&fx).unwrap().0.id,
+        project.find_clip(&clip).unwrap().0.id,
+        "on the clip's layer"
+    );
+
+    let refusal = agent.refused(
+        "set_transition",
+        json!({"clip_id": clip, "transition": "dissolve"}),
+    );
+    assert!(
+        refusal.contains("adjustment clips take no transition"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("no cut"), "{refusal}");
+}
+
+#[test]
 fn apply_text_template_gives_a_text_clip_a_templates_look() {
     let agent = Agent::new("apply-text-template");
     let created = agent.ok(

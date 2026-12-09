@@ -137,7 +137,8 @@ pub fn tools() -> Vec<Tool> {
             name: "set_transition",
             title: "Set transition",
             description: "Puts a transition on the cut after a clip (where it meets the next \
-                clip on its layer), or takes it off with \"none\". With all, on every cut.",
+                clip on its layer; sound, captions and adjustment clips take none), or takes it \
+                off with \"none\". With all, on every cut.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -677,7 +678,8 @@ fn set_transition(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         return Err(format!("There is no clip {id:?}.").into());
     }
     let cut = project.cut_after(id).ok_or(
-        "No clip follows this one on its layer right where it ends, so there is no cut for a \
+        "No clip with a picture of its own follows this one on its layer right where it ends \
+         (sound, captions and adjustment clips take no transition), so there is no cut for a \
          transition.",
     )?;
     let mut command = SetTransition::new(cut.layer_id, cut.time_us(), transition.as_deref());
