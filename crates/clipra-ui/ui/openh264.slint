@@ -6,6 +6,7 @@
 // The Rust view model (src/openh264_vm.rs) fills `OpenH264State` and handles its callbacks.
 
 import { Theme } from "theme.slint";
+import { KeyboardFocus } from "components/base.slint";
 import { PrimaryButton, SecondaryButton } from "components/buttons.slint";
 
 // Where Cisco's binary stands on this computer.
@@ -73,6 +74,22 @@ export component OpenH264Offer inherits Rectangle {
     private property <bool> off-with-file: !OpenH264State.enabled && OpenH264State.status == OpenH264Status.downloaded;
     private property <string> body: root.off-with-file ? @tr("OpenH264 is off. Turn it on to encode H.264 in software.") : OpenH264State.status == OpenH264Status.downloaded ? @tr("OpenH264 doesn't work on this computer, so H.264 can't be encoded.") : OpenH264State.status == OpenH264Status.not-offered ? @tr("This GPU can't encode H.264, and there is no OpenH264 download for this computer.") : @tr("This GPU can't encode H.264. OpenH264 from Cisco can, in software.");
 
+    // Which of Download/Retry (1), Cancel (2) or Turn on OpenH264 (3) has the keyboard, -1 for
+    // none (spec 3.1): a press that gives way to the counterpart hands it on (#165).
+    private property <int> keyboard-at: -1;
+    // Exposed so the offer's own disappearance (Export hides it once the codec no longer needs
+    // it) can hand the keyboard to the shortcuts too, through a `FocusFallback` at the call site.
+    out property <bool> has-keyboard: root.keyboard-at >= 0;
+    // None of the three buttons above is shown: the shortcuts take the keyboard back, since
+    // nothing inside the offer can.
+    private property <bool> any-action: OpenH264State.status == OpenH264Status.missing || OpenH264State.status == OpenH264Status.failed || OpenH264State.status == OpenH264Status.downloading || root.off-with-file;
+    changed any-action => {
+        if !self.any-action && root.keyboard-at >= 0 {
+            root.keyboard-at = -1;
+            KeyboardFocus.to-shortcuts();
+        }
+    }
+
     accessible-role: groupbox;
     accessible-label: @tr("H.264 needs OpenH264");
     accessible-description: root.body;
@@ -110,6 +127,19 @@ export component OpenH264Offer inherits Rectangle {
                 text: OpenH264State.status == OpenH264Status.failed ? @tr("Retry") : @tr("Download · {}", OpenH264State.size);
                 compact: true;
                 accessible-label: @tr("Download OpenH264, {}", OpenH264State.size);
+                init => {
+                    if root.keyboard-at >= 0 && root.keyboard-at != 1 {
+                        root.keyboard-at = 1;
+                        self.focus();
+                    }
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.keyboard-at = 1;
+                    } else if root.keyboard-at == 1 {
+                        root.keyboard-at = -1;
+                    }
+                }
                 clicked => {
                     OpenH264State.download();
                 }
@@ -118,6 +148,19 @@ export component OpenH264Offer inherits Rectangle {
                 height: 40px;
                 text: @tr("Cancel");
                 accessible-label: @tr("Cancel the OpenH264 download");
+                init => {
+                    if root.keyboard-at >= 0 && root.keyboard-at != 2 {
+                        root.keyboard-at = 2;
+                        self.focus();
+                    }
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.keyboard-at = 2;
+                    } else if root.keyboard-at == 2 {
+                        root.keyboard-at = -1;
+                    }
+                }
                 clicked => {
                     OpenH264State.cancel();
                 }
@@ -125,6 +168,19 @@ export component OpenH264Offer inherits Rectangle {
             if root.off-with-file: PrimaryButton {
                 text: @tr("Turn on OpenH264");
                 compact: true;
+                init => {
+                    if root.keyboard-at >= 0 && root.keyboard-at != 3 {
+                        root.keyboard-at = 3;
+                        self.focus();
+                    }
+                }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.keyboard-at = 3;
+                    } else if root.keyboard-at == 3 {
+                        root.keyboard-at = -1;
+                    }
+                }
                 clicked => {
                     OpenH264State.enabled-changed(true);
                 }
