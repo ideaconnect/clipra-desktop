@@ -5,7 +5,7 @@
 // project state of its own.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, EditorPanes, FocusFallback, Icons, Metrics, Pressable } from "components/base.slint";
+import { DialogKeys, Divider, EditorPanes, FocusFallback, Icons, Metrics, Pressable, Toast } from "components/base.slint";
 import { Splitter } from "components/splitter.slint";
 import { GhostButton, IconButton, PrimaryButton, SecondaryButton, TogglePill } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
@@ -1137,30 +1137,10 @@ component RelinkDialog inherits Rectangle {
 }
 
 // A short message over the bottom of the preview.
-component Toast inherits Rectangle {
+component EditorToast inherits Toast {
     in property <EditorMessage> message;
 
-    width: min(label.preferred-width + 2 * Theme.space-5, 560px);
-    height: label.preferred-height + 2 * Theme.space-3;
-    background: Theme.surface-raised;
-    border-color: Theme.border-strong;
-    border-width: 1px;
-    border-radius: Theme.radius-card;
-    drop-shadow-blur: 12px;
-    drop-shadow-color: #00000080;
-    accessible-role: AccessibleRole.text;
-    accessible-label: label.text;
-    // Screen readers say it when it appears.
-    accessible-live-region: polite;
-
-    label := Text {
-        x: Theme.space-5;
-        width: parent.width - 2 * Theme.space-5;
-        horizontal-alignment: center;
-        wrap: word-wrap;
-        color: Theme.text-primary;
-        text: root.text-of(root.message);
-    }
+    text: root.text-of(root.message);
 
     pure function text-of(m: EditorMessage) -> string {
         if m == EditorMessage.layer-locked { return @tr("That layer is locked"); }
@@ -1465,7 +1445,7 @@ export component EditorScreen inherits Rectangle {
     if EditorState.missing-shown: MissingMediaSheet { }
     if EditorState.relink-shown: RelinkDialog { }
 
-    if EditorState.message != EditorMessage.none: Toast {
+    if EditorState.message != EditorMessage.none: EditorToast {
         x: (root.width - self.width) / 2;
         y: Metrics.editor-header-height + root.main-height - self.height - Theme.space-4;
         message: EditorState.message;

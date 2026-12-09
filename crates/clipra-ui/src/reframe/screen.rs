@@ -631,7 +631,8 @@ fn finished(ui: &Rc<Ui>, run: u64, outcome: Result<Option<Project>, String>) {
     if let Some(editor) = ui.editor.borrow_mut().take() {
         editor.close();
     }
-    ui.open_editor(copy);
+    // A new id, so nothing else has it open.
+    ui.open_editor(copy).ok();
 }
 
 fn now_millis() -> i64 {

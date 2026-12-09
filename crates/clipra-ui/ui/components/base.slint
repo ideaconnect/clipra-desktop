@@ -303,3 +303,30 @@ export component Pressable inherits Rectangle {
         radius: root.border-radius;
     }
 }
+
+// A short message over the screen (the editor's, Home's), read out when it appears.
+export component Toast inherits Rectangle {
+    in property <string> text;
+
+    width: min(label.preferred-width + 2 * Theme.space-5, 560px);
+    height: label.preferred-height + 2 * Theme.space-3;
+    background: Theme.surface-raised;
+    border-color: Theme.border-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-card;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000080;
+    accessible-role: AccessibleRole.text;
+    accessible-label: label.text;
+    // Screen readers say it when it appears.
+    accessible-live-region: polite;
+
+    label := Text {
+        x: Theme.space-5;
+        width: parent.width - 2 * Theme.space-5;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        color: Theme.text-primary;
+        text: root.text;
+    }
+}

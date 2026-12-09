@@ -33,6 +33,8 @@ Each call runs where it can be seen:
 
 The window takes precedence. When it opens while a project is open headless, that project is saved and closed headless (the call's answer says so), so a project is never edited in two places; `open_project` opens it in the window. When the window closes, calls go on headless with no project open. `open_window` starts the window with the project open headless. `clipra --mcp --headless` never uses or opens the window, for batch work.
 
+A project is open in one place at a time, across every Clipra running: each holds the project it has open locked. `open_project` on a project open in another Clipra (a second window, or another `clipra --mcp --headless`) is refused and says so, and the project open before stays open; so are `rename_project` and `delete_project` on it. Close it there first, or work on a copy (`duplicate_project` copies the last save). The user sees the same in the window: Home says the project is open elsewhere instead of opening it. A window started on its own while a project is open headless opens that project once the next call has moved to the window, which closes it headless. A Clipra that ends, even by a crash, lets go of its project.
+
 `status` says where calls run, what is open, and which AI models are on the machine.
 
 ## Conventions

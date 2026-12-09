@@ -179,8 +179,10 @@ pub struct EditorVm {
 }
 
 impl EditorVm {
-    pub fn open(ui: &Rc<Ui>, project: Project) -> Self {
+    /// The editor on `session`'s project.
+    pub fn open(ui: &Rc<Ui>, session: Session) -> Self {
         let ctx = &ui.ctx;
+        let project = session.project().clone();
         let proxies = ctx.settings.borrow().proxies != ProxyMode::Off;
         let resolver = DesktopResolver::new(
             ctx.cache.clone(),
@@ -210,7 +212,7 @@ impl EditorVm {
         state.set_timeline_scroll(0.0);
         state.set_message(EditorMessage::None);
         Self {
-            session: Session::open(ctx.library.clone(), project),
+            session,
             player,
             compositor: TimelineCompositor::new(preview_size.0.max(preview_size.1)),
             resolver,

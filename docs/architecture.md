@@ -90,6 +90,10 @@ Rules:
 
 `RenderTimeline::build(&Project, time)` lists the active clips per layer at a time, their source times (through speed curves and reverse), transforms, effects, masks and transitions. It is a pure function, tested without a GPU. The compositor walks it L1 up.
 
+### Session
+
+A `Session` is an open project: its edit history and autosave. It holds the project's lock (`project.lock` in the project's folder, an OS file lock that the system lets go of when the process ends, however it ends), so a project is open in one place at a time: a second window or a headless agent opening it is refused, and so are Home's rename and delete (#162). Autosave writes each save to a file of its own, syncs it to the disk and renames it over `project.json`, so the file is always one whole save.
+
 ### Preview player
 
 Threads and data flow:

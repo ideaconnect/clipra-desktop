@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use clipra_engine::cache;
 use clipra_engine::import::uri_path;
 use clipra_engine::jobs::Priority;
-use clipra_engine::library::{ProjectEntry, new_id};
+use clipra_engine::library::{LibraryError, ProjectEntry, new_id};
 use clipra_model::{
     AspectRatio, Background, Clip, ClipType, Format, FrameRate, Layout, Project, Resolution,
     TextFonts, TextSpec,
@@ -20,8 +20,8 @@ use crate::app::{Ui, post, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
-    HomeDialog, HomeState, MosaicLayout, ProjectBackground, ProjectCardView, ProjectRatio,
-    ProjectResolution,
+    HomeDialog, HomeMessage, HomeState, MosaicLayout, ProjectBackground, ProjectCardView,
+    ProjectRatio, ProjectResolution,
 };
 
 /// How the library is ordered.
@@ -34,6 +34,8 @@ pub enum Order {
 
 /// A text card lasts 3 s (mobile `NewProjectViewModel.CARD_US`).
 const CARD_US: i64 = 3_000_000;
+/// How long a toast stays, as the editor's.
+const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// What Home shows.
 #[derive(Default)]
@@ -43,6 +45,23 @@ pub struct HomeVm {
     shown: Vec<ProjectEntry>,
     /// The project a Rename or Delete question is about.
     asking: Option<ProjectEntry>,
+    /// Hides the toast.
+    message_timer: slint::Timer,
+}
+
+/// Shows `message` in Home's toast for a few seconds.
+pub fn say(ui: &Rc<Ui>, message: HomeMessage) {
+    ui.window.global::<HomeState>().set_message(message);
+    ui.home
+        .borrow()
+        .message_timer
+        .start(slint::TimerMode::SingleShot, MESSAGE_TIME, || {
+            with_ui(|ui| {
+                ui.window
+                    .global::<HomeState>()
+                    .set_message(HomeMessage::None)
+            })
+        });
 }
 
 impl HomeVm {
@@ -215,7 +234,9 @@ fn create(ui: &Rc<Ui>, then: Then) {
         log::error!("can't create the project: {e}");
         return;
     }
-    ui.open_editor(project);
+    if ui.open_editor(project).is_err() {
+        return;
+    }
     if let Some(editor) = ui.editor.borrow_mut().as_mut() {
         match then {
             Then::Edit => {}
@@ -269,8 +290,10 @@ fn answered(ui: &Rc<Ui>, confirmed: bool) {
             HomeDialog::Delete => ui.ctx.library.delete(&entry.project.id),
             HomeDialog::None => Ok(()),
         };
-        if let Err(e) = done {
-            log::warn!("can't change the project {}: {e}", entry.project.id);
+        match done {
+            Ok(()) => {}
+            Err(LibraryError::OpenElsewhere(_)) => say(ui, HomeMessage::OpenElsewhere),
+            Err(e) => log::warn!("can't change the project {}: {e}", entry.project.id),
         }
     }
     ui.home.borrow_mut().refresh(ui);
@@ -330,8 +353,9 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_open_project(|index| {
         with_ui(|ui| {
+            // Refused while it is open elsewhere: the toast says so.
             if let Some(entry) = shown(ui, index) {
-                ui.open_editor(entry.project);
+                ui.open_editor(entry.project).ok();
             }
         })
     });
@@ -354,8 +378,9 @@ pub fn bind(ui: &Rc<Ui>) {
                     match ui.ctx.library.import(&file, &new_id()) {
                         // Its media are relinked in the editor (spec section 2).
                         Ok(project) => {
-                            ui.open_editor(project);
-                            if let Some(e) = ui.editor.borrow_mut().as_mut() {
+                            if ui.open_editor(project).is_ok()
+                                && let Some(e) = ui.editor.borrow_mut().as_mut()
+                            {
                                 e.show_missing(ui);
                             }
                         }

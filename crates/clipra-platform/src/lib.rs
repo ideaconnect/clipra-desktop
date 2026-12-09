@@ -34,6 +34,21 @@ pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {
     open::that_detached(path)
 }
 
+/// Makes the names in `folder` durable: a file renamed into it is still there after a power
+/// loss. On Unix the folder itself is synced; Windows has no such call (its file system orders
+/// renames itself), so there it does nothing.
+pub fn sync_folder(folder: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(folder)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        Ok(())
+    }
+}
+
 /// Shows a file or folder in the file manager ("Show in folder", "Show in file manager"). The
 /// folder opens; selecting the file in it is not portable, so the folder is enough.
 pub fn show_in_folder(path: &std::path::Path) -> std::io::Result<()> {

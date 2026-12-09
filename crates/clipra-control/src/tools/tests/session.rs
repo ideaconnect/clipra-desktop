@@ -1,5 +1,5 @@
 //! The app and project tools no other test calls: duplicate_project, select_clips, playback,
-//! open_window, download_model, status.
+//! open_window, download_model, status; and a project open in another Clipra.
 
 use super::*;
 
@@ -28,6 +28,45 @@ fn duplicate_project_copies_it_and_keeps_the_original_open() {
 
     let projects = agent.ok("list_projects", json!({}));
     assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
+}
+
+/// One project has one writer (#162): a second Clipra, here another headless server on the
+/// same library, can't open, rename or delete the project the first has open.
+#[test]
+fn a_project_open_in_another_clipra_is_refused() {
+    let first = Agent::new("open-elsewhere");
+    first.ok("create_project", json!({"name": "Shared"}));
+    let id = first.project().id.clone();
+    let second = Agent {
+        host: Arc::new(HeadlessHost::new(AppDirs::under(&first.root))),
+        jobs: Arc::new(Jobs::new("s")),
+        root: first.root.clone(),
+    };
+    let elsewhere = "That project is open in another Clipra";
+    for (tool, arguments) in [
+        ("open_project", json!({"project_id": id})),
+        ("rename_project", json!({"project_id": id, "name": "Mine"})),
+        ("delete_project", json!({"project_id": id})),
+    ] {
+        let refused = second.refused(tool, arguments);
+        assert!(refused.contains(elsewhere), "{tool}: {refused}");
+    }
+    assert_eq!(first.project().name, "Shared");
+
+    // A refusal leaves the project open in the second as it was, and it can open that one
+    // again.
+    second.ok("create_project", json!({"name": "Other"}));
+    let other = second.project().id.clone();
+    second.refused("open_project", json!({"project_id": id}));
+    second.ok("open_project", json!({"project_id": other}));
+    assert_eq!(second.project().id, other);
+
+    // Closed in the first, it opens in the second, with the first's edits.
+    first.ok("rename_project", json!({"name": "Shared, edited"}));
+    first.ok("close_project", json!({}));
+    second.ok("open_project", json!({"project_id": id}));
+    assert_eq!(second.project().name, "Shared, edited");
+    drop(second);
 }
 
 #[test]

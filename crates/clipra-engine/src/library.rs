@@ -1,12 +1,26 @@
 //! The project library (ADR 0003): one folder per project with its `project.json`, in the
 //! app's data folder. Home lists it; the editor saves into it (autosave); "Import project" copies
 //! a `project.json` from elsewhere (a phone) into it with a new id.
+//!
+//! One project has one writer at a time (#162): a second Clipra window, or an agent's
+//! `clipra --mcp --headless`, could otherwise save over the other's edits. The editor holds the
+//! project's [`ProjectLock`] while it is open, and Home's rename and delete take it for their
+//! moment.
 
+use std::fs::{File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use clipra_model::{Project, ProjectJson, ProjectJsonError};
 use clipra_platform::AppDirs;
+
+/// The file in a project's folder that its writer holds locked.
+const LOCK_FILE: &str = "project.lock";
+/// A save is written to `project.json.<process>-<save>.tmp` first.
+const TEMP_PREFIX: &str = "project.json.";
+const TEMP_SUFFIX: &str = ".tmp";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -14,6 +28,23 @@ pub enum LibraryError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Format(#[from] ProjectJsonError),
+    #[error("{0}")]
+    OpenElsewhere(#[from] OpenElsewhere),
+}
+
+/// Another Clipra has the project open: a second window, or an agent's `clipra --mcp
+/// --headless`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the project is open in another Clipra")]
+pub struct OpenElsewhere;
+
+/// The right to write one project, held while it is open for editing. Dropping it lets
+/// another Clipra open the project. The system releases it when the process ends, however it
+/// ends, so a crash never leaves a project locked.
+#[derive(Debug)]
+pub struct ProjectLock {
+    /// `None` where the file system has no locks: the project opens unguarded, as before.
+    _file: Option<File>,
 }
 
 /// A project as Home shows it.
@@ -74,23 +105,77 @@ impl Library {
         read(&self.dirs.project_file(id))
     }
 
-    /// Writes the project into the library: to a temporary file first, then renamed over the
-    /// old one, so a crash never leaves half a file.
+    /// Writes the project into the library: to a file of this save's own first, synced to the
+    /// disk, then renamed over the old one (mobile `ProjectFiles.write`). A crash or a power
+    /// loss leaves the old file or the new one, never half of one, and two saves at once each
+    /// replace `project.json` whole (#162).
     pub fn save(&self, project: &Project) -> Result<PathBuf, LibraryError> {
+        static SAVES: AtomicU64 = AtomicU64::new(0);
         let path = self.dirs.project_file(&project.id);
         let folder = path.parent().expect("a project folder");
         std::fs::create_dir_all(folder)?;
-        let tmp = folder.join("project.json.tmp");
-        std::fs::write(&tmp, ProjectJson::new().encode_pretty(project))?;
-        std::fs::rename(&tmp, &path)?;
+        let tmp = folder.join(format!(
+            "{TEMP_PREFIX}{}-{}{TEMP_SUFFIX}",
+            std::process::id(),
+            SAVES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let json = ProjectJson::new().encode_pretty(project);
+        let saved = write_synced(&tmp, json.as_bytes()).and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = saved {
+            std::fs::remove_file(&tmp).ok();
+            return Err(e.into());
+        }
+        if let Err(e) = clipra_platform::sync_folder(folder) {
+            log::debug!("can't sync {}: {e}", folder.display());
+        }
         Ok(path)
+    }
+
+    /// Takes the right to write project `id` (its folder is made if it isn't there yet); refused
+    /// while another Clipra has the project open. Where the file system can't lock files, the
+    /// lock is given anyway, unguarded, with a warning: the project still opens.
+    pub fn lock(&self, id: &str) -> Result<ProjectLock, OpenElsewhere> {
+        let Some(folder) = self.folder(id) else {
+            log::warn!("project id {id:?} names no folder of the library, opening it unguarded");
+            return Ok(ProjectLock { _file: None });
+        };
+        let file = std::fs::create_dir_all(&folder).and_then(|()| {
+            File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(folder.join(LOCK_FILE))
+        });
+        let file = match file {
+            Ok(file) => file,
+            Err(e) => {
+                log::warn!("can't make the lock of project {id}, opening it unguarded: {e}");
+                return Ok(ProjectLock { _file: None });
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(OpenElsewhere),
+            Err(TryLockError::Error(e)) => {
+                log::warn!("can't lock project {id}, opening it unguarded: {e}");
+                return Ok(ProjectLock { _file: None });
+            }
+        }
+        remove_unfinished_saves(&folder);
+        Ok(ProjectLock { _file: Some(file) })
     }
 
     /// Deletes the project, and the voiceovers recorded for it (#41) that no other project (a
     /// duplicate) uses (mobile `ProjectRepository.delete`). Only recordings in the app's own
     /// recordings folder are ever removed. When another project can't be read, its recordings
-    /// may be in it: they stay.
+    /// may be in it: they stay. Refused while the project is open elsewhere.
     pub fn delete(&self, id: &str) -> Result<(), LibraryError> {
+        let Some(folder) = self.folder(id).filter(|f| f.is_dir()) else {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        };
+        // Not while it is open elsewhere. The lock goes before the folder does: Windows doesn't
+        // remove a folder with an open file in it.
+        drop(self.lock(id)?);
         let recorded: Vec<PathBuf> = self
             .load(id)
             .map(|p| {
@@ -102,10 +187,7 @@ impl Library {
                     .collect()
             })
             .unwrap_or_default();
-        let folder = self.dirs.projects().join(id);
-        if folder.starts_with(self.dirs.projects()) && folder != self.dirs.projects() {
-            std::fs::remove_dir_all(folder)?;
-        }
+        std::fs::remove_dir_all(folder)?;
         if recorded.is_empty() {
             return Ok(());
         }
@@ -118,6 +200,15 @@ impl Library {
             }
         }
         Ok(())
+    }
+
+    /// Project `id`'s folder; `None` when the id is not one plain folder name (`..`, a path).
+    fn folder(&self, id: &str) -> Option<PathBuf> {
+        let mut parts = Path::new(id).components();
+        match (parts.next(), parts.next()) {
+            (Some(std::path::Component::Normal(_)), None) => Some(self.dirs.projects().join(id)),
+            _ => None,
+        }
     }
 
     /// The media URIs of every project; `None` when one can't be read.
@@ -135,8 +226,11 @@ impl Library {
         Some(uris)
     }
 
-    /// Renames the project (mobile `ProjectRepository.rename`).
+    /// Renames the project (mobile `ProjectRepository.rename`); refused while it is open
+    /// elsewhere, whose next save would undo the rename.
     pub fn rename(&self, id: &str, name: &str) -> Result<Project, LibraryError> {
+        self.load(id)?;
+        let _lock = self.lock(id)?;
         let mut project = self.load(id)?;
         project.name = name.trim().to_string();
         self.save(&project)?;
@@ -172,6 +266,29 @@ impl Library {
 
 fn read(path: &Path) -> Result<Project, LibraryError> {
     Ok(ProjectJson::new().decode(&std::fs::read_to_string(path)?)?)
+}
+
+/// Writes `bytes` to a file at `path` and waits until they are on the disk. A file there is the
+/// leftover of a save whose process ended (its name has a process id the system reused).
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Removes the files of saves that never finished (their process ended before the rename).
+/// Called with the project's lock held, when no other save of it can be running.
+fn remove_unfinished_saves(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX) {
+            std::fs::remove_file(entry.path()).ok();
+        }
+    }
 }
 
 /// A new project id: random, URL-safe, like the mobile ones (UUIDs).
@@ -287,6 +404,97 @@ mod tests {
 
         library.delete(&a.id).unwrap();
         assert_eq!(library.list().len(), 2);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Two Clipras saving one project at once (#162): each save replaces `project.json`
+    /// whole, so it is always one of the two, and neither save fails.
+    #[test]
+    fn saves_at_once_never_tear_the_file() {
+        let root = temp();
+        let library = Library::new(AppDirs::under(&root));
+        let id = new_id();
+        // About as long, so the two saves take as long and overlap; not the same length, so
+        // a file that is one with the other's end is told apart.
+        let project = |name: &str, letter: &str, length: usize| {
+            let mut p = Project::new(id.clone(), name);
+            p.media = (0..1000)
+                .map(|i| {
+                    clipra_model::MediaAsset::new(
+                        format!("{i}-{}", letter.repeat(length)),
+                        format!("file:///{name}/{i}.mp4"),
+                        clipra_model::MediaKind::Video,
+                    )
+                })
+                .collect();
+            p
+        };
+        let long = project("long", "l", 200);
+        let short = project("short", "s", 190);
+        let encoded = |p: &Project| ProjectJson::new().encode_pretty(p);
+        let (long_json, short_json) = (encoded(&long), encoded(&short));
+        let path = library.dirs().project_file(&id);
+        for round in 0..200 {
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                let saves = [&long, &short].map(|p| {
+                    let (library, start) = (&library, &start);
+                    s.spawn(move || {
+                        start.wait();
+                        library.save(p)
+                    })
+                });
+                for save in saves {
+                    save.join().unwrap().unwrap();
+                }
+            });
+            let file = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                file == long_json || file == short_json,
+                "round {round}: project.json is neither save ({} bytes)",
+                file.len()
+            );
+        }
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| n != "project.json")
+            .collect();
+        assert!(left.is_empty(), "saves leave nothing behind: {left:?}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_locked_project_is_neither_renamed_nor_deleted() {
+        let root = temp();
+        let library = Library::new(AppDirs::under(&root));
+        let project = Project::new(new_id(), "Lisbon");
+        let path = library.save(&project).unwrap();
+        // A save its process never finished.
+        let unfinished = path.with_file_name("project.json.1-7.tmp");
+        std::fs::write(&unfinished, "{").unwrap();
+
+        let lock = library.lock(&project.id).unwrap();
+        assert!(!unfinished.exists(), "the lock clears unfinished saves");
+        assert_eq!(library.lock(&project.id).unwrap_err(), OpenElsewhere);
+        assert!(matches!(
+            library.rename(&project.id, "Porto"),
+            Err(LibraryError::OpenElsewhere(_))
+        ));
+        assert!(matches!(
+            library.delete(&project.id),
+            Err(LibraryError::OpenElsewhere(_))
+        ));
+        assert_eq!(library.load(&project.id).unwrap().name, "Lisbon");
+
+        drop(lock);
+        assert_eq!(library.rename(&project.id, "Porto").unwrap().name, "Porto");
+        library.delete(&project.id).unwrap();
+        assert!(library.list().is_empty());
+        // Ids that are not one folder name lock nothing and delete nothing.
+        assert!(library.delete("..").is_err() && library.delete("").is_err());
+        assert!(root.join("data").is_dir());
         std::fs::remove_dir_all(root).ok();
     }
 

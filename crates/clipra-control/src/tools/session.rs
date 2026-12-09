@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use clipra_engine::library::new_id;
+use clipra_engine::library::{LibraryError, new_id};
 use clipra_ml::{CaptionTranslator, ModelCatalog};
 use clipra_model::{EditCommand, EditRejected, Project};
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use super::{
     Args, Call, Effect, Outcome, Tool, ToolResult, integer, one_of, schema, string, strings, time,
 };
 use crate::describe::{self, BACKGROUNDS, LAYOUTS, RATIOS, RESOLUTIONS};
-use crate::host::Mode;
+use crate::host::{HostError, Mode};
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -401,7 +401,7 @@ fn rename_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             .engine()
             .library
             .rename(&id, &name)
-            .map_err(|e| format!("Project {id:?} could not be renamed: {e}"))?;
+            .map_err(|e| refusal(e, &format!("Project {id:?} could not be renamed")))?;
         call.host.library_changed();
     }
     Ok(ToolResult::json(
@@ -452,11 +452,20 @@ fn delete_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         .name;
     library
         .delete(id)
-        .map_err(|e| format!("The project could not be deleted: {e}"))?;
+        .map_err(|e| refusal(e, "The project could not be deleted"))?;
     call.host.library_changed();
     Ok(ToolResult::json(
         &json!({ "deleted": true, "project_id": id, "name": name }),
     ))
+}
+
+/// Why the library refused a change: `failed`, and the error; a project open in another Clipra
+/// says what to do instead.
+fn refusal(e: LibraryError, failed: &str) -> String {
+    match e {
+        LibraryError::OpenElsewhere(_) => HostError::OpenElsewhere.to_string(),
+        e => format!("{failed}: {e}"),
+    }
 }
 
 fn undo(call: &Call<'_>, _: &Args<'_>) -> Outcome {

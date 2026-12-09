@@ -67,8 +67,17 @@ impl Host for HeadlessHost {
     }
 
     fn open(&self, project: Project) -> Result<(), HostError> {
-        let session = Session::open(self.engine.library.clone(), project);
         let mut state = self.state();
+        // Opening the open project again: it closes first, saved, so its lock is free. Another
+        // project opens before the one open now closes, so a refusal leaves that one open.
+        if state
+            .session
+            .as_ref()
+            .is_some_and(|s| s.project().id == project.id)
+        {
+            *state = State::default();
+        }
+        let session = Session::open(self.engine.library.clone(), project)?;
         // The one open before is saved as it closes (its autosave flushes when dropped).
         *state = State {
             session: Some(session),
