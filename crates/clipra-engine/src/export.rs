@@ -58,6 +58,10 @@ pub struct ExportControl {
 
 impl ExportControl {
     pub fn cancel(&self) {
+        // Held through the store and the notify, so a `checkpoint` that has read `paused` but
+        // has not started waiting on the condition variable yet cannot miss this wake and sleep
+        // until a resume that never comes (#167).
+        let _paused = self.paused.lock().unwrap();
         self.cancelled.store(true, Ordering::Relaxed);
         self.resume.notify_all();
     }
@@ -91,6 +95,12 @@ impl ExportControl {
         } else {
             Ok(())
         }
+    }
+
+    /// The preparation's stop check (#167, mobile `PauseGate.stopCheck`): waits while paused,
+    /// then answers whether the export was cancelled.
+    pub fn stop_check(&self) -> bool {
+        self.checkpoint().is_err()
     }
 }
 
@@ -465,7 +475,7 @@ pub fn export_project(
         services.voices,
         services.analyzer,
         services.cache,
-        &|| control.is_cancelled(),
+        &|| control.stop_check(),
     );
     if control.is_cancelled() {
         return Err(ExportError::Cancelled);

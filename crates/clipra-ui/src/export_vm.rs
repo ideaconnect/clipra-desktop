@@ -22,7 +22,7 @@ use clipra_media::{
     openh264,
 };
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
-use clipra_model::export::work::{ExportWork, TimeLeft};
+use clipra_model::export::work::{ExportClock, ExportWork, TimeLeft};
 use clipra_model::export::{
     CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
     format_estimate,
@@ -629,9 +629,8 @@ struct Run {
     work: ExportWork,
     frames_done: u64,
     frames_total: u64,
-    /// The time it ran before the last resume, and when that was: pauses don't count.
-    ran: Duration,
-    resumed: Instant,
+    /// The time left's clock (#167): runs from the render's first progress, pauses don't count.
+    clock: ExportClock,
     seconds_left: Option<i32>,
     paused: bool,
     /// Cancelled; the thread is still ending (and deleting its partial file).
@@ -918,8 +917,7 @@ impl ExportVm {
                     out: self.out.clone(),
                     size,
                     left_out,
-                    ran: Duration::ZERO,
-                    resumed: Instant::now(),
+                    clock: ExportClock::default(),
                     seconds_left: None,
                     paused: false,
                     cancelled: false,
@@ -1022,7 +1020,7 @@ impl ExportVm {
     fn pause(&mut self, ui: &Rc<Ui>) {
         if let Some(run) = self.run.as_mut().filter(|r| !r.cancelled && !r.paused) {
             run.control.pause();
-            run.ran += run.resumed.elapsed();
+            run.clock.pause(Instant::now());
             run.paused = true;
         }
         self.show_progress(ui);
@@ -1031,7 +1029,7 @@ impl ExportVm {
 
     fn resume(&mut self, ui: &Rc<Ui>) {
         if let Some(run) = self.run.as_mut().filter(|r| !r.cancelled && r.paused) {
-            run.resumed = Instant::now();
+            run.clock.resume(Instant::now());
             run.control.resume();
             run.paused = false;
         }
@@ -1289,7 +1287,7 @@ fn progressed(ui: &Rc<Ui>, done: u64, total: u64) {
         run.frames_done = done;
         run.frames_total = total;
         let fraction = run.fraction();
-        let elapsed_ms = (run.ran + run.resumed.elapsed()).as_millis() as i64;
+        let elapsed_ms = run.clock.progressed(Instant::now()).as_millis() as i64;
         let work = &run.work;
         // Time left follows the work, not the time: a 4K stretch is slower than photos (#183).
         let left = TimeLeft::new(|p| work.share(p)).update(elapsed_ms, fraction);

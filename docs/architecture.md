@@ -124,6 +124,10 @@ The pool has `(threads / 4).clamp(2, 6)` workers. A job can take turns (`Turn`, 
 
 An export takes a snapshot `Arc<Project>`, opens its own decoders on the originals, renders each frame at output size, converts to NV12 on the GPU, and encodes with the chosen encoder (Vulkan Video, VA-API or software). Audio is mixed at 48 kHz and encoded to AAC. The muxer writes MP4. Extras (`.srt`, `.m4a`, `.jpg`, `.otio`) are written after the video. Progress, pause, resume and cancel go through a channel.
 
+Before the first frame, `sound_prep::prepare` makes the voices, reversed sounds, speech and loudness ready (#37 to #40). Pause holds it too (#167, mobile `PauseGate.stopCheck`, ported as `ExportControl::stop_check`): the preparation asks the check before each step and blocks in it while paused, so the CPU or GPU stops instead of running on into a pause; a cancel during the hold ends the preparation without a resume. Stops inside a step: the voice's decoding at each packet (`wav.rs`'s `write_mono`), DeepFilterNet at each chunk, RNNoise at each batch and the noise gate at each block. Stops before each clip: the reversed sounds, the speech finding and the loudness measuring; one reversed sound and one media's speech finish once started. A pause inside a media's cleanup keeps that media's lock, so the editor's background cleanup of the same media waits on it and holds one of the job pool's workers until the export resumes or is cancelled.
+
+The time-left clock (`clipra_model::export::work::ExportClock`) starts at the render's first progress, not with the run, so the preparation is not counted as render time; pauses before or during the render do not count either.
+
 ## 7. Audio (`clipra-audio`)
 
 - Decoded audio is resampled to 48 kHz stereo `f32`.
