@@ -3119,6 +3119,301 @@ fn openh264_controls_say_what_they_are_and_work_from_the_keyboard() {
     assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
 }
 
+/// The OpenH264 offer's Download (or Retry) and Cancel take turns at the keyboard on Export
+/// (#165): a press that gives way to the counterpart hands the keyboard on, never to nothing.
+#[test]
+fn the_openh264_offer_hands_the_keyboard_between_download_and_cancel() {
+    const DOWNLOAD: &str = "Download OpenH264, 629 kB";
+    const CANCEL: &str = "Cancel the OpenH264 download";
+    let (app, _keys) = window();
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    x.set_codec_needs_openh264(true);
+    openh264_sample(&app, OpenH264Status::Missing, true);
+    let o = app.global::<OpenH264State>();
+    let weak = app.as_weak();
+    o.on_download(move || {
+        weak.unwrap()
+            .global::<OpenH264State>()
+            .set_status(OpenH264Status::Downloading);
+    });
+    let weak = app.as_weak();
+    o.on_cancel(move || {
+        weak.unwrap()
+            .global::<OpenH264State>()
+            .set_status(OpenH264Status::Missing);
+    });
+
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == DOWNLOAD {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), DOWNLOAD);
+
+    for expected in [CANCEL, DOWNLOAD, CANCEL, DOWNLOAD] {
+        press(&app, " ");
+        assert_eq!(focused_label(&app), expected);
+    }
+
+    // One more hand-over to Cancel, then the download fails on its own (no press): Retry,
+    // named the same way as Download.
+    press(&app, " ");
+    assert_eq!(focused_label(&app), CANCEL);
+    openh264_sample(&app, OpenH264Status::Failed, true);
+    assert_eq!(focused_label(&app), DOWNLOAD);
+}
+
+/// The OpenH264 offer gives the keyboard to the shortcuts when nothing in it takes the place of
+/// the control that had it (#165): Turn on OpenH264 removes the whole offer; the same change
+/// with the offer kept removes just its buttons; Cancel sees the download finish and the offer
+/// go at the same time.
+#[test]
+fn the_openh264_offer_gives_the_keyboard_to_the_shortcuts_when_nothing_takes_its_place() {
+    const TURN_ON: &str = "Turn on OpenH264";
+    const CANCEL: &str = "Cancel the OpenH264 download";
+    let (app, keys) = window();
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    let o = app.global::<OpenH264State>();
+
+    // Turn on OpenH264: the callback (as the view model's) says the codec no longer needs it,
+    // and the offer goes entirely.
+    x.set_codec_needs_openh264(true);
+    openh264_sample(&app, OpenH264Status::Downloaded, false);
+    let weak = app.as_weak();
+    o.on_enabled_changed(move |on| {
+        let app = weak.unwrap();
+        app.global::<OpenH264State>().set_enabled(on);
+        app.global::<ExportState>().set_codec_needs_openh264(false);
+    });
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == TURN_ON {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), TURN_ON);
+    press(&app, " ");
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+    keys.borrow_mut().clear();
+    press(&app, " ");
+    assert_eq!(*keys.borrow(), [" "]);
+
+    // The same, with the offer kept: no button is left once it is enabled, so the shortcuts
+    // come from `any-action`, not from the offer going.
+    x.set_codec_needs_openh264(true);
+    openh264_sample(&app, OpenH264Status::Downloaded, false);
+    let weak = app.as_weak();
+    o.on_enabled_changed(move |on| {
+        let app = weak.unwrap();
+        app.global::<OpenH264State>().set_enabled(on);
+        app.global::<ExportState>().set_codec_needs_openh264(true);
+    });
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == TURN_ON {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), TURN_ON);
+    press(&app, " ");
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+
+    // Cancel has the keyboard; the download finishes and the offer goes at once (neither a
+    // press).
+    x.set_codec_needs_openh264(true);
+    openh264_sample(&app, OpenH264Status::Downloading, true);
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == CANCEL {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), CANCEL);
+    openh264_sample(&app, OpenH264Status::Downloaded, true);
+    x.set_codec_needs_openh264(false);
+    settle(&app);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+}
+
+/// Settings' H.264 encoding buttons take turns at the keyboard the same way as the Export
+/// offer (#165): Download, Cancel and Remove hand it on, and a status the test sets directly
+/// (not a press) still finds the right button to give it to.
+#[test]
+fn settings_openh264_hands_the_keyboard_between_its_buttons() {
+    const DOWNLOAD: &str = "Download OpenH264, 629 kB";
+    const CANCEL: &str = "Cancel the OpenH264 download";
+    const REMOVE: &str = "Remove OpenH264";
+    let (app, _keys) = window();
+    app.set_screen(Screen::Settings);
+    openh264_sample(&app, OpenH264Status::Missing, true);
+    let o = app.global::<OpenH264State>();
+    let weak = app.as_weak();
+    o.on_download(move || {
+        weak.unwrap()
+            .global::<OpenH264State>()
+            .set_status(OpenH264Status::Downloading);
+    });
+    let weak = app.as_weak();
+    o.on_cancel(move || {
+        weak.unwrap()
+            .global::<OpenH264State>()
+            .set_status(OpenH264Status::Missing);
+    });
+    let weak = app.as_weak();
+    o.on_remove(move || {
+        let app = weak.unwrap();
+        let o = app.global::<OpenH264State>();
+        o.set_status(OpenH264Status::Missing);
+        // The file is gone: the size shown is the download's again, not the one on disk.
+        o.set_size("629 kB".into());
+    });
+
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == DOWNLOAD {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), DOWNLOAD);
+
+    for expected in [CANCEL, DOWNLOAD, CANCEL, DOWNLOAD] {
+        press(&app, " ");
+        assert_eq!(focused_label(&app), expected);
+    }
+
+    // Cancel has the keyboard; the download finishes on its own: Remove.
+    press(&app, " ");
+    assert_eq!(focused_label(&app), CANCEL);
+    openh264_sample(&app, OpenH264Status::Downloaded, true);
+    assert_eq!(focused_label(&app), REMOVE);
+    press(&app, " ");
+    assert_eq!(focused_label(&app), DOWNLOAD);
+
+    // Cancel has the keyboard again; the download fails on its own: Download (Retry).
+    press(&app, " ");
+    assert_eq!(focused_label(&app), CANCEL);
+    openh264_sample(&app, OpenH264Status::Failed, true);
+    assert_eq!(focused_label(&app), DOWNLOAD);
+}
+
+/// Auto-reframe's Create and Cancel take turns at the keyboard the same way (#165).
+#[test]
+fn auto_reframe_hands_the_keyboard_between_create_and_cancel() {
+    const CREATE: &str = "Create 9:16 copy";
+    let (app, _keys) = window();
+    app.set_screen(Screen::Reframe);
+    let r = app.global::<ReframeState>();
+    r.set_create_label(CREATE.into());
+    r.set_can_create(true);
+    r.set_creating(false);
+    r.set_problem("".into());
+    let weak = app.as_weak();
+    r.on_create(move || {
+        weak.unwrap().global::<ReframeState>().set_creating(true);
+    });
+    let weak = app.as_weak();
+    r.on_cancel(move || {
+        weak.unwrap().global::<ReframeState>().set_creating(false);
+    });
+
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == CREATE {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), CREATE);
+
+    for expected in ["Cancel", CREATE, "Cancel", CREATE] {
+        press(&app, " ");
+        assert_eq!(focused_label(&app), expected);
+    }
+
+    // Cancel has the keyboard; the copy fails on its own (not a press): Create again.
+    press(&app, " ");
+    assert_eq!(focused_label(&app), "Cancel");
+    r.set_problem("Couldn't make the copy".into());
+    r.set_creating(false);
+    settle(&app);
+    assert_eq!(focused_label(&app), CREATE);
+}
+
+/// The keyboard stays exactly where it is when one of these buttons' group changes state
+/// without the keyboard being on any of its buttons (#165): nothing steals it back.
+#[test]
+fn a_keyboard_elsewhere_stays_there_while_these_buttons_change() {
+    const DOWNLOAD: &str = "Download OpenH264, 629 kB";
+    const CREATE: &str = "Create 9:16 copy";
+    let (app, _keys) = window();
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    x.set_codec_needs_openh264(true);
+    openh264_sample(&app, OpenH264Status::Missing, true);
+
+    // Tab one past Download, then downloading starts on its own: the keyboard stays there.
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == DOWNLOAD {
+            break;
+        }
+    }
+    press(&app, Key::Tab);
+    let after_download = focused_label(&app);
+    assert_ne!(after_download, DOWNLOAD);
+    openh264_sample(&app, OpenH264Status::Downloading, true);
+    assert_eq!(focused_label(&app), after_download);
+
+    // Esc on Download gives the keyboard to the shortcuts; downloading starting then leaves it
+    // there too.
+    openh264_sample(&app, OpenH264Status::Missing, true);
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == DOWNLOAD {
+            break;
+        }
+    }
+    press(&app, Key::Escape);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+    openh264_sample(&app, OpenH264Status::Downloading, true);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+
+    // Auto-reframe: Shift+Tab off Create, then creating starts on its own: the keyboard stays
+    // where Shift+Tab left it.
+    app.set_screen(Screen::Reframe);
+    let r = app.global::<ReframeState>();
+    r.set_create_label(CREATE.into());
+    r.set_can_create(true);
+    r.set_creating(false);
+    r.set_problem("".into());
+    app.invoke_focus_shortcuts();
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == CREATE {
+            break;
+        }
+    }
+    press_with(&app, Key::Shift, Key::Tab);
+    let after_create = focused_label(&app);
+    assert_ne!(after_create, CREATE);
+    r.set_creating(true);
+    settle(&app);
+    assert_eq!(focused_label(&app), after_create);
+}
+
 /// With Search and replace open, or a word being edited, the transcript column keeps room for
 /// the captions at the default window size and at the minimum (#120): the caption row shows
 /// entirely inside the captions list, and every control of the column stays inside it. Checked
