@@ -2,13 +2,15 @@
 //! matters in them. A clip that covers the frame gets a crop path: transform keyframes that keep
 //! its subject (a person, a face, or the middle) where the new frame wants it, as far as the
 //! picture still covers the frame, smoothed for the camera motion asked for. The path stays
-//! editable as keyframes. Titles can be kept inside the new frame.
+//! editable as keyframes. Titles can be kept inside the new frame. On a Blur project (#93), a
+//! clip placed whole (Fit) as it was added is the app's own placement, not the user's, so it
+//! follows and covers the frame too, the same as on a colour background.
 
 use std::collections::HashMap;
 
 use crate::clip::{Clip, ClipType, Fit, Keyframe, Keyframed, Transform};
 use crate::face_tracking::FaceTracking;
-use crate::format::{AspectRatio, Format, Size};
+use crate::format::{AspectRatio, Background, Format, Size};
 use crate::geometry::{ClipGeometry, Point};
 use crate::kotlin::{coerce_in, exp, hypot};
 use crate::project::{Easing, Layer, Project};
@@ -80,17 +82,28 @@ impl Reframe {
         .collect()
     }
 
-    /// Whether `clip` gets a crop path: a video or photo covering the frame, not moved by
-    /// keyframes, not turned and not in a mosaic cell. Other clips keep their place.
-    pub fn follows(clip: &Clip) -> bool {
+    /// Whether `clip` gets a crop path on a project with `background`: a video or photo
+    /// covering the frame, or on Blur one placed whole (Fit at scale 1, not moved), since that
+    /// is the app's own placement, not the user's. Not moved by keyframes, not turned and not
+    /// in a mosaic cell. Other clips keep their place.
+    pub fn follows(clip: &Clip, background: Background) -> bool {
         let transform = &clip.transform.value;
+        let covers = match transform.fit {
+            Fit::Fill => transform.scale >= 1.0,
+            // Blur's own placement (#93): whole, so the blurred fill shows around it.
+            Fit::Fit => {
+                background == Background::Blur
+                    && transform.scale == 1.0
+                    && transform.x == 0.0
+                    && transform.y == 0.0
+            }
+        };
         (clip.r#type == ClipType::Video || clip.r#type == ClipType::Photo)
             && clip.source.is_some()
             && clip.cell.is_none()
             && clip.transform.keyframes.is_empty()
-            && transform.fit == Fit::Fill
             && transform.rotation == 0.0
-            && transform.scale >= 1.0
+            && covers
     }
 
     /// Where the new frame puts the subject: a face a little above the middle, else the middle.
@@ -270,10 +283,11 @@ impl Reframe {
         }
     }
 
-    /// `project` in `ratio`. Clips that [`Reframe::follows`] covers follow their subject in
-    /// `samples` (see [`Reframe::path`]), smoothed for `motion` and kept in frame; those without
-    /// one are centred. With `boxes` (where each title shows in the new frame), titles that don't
-    /// move by keyframes are kept inside it.
+    /// `project` in `ratio`. Clips that [`Reframe::follows`] covers (on the project's own
+    /// background) follow their subject in `samples` (see [`Reframe::path`]), smoothed for
+    /// `motion` and kept in frame; those without one are centred. A clip placed whole on Blur
+    /// covers the frame in the copy (Fill). With `boxes` (where each title shows in the new
+    /// frame), titles that don't move by keyframes are kept inside it.
     pub fn apply(
         project: &Project,
         ratio: AspectRatio,
@@ -303,14 +317,27 @@ impl Reframe {
                             .map(|a| a.display_size());
                         let title = boxes.and_then(|b| b.get(&clip.id));
                         match (source, title) {
-                            (Some(source), _) if Self::follows(clip) && source.width > 0 => {
-                                let leash = Self::leash(&clip.transform.value, frame, source);
+                            (Some(source), _)
+                                if Self::follows(clip, project.format.background)
+                                    && source.width > 0 =>
+                            {
+                                // A picture shown whole on Blur covers the frame in the copy.
+                                let covering = Clip {
+                                    transform: Keyframed::new(Transform {
+                                        fit: Fit::Fill,
+                                        ..clip.transform.value
+                                    }),
+                                    ..clip.clone()
+                                };
+                                let leash = Self::leash(&covering.transform.value, frame, source);
                                 let path = samples
                                     .get(&clip.id)
                                     .and_then(|s| Self::path(s, motion, Some(leash)))
                                     .unwrap_or_default();
                                 Clip {
-                                    transform: Self::crop_path(clip, frame, source, &path, aim),
+                                    transform: Self::crop_path(
+                                        &covering, frame, source, &path, aim,
+                                    ),
                                     ..clip.clone()
                                 }
                             }

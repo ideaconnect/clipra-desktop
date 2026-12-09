@@ -102,7 +102,7 @@ impl Reframer {
             .layers
             .iter()
             .flat_map(|l| &l.clips)
-            .filter(|c| Reframe::follows(c))
+            .filter(|c| Reframe::follows(c, project.format.background))
             .collect();
         let count = clips.len().max(1) as f32;
         for (index, clip) in clips.into_iter().enumerate() {
