@@ -642,6 +642,34 @@ fn auto_reframe_makes_a_copy_in_another_ratio() {
     );
 }
 
+/// T5: #163. On a Blur project, a video placed whole as it was added (Fit) is counted and
+/// cropped like one that covers the frame: the copy's clip covers the frame (Fill).
+#[test]
+fn auto_reframe_crops_a_blur_projects_clips() {
+    let agent = Agent::new("auto-reframe-blur");
+    agent.ok(
+        "create_project",
+        json!({
+            "name": "Lisbon weekend",
+            "aspect_ratio": "16:9",
+            "background": "blur",
+            "files": [golden("frame-numbers.mp4")]
+        }),
+    );
+    let made = agent.ok(
+        "auto_reframe",
+        json!({"aspect_ratio": "9:16", "follow": "fixed"}),
+    );
+    assert_eq!(made["state"], "done", "{made}");
+    assert_eq!(made["result"]["cropped_clips"], 1);
+    let copy = agent.project();
+    assert_eq!(copy.layers[0].clips.len(), 1);
+    assert_eq!(
+        copy.layers[0].clips[0].transform.value,
+        clipra_model::Transform::default()
+    );
+}
+
 /// MediaPipe's test portrait from the dev cache, with ONNX Runtime to find its face; `None`
 /// (with a message) without either.
 fn portrait() -> Option<String> {

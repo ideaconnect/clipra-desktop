@@ -144,7 +144,11 @@ fn followed(project: &Project, playhead: i64) -> Option<&Clip> {
         .iter()
         .rev()
         .flat_map(|l| &l.clips)
-        .find(|c| Reframe::follows(c) && playhead >= c.start_us && playhead < c.end_us())
+        .find(|c| {
+            Reframe::follows(c, project.format.background)
+                && playhead >= c.start_us
+                && playhead < c.end_us()
+        })
 }
 
 /// Where the `moved` clip's new frame shows its picture at `playhead`, on the old frame of
@@ -722,7 +726,7 @@ pub(super) fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::{ClipType, Format, Layer, MediaAsset, MediaKind, MediaRef};
+    use clipra_model::{Background, ClipType, Fit, Format, Layer, MediaAsset, MediaKind, MediaRef};
 
     /// Mobile `ReframeScreenTest.reframe`'s names: the copy is named after its format.
     #[test]
@@ -780,6 +784,67 @@ mod tests {
         let clip = followed(&project, 5_000_000).expect("the clip under the playhead");
         assert_eq!("v", clip.id);
         assert!(followed(&project, 10_000_000).is_none());
+        let samples = HashMap::from([(
+            "v".to_string(),
+            vec![(5_000_000, Some(Point::new(0.7, 0.5)))],
+        )]);
+        let copy = Reframe::apply(
+            &project,
+            AspectRatio::Portrait9x16,
+            Follow::Subject,
+            &samples,
+            Reframe::DEFAULT_MOTION,
+            None,
+        );
+        let moved = &copy.find_clip("v").unwrap().1;
+        let shown = window(
+            clip,
+            moved,
+            &project,
+            &copy,
+            Size::new(1920, 1080),
+            5_000_000,
+        );
+        let width = (9.0 / 16.0) / (16.0 / 9.0);
+        assert!((shown.right - shown.left - width).abs() < 1e-3, "{shown:?}");
+        assert!(
+            ((shown.left + shown.right) / 2.0 - 0.7).abs() < 1e-3,
+            "{shown:?}"
+        );
+        assert!(shown.top.abs() < 1e-3 && (shown.bottom - 1.0).abs() < 1e-3);
+    }
+
+    /// A 16:9 project on `background`, with a video clip placed whole as it was added
+    /// ([`MediaAsset::clip_on`]), the Blur/colour twin of [`project`].
+    fn project_on(background: Background) -> Project {
+        let mut asset = MediaAsset::new("m", "file:///nowhere/sunset.mp4", MediaKind::Video);
+        asset.width = 1920;
+        asset.height = 1080;
+        asset.duration_us = 10_000_000;
+        let clip = asset.clip_on("v", 0, background);
+        Project {
+            format: Format {
+                ratio: AspectRatio::Landscape16x9,
+                background,
+                ..Format::default()
+            },
+            media: vec![asset],
+            layers: vec![Layer {
+                clips: vec![clip],
+                ..Layer::new("L1")
+            }],
+            ..Project::new("lisbon", "Lisbon weekend")
+        }
+    }
+
+    /// T4: #163. A Blur twin of [`the_window_shows_where_the_new_frame_cuts_the_picture`]: a
+    /// clip placed whole (Fit) as it was added still follows and gives the same window.
+    #[test]
+    fn on_blur_the_window_still_follows_a_clip_added_whole() {
+        let project = project_on(Background::Blur);
+        let clip = followed(&project, 5_000_000).expect("the clip under the playhead");
+        assert_eq!("v", clip.id);
+        assert_eq!(Fit::Fit, clip.transform.value.fit);
         let samples = HashMap::from([(
             "v".to_string(),
             vec![(5_000_000, Some(Point::new(0.7, 0.5)))],

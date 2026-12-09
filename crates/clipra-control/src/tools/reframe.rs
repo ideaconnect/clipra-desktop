@@ -286,7 +286,7 @@ fn auto_reframe(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         .layers
         .iter()
         .flat_map(|l| &l.clips)
-        .filter(|c| Reframe::follows(c))
+        .filter(|c| Reframe::follows(c, project.format.background))
         .count();
     let host = call.host.clone();
     let title = format!("Auto-reframe of {} to {}", project.name, ratio.label());

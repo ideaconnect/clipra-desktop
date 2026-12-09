@@ -76,56 +76,77 @@ fn the_boards_formats_are_offered_but_never_the_projects_own() {
 #[test]
 fn only_clips_covering_the_frame_get_a_crop_path() {
     let clip = media_clip("v", ClipType::Video, 0, SEC, MediaRef::new("tram", 0, SEC));
-    assert!(Reframe::follows(&clip));
-    assert!(Reframe::follows(&Clip {
-        r#type: ClipType::Photo,
-        ..clip.clone()
-    }));
+    assert!(Reframe::follows(&clip, Background::Black));
+    assert!(Reframe::follows(
+        &Clip {
+            r#type: ClipType::Photo,
+            ..clip.clone()
+        },
+        Background::Black
+    ));
     // Picture in picture, turned, fitted, in a mosaic cell, keyframed: they keep their place.
     let transform = Transform::default();
-    assert!(!Reframe::follows(&with_transform(
-        &clip,
-        Transform {
-            scale: 0.5,
-            ..transform
-        }
-    )));
-    assert!(!Reframe::follows(&with_transform(
-        &clip,
-        Transform {
-            rotation: 5.0,
-            ..transform
-        }
-    )));
-    assert!(!Reframe::follows(&with_transform(
-        &clip,
-        Transform {
-            fit: Fit::Fit,
-            ..transform
-        }
-    )));
-    assert!(!Reframe::follows(&Clip {
-        cell: Some(1),
-        ..clip.clone()
-    }));
-    assert!(!Reframe::follows(&Clip {
-        transform: Keyframed::with_keyframes(
-            Transform::default(),
-            vec![Keyframe::new(
-                0,
-                Transform {
-                    x: 0.1,
-                    ..transform
-                }
-            )],
+    assert!(!Reframe::follows(
+        &with_transform(
+            &clip,
+            Transform {
+                scale: 0.5,
+                ..transform
+            }
         ),
-        ..clip.clone()
-    }));
-    assert!(!Reframe::follows(&Clip {
-        r#type: ClipType::Text,
-        source: None,
-        ..clip.clone()
-    }));
+        Background::Black
+    ));
+    assert!(!Reframe::follows(
+        &with_transform(
+            &clip,
+            Transform {
+                rotation: 5.0,
+                ..transform
+            }
+        ),
+        Background::Black
+    ));
+    assert!(!Reframe::follows(
+        &with_transform(
+            &clip,
+            Transform {
+                fit: Fit::Fit,
+                ..transform
+            }
+        ),
+        Background::Black
+    ));
+    assert!(!Reframe::follows(
+        &Clip {
+            cell: Some(1),
+            ..clip.clone()
+        },
+        Background::Black
+    ));
+    assert!(!Reframe::follows(
+        &Clip {
+            transform: Keyframed::with_keyframes(
+                Transform::default(),
+                vec![Keyframe::new(
+                    0,
+                    Transform {
+                        x: 0.1,
+                        ..transform
+                    }
+                )],
+            ),
+            ..clip.clone()
+        },
+        Background::Black
+    ));
+    assert!(!Reframe::follows(
+        &Clip {
+            r#type: ClipType::Text,
+            source: None,
+            ..clip.clone()
+        },
+        Background::Black
+    ));
 }
 
 #[test]
@@ -435,4 +456,225 @@ fn a_copy_in_the_new_format_follows_centres_and_keeps_titles_in() {
         title.transform,
         loose.find_clip("title").unwrap().1.transform
     );
+}
+
+fn photo() -> MediaAsset {
+    MediaAsset {
+        width: 1920,
+        height: 1080,
+        ..MediaAsset::new("sunset", "content://sunset", MediaKind::Photo)
+    }
+}
+
+/// A 16:9 project on `background`, with the video and the photo both placed whole as they
+/// were added ([`MediaAsset::clip_on`]).
+fn project_on(background: Background) -> Project {
+    let video_clip = video().clip_on("v", 0, background);
+    let photo_clip = photo().clip_on("p", 4 * SEC, background);
+    let mut project = Project::new("p", "Lisbon weekend");
+    project.format.ratio = AspectRatio::Landscape16x9;
+    project.format.background = background;
+    project.media = vec![video(), photo()];
+    project.layers = vec![Layer {
+        clips: vec![video_clip, photo_clip],
+        ..Layer::new("L1")
+    }];
+    project
+}
+
+/// T1: #163. On Blur, a video and a photo added whole (Fit) are cropped and follow the subject,
+/// the same as on a colour background.
+#[test]
+fn a_blur_projects_clips_added_whole_are_cropped_as_on_a_colour() {
+    let moving: Vec<(i64, Option<Point>)> = (0..=40)
+        .map(|i| {
+            (
+                i * Reframe::SAMPLE_US,
+                Some(Point::new(0.3 + i as f32 * 0.01, 0.5)),
+            )
+        })
+        .collect();
+    let samples = HashMap::from([("v".to_string(), moving)]);
+    let blur = project_on(Background::Blur);
+    let black = project_on(Background::Black);
+
+    let copy = Reframe::apply(
+        &blur,
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    assert_eq!(Background::Blur, copy.format.background);
+    let (_, v) = copy.find_clip("v").unwrap();
+    assert_eq!(2, v.transform.keyframes.len());
+    assert_eq!(Fit::Fill, v.transform.value.fit);
+    assert!(
+        v.transform
+            .keyframes
+            .iter()
+            .all(|k| k.value.fit == Fit::Fill)
+    );
+
+    let black_copy = Reframe::apply(
+        &black,
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    let (_, black_v) = black_copy.find_clip("v").unwrap();
+    assert_eq!(black_v.transform, v.transform);
+
+    // The photo has nothing to follow: centred, with no keyframes.
+    let (_, p) = copy.find_clip("p").unwrap();
+    assert_eq!(Keyframed::new(Transform::default()), p.transform);
+
+    // Fixed, with no samples at all, also centres with no keyframes.
+    let fixed = Reframe::apply(
+        &blur,
+        AspectRatio::Portrait9x16,
+        Follow::Fixed,
+        &HashMap::new(),
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    let (_, fixed_v) = fixed.find_clip("v").unwrap();
+    assert_eq!(Keyframed::new(Transform::default()), fixed_v.transform);
+}
+
+/// T2: #163. A clip added whole on Blur follows; the same clip moved, scaled, turned,
+/// keyframed or in a cell does not, nor does it on a colour background. A Fill clip on Blur
+/// follows as it does anywhere.
+#[test]
+fn on_blur_a_clip_added_whole_follows() {
+    let video_clip = video().clip_on("v", 0, Background::Blur);
+    let photo_clip = photo().clip_on("p", 0, Background::Blur);
+    assert!(Reframe::follows(&video_clip, Background::Blur));
+    assert!(Reframe::follows(&photo_clip, Background::Blur));
+
+    let variant = |transform: Transform| with_transform(&video_clip, transform);
+    let base = video_clip.transform.value;
+    assert!(!Reframe::follows(
+        &variant(Transform { scale: 1.5, ..base }),
+        Background::Blur
+    ));
+    assert!(!Reframe::follows(
+        &variant(Transform { scale: 0.5, ..base }),
+        Background::Blur
+    ));
+    assert!(!Reframe::follows(
+        &variant(Transform { x: 0.1, ..base }),
+        Background::Blur
+    ));
+    assert!(!Reframe::follows(
+        &variant(Transform { y: 0.1, ..base }),
+        Background::Blur
+    ));
+    assert!(!Reframe::follows(
+        &variant(Transform {
+            rotation: 90.0,
+            ..base
+        }),
+        Background::Blur
+    ));
+    assert!(!Reframe::follows(
+        &Clip {
+            transform: Keyframed::with_keyframes(base, vec![Keyframe::new(0, base)]),
+            ..video_clip.clone()
+        },
+        Background::Blur
+    ));
+    assert!(!Reframe::follows(
+        &Clip {
+            cell: Some(1),
+            ..video_clip.clone()
+        },
+        Background::Blur
+    ));
+
+    for colour in [Background::Black, Background::White, Background::Yellow] {
+        assert!(!Reframe::follows(&video_clip, colour));
+        assert!(Reframe::follows(&video().clip_on("v", 0, colour), colour));
+    }
+
+    // A Fill clip follows on Blur too.
+    assert!(Reframe::follows(
+        &video().clip_on("v", 0, Background::Black),
+        Background::Blur
+    ));
+}
+
+/// T3: #163. Through `apply`, a Fit clip on Blur that the user moved, scaled, turned or
+/// keyframed, or that sits in a cell, keeps its transform exactly, the same as a Fit clip the
+/// user placed on a colour background.
+#[test]
+fn fit_clips_the_user_placed_keep_their_place() {
+    let video_clip = video().clip_on("v", 0, Background::Blur);
+    let base = video_clip.transform.value;
+    let variants = [
+        with_transform(&video_clip, Transform { scale: 1.5, ..base }),
+        with_transform(&video_clip, Transform { scale: 0.5, ..base }),
+        with_transform(&video_clip, Transform { x: 0.1, ..base }),
+        with_transform(&video_clip, Transform { y: 0.1, ..base }),
+        with_transform(
+            &video_clip,
+            Transform {
+                rotation: 90.0,
+                ..base
+            },
+        ),
+        Clip {
+            transform: Keyframed::with_keyframes(base, vec![Keyframe::new(0, base)]),
+            ..video_clip.clone()
+        },
+        Clip {
+            cell: Some(1),
+            ..video_clip.clone()
+        },
+    ];
+    for clip in variants {
+        let mut project = project_on(Background::Blur);
+        project.layers[0].clips[0] = clip.clone();
+        let copy = Reframe::apply(
+            &project,
+            AspectRatio::Portrait9x16,
+            Follow::Fixed,
+            &HashMap::new(),
+            Reframe::DEFAULT_MOTION,
+            None,
+        );
+        let (_, moved) = copy.find_clip("v").unwrap();
+        assert_eq!(clip.transform, moved.transform, "{clip:?}");
+    }
+
+    // A Fit clip on a colour background was placed by hand, not by the app: it keeps its
+    // place too, as it does today.
+    let colour_fit_clip = with_transform(
+        &media_clip(
+            "v",
+            ClipType::Video,
+            0,
+            10 * SEC,
+            MediaRef::new("tram", 0, 10 * SEC),
+        ),
+        Transform {
+            fit: Fit::Fit,
+            ..Transform::default()
+        },
+    );
+    let mut black_project = project_on(Background::Black);
+    black_project.layers[0].clips[0] = colour_fit_clip.clone();
+    let black_copy = Reframe::apply(
+        &black_project,
+        AspectRatio::Portrait9x16,
+        Follow::Fixed,
+        &HashMap::new(),
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    let (_, moved) = black_copy.find_clip("v").unwrap();
+    assert_eq!(colour_fit_clip.transform, moved.transform);
 }

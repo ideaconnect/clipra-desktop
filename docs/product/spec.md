@@ -213,6 +213,7 @@ Screens: `Reframe`, `Reframe--square-face`.
 - Follow: Subject, Face, Fixed. Camera motion from smooth to quick. Keep titles and captions inside the frame.
 - The crop path can be adjusted later with keyframes.
 - Desktop: the same, a copy opened in the editor; the open project stays as it was (the owner kept the copy on 2026-11-30).
+- Desktop: on a Blur project, a video or photo shown whole as it was added (Fit at scale 1, not moved or turned, without transform keyframes, outside a mosaic cell) is cropped and follows like one that covers the frame; in the copy it covers the frame (Fill). A Fit clip the user scaled, moved or turned keeps its place, and so does a Fit clip on a colour background, as on mobile.
 
 ## 16. Export
 
