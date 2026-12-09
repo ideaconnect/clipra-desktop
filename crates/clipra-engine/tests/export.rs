@@ -8,7 +8,9 @@ use clipra_engine::TimelineCompositor;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_gpu::SharedDevice;
-use clipra_media::{Demuxer, HwDevice, StreamKind};
+use clipra_media::{
+    Demuxer, HwDevice, MediaError, StreamKind, VideoCodecKind, VideoEncoder, VideoEncoderConfig,
+};
 use clipra_model::export::{ExportExtra, VideoCodec};
 
 fn media(name: &str) -> PathBuf {
@@ -125,6 +127,358 @@ fn exports_every_frame_with_sound_and_can_cancel() {
     );
     assert!(matches!(cancelled, Err(ExportError::Cancelled)));
     assert!(!out.exists());
+}
+
+/// The GPU and its decoders for a test, or `None` (printed) when there is none here.
+type GpuSetup = (Arc<SharedDevice>, Option<Arc<HwDevice>>, Arc<FrameImporter>);
+
+fn gpu_and_importer() -> Option<GpuSetup> {
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => {
+            eprintln!("no GPU to test on: {e}");
+            return None;
+        }
+    };
+    let hw = HwDevice::vulkan(gpu.clone()).ok().map(Arc::new);
+    let importer = Arc::new(FrameImporter::new(gpu.clone()).unwrap());
+    Some((gpu, hw, importer))
+}
+
+/// Whether an H.264 encoder opens here at this test's frame size, decided the same way
+/// [`export`] would, never from the export under test's own error: `ExportError::Media` is
+/// also what a failed rename or a real cancel-time I/O error looks like (the skip trap).
+fn has_h264_encoder(hw: Option<&Arc<HwDevice>>) -> bool {
+    VideoEncoder::open(
+        VideoEncoderConfig {
+            codec: VideoCodecKind::H264,
+            width: 320,
+            height: 240,
+            fps: 30,
+            bitrate: 2_000_000,
+            gop: 60,
+        },
+        hw.map(|h| h.as_ref()),
+    )
+    .is_ok()
+}
+
+/// A fresh folder under the system temp dir, for a test to export real files into.
+fn export_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("clipra-export-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Mobile `ExportManagerTest.aCancelDuringTheRenderSavesNothing`.
+#[test]
+fn a_cancel_during_the_render_saves_nothing() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e1");
+    let out = dir.join("video.mp4");
+    let extras = [
+        ExportExtra::Audio,
+        ExportExtra::Cover,
+        ExportExtra::Project,
+        ExportExtra::Captions,
+    ]
+    .into_iter()
+    .collect();
+    let project = clipra_model::Project::new("p", "E1");
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras,
+        project: Some(Arc::new(project)),
+        cover_us: 500_000,
+    };
+    let control = ExportControl::default();
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &control,
+        &mut |p| {
+            if p.frames_done == 15 {
+                control.cancel();
+            }
+        },
+    );
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
+    assert!(!out.exists());
+    assert!(!dir.join("video.mp4.part").exists());
+    for extra in [
+        ExportExtra::Audio,
+        ExportExtra::Cover,
+        ExportExtra::Project,
+        ExportExtra::Captions,
+    ] {
+        assert!(!out.with_extension(extra.extension()).exists());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A cancel in the last frame's progress call: the flush and the finish steps still see it and
+/// keep nothing (#166).
+#[test]
+fn a_cancel_after_the_last_frame_saves_nothing() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e2");
+    let out = dir.join("video.mp4");
+    let extras = [
+        ExportExtra::Audio,
+        ExportExtra::Cover,
+        ExportExtra::Project,
+        ExportExtra::Captions,
+    ]
+    .into_iter()
+    .collect();
+    let project = clipra_model::Project::new("p", "E2");
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras,
+        project: Some(Arc::new(project)),
+        cover_us: 500_000,
+    };
+    let control = ExportControl::default();
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &control,
+        &mut |p| {
+            if p.frames_done == p.frames_total {
+                control.cancel();
+            }
+        },
+    );
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
+    assert!(!out.exists());
+    assert!(!dir.join("video.mp4.part").exists());
+    for extra in [
+        ExportExtra::Audio,
+        ExportExtra::Cover,
+        ExportExtra::Project,
+        ExportExtra::Captions,
+    ] {
+        assert!(!out.with_extension(extra.extension()).exists());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The output path is an existing folder: the rename fails, and no `.part` is left behind
+/// either (#166; before the fix, a failed finish or rename skipped the engine's own cleanup).
+#[test]
+fn a_failed_rename_leaves_no_partial_file() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e3");
+    let out = dir.join("video.mp4");
+    std::fs::create_dir_all(&out).unwrap();
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras: Default::default(),
+        project: None,
+        cover_us: 0,
+    };
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &ExportControl::default(),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(result, Err(ExportError::Media(MediaError::Io(_)))),
+        "{result:?}"
+    );
+    assert!(!dir.join("video.mp4.part").exists());
+    assert!(out.is_dir());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A cancel deletes only what this export wrote: an older `video.mp4` and `video.srt` keep
+/// their bytes (#166).
+#[test]
+fn a_cancel_keeps_files_the_export_did_not_write() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e4");
+    let out = dir.join("video.mp4");
+    let srt = out.with_extension("srt");
+    std::fs::write(&out, b"old video bytes").unwrap();
+    std::fs::write(&srt, b"old captions bytes").unwrap();
+    let extras = [ExportExtra::Captions].into_iter().collect();
+    let project = clipra_model::Project::new("p", "E4");
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras,
+        project: Some(Arc::new(project)),
+        cover_us: 0,
+    };
+    let control = ExportControl::default();
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &control,
+        &mut |p| {
+            if p.frames_done == 15 {
+                control.cancel();
+            }
+        },
+    );
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"old video bytes");
+    assert_eq!(std::fs::read(&srt).unwrap(), b"old captions bytes");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Mobile `ExportManagerTest.aStepThatFailsAfterTheCancelIsNoFailure`: a cancel in the last
+/// frame's progress call, and the rename would fail besides, is still reported as cancelled,
+/// not as a failure, and leaves no `.part`.
+#[test]
+fn a_step_that_fails_after_the_cancel_is_no_failure() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e5");
+    let out = dir.join("video.mp4");
+    std::fs::create_dir_all(&out).unwrap();
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras: Default::default(),
+        project: None,
+        cover_us: 0,
+    };
+    let control = ExportControl::default();
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &control,
+        &mut |p| {
+            if p.frames_done == p.frames_total {
+                control.cancel();
+            }
+        },
+    );
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
+    assert!(!dir.join("video.mp4.part").exists());
+    assert!(out.is_dir());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Mobile `ExportManagerTest.aFinishedExportKeepsItsFiles`: a cancel pressed after the thread
+/// already returned `Ok` changes nothing.
+#[test]
+fn a_finished_export_keeps_its_files() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e6");
+    let out = dir.join("video.mp4");
+    let extras = [
+        ExportExtra::Audio,
+        ExportExtra::Cover,
+        ExportExtra::Project,
+        ExportExtra::Captions,
+    ]
+    .into_iter()
+    .collect();
+    let project = clipra_model::Project::new("p", "E6");
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras,
+        project: Some(Arc::new(project)),
+        cover_us: 500_000,
+    };
+    let control = ExportControl::default();
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &control,
+        &mut |_| {},
+    );
+    let done = result.unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.exists());
+    assert_eq!(done.extras.len(), 4);
+    for (_, path) in &done.extras {
+        assert!(path.exists());
+    }
+
+    // A cancel pressed after the thread already returned changes nothing.
+    control.cancel();
+    assert!(out.exists());
+    for (_, path) in &done.extras {
+        assert!(path.exists());
+    }
+
+    std::fs::remove_file(&out).ok();
+    for (_, path) in &done.extras {
+        std::fs::remove_file(path).ok();
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Serves one file from disk, from any offset, whatever the URL.

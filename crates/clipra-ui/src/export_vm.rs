@@ -38,7 +38,7 @@ use slint::{
 };
 
 use crate::app::{Ui, post, with_ui};
-use crate::export_run::{self, Failure, failure_of};
+use crate::export_run::{self, Failure};
 use crate::labels;
 use crate::tr::{tr, tr_n, trf};
 use crate::{
@@ -1037,7 +1037,8 @@ impl ExportVm {
         self.show_status(ui);
     }
 
-    /// Cancel export: nothing is kept (the engine deletes its partial file), back to editing.
+    /// Cancel export: nothing is kept (the engine or the Export screen deletes what it wrote),
+    /// back to editing.
     fn cancel(&mut self, ui: &Rc<Ui>) {
         if let Some(run) = self.run.as_mut() {
             run.control.cancel();
@@ -1306,9 +1307,9 @@ fn finished(ui: &Rc<Ui>, result: Result<ExportResult, ExportError>) {
         }
         let watching = ui.window.get_screen() == Screen::Export
             && ui.window.global::<ExportState>().get_page() == ExportPage::Progress;
-        let note = match (run.cancelled, result) {
-            (true, _) | (_, Err(ExportError::Cancelled)) => None,
-            (false, Ok(done)) => {
+        let note = match export_run::ended(run.cancelled, result) {
+            export_run::Ended::Cancelled => None,
+            export_run::Ended::Saved(done) => {
                 log::info!(
                     "exported {} frames with {} in {:.1} s",
                     done.frames,
@@ -1332,9 +1333,7 @@ fn finished(ui: &Rc<Ui>, result: Result<ExportResult, ExportError>) {
                 }
                 Some((tr("Video saved"), name))
             }
-            (false, Err(e)) => {
-                log::warn!("export failed: {e}");
-                let failure = failure_of(&e).unwrap_or(Failure::Other);
+            export_run::Ended::Failed(failure) => {
                 x.outcome = Some(Outcome::Failed(failure));
                 if watching {
                     x.show_progress(ui);
