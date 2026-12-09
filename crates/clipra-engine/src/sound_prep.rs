@@ -16,7 +16,8 @@ use crate::sound_analysis::{SoundAnalyzer, loudness};
 use crate::voice_cleaner::{VoiceCleaner, played};
 
 /// Makes `project`'s sound ready for the export and gives it back with every normalized clip
-/// measured on what it plays. `stopped` ends the work early (the export was cancelled).
+/// measured on what it plays. `stopped` may block while the export is paused (#167, mobile
+/// `PauseGate.stopCheck`), and ends the work early once the export was cancelled.
 pub fn prepare(
     project: &Project,
     voices: &VoiceCleaner,
@@ -42,17 +43,21 @@ pub fn prepare(
     // After the voices: a reversed clip plays its cleaned voice back to front (#22).
     ReversedSounds::prepare_all(project, cache, stopped);
     analyzer.prepare(project, stopped);
-    measured(project, cache)
+    measured(project, cache, stopped)
 }
 
 /// `project` with every normalized clip (#37) measured on what the export plays: its cleaned or
 /// noise-reduced voice (#38, #39), else its original media, over the clip's own stretch. A clip
-/// that can't be measured keeps what it has.
-pub fn measured(project: &Project, cache: &MediaCache) -> Project {
+/// that can't be measured keeps what it has. `stopped` may block as [`prepare`]'s does; a stop
+/// leaves that clip and the rest of them as they are.
+pub fn measured(project: &Project, cache: &MediaCache, stopped: &dyn Fn() -> bool) -> Project {
     let mut out = project.clone();
     for clip in out.layers.iter_mut().flat_map(|l| &mut l.clips) {
         if clip.audio.loudness_target.is_none() {
             continue;
+        }
+        if stopped() {
+            break;
         }
         let Some((path, from_us, to_us)) = what_plays(project, clip, cache) else {
             continue;

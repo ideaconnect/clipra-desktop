@@ -3,6 +3,8 @@
 //!
 //! Ported from the mobile `export/ExportWork.kt`.
 
+use std::time::{Duration, Instant};
+
 use crate::clip::ClipType;
 use crate::format::Size;
 use crate::kotlin::round_to_int;
@@ -125,5 +127,51 @@ impl<F: Fn(f32) -> f32> TimeLeft<F> {
         Some(round_to_int(
             elapsed_ms as f64 * (1.0 - done) / done / 1000.0,
         ))
+    }
+}
+
+/// The clock of an export's time left (#167, mobile #319): it runs from the render's first
+/// progress, so the preparation before it (cleaned voices, reversed sounds, speech, loudness) is
+/// not render time, and pauses do not count. The caller passes the times, so it stays pure.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExportClock {
+    /// Whether the first progress came.
+    started: bool,
+    paused: bool,
+    /// The time it ran before the last pause.
+    ran: Duration,
+    /// Since when it runs: `None` before the first progress and while paused.
+    since: Option<Instant>,
+}
+
+impl ExportClock {
+    pub fn pause(&mut self, now: Instant) {
+        if let Some(since) = self.since.take() {
+            self.ran += now.saturating_duration_since(since);
+        }
+        self.paused = true;
+    }
+
+    pub fn resume(&mut self, now: Instant) {
+        if !self.paused {
+            return;
+        }
+        self.paused = false;
+        if self.started {
+            self.since = Some(now);
+        }
+    }
+
+    /// The time it has run at a progress at `now`. The first progress starts it, or the resume
+    /// after it when the export is paused then.
+    pub fn progressed(&mut self, now: Instant) -> Duration {
+        if !self.started {
+            self.started = true;
+            self.since = (!self.paused).then_some(now);
+        }
+        self.ran
+            + self
+                .since
+                .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
     }
 }

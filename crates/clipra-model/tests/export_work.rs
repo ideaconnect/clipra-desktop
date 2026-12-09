@@ -1,7 +1,9 @@
 //! The export's time left follows the work, so photos and 4K video each count (#183). Ported
 //! from the mobile `ExportWorkTest`.
 
-use clipra_model::export::work::{ExportWork, TimeLeft};
+use std::time::{Duration, Instant};
+
+use clipra_model::export::work::{ExportClock, ExportWork, TimeLeft};
 use clipra_model::{Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, Size};
 
 const SEC: i64 = 1_000_000;
@@ -144,4 +146,134 @@ fn nothing_is_shown_until_the_export_is_under_way() {
     });
     assert!(seen.iter().find(|s| s.0 >= 0.02).unwrap().1.is_some());
     assert_eq!(None, seen[0].1);
+}
+
+// M1-M4: ExportClock (#167), beside TimeLeft's own tests.
+
+/// One 50 s photo clip, exported in 1080p: `ExportWork::share` is then linear in the progress,
+/// as the issue's own check stood in for with `TimeLeft::new(|p| p)`.
+fn photo_project() -> Project {
+    let mut layer = Layer::new("L1");
+    layer.clips = vec![clip(
+        "still",
+        ClipType::Photo,
+        0,
+        MediaRef::new("photo", 0, 0),
+    )];
+    Project {
+        media: vec![asset("photo", "content://1", MediaKind::Photo, 4000, 3000)],
+        layers: vec![layer],
+        ..Project::new("p", "p")
+    }
+}
+
+/// 50 steps of the render, 1 s apart, starting at `now`: the seconds left `clock` gives at each
+/// one, from 2 % to 100 %. Drives the clock with `Instant`s advanced by hand, never a sleep.
+fn rendered<F: Fn(f32) -> f32>(
+    clock: &mut ExportClock,
+    time_left: &TimeLeft<F>,
+    now: &mut Instant,
+) -> Vec<Option<i32>> {
+    (1..=50)
+        .map(|step| {
+            *now += Duration::from_secs(1);
+            let progress = step as f32 / 50.0;
+            let elapsed_ms = clock.progressed(*now).as_millis() as i64;
+            time_left.update(elapsed_ms, progress)
+        })
+        .collect()
+}
+
+#[test]
+fn the_clock_starts_at_the_first_progress_not_at_start() {
+    let work = ExportWork::new(&photo_project(), HD);
+    let time_left = TimeLeft::new(|p| work.share(p));
+    let mut clock = ExportClock::default();
+    let mut now = Instant::now();
+
+    now += Duration::from_secs(30); // 30 s of preparation before the render's first frame.
+    clock.progressed(now); // The first progress starts the clock here, not 30 s ago.
+
+    let left = rendered(&mut clock, &time_left, &mut now);
+    assert!(close(left[0].unwrap(), 49.0, 0.25), "at 2 %: {:?}", left[0]);
+    assert!(
+        close(left[24].unwrap(), 25.0, 0.25),
+        "at 50 %: {:?}",
+        left[24]
+    );
+}
+
+#[test]
+fn a_pause_during_the_preparation_resumed_before_the_first_progress_does_not_count() {
+    let work = ExportWork::new(&photo_project(), HD);
+    let time_left = TimeLeft::new(|p| work.share(p));
+    let mut clock = ExportClock::default();
+    let mut now = Instant::now();
+
+    clock.pause(now); // Paused during the preparation, before any progress.
+    now += Duration::from_secs(30);
+    clock.resume(now); // Resumed before the render's first frame: still not started.
+    now += Duration::from_secs(5); // More preparation after the resume.
+    clock.progressed(now); // The first progress starts the clock now.
+
+    let left = rendered(&mut clock, &time_left, &mut now);
+    assert!(close(left[0].unwrap(), 49.0, 0.25), "at 2 %: {:?}", left[0]);
+    assert!(
+        close(left[24].unwrap(), 25.0, 0.25),
+        "at 50 %: {:?}",
+        left[24]
+    );
+}
+
+#[test]
+fn a_pause_while_the_first_progress_arrives_starts_the_clock_at_the_resume() {
+    let work = ExportWork::new(&photo_project(), HD);
+    let time_left = TimeLeft::new(|p| work.share(p));
+    let mut clock = ExportClock::default();
+    let mut now = Instant::now();
+
+    clock.pause(now);
+    now += Duration::from_secs(10);
+    clock.progressed(now); // A stray first progress while paused: it starts nothing yet.
+    now += Duration::from_secs(20);
+    clock.resume(now); // The clock starts here.
+
+    let left = rendered(&mut clock, &time_left, &mut now);
+    assert!(close(left[0].unwrap(), 49.0, 0.25), "at 2 %: {:?}", left[0]);
+    assert!(
+        close(left[24].unwrap(), 25.0, 0.25),
+        "at 50 %: {:?}",
+        left[24]
+    );
+}
+
+/// Desktop only (no mobile test): a pause during the render itself does not count either.
+#[test]
+fn a_pause_during_the_render_does_not_count() {
+    let work = ExportWork::new(&photo_project(), HD);
+    let time_left = TimeLeft::new(|p| work.share(p));
+    let mut clock = ExportClock::default();
+    let mut now = Instant::now();
+
+    clock.progressed(now); // The render's first frame starts the clock.
+    for _ in 1..=25 {
+        now += Duration::from_secs(1);
+        clock.progressed(now);
+    }
+    clock.pause(now); // 25 s of render done; a long pause follows.
+    now += Duration::from_secs(60);
+    clock.resume(now);
+
+    for step in 26..=50 {
+        now += Duration::from_secs(1);
+        let progress = step as f32 / 50.0;
+        let elapsed_ms = clock.progressed(now).as_millis() as i64;
+        let left = time_left.update(elapsed_ms, progress);
+        if step == 26 {
+            assert!(close(left.unwrap(), 24.0, 0.25), "at 52 %: {left:?}");
+        }
+        if step == 40 {
+            assert!(close(left.unwrap(), 10.0, 0.25), "at 80 %: {left:?}");
+        }
+    }
 }
