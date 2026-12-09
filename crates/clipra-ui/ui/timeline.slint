@@ -201,6 +201,12 @@ export component Timeline inherits Rectangle {
     private property <length> trim-start;
     private property <length> trim-end;
 
+    // The clip whose body is being dragged (-1: none; #164). The keyframe markers live in a
+    // loop of their own, after the trim handles' reach, which cannot read a clip's `drag-dx`
+    // and `drag-lane` from inside the clips loop, so while a clip is dragged its markers are
+    // hidden instead of following it (mobile does the same, Timeline.kt:778).
+    private property <int> moving-clip: -1;
+
     background: Theme.timeline-background;
     clip: true;
     accessible-role: list;
@@ -252,6 +258,13 @@ export component Timeline inherits Rectangle {
     // of any width (#100).
     pure function trim-reach(width: length) -> length {
         max(12px, min(24px, (width - 24px) / 2))
+    }
+    // The inside trim handle's reach on a clip `width` wide, capped so it stops at the Missing
+    // media label's inset (`label-left` on a selected clip) rather than reaching under the
+    // label (#164): the handle's area and the label's pointer area, drawn separately, must agree
+    // on where one ends and the other begins, so both read this function.
+    pure function trim-reach-inside(missing: bool, width: length) -> length {
+        missing ? min(16px, root.trim-reach(width)) : root.trim-reach(width)
     }
     // A trim handle of clip `i` (`width` wide in the model) dragged by `dx`: its start (`start`)
     // or its end follows, as far as 14 px short of the other end.
@@ -968,6 +981,7 @@ export component Timeline inherits Rectangle {
                                     self.moving = false;
                                     clip.drag-dx = 0;
                                     clip.drag-lane = -1;
+                                    root.moving-clip = -1;
                                 }
                             }
                             moved => {
@@ -977,6 +991,7 @@ export component Timeline inherits Rectangle {
                                 if !self.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
                                     self.moving = true;
                                     clip.drag-lane = c.lane;
+                                    root.moving-clip = i;
                                 }
                                 if self.moving {
                                     // The clip follows the pointer, so the step is measured from the press.
@@ -1099,64 +1114,6 @@ export component Timeline inherits Rectangle {
                         }
                     }
 
-                    // Keyframes on the selected clip (#21): click one to go to it, drag it to move it.
-                    // The diamond is 10 px; what takes the pointer is 24 x 24 around it (WCAG 2.5.8).
-                    if c.selected: Rectangle {
-                        for k[j] in c.keyframes: marker := Rectangle {
-                            property <length> drag-dx;
-                            x: k + self.drag-dx - 12px;
-                            y: 0;
-                            width: 24px;
-                            height: 24px;
-                            Path {
-                                x: 7px;
-                                y: 2px;
-                                width: 10px;
-                                height: 10px;
-                                viewbox-width: 10;
-                                viewbox-height: 10;
-                                commands: "M 5 0 L 10 5 L 5 10 L 0 5 Z";
-                                fill: keyframe-touch.has-hover || keyframe-touch.pressed ? Theme.accent : Theme.text-primary;
-                                stroke: Theme.background;
-                                stroke-width: 1px;
-                            }
-                            keyframe-touch := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                accessible-role: button;
-                                accessible-label: @tr("Keyframe {}", j + 1);
-                                accessible-action-default => {
-                                    root.keyframe-clicked(i, j);
-                                }
-                                property <bool> moving;
-                                moved => {
-                                    if !self.pressed {
-                                        return;
-                                    }
-                                    if !self.moving && abs(self.mouse-x - self.pressed-x) > 3px {
-                                        self.moving = true;
-                                    }
-                                    if self.moving {
-                                        marker.drag-dx += self.mouse-x - self.pressed-x;
-                                    }
-                                }
-                                pointer-event(event) => {
-                                    if event.button != PointerEventButton.left {
-                                        return;
-                                    }
-                                    if event.kind == PointerEventKind.up {
-                                        if self.moving {
-                                            root.keyframe-moved(i, j, marker.drag-dx);
-                                        } else {
-                                            root.keyframe-clicked(i, j);
-                                        }
-                                        self.moving = false;
-                                        marker.drag-dx = 0;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     // The selected clip's trim handles: a 12 px bar at each end. What takes the
                     // pointer for them comes after the clips (`TrimReach`).
                     if c.selected: Rectangle {
@@ -1260,15 +1217,93 @@ export component Timeline inherits Rectangle {
             height: root.lane-height(c.lane);
             if c.selected: trim-start-inside := TrimReach {
                 x: 0;
-                width: root.trim-reach(parent.width);
+                width: root.trim-reach-inside(c.missing, parent.width);
                 step(dx) => { root.trim-by(i, true, dx, c.width); }
                 released => { root.end-trim(i, true); }
             }
             if c.selected: trim-end-inside := TrimReach {
                 x: parent.width - self.width;
-                width: root.trim-reach(parent.width);
+                width: root.trim-reach-inside(c.missing, parent.width);
                 step(dx) => { root.trim-by(i, false, dx, c.width); }
                 released => { root.end-trim(i, false); }
+            }
+        }
+
+        // Keyframes on the selected clip (#21): click one to go to it, drag it to move it. In a
+        // loop of its own, after the trim handles' reach above and outside the clip's clipped
+        // `view`, so a marker at the clip's start or end is neither clipped away nor covered,
+        // and a press on its diamond wins over the handle underneath it (#164). Hidden while the
+        // clip is dragged by its body (`root.moving-clip`): this loop cannot read `drag-dx` and
+        // `drag-lane`, which live on the clip inside the clips loop above, so it cannot follow a
+        // moving clip (mobile hides them there too, Timeline.kt:778).
+        // The diamond is 10 px; each marker's own area stops halfway to its neighbour, so two
+        // keyframes close together do not take each other's press (`keyframe-touch` below), and
+        // is 24 x 24 around a keyframe alone at either end (WCAG 2.5.8).
+        for c[i] in root.clips: Rectangle {
+            x: root.trimmed-left(i, c.x);
+            y: root.lane-top(c.lane);
+            width: root.trimmed-width(i, c.width);
+            height: root.lane-height(c.lane);
+            if c.selected && root.moving-clip != i: Rectangle {
+                for k[j] in c.keyframes: marker := Rectangle {
+                    property <length> drag-dx;
+                    x: k + self.drag-dx - 12px;
+                    y: 0;
+                    width: 24px;
+                    height: 24px;
+                    Path {
+                        x: 7px;
+                        y: 2px;
+                        width: 10px;
+                        height: 10px;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        commands: "M 5 0 L 10 5 L 5 10 L 0 5 Z";
+                        fill: keyframe-touch.has-hover || keyframe-touch.pressed ? Theme.accent : Theme.text-primary;
+                        stroke: Theme.background;
+                        stroke-width: 1px;
+                    }
+                    keyframe-touch := TouchArea {
+                        // Stops halfway to the neighbouring keyframe (in marker coordinates),
+                        // relying on `c.keyframes` being sorted without duplicates
+                        // (`keyframe_times`, `crates/clipra-model/src/keyframes.rs`); 24 px wide
+                        // with no neighbour on that side.
+                        x: j > 0 ? max(0px, (c.keyframes[j - 1] - k) / 2 + 12px) : 0px;
+                        width: (j < c.keyframes.length - 1 ? min(24px, (c.keyframes[j + 1] - k) / 2 + 12px) : 24px) - self.x;
+                        mouse-cursor: MouseCursor.pointer;
+                        accessible-role: button;
+                        accessible-label: @tr("Keyframe {}", j + 1);
+                        accessible-action-default => {
+                            root.keyframe-clicked(i, j);
+                        }
+                        property <bool> moving;
+                        moved => {
+                            if !self.pressed {
+                                return;
+                            }
+                            if !self.moving && abs(self.mouse-x - self.pressed-x) > 3px {
+                                self.moving = true;
+                            }
+                            if self.moving {
+                                marker.drag-dx += self.mouse-x - self.pressed-x;
+                            }
+                        }
+                        pointer-event(event) => {
+                            if event.button != PointerEventButton.left {
+                                return;
+                            }
+                            if event.kind == PointerEventKind.up {
+                                if self.moving {
+                                    root.keyframe-moved(i, j, marker.drag-dx);
+                                } else {
+                                    root.keyframe-clicked(i, j);
+                                }
+                                self.moving = false;
+                                marker.drag-dx = 0;
+                            }
+                        }
+                    }
+                }
             }
         }
 

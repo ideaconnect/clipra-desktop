@@ -660,6 +660,21 @@ fn rect_of(h: &Harness, id: &str) -> Option<(f32, f32, f32, f32)> {
         })
 }
 
+/// Every keyframe marker's rect (window coordinates), sorted by `x`: the keyframes loop keeps
+/// `c.keyframes`' own sorted order (`keyframe_times`), so this matches the keyframes' order too.
+fn marker_rects(h: &Harness) -> Vec<(f32, f32, f32, f32)> {
+    let mut rects: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::marker")
+            .map(|e| {
+                let p = e.absolute_position();
+                let s = e.size();
+                (p.x, p.y, s.width, s.height)
+            })
+            .collect();
+    rects.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    rects
+}
+
 /// Two rectangles, each (x, y, width, height), share no pixel.
 fn disjoint(
     (x1, y1, w1, h1): (f32, f32, f32, f32),
@@ -1477,5 +1492,185 @@ fn missing_media_label_takes_the_press_where_it_is_drawn() {
         h.release(missing.0 + missing.2 / 2.0, missing.1 + missing.3 / 2.0);
         assert_eq!(h.events(), vec![Event::MissingClicked(0)], "{layer}");
     }
+    drop(h.ui);
+}
+
+/// A keyframe at the clip's first or last frame (#164): both are kept by `keyframe_times`
+/// (clip-local 0 and the clip's duration), and a zoom or a move across the whole clip puts one
+/// at each end. A selected 200 px clip on L1 at x 100, with keyframes at 0, 10, 100 and 200 px,
+/// at a scroll of 0 and of 40 px. Every diamond is drawn (not hidden under the trim bar), a
+/// press on it goes to that keyframe, a drag moves it, and a press on the bar below the
+/// diamonds' row still trims the clip.
+#[test]
+fn keyframes_at_the_clips_edges_take_the_pointer_over_the_trim_handles() {
+    let h = Harness::new();
+    for scroll in [0.0, 40.0] {
+        h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+            x: 100.0,
+            width: 200.0,
+            lane: 0,
+            kind: ClipKind::Video,
+            label: "clip.mp4".into(),
+            selected: true,
+            keyframes: ModelRc::new(VecModel::from(vec![0.0, 10.0, 100.0, 200.0])),
+            ..Default::default()
+        }])));
+        h.ui.set_scroll(scroll);
+        h.settle();
+
+        let markers = marker_rects(&h);
+        assert_eq!(markers.len(), 4, "scroll {scroll}: {markers:?}");
+
+        for (j, marker) in markers.iter().enumerate() {
+            // The diamond's own centre (x + 12, y + 7; see `timeline.slint`'s keyframe `Path`).
+            let (cx, cy) = (marker.0 + 12.0, marker.1 + 7.0);
+
+            // Parked away from the markers, so none is hovered: a hovered diamond turns the
+            // bar's yellow instead of its own white.
+            h.move_to(LANES_X + 600.0, L1_MIDDLE);
+            h.settle();
+            let (r, g, b) = h.pixel_rgb(cx, cy);
+            assert!(
+                r > 200 && g > 200 && b > 200,
+                "scroll {scroll}, keyframe {j}: expected the diamond's white at ({cx}, {cy}), got ({r}, {g}, {b})"
+            );
+
+            h.press(cx, cy);
+            h.release(cx, cy);
+            assert_eq!(
+                h.events(),
+                [Event::KeyframeClicked(0, j as i32)],
+                "scroll {scroll}, keyframe {j}: a click on its diamond"
+            );
+
+            h.press(cx, cy);
+            h.move_to(cx + 20.0, cy);
+            h.release(cx + 20.0, cy);
+            let events = h.events();
+            assert!(
+                matches!(events[..], [Event::KeyframeMoved(0, k, dx)] if k == j as i32 && (dx - 20.0).abs() < 1.0),
+                "scroll {scroll}, keyframe {j}: dragged 20 px: {events:?}"
+            );
+        }
+
+        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
+        let bar_y = clip.1 + 28.0;
+
+        // The left bar, 5 px in, below the diamonds' row, dragged 20 px right.
+        h.press(clip.0 + 5.0, bar_y);
+        h.move_to(clip.0 + 25.0, bar_y);
+        h.release(clip.0 + 25.0, bar_y);
+        let events = h.events();
+        assert!(
+            matches!(events[..], [Event::Trimmed(0, true, dx)] if (dx - 20.0).abs() < 1.0),
+            "scroll {scroll}: left bar below the diamonds: {events:?}"
+        );
+
+        // The right bar, 5 px before the end, dragged 20 px left.
+        h.press(clip.0 + clip.2 - 5.0, bar_y);
+        h.move_to(clip.0 + clip.2 - 25.0, bar_y);
+        h.release(clip.0 + clip.2 - 25.0, bar_y);
+        let events = h.events();
+        assert!(
+            matches!(events[..], [Event::Trimmed(0, false, dx)] if (dx + 20.0).abs() < 1.0),
+            "scroll {scroll}: right bar below the diamonds: {events:?}"
+        );
+    }
+    drop(h.ui);
+}
+
+/// The Missing media label of a selected missing clip still takes a press at its ends (#164): on
+/// `main` a press 2 px inside either end is swallowed by the trim handle's reach, which used to
+/// cover it. A click on the label, not a drag, and the handle still trims from inside its own,
+/// now capped, reach.
+#[test]
+fn missing_media_label_takes_a_press_near_its_ends_on_a_selected_clip() {
+    let h = Harness::new();
+    h.set_layers(6);
+    for lane in 0..6 {
+        let layer = format!("L{}", lane + 1);
+        h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+            x: 100.0,
+            width: 100.0,
+            lane,
+            kind: ClipKind::Video,
+            label: "sunset.mp4".into(),
+            selected: true,
+            missing: true,
+            ..Default::default()
+        }])));
+        h.settle();
+        let missing = rect_of(&h, "Timeline::missing").expect("Missing media label shown");
+        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
+        let row_y = missing.1 + missing.3 / 2.0;
+
+        h.events();
+        h.press(missing.0 + 2.0, row_y);
+        h.release(missing.0 + 2.0, row_y);
+        assert_eq!(
+            h.events(),
+            [Event::MissingClicked(0)],
+            "{layer}: 2 px inside the label's left end"
+        );
+
+        h.press(missing.0 + missing.2 - 2.0, row_y);
+        h.release(missing.0 + missing.2 - 2.0, row_y);
+        assert_eq!(
+            h.events(),
+            [Event::MissingClicked(0)],
+            "{layer}: 2 px inside the label's right end"
+        );
+
+        // The handle still trims: 6 px outside the clip's left edge, and 5 px inside it (clear
+        // of the label, which starts 16 px in on a selected clip).
+        let clip_mid_y = clip.1 + clip.3 / 2.0;
+        h.press(clip.0 - 6.0, clip_mid_y);
+        h.move_to(clip.0 - 6.0 + 20.0, clip_mid_y);
+        h.release(clip.0 - 6.0 + 20.0, clip_mid_y);
+        let events = h.events();
+        assert!(
+            matches!(events[..], [Event::Trimmed(0, true, dx)] if (dx - 20.0).abs() < 1.0),
+            "{layer}: 6 px outside the left edge: {events:?}"
+        );
+
+        h.press(clip.0 + 5.0, clip_mid_y);
+        h.move_to(clip.0 + 5.0 + 20.0, clip_mid_y);
+        h.release(clip.0 + 5.0 + 20.0, clip_mid_y);
+        let events = h.events();
+        assert!(
+            matches!(events[..], [Event::Trimmed(0, true, dx)] if (dx - 20.0).abs() < 1.0),
+            "{layer}: 5 px inside the left edge: {events:?}"
+        );
+    }
+    drop(h.ui);
+}
+
+/// The keyframe markers live in a loop of their own (#164), which cannot read a clip's own
+/// `drag-dx` and `drag-lane` while its body is dragged: they are hidden for the duration of the
+/// drag instead of lagging behind, and come back once the clip is released.
+#[test]
+fn keyframe_markers_hide_while_the_clip_is_dragged_by_its_body() {
+    let h = Harness::new();
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![TimelineClipView {
+        x: 100.0,
+        width: 200.0,
+        lane: 0,
+        kind: ClipKind::Video,
+        label: "clip.mp4".into(),
+        selected: true,
+        keyframes: ModelRc::new(VecModel::from(vec![0.0, 10.0, 100.0, 200.0])),
+        ..Default::default()
+    }])));
+    h.settle();
+    assert_eq!(marker_rects(&h).len(), 4, "before the drag");
+
+    // A point on the clip's body, clear of the handles and every marker's area.
+    h.press(LANES_X + 150.0, L1_MIDDLE);
+    h.move_to(LANES_X + 180.0, L1_MIDDLE);
+    assert_eq!(marker_rects(&h).len(), 0, "mid-drag: none should be found");
+
+    h.release(LANES_X + 180.0, L1_MIDDLE);
+    h.events();
+    assert_eq!(marker_rects(&h).len(), 4, "after the release");
     drop(h.ui);
 }
