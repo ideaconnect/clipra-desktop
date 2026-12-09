@@ -82,8 +82,10 @@ impl Reframe {
         .collect()
     }
 
-    /// Whether `clip` gets a crop path: a video or photo covering the frame, not moved by
-    /// keyframes, not turned and not in a mosaic cell. Other clips keep their place.
+    /// Whether `clip` gets a crop path on a project with `background`: a video or photo
+    /// covering the frame, or on Blur one placed whole (Fit at scale 1, not moved), since that
+    /// is the app's own placement, not the user's. Not moved by keyframes, not turned and not
+    /// in a mosaic cell. Other clips keep their place.
     pub fn follows(clip: &Clip, background: Background) -> bool {
         let transform = &clip.transform.value;
         let covers = match transform.fit {

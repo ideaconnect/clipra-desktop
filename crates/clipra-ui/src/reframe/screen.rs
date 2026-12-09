@@ -814,27 +814,13 @@ mod tests {
         assert!(shown.top.abs() < 1e-3 && (shown.bottom - 1.0).abs() < 1e-3);
     }
 
-    /// A 16:9 project on `background`, with a video clip placed whole as it was added
-    /// ([`MediaAsset::clip_on`]), the Blur/colour twin of [`project`].
+    /// A 16:9 project on `background`, built from [`project`] with its clip placed whole as it
+    /// was added ([`MediaAsset::clip_on`]).
     fn project_on(background: Background) -> Project {
-        let mut asset = MediaAsset::new("m", "file:///nowhere/sunset.mp4", MediaKind::Video);
-        asset.width = 1920;
-        asset.height = 1080;
-        asset.duration_us = 10_000_000;
-        let clip = asset.clip_on("v", 0, background);
-        Project {
-            format: Format {
-                ratio: AspectRatio::Landscape16x9,
-                background,
-                ..Format::default()
-            },
-            media: vec![asset],
-            layers: vec![Layer {
-                clips: vec![clip],
-                ..Layer::new("L1")
-            }],
-            ..Project::new("lisbon", "Lisbon weekend")
-        }
+        let mut project = project();
+        project.format.background = background;
+        project.layers[0].clips[0] = project.media[0].clip_on("v", 0, background);
+        project
     }
 
     /// T4: #163. A Blur twin of [`the_window_shows_where_the_new_frame_cuts_the_picture`]: a
