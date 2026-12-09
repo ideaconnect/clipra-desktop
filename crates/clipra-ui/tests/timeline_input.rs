@@ -1518,12 +1518,15 @@ fn keyframes_at_the_clips_edges_take_the_pointer_over_the_trim_handles() {
         h.ui.set_scroll(scroll);
         h.settle();
 
-        let markers = marker_rects(&h);
-        assert_eq!(markers.len(), 4, "scroll {scroll}: {markers:?}");
+        assert_eq!(marker_rects(&h).len(), 4, "scroll {scroll}");
 
-        for (j, marker) in markers.iter().enumerate() {
-            // The diamond's own centre (x + 12, y + 7; see `timeline.slint`'s keyframe `Path`).
-            let (cx, cy) = (marker.0 + 12.0, marker.1 + 7.0);
+        // The clip's own drawn rect, read after the scroll and `settle()`: it is 1 px in from
+        // the clip's span, so the end keyframe's centre lands 2 px past its drawn right edge.
+        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
+
+        for (j, k) in [0.0, 10.0, 100.0, 200.0].into_iter().enumerate() {
+            // The diamond's own centre: the clip's drawn left plus k, 7 px below the lane's top.
+            let (cx, cy) = (clip.0 + k, clip.1 + 7.0);
 
             // Parked away from the markers, so none is hovered: a hovered diamond turns the
             // bar's yellow instead of its own white.
@@ -1548,12 +1551,11 @@ fn keyframes_at_the_clips_edges_take_the_pointer_over_the_trim_handles() {
             h.release(cx + 20.0, cy);
             let events = h.events();
             assert!(
-                matches!(events[..], [Event::KeyframeMoved(0, k, dx)] if k == j as i32 && (dx - 20.0).abs() < 1.0),
+                matches!(events[..], [Event::KeyframeMoved(0, moved, dx)] if moved == j as i32 && (dx - 20.0).abs() < 1.0),
                 "scroll {scroll}, keyframe {j}: dragged 20 px: {events:?}"
             );
         }
 
-        let clip = rect_of(&h, "Timeline::clip").expect("clip shown");
         let bar_y = clip.1 + 28.0;
 
         // The left bar, 5 px in, below the diamonds' row, dragged 20 px right.
