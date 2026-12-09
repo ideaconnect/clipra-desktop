@@ -861,9 +861,10 @@ mod tests {
         }
     }
 
-    /// A stubbed finding that says when it starts and then holds its worker, at half way, until
-    /// `gate` opens (a face found in its one sample) or it is stopped. Not for ever: a test that
-    /// fails with the gate closed ends, its pool too.
+    /// A stubbed finding that reports half way, then says it has started, and holds its worker
+    /// until `gate` opens (a face found in its one sample) or it is stopped. The progress comes
+    /// first, so a test that has the start message reads 0.5 however late this thread runs on
+    /// (#176). Not for ever: a test that fails with the gate closed ends, its pool too.
     fn held(
         name: &'static str,
         started: &mpsc::Sender<&'static str>,
@@ -871,8 +872,8 @@ mod tests {
     ) -> impl FnOnce(&mut dyn FnMut(f32), &dyn Fn() -> bool) -> Found + Send + 'static {
         let (started, gate) = (started.clone(), gate.clone());
         move |progress, stopped| {
-            started.send(name).ok();
             progress(0.5);
+            started.send(name).ok();
             let until = std::time::Instant::now() + WAIT * 2;
             let (open, cv) = &*gate.0;
             let mut open = open.lock().unwrap();
