@@ -93,7 +93,7 @@ impl Host for LiveHost {
     }
 
     fn open(&self, project: Project) -> Result<(), HostError> {
-        on_ui(move |ui| ui.open_editor(project))
+        on_ui(move |ui| ui.open_editor(project))?.map_err(HostError::from)
     }
 
     fn close(&self) -> Result<(), HostError> {

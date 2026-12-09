@@ -5,7 +5,7 @@
 // The Rust view model fills `HomeState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, Icons, Metrics, Pressable, TextKeys } from "components/base.slint";
+import { DialogKeys, Divider, Icons, Metrics, Pressable, TextKeys, Toast } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
 import { SegmentedControl } from "components/segmented.slint";
@@ -22,6 +22,13 @@ export enum ProjectBackground { black, white, yellow, blur }
 
 // A question over Home.
 export enum HomeDialog { none, rename, delete }
+
+// What Home tells the user in a toast.
+export enum HomeMessage {
+    none,
+    // The project is open in another Clipra window, or an agent has it open (#162).
+    open-elsewhere,
+}
 
 // A project in the library grid.
 export struct ProjectCardView {
@@ -68,6 +75,9 @@ export global HomeState {
     callback rename-project(index: int);
     callback duplicate-project(index: int);
     callback delete-project(index: int);
+    // The toast; `none` hides it.
+    in property <HomeMessage> message: HomeMessage.none;
+
     // The question on screen, its title, and the name being typed for Rename.
     in property <HomeDialog> dialog: HomeDialog.none;
     in property <string> dialog-title;
@@ -957,6 +967,12 @@ export component HomeScreen inherits Rectangle {
             }
             NewProjectPanel { }
         }
+    }
+
+    if HomeState.message != HomeMessage.none: Toast {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - Theme.space-6;
+        text: HomeState.message == HomeMessage.open-elsewhere ? @tr("This project is open in another Clipra window, or an AI agent is working on it. Close it there first.") : "";
     }
 
     if HomeState.dialog == HomeDialog.rename: RenameDialog { }

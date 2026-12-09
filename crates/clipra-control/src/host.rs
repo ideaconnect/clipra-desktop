@@ -38,8 +38,20 @@ pub enum HostError {
     NoProject,
     #[error("The Clipra window closed.")]
     WindowClosed,
+    /// Another Clipra has the project open; one project has one writer (#162).
+    #[error(
+        "That project is open in another Clipra: a window, or an agent's clipra --mcp \
+         --headless. Close it there first, or work on a copy (duplicate_project)."
+    )]
+    OpenElsewhere,
     #[error("{0}")]
     Other(String),
+}
+
+impl From<clipra_engine::library::OpenElsewhere> for HostError {
+    fn from(_: clipra_engine::library::OpenElsewhere) -> Self {
+        HostError::OpenElsewhere
+    }
 }
 
 impl From<EditRejected> for HostError {
@@ -94,6 +106,8 @@ pub trait Host: Send + Sync {
     fn project(&self) -> Result<Option<Arc<Project>>, HostError>;
 
     /// Opens `project` (saved in the library) for editing, closing the one open before.
+    /// Refused while another Clipra has it open ([`HostError::OpenElsewhere`]); the one open
+    /// before then stays open.
     fn open(&self, project: Project) -> Result<(), HostError>;
 
     /// Saves and closes the open project (the window goes back to Home).

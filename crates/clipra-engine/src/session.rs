@@ -1,6 +1,7 @@
 //! An open project (docs/architecture.md, section 6): its edit history (unlimited undo, as on
 //! mobile) and autosave. Every committed edit is saved to the library shortly after, debounced,
-//! on a background thread, so a crash loses at most the last edit (roadmap M3-session).
+//! on a background thread, so a crash loses at most the last edit (roadmap M3-session). An open
+//! project is open nowhere else: the session holds its lock (#162).
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use clipra_model::{EditCommand, EditHistory, EditRejected, Project};
 
-use crate::library::Library;
+use crate::library::{Library, OpenElsewhere, ProjectLock};
 
 /// How long the project must stay unchanged before it is written.
 const QUIET: Duration = Duration::from_millis(400);
@@ -102,15 +103,21 @@ fn run(library: Library, rx: Receiver<Save>) {
 pub struct Session {
     history: EditHistory,
     autosave: Autosaver,
+    /// Let go after the autosave's last write: fields drop in this order.
+    _lock: ProjectLock,
 }
 
 impl Session {
-    /// Opens `project` for editing; edits are saved into `library`.
-    pub fn open(library: Library, project: Project) -> Self {
-        Self {
+    /// Opens `project` for editing; edits are saved into `library`. Refused while another
+    /// Clipra (a second window, an agent's `clipra --mcp --headless`) has it open, or another
+    /// session of this one: one writer per project.
+    pub fn open(library: Library, project: Project) -> Result<Self, OpenElsewhere> {
+        let lock = library.lock(&project.id)?;
+        Ok(Self {
             history: EditHistory::new(project),
             autosave: Autosaver::new(library),
-        }
+            _lock: lock,
+        })
     }
 
     pub fn project(&self) -> &Arc<Project> {
@@ -163,7 +170,7 @@ mod tests {
         let library = Library::new(AppDirs::under(&root));
         let project = Project::new(crate::library::new_id(), "Edits");
         let id = project.id.clone();
-        let mut session = Session::open(library.clone(), project);
+        let mut session = Session::open(library.clone(), project).unwrap();
         let edited = session.apply(AddLayer::new("L2")).unwrap();
         assert_eq!(edited.layers.len(), 2);
         session.flush();
@@ -173,6 +180,28 @@ mod tests {
         std::thread::sleep(QUIET * 3);
         assert_eq!(library.load(&id).unwrap().layers.len(), 1);
         drop(session);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// One writer per project (#162): a second window or a headless agent opening a project
+    /// that is open is refused, until the first closes it.
+    #[test]
+    fn a_project_opens_in_one_session_at_a_time() {
+        let root =
+            std::env::temp_dir().join(format!("clipra-session-{}", crate::library::new_id()));
+        let library = Library::new(AppDirs::under(&root));
+        let project = Project::new(crate::library::new_id(), "Once");
+        library.save(&project).unwrap();
+        let mut first = Session::open(library.clone(), project.clone()).unwrap();
+        assert!(Session::open(library.clone(), project.clone()).is_err());
+        first.apply(AddLayer::new("L2")).unwrap();
+        drop(first);
+        // Its last edit is saved before the project is let go.
+        let reopened = library.load(&project.id).unwrap();
+        assert_eq!(reopened.layers.len(), 2);
+        let second = Session::open(library.clone(), reopened).unwrap();
+        assert_eq!(second.project().layers.len(), 2);
+        drop(second);
         std::fs::remove_dir_all(root).ok();
     }
 }

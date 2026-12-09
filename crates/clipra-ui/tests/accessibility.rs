@@ -699,6 +699,9 @@ fn every_control_has_a_role_and_a_name() {
     h.set_dialog_title("Delete Lisbon weekend?".into());
     audit(&app, "Delete project", &mut problems);
     h.set_dialog(HomeDialog::None);
+    h.set_message(HomeMessage::OpenElsewhere);
+    audit(&app, "Home toast", &mut problems);
+    h.set_message(HomeMessage::None);
 
     // The end of the first run: "Free software runs on coffee" (#101). Home's own support bar
     // shares two of the question's button names, so "Not now" (unique to the question) is the

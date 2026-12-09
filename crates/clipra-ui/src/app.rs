@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use clipra_engine::cache::MediaCache;
 use clipra_engine::jobs::{Jobs, Priority};
-use clipra_engine::library::Library;
+use clipra_engine::library::{Library, OpenElsewhere};
+use clipra_engine::session::Session;
 use clipra_engine::settings::Settings;
 use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::stabilize::Stabilizer;
@@ -24,7 +25,7 @@ use crate::editor::EditorVm;
 use crate::home::HomeVm;
 use crate::models_vm::ModelsVm;
 use crate::openh264_vm::OpenH264Vm;
-use crate::{AppWindow, Screen};
+use crate::{AppWindow, HomeMessage, Screen};
 
 /// What the whole app shares: the GPU, the folders, the library, background jobs, settings.
 pub struct AppContext {
@@ -123,12 +124,34 @@ impl Ui {
     }
 
     /// Opens `project` in the editor; one open already is saved and closed first (an agent
-    /// opening another project).
-    pub fn open_editor(self: &Rc<Self>, project: clipra_model::Project) {
+    /// opening another project). Refused while another Clipra has the project open (#162):
+    /// Home says so, and the project open now stays open.
+    pub fn open_editor(
+        self: &Rc<Self>,
+        project: clipra_model::Project,
+    ) -> Result<(), OpenElsewhere> {
+        // The same project again closes first, so its lock is free.
+        let reopening = self
+            .editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| e.project().id == project.id);
+        if reopening && let Some(open) = self.editor.borrow_mut().take() {
+            open.close();
+        }
+        let session = match Session::open(self.ctx.library.clone(), project) {
+            Ok(session) => session,
+            Err(refused) => {
+                if self.window.get_screen() == Screen::Home {
+                    crate::home::say(self, HomeMessage::OpenElsewhere);
+                }
+                return Err(refused);
+            }
+        };
         if let Some(open) = self.editor.borrow_mut().take() {
             open.close();
         }
-        let editor = EditorVm::open(self, project);
+        let editor = EditorVm::open(self, session);
         *self.editor.borrow_mut() = Some(editor);
         self.window.set_screen(Screen::Editor);
         if let Some(e) = self.editor.borrow_mut().as_mut() {
@@ -136,6 +159,7 @@ impl Ui {
             e.refresh(self);
         }
         self.window.invoke_focus_shortcuts();
+        Ok(())
     }
 
     /// Refreshes what is on screen (after background work finished).
@@ -301,7 +325,10 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
         _ => None,
     };
     match (start, project) {
-        (_, Some(project)) => ui.open_editor(project),
+        // A refusal leaves Home open, which says why.
+        (_, Some(project)) => {
+            ui.open_editor(project).ok();
+        }
         (Start::Files(files), _) if !files.is_empty() => crate::home::open_files(&ui, files),
         _ if ui.ctx.settings.borrow().onboarded => crate::support::ask(&ui),
         _ => crate::onboarding::show_first_run(&ui),
