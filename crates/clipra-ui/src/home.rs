@@ -204,7 +204,7 @@ pub fn open_files(ui: &Rc<Ui>, files: Vec<PathBuf>) {
 }
 
 /// Text card's card on Home: "Day one" in the project's `background` colour, black for Blur,
-/// with words that stand out on it (#93; the mobile app makes it black whatever the background).
+/// with words that stand out on it (#93; mobile does the same since ideaconnect/clipra#335).
 fn day_one(background: Background) -> Clip {
     let mut card = Clip::new(clipra_model::random_id(), ClipType::TextCard, 0, CARD_US);
     let mut text = TextSpec::new(tr("Day one"));

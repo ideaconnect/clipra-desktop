@@ -789,11 +789,11 @@ pub struct Animation {
     pub exit: Option<String>,
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub r#loop: Option<String>,
-    /// Desktop: how long In lasts, `None` for the default (`Animations::enter_length_us`). The
-    /// mobile app ignores it.
+    /// How long In lasts, `None` for the default (`Animations::enter_length_us`). The mobile app
+    /// keeps and plays it too (ideaconnect/clipra#332).
     #[serde(default, rename = "enterUs", skip_serializing_if = "Option::is_none")]
     pub enter_us: Option<i64>,
-    /// Desktop: how long Out lasts, `None` for the default (`Animations::exit_length_us`).
+    /// How long Out lasts, `None` for the default (`Animations::exit_length_us`).
     #[serde(default, rename = "exitUs", skip_serializing_if = "Option::is_none")]
     pub exit_us: Option<i64>,
 }

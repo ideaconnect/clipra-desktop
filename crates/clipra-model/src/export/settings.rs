@@ -112,8 +112,8 @@ pub struct ExportSettings {
     pub frame_rate: FrameRate,
     pub codec: VideoCodec,
     pub quality: ExportQuality,
-    /// Custom quality (desktop): the video bitrate in Mbps, used in place of `quality`'s. The
-    /// mobile app ignores it and exports at `quality`.
+    /// Custom quality: the video bitrate in Mbps, used in place of `quality`'s. The mobile app
+    /// keeps it and exports with it too (ideaconnect/clipra#333).
     #[serde(rename = "customMbps", skip_serializing_if = "Option::is_none")]
     pub custom_mbps: Option<f64>,
     pub captions: CaptionMode,
@@ -194,7 +194,7 @@ impl ExportSettings {
         mbps.clamp(Self::CUSTOM_MBPS_MIN, Self::CUSTOM_MBPS_MAX)
     }
 
-    /// The bitrate of the `quality` preset (mobile `videoBitrate`).
+    /// The bitrate of the `quality` preset (mobile `presetMbps`).
     pub fn preset_mbps(&self) -> f64 {
         let base = match self.resolution {
             Resolution::Hd => 7.5,
