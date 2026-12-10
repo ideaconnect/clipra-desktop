@@ -781,7 +781,9 @@ pub fn video_clips_between(
 
 #[cfg(test)]
 mod tests {
-    use clipra_model::{Animation, ChromaKey, Easing, Keyframe, MaskShape, Speed, Transform};
+    use clipra_model::{
+        Animation, ChromaKey, Easing, Keyframe, MaskShape, Speed, TextSpec, Transform,
+    };
 
     use super::*;
     use crate::render::timeline::{Picture, RenderCutout, RenderLayer, RenderTransition};
@@ -1096,7 +1098,7 @@ mod tests {
     }
 
     /// #93: the Blur background fills with the lowest video or photo on screen; drawn pictures
-    /// (text, captions) and sound don't fill it.
+    /// (text, text cards, captions) and sound don't fill it.
     #[test]
     fn the_blur_background_fills_with_the_lowest_video_or_photo() {
         let caption = RenderClip::new("caption", 0, 1_000_000, RenderSource::Drawn(Picture::Blank));
@@ -1118,6 +1120,24 @@ mod tests {
         assert!(fills(&timeline(layers)).is_empty());
         // Nothing to fill with: the background's colour alone.
         assert!(fills(&blurred(Vec::new())).is_empty());
+        // A still text card is a picture too, but not one to fill with: the photo above fills.
+        let card = RenderClip::new(
+            "card",
+            0,
+            1_000_000,
+            RenderSource::Image(Picture::Text {
+                spec: Arc::new(TextSpec::new("Card")),
+                card: true,
+                width: 540,
+                height: 960,
+                motion: None,
+            }),
+        );
+        let t = blurred(vec![
+            RenderLayer::new(vec![card]),
+            RenderLayer::new(vec![photo("photo", 0, 1_000_000)]),
+        ]);
+        assert_eq!(fills(&t), [("photo".to_string(), 1.0)]);
     }
 
     /// A clip the fill shows through or beside (see-through, blended, cut out) can't hide it.
@@ -1223,6 +1243,19 @@ mod tests {
         // Turned: not upright.
         let turned = [[10.0, 0.0], [540.0, 20.0], [0.0, 960.0], [530.0, 980.0]];
         assert!(!covers(turned, None, frame));
+        // Turned half a degree: its corners reach past every edge of the frame, yet the frame's
+        // top right corner is off the picture and shows the background.
+        let half_degree = Transform {
+            scale: 1.1,
+            y: 0.05,
+            rotation: 0.5,
+            ..Transform::default()
+        };
+        assert!(!covers(
+            corners(&half_degree, None, frame, [1920, 1080]),
+            None,
+            frame
+        ));
         // In a cell, the cell is what it covers.
         let cell = Some([0.5, 0.0, 0.5, 1.0]);
         assert!(covers(box_at(270.0, 0.0, 540.0, 960.0), cell, frame));
