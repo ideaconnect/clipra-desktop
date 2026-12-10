@@ -6,8 +6,8 @@
 //! - word edges move to the pauses around them, fillers are marked, and times are in the clip's
 //!   media time.
 //!
-//! Desktop: there is no cleaned voice to hear instead of the clip's sound yet (mobile #39); the
-//! original sound is transcribed.
+//! Each clip is heard from its cleaned voice (#39) once that is ready, else from its original
+//! sound, as on the phone (`sound_of`).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,9 @@ use clipra_ml::whisper::{
 };
 use clipra_model::{Clip, Fillers, MediaAsset, Project, Transcript, Word, WordKind};
 
-use crate::import::uri_path;
+use crate::cache::MediaCache;
+use crate::resolver::DesktopResolver;
+use crate::voice_cleaner::played;
 
 const ENGLISH: &str = "en";
 const CANCEL_POLL: Duration = Duration::from_millis(100);
@@ -70,18 +72,11 @@ pub struct TranscribeRequest {
 pub fn transcribe(
     project: &Project,
     request: &TranscribeRequest,
+    cache: &MediaCache,
     on_progress: &mut dyn FnMut(f32),
     stop: &AtomicBool,
 ) -> Result<Vec<Transcript>, TranscribeError> {
-    let sources: Vec<(&Clip, &MediaAsset)> = request
-        .clip_ids
-        .iter()
-        .filter_map(|id| {
-            let (_, clip) = project.find_clip(id)?;
-            let asset = project.asset(&clip.source.as_ref()?.media_id)?;
-            asset.has_audio.then_some((clip, asset))
-        })
-        .collect();
+    let sources = sources(project, &request.clip_ids, cache);
     let total = sources
         .iter()
         .map(|(c, _)| c.duration_us)
@@ -119,9 +114,37 @@ pub fn transcribe(
     })
 }
 
+/// The clips of `clip_ids` that have sound, each with the file it is heard from ([`sound_of`]):
+/// `None` when that file is missing.
+fn sources<'a>(
+    project: &'a Project,
+    clip_ids: &[String],
+    cache: &MediaCache,
+) -> Vec<(&'a Clip, Option<PathBuf>)> {
+    clip_ids
+        .iter()
+        .filter_map(|id| {
+            let (_, clip) = project.find_clip(id)?;
+            let asset = project.asset(&clip.source.as_ref()?.media_id)?;
+            asset
+                .has_audio
+                .then(|| (clip, sound_of(clip, asset, cache)))
+        })
+        .collect()
+}
+
+/// The file `clip` is transcribed from (mobile `Transcriber.decode`): its cleaned voice (#39)
+/// once that is ready, else its original media. Noise reduction is not heard, as on the phone.
+/// A cleaned voice covers the whole media from its start, so the clip's in and out points hold
+/// in either file.
+fn sound_of(clip: &Clip, asset: &MediaAsset, cache: &MediaCache) -> Option<PathBuf> {
+    played(cache, &asset.id, clip.audio.voice_cleanup, None)
+        .or_else(|| DesktopResolver::original(asset))
+}
+
 fn run(
     whisper: &mut Whisper,
-    sources: &[(&Clip, &MediaAsset)],
+    sources: &[(&Clip, Option<PathBuf>)],
     total: i64,
     request: &TranscribeRequest,
     on_progress: &mut dyn FnMut(f32),
@@ -137,12 +160,12 @@ fn run(
     let detecting = request.language == AUTO && sources.len() > 1;
     let languages = if detecting {
         let mut heard: Vec<(String, Detection)> = Vec::new();
-        for (i, (clip, asset)) in sources.iter().enumerate() {
+        for (i, (clip, sound)) in sources.iter().enumerate() {
             if stopped() {
                 return Err(TranscribeError::Cancelled);
             }
             on_progress(DETECT_SHARE * i as f32 / sources.len() as f32);
-            if let Some(found) = detect(whisper, clip, asset).map_err(cancelled)? {
+            if let Some(found) = detect(whisper, clip, sound.as_deref()).map_err(cancelled)? {
                 heard.push((clip.id.clone(), found));
             }
         }
@@ -154,7 +177,7 @@ fn run(
     let first = if detecting { DETECT_SHARE } else { 0.0 };
     let mut before = 0i64;
     let mut transcripts = Vec::new();
-    for (clip, asset) in sources {
+    for (clip, sound) in sources {
         if stopped() {
             return Err(TranscribeError::Cancelled);
         }
@@ -165,7 +188,7 @@ fn run(
         let mut transcript = transcribe_clip(
             whisper,
             clip,
-            asset,
+            sound.as_deref(),
             language,
             request.translate,
             &mut |p| on_progress(first + (1.0 - first) * (offset + share * p)),
@@ -184,7 +207,7 @@ fn run(
 fn transcribe_clip(
     whisper: &mut Whisper,
     clip: &Clip,
-    asset: &MediaAsset,
+    sound: Option<&Path>,
     language: &str,
     translate: bool,
     on_progress: &mut dyn FnMut(f32),
@@ -196,8 +219,7 @@ fn transcribe_clip(
     let from_us = source.in_point_us;
     let to_us = source.out_point_us;
     let told = (language != AUTO).then(|| language.to_owned());
-    let Some(sound) = media_path(asset).and_then(|p| ClipSound::open(&p, from_us, to_us).ok()?)
-    else {
+    let Some(sound) = sound.and_then(|p| ClipSound::open(p, from_us, to_us).ok()?) else {
         return Ok(Transcript::new(
             clip.id.clone(),
             told.unwrap_or_default(),
@@ -297,14 +319,13 @@ fn transcribe_clip(
 fn detect(
     whisper: &mut Whisper,
     clip: &Clip,
-    asset: &MediaAsset,
+    sound: Option<&Path>,
 ) -> Result<Option<Detection>, WhisperError> {
     let Some(source) = clip.source.as_ref() else {
         return Ok(None);
     };
     let to_us = source.out_point_us.min(source.in_point_us + DETECT_US);
-    let Some(sound) =
-        media_path(asset).and_then(|p| ClipSound::open(&p, source.in_point_us, to_us).ok()?)
+    let Some(sound) = sound.and_then(|p| ClipSound::open(p, source.in_point_us, to_us).ok()?)
     else {
         return Ok(None);
     };
@@ -315,10 +336,6 @@ fn detect(
         return Ok(None);
     }
     whisper.detect_language(&samples[lead..], whisper::default_threads())
-}
-
-fn media_path(asset: &MediaAsset) -> Option<PathBuf> {
-    uri_path(&asset.uri).filter(|p| p.is_file())
 }
 
 /// Up to [`CHUNK_SAMPLES`]: what was left over from the last chunk, then fresh sound.
@@ -490,6 +507,94 @@ mod tests {
             (quiet..quiet + rate).contains(&cut),
             "cut at {cut}, quiet from {quiet}"
         );
+    }
+
+    /// #210: each clip is heard from its own cleaned voice once that is ready, else from its
+    /// original media (mobile `Transcriber.decode`); noise reduction is not heard, as on the
+    /// phone; a clip without sound is left out, and one whose file is gone hears nothing.
+    #[test]
+    fn each_clip_is_heard_from_its_cleaned_voice_once_that_is_ready() {
+        use clipra_model::{
+            AudioSettings, ClipType, Layer, MediaKind, MediaRef, VoiceCleanup, VoiceEngine,
+        };
+
+        let root = std::env::temp_dir().join(format!("clipra-heard-{}", crate::library::new_id()));
+        let cache = MediaCache::new(root.join("cache"));
+        let made = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"sound").unwrap();
+            path
+        };
+        let recorded = made(root.join("recorded.m4a"));
+        let asset = |id: &str, path: &Path, has_audio: bool| MediaAsset {
+            has_audio,
+            ..MediaAsset::new(id, crate::import::file_uri(path), MediaKind::Video)
+        };
+        let half = VoiceCleanup {
+            engine: VoiceEngine::RnNoise,
+            strength: 0.5,
+        };
+        let waiting = VoiceCleanup {
+            engine: VoiceEngine::RnNoise,
+            strength: 0.3,
+        };
+        // Made for the media already: its mix at the default strength and at half, and two
+        // noise reductions.
+        let default_mix = made(cache.voice_mix("m", VoiceCleanup::default()));
+        let half_mix = made(cache.voice_mix("m", half));
+        made(cache.voice_gated("m", Some(half), 40));
+        made(cache.voice_gated("m", None, 60));
+        let clip = |id: &str, media: &str, voice_cleanup, noise_reduction| Clip {
+            source: Some(MediaRef::new(media, 0, 1_000_000)),
+            audio: AudioSettings {
+                voice_cleanup,
+                noise_reduction,
+                ..AudioSettings::default()
+            },
+            ..Clip::new(id, ClipType::Video, 0, 1_000_000)
+        };
+        let mut project = Project::new("p", "Heard");
+        project.media = vec![
+            asset("m", &recorded, true),
+            asset("s", &recorded, false),
+            asset("g", &root.join("gone.m4a"), true),
+        ];
+        project.layers = vec![Layer {
+            clips: vec![
+                clip("plain", "m", None, None),
+                clip("cleaned", "m", Some(half), None),
+                clip("default", "m", Some(VoiceCleanup::default()), None),
+                clip("waiting", "m", Some(waiting), None),
+                clip("gated", "m", Some(half), Some(0.4)),
+                clip("noise", "m", None, Some(0.6)),
+                clip("silent", "s", Some(half), None),
+                clip("gone", "g", Some(half), None),
+            ],
+            ..Layer::new("L1")
+        }];
+        let ids: Vec<String> = [
+            "plain", "cleaned", "default", "waiting", "gated", "noise", "silent", "gone",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        let heard: Vec<(&str, Option<PathBuf>)> = sources(&project, &ids, &cache)
+            .into_iter()
+            .map(|(clip, file)| (clip.id.as_str(), file))
+            .collect();
+        assert_eq!(
+            heard,
+            vec![
+                ("plain", Some(recorded.clone())),
+                ("cleaned", Some(half_mix.clone())),
+                ("default", Some(default_mix)),
+                ("waiting", Some(recorded.clone())),
+                ("gated", Some(half_mix)),
+                ("noise", Some(recorded)),
+                ("gone", None),
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

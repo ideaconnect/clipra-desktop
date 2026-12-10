@@ -12,11 +12,15 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
+use clipra_engine::cache::MediaCache;
 use clipra_engine::import::file_uri;
 use clipra_engine::transcribe::{TranscribeError, TranscribeRequest, transcribe};
+use clipra_engine::voice_cleaner::VoiceCleaner;
 use clipra_ml::whisper::Whisper;
-use clipra_ml::{ModelCatalog, ModelStore};
-use clipra_model::{Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project};
+use clipra_ml::{ModelCatalog, ModelStore, RnNoise};
+use clipra_model::{
+    Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, VoiceCleanup, VoiceEngine,
+};
 
 /// One test at a time on the GPU.
 static GPU: Mutex<()> = Mutex::new(());
@@ -79,6 +83,13 @@ fn project(has_audio: bool) -> Project {
     project
 }
 
+/// A media cache with nothing in it, so every clip is heard from its original media.
+fn empty_cache() -> MediaCache {
+    MediaCache::new(
+        std::env::temp_dir().join(format!("clipra-transcribe-empty-{}", std::process::id())),
+    )
+}
+
 fn request(model: &(PathBuf, String), clips: &[&str], language: &str) -> TranscribeRequest {
     TranscribeRequest {
         clip_ids: clips.iter().map(|c| c.to_string()).collect(),
@@ -98,6 +109,7 @@ fn words_come_back_in_the_clips_media_time() {
     let transcripts = transcribe(
         &project(true),
         &request(&model, &["voice"], "en"),
+        &empty_cache(),
         &mut |p| progress.push(p),
         &AtomicBool::new(false),
     )
@@ -133,6 +145,7 @@ fn auto_detect_settles_the_language_of_every_clip() {
     let transcripts = transcribe(
         &project(true),
         &request(&model, &["voice", "rest"], "auto"),
+        &empty_cache(),
         &mut |_| {},
         &AtomicBool::new(false),
     )
@@ -158,6 +171,7 @@ fn clips_without_sound_are_left_out_and_a_stop_cancels() {
     let none = transcribe(
         &project(false),
         &request(&model, &["voice"], "en"),
+        &empty_cache(),
         &mut |_| {},
         &AtomicBool::new(false),
     )
@@ -166,8 +180,59 @@ fn clips_without_sound_are_left_out_and_a_stop_cancels() {
     let stopped = transcribe(
         &project(true),
         &request(&model, &["voice"], "en"),
+        &empty_cache(),
         &mut |_| {},
         &AtomicBool::new(true),
     );
     assert!(matches!(stopped, Err(TranscribeError::Cancelled)));
+}
+
+/// Mobile `aCleanedVoiceIsWhatGetsTranscribed`: the speech cleaned by RNNoise at full strength,
+/// heard by a clip of its media from 10 to 20 s.
+#[test]
+fn a_cleaned_voice_is_what_gets_transcribed() {
+    let Some(model) = tiny() else { return };
+    if !RnNoise::is_available() {
+        return println!("Skipped: built without RNNoise");
+    }
+    let _gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("clipra-transcribe-voice-{}", std::process::id()));
+    let cache = MediaCache::new(dir.join("cache"));
+    let cleanup = VoiceCleanup {
+        engine: VoiceEngine::RnNoise,
+        strength: 1.0,
+    };
+    let mut project = project(true);
+    let cleaner = VoiceCleaner::new(cache.clone(), ModelStore::new(dir.join("models")));
+    assert!(
+        cleaner
+            .prepare(&project.media[0], Some(cleanup), None, &|| false)
+            .expect("the cleaned voice")
+            .is_some()
+    );
+    let clip = &mut project.layers[0].clips[0];
+    clip.source = Some(MediaRef::new("speech", 10_000_000, 20_000_000));
+    clip.duration_us = 10_000_000;
+    clip.audio.voice_cleanup = Some(cleanup);
+
+    let transcripts = transcribe(
+        &project,
+        &request(&model, &["voice"], "en"),
+        &cache,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .expect("transcribe");
+    assert_eq!(1, transcripts.len());
+    let words = &transcripts[0].words;
+    assert!(words.len() > 10, "{} words", words.len());
+    for w in words {
+        assert!(
+            (10_000_000..=20_000_000).contains(&w.start_us),
+            "{} at {}",
+            w.text,
+            w.start_us
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }
