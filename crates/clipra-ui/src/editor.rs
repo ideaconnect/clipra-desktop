@@ -1302,14 +1302,7 @@ impl EditorVm {
             .flat_map(|g| &g.clip_ids)
             .map(String::as_str)
             .collect();
-        let partners: HashSet<&str> = project
-            .links
-            .iter()
-            .filter(|g| g.clip_ids.iter().any(|id| selected.contains(id.as_str())))
-            .flat_map(|g| &g.clip_ids)
-            .map(String::as_str)
-            .filter(|id| !selected.contains(id))
-            .collect();
+        let partners = partners_of(&project, &selection);
         let mut clips = Vec::new();
         self.clip_ids.clear();
         for (lane, layer) in project.layers.iter().enumerate() {
@@ -1875,6 +1868,22 @@ fn fill_gaps<T: Clone>(frames: Vec<Option<T>>) -> Vec<T> {
         .collect()
 }
 
+/// The clips outlined as the selection's partners: everything linked to the selected clips, as
+/// far as the links reach (#208), so the clips that move with them, without the selected ones.
+fn partners_of(project: &Project, selection: &[String]) -> HashSet<String> {
+    let mut partners = HashSet::new();
+    for id in selection {
+        // A clip already reached has the same chain as the one that reached it.
+        if !partners.contains(id) {
+            partners.extend(project.linked_chain(id));
+        }
+    }
+    for id in selection {
+        partners.remove(id);
+    }
+    partners
+}
+
 /// The right part of clip `id` split at `at_us`: the clip on its layer that starts there.
 fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
     let (layer, _) = project.find_clip(id)?;
@@ -1956,6 +1965,43 @@ mod tests {
         // No words yet: what it is.
         caption.caption = Some(clipra_model::CaptionSpec::new(Vec::new()));
         assert_eq!("Captions", label_of(&caption, None));
+    }
+
+    /// #208: a video's outline reaches the captions of its detached sound, which are linked to
+    /// the sound, not to it, as Move takes them along.
+    #[test]
+    fn the_outline_reaches_a_detached_sounds_captions() {
+        let clip = |id: &str, kind| Clip::new(id, kind, 0, 2_000_000);
+        let layer = |id: &str, clips| clipra_model::Layer {
+            clips,
+            ..clipra_model::Layer::new(id)
+        };
+        let group = |id: &str, ids: &[&str]| clipra_model::LinkGroup {
+            id: id.into(),
+            clip_ids: ids.iter().map(|s| s.to_string()).collect(),
+        };
+        let mut project = Project::new("p", "Outline");
+        project.layers = vec![
+            layer("l1", vec![clip("video", ClipType::Video)]),
+            layer("l2", vec![clip("sound", ClipType::Audio)]),
+            layer("l3", vec![clip("caption", ClipType::Caption)]),
+            layer("l4", vec![clip("other", ClipType::Video)]),
+        ];
+        project.links = vec![
+            group("g", &["video", "sound"]),
+            group("gc", &["sound", "caption"]),
+        ];
+        let outlined = |selection: &[&str]| {
+            let selection: Vec<String> = selection.iter().map(|s| s.to_string()).collect();
+            let mut ids: Vec<String> = partners_of(&project, &selection).into_iter().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(vec!["caption", "sound"], outlined(&["video"]));
+        assert_eq!(vec!["sound", "video"], outlined(&["caption"]));
+        assert_eq!(vec!["caption"], outlined(&["video", "sound"]));
+        assert!(outlined(&["video", "sound", "caption"]).is_empty());
+        assert!(outlined(&["other"]).is_empty());
     }
 
     #[test]

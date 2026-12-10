@@ -78,7 +78,8 @@ pub fn tools() -> Vec<Tool> {
             name: "move_clip",
             title: "Move clip",
             description: "Moves a clip to another time, and to another layer or a new one on \
-                top. Its linked clips move with it.",
+                top. Everything linked to it, as far as the links reach, moves with it (a \
+                detached sound and that sound's own captions too).",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -130,9 +131,11 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "delete_clips",
             title: "Delete clips",
-            description: "Deletes clips and the clips linked to them (a detached sound, \
-                auto captions, Linked). With ripple, the clips after each on its layer move up \
-                to close the gap. An id another clip's delete already took is skipped.",
+            description: "Deletes clips and everything linked to them, as far as the links \
+                reach (a detached sound and that sound's own captions, auto captions, Linked); \
+                a caption goes alone. With ripple, the clips after each on its layer, and \
+                everything linked to them, move up to close the gap. An id another clip's delete \
+                already took is skipped.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -181,8 +184,8 @@ pub fn tools() -> Vec<Tool> {
             title: "Freeze frame",
             description: "Holds a video clip's frame at a time for 2 seconds. The clip is cut \
                 there with the clips linked to it, as split_clip cuts it, and the right part, \
-                the rest of the layer and their linked clips move later. Refused less than 33 \
-                ms from either end of the clip.",
+                the rest of the layer and everything linked to them move later. Refused less \
+                than 33 ms from either end of the clip.",
             effect: Effect::Edits,
             network: false,
             schema: schema(

@@ -30,7 +30,8 @@ export struct TimelineClipView {
     duration: string,
     // In a link group: a link mark at the top right.
     linked: bool,
-    // A linked partner of the selected clip: dashed accent outline.
+    // Linked to the selected clip, as far as the links reach (it moves with it): dashed accent
+    // outline.
     partner: bool,
     // One video frame, repeated along the clip (a filmstrip), until `frames` are made. Sized to
     // the lane height.
@@ -1141,7 +1142,8 @@ export component Timeline inherits Rectangle {
                         }
                     }
 
-                    // Linked partners of the selected clip: a dashed accent outline.
+                    // Linked to the selected clip, as far as the links reach: a dashed accent
+                    // outline.
                     if c.partner && !c.selected: Rectangle {
                         property <int> across: ceil((clip.view-end - clip.view-start) / 7px) + 1;
                         property <int> first: floor(clip.view-start / 7px);

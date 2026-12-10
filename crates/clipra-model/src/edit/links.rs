@@ -27,13 +27,44 @@ impl Project {
         partners
     }
 
-    /// The clips that go with `clip` when it is deleted: its linked partners, or none for a
-    /// caption, which goes alone (#179). Copy and Cut take the same clips along (#196).
+    /// Every clip reached from `clip_id` through [`Self::linked_partners`], chained as far as
+    /// the links go, without `clip_id` itself (#208, the phone's #352): a caption linked to a
+    /// detached sound, not to its video, is reached from the video through the sound. Breadth
+    /// first, so the direct partners come first, in their order. Each link group is read once,
+    /// so a source with hundreds of captions costs no more than its groups' length.
+    pub fn linked_chain(&self, clip_id: &str) -> Vec<String> {
+        let mut seen: HashSet<&str> = HashSet::from([clip_id]);
+        let mut chain: Vec<&str> = Vec::new();
+        let mut read = vec![false; self.links.len()];
+        let mut current = clip_id;
+        let mut next = 0;
+        loop {
+            for (group, read) in self.links.iter().zip(read.iter_mut()) {
+                if *read || !group.clip_ids.iter().any(|id| id == current) {
+                    continue;
+                }
+                *read = true;
+                for id in &group.clip_ids {
+                    if seen.insert(id) {
+                        chain.push(id);
+                    }
+                }
+            }
+            let Some(id) = chain.get(next) else { break };
+            current = id;
+            next += 1;
+        }
+        chain.into_iter().map(String::from).collect()
+    }
+
+    /// The clips that go with `clip` when it is deleted: everything linked to it, as far as the
+    /// links reach ([`Self::linked_chain`], #208), or none for a caption, which goes alone
+    /// (#179). Copy and Cut take the same clips along (#196).
     pub(crate) fn taken_along(&self, clip: &Clip) -> Vec<String> {
         if clip.r#type == ClipType::Caption {
             Vec::new()
         } else {
-            self.linked_partners(&clip.id)
+            self.linked_chain(&clip.id)
         }
     }
 

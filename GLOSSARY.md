@@ -23,9 +23,9 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 - **Layer**: a track. **L1** is the bottom layer; higher layers cover lower ones; every layer plays sound. A layer has only hide, mute and lock. Never "video track" or "audio track": any content can go on any layer.
 - **Clip**: one item on a layer: Video, Photo, Text card, Text, Caption, Audio or Adjustment. A clip has a start, a duration and, for media clips, a source range (in point, out point).
 - **Adjustment clip**: a clip whose colour grade, filters and mask apply to every layer below it.
-- **Linked clips** (`LinkGroup`): clips that move and cut together, for example a video and its detached audio, or captions and their source.
+- **Linked clips** (`LinkGroup`): clips that move and cut together, for example a video and its detached audio, or captions and their source. Moves, deletes, ripples, Copy, Cut and snapping take everything linked to a clip, as far as the links reach (the **linked chain**), so a detached sound's captions go with its video.
 - **Playhead**: the current time. **Split** cuts each selected clip that the playhead crosses, at the playhead.
-- **Snap**: magnetic alignment to cuts, the playhead and beat markers. **Ripple**: deleting a clip closes its gap on its layer, and the linked clips of the clips after it move with them; a caption is deleted alone and never ripples. Trimming never ripples.
+- **Snap**: magnetic alignment to cuts, the playhead and beat markers. **Ripple**: deleting a clip closes its gap on its layer, and everything linked to the clips after it, as far as the links reach, moves with them; a caption is deleted alone and never ripples. Trimming never ripples.
 - **Transition**: an effect over a cut between two clips on one layer, with a type, duration and easing.
 - **Keyframe**: a value at a time for transform, opacity or a mask; values in between are interpolated.
 - **Speed**: a constant speed (0.25× to 4×) or a **speed ramp** (Montage, Hero, Bullet, Flash in, Flash out, Custom). Pitch is kept.

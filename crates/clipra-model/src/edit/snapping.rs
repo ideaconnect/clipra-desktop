@@ -7,7 +7,8 @@ use crate::project::Project;
 pub struct Snapping;
 
 impl Snapping {
-    /// Where edges can snap to, leaving out the dragged clip and its linked partners.
+    /// Where edges can snap to, leaving out the dragged clip and everything linked to it, as far
+    /// as the links reach (#208): they move with it.
     pub fn targets(
         project: &Project,
         playhead_us: i64,
@@ -16,7 +17,7 @@ impl Snapping {
     ) -> Vec<i64> {
         let excluded: Vec<String> = match exclude_clip_id {
             Some(id) => {
-                let mut ids = project.linked_partners(id);
+                let mut ids = project.linked_chain(id);
                 ids.push(id.to_string());
                 ids
             }
