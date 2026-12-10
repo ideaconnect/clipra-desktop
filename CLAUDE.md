@@ -34,7 +34,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 - **Generic layers.** L1 is the bottom layer. Any content can go on any layer; higher layers cover lower ones; every layer plays sound. Layers have only hide, mute and lock. Everything else is per clip.
 - **The mobile project format** (ADR 0003): read every mobile project; desktop-only fields are optional and never change `version`.
 - **Export from originals.** Proxies only where the GPU cannot decode in real time (Auto, Always, Off).
-- **License policy** (ADR 0002): only the allowlisted licenses; FFmpeg (LGPL, dynamic, no GPL parts), Slint (royalty-free license, attribution in About) and downloaded MPL model data are the only exceptions. `cargo deny check` must pass. Add every dependency to `docs/third-party.md`.
+- **License policy** (ADR 0002): only the allowlisted licenses, and the exceptions ADR 0002 reviewed, on its conditions: FFmpeg (LGPL, dynamic, no GPL parts), Slint (royalty-free license, attribution in About), downloaded MPL model data, Eigen (MPL-2.0, only inside the ONNX Runtime library we ship, built with `EIGEN_MPL2_ONLY`) and SVT-AV1 (BSD-3-Clause-Clear with the AOM patent license, linked dynamically by our FFmpeg). `cargo deny check` must pass. Add every dependency to `docs/third-party.md`.
 
 ## Coding rules
 
