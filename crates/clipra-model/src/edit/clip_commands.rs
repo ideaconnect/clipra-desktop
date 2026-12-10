@@ -366,7 +366,7 @@ impl EditCommand for DeleteClip {
                 .clone()
                 .remove_clips(&HashSet::from([self.clip_id.clone()]));
         }
-        let mut gone = id_set(&project.linked_partners(&self.clip_id));
+        let mut gone = id_set(&project.taken_along(clip));
         gone.insert(self.clip_id.clone());
         let removed = project.clone().remove_clips(&gone)?;
         if !self.ripple {

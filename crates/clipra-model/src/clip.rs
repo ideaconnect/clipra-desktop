@@ -61,7 +61,8 @@ pub struct Clip {
     /// For a still made by Freeze frame: the part of the media the left part of the cut plays,
     /// up to the held frame. The still is steadied over that part, so it keeps the steadied look
     /// of the frame it holds (#143, mobile #318). Copies of a still keep it (the halves of a
-    /// split, a duplicate, Extract audio's sound clip); every other clip has `None`.
+    /// split, a duplicate, Extract audio's sound clip, a pasted copy); every other clip has
+    /// `None`.
     #[serde(
         default,
         rename = "frozenFrom",
