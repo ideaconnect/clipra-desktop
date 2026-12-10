@@ -178,8 +178,9 @@ fn clips_are_animated_and_split_keeps_each_end() {
     );
 }
 
-/// Desktop: In and Out last as long as they are set to, at most half the clip when it goes both
-/// ways and at most the whole clip when it goes one way; unset, they keep mobile's 0.6 s.
+/// In and Out last as long as they are set to, at most half the clip when it goes both ways and
+/// at most the whole clip when it goes one way; unset, they last the default 0.6 s. Mobile does
+/// the same since ideaconnect/clipra#332.
 #[test]
 fn in_and_out_last_as_long_as_they_are_set_to() {
     let fade = Animation {
@@ -239,8 +240,8 @@ fn a_length_is_kept_to_what_the_clip_has_room_for() {
     assert_eq!(Some(100_000), too_short.exit_us);
 }
 
-/// The lengths are desktop fields: written only when set, so a mobile project reads and writes
-/// as it did.
+/// The lengths are written only when set, as on mobile since ideaconnect/clipra#332, so a
+/// project without them reads and writes as it did.
 #[test]
 fn lengths_are_saved_only_when_set() {
     let plain = animation(Some("fade"), None, None);

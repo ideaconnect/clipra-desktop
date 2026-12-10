@@ -118,8 +118,8 @@ fn the_first_export_starts_from_the_defaults() {
     );
 }
 
-/// Desktop: Custom quality is the bitrate typed, whatever the codec, resolution and frame rate,
-/// kept between 0.5 and 200 Mbps.
+/// Custom quality is the bitrate typed, whatever the codec, resolution and frame rate, kept
+/// between 0.5 and 200 Mbps. Mobile does the same since ideaconnect/clipra#333.
 #[test]
 fn a_custom_bitrate_is_the_one_typed() {
     let settings = ExportSettings {
@@ -147,8 +147,8 @@ fn a_custom_bitrate_is_the_one_typed() {
     assert!(near(0.5, custom(f64::NAN).video_mbps()));
 }
 
-/// Custom is a desktop field: written only when set, and a mobile project without it reads as
-/// its preset.
+/// Custom is written only when set, as on mobile since ideaconnect/clipra#333, and a project
+/// without it reads as its preset.
 #[test]
 fn a_custom_bitrate_is_saved_only_when_set() {
     let preset = serde_json::to_value(ExportSettings::default()).unwrap();

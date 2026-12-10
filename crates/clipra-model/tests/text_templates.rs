@@ -259,8 +259,8 @@ fn the_built_ins_are_the_boards_six() {
     );
 }
 
-/// Desktop (#93): the project's background is the default colour of text cards, as the spec
-/// says; the mobile app makes every card black.
+/// #93: the project's background is the default colour of text cards, as the spec says; mobile
+/// does the same since ideaconnect/clipra#335.
 #[test]
 fn the_text_card_takes_the_projects_background_with_words_that_stand_out() {
     let cases = [
