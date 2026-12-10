@@ -413,8 +413,13 @@ mod tests {
                 },
             );
         }
-        assert_eq!(Ok("a"), runs.recv_timeout(WAIT));
-        assert_eq!(Ok("b"), runs.recv_timeout(WAIT));
+        // "a" and "b" run at once on two workers, so either can report first.
+        let mut first_two = vec![
+            runs.recv_timeout(WAIT).unwrap(),
+            runs.recv_timeout(WAIT).unwrap(),
+        ];
+        first_two.sort_unstable();
+        assert_eq!(vec!["a", "b"], first_two);
         assert!(runs.recv_timeout(Duration::from_millis(100)).is_err());
         gate.open();
         assert_eq!(Ok("c"), runs.recv_timeout(WAIT));
