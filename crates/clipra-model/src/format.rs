@@ -170,6 +170,13 @@ impl FrameRate {
             FrameRate::Fps60 => 60,
         }
     }
+
+    /// One frame of this rate, in microseconds, rounded up (#184). Rounded down, a step from a
+    /// clip's edge would land 1 µs short of [`crate::MIN_CLIP_US`], the first place Split works.
+    pub const fn frame_us(self) -> i64 {
+        let fps = self.fps() as i64;
+        (1_000_000 + fps - 1) / fps
+    }
 }
 
 /// Fills empty space and is the default colour of text cards. Blur fills it with the lowest
@@ -294,6 +301,14 @@ mod tests {
                 assert_eq!(s.height % 2, 0);
             }
         }
+    }
+
+    /// Rounded up (#184): rounded down, a step of [`FrameRate::Fps30`] from a clip's edge would
+    /// land 1 µs short of [`crate::MIN_CLIP_US`].
+    #[test]
+    fn frame_us_rounds_up_so_a_step_never_falls_short_of_a_frame() {
+        let steps: Vec<_> = FrameRate::ALL.iter().map(|r| r.frame_us()).collect();
+        assert_eq!(vec![41_667, 40_000, 33_334, 20_000, 16_667], steps);
     }
 
     #[test]

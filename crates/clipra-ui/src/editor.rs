@@ -409,8 +409,9 @@ impl EditorVm {
         self.settle();
     }
 
-    pub(crate) fn frame_us(&self) -> i64 {
-        1_000_000 / self.project().format.frame_rate.fps().max(1) as i64
+    /// Where Next frame and Right (`forward`), or Previous frame and Left, move the playhead.
+    pub(crate) fn frame_step(&self, forward: bool) -> i64 {
+        frame_step(&self.project(), self.playhead(), forward)
     }
 
     /// The cuts (clip starts and ends) of the project, in order.
@@ -775,8 +776,8 @@ impl EditorVm {
             }
             _ if is(Key::LeftArrow) && shift => self.seek_in_view(ui, self.playhead() - 1_000_000),
             _ if is(Key::RightArrow) && shift => self.seek_in_view(ui, self.playhead() + 1_000_000),
-            _ if is(Key::LeftArrow) => self.seek_in_view(ui, self.playhead() - self.frame_us()),
-            _ if is(Key::RightArrow) => self.seek_in_view(ui, self.playhead() + self.frame_us()),
+            _ if is(Key::LeftArrow) => self.seek_in_view(ui, self.frame_step(false)),
+            _ if is(Key::RightArrow) => self.seek_in_view(ui, self.frame_step(true)),
             _ if is(Key::Home) => self.seek_in_view(ui, 0),
             _ if is(Key::End) => self.seek_in_view(ui, self.project().duration_us()),
             _ if is(Key::UpArrow) => {
@@ -1770,8 +1771,8 @@ pub fn bind(ui: &Rc<Ui>) {
         })
     });
     state.on_play_pause(|| with_editor(|e, _| e.play_pause()));
-    state.on_previous_frame(|| with_editor(|e, _| e.seek(e.playhead() - e.frame_us())));
-    state.on_next_frame(|| with_editor(|e, _| e.seek(e.playhead() + e.frame_us())));
+    state.on_previous_frame(|| with_editor(|e, _| e.seek(e.frame_step(false))));
+    state.on_next_frame(|| with_editor(|e, _| e.seek(e.frame_step(true))));
     state.on_preview_zoom_clicked(|| {});
     state.on_full_screen(|| with_editor(|e, ui| e.toggle_full_screen(ui)));
     state.on_compare_held(|on| {
@@ -1862,6 +1863,14 @@ fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
         .map(|c| c.id.clone())
 }
 
+/// The playhead `t` one frame of `project`'s frame rate on (`forward`) or back: Next frame and
+/// Right, Previous frame and Left (#184). [`clipra_model::FrameRate::frame_us`] rounds the frame
+/// up, so a step from a clip's edge lands where Split works.
+fn frame_step(project: &Project, t: i64, forward: bool) -> i64 {
+    let frame_us = project.format.frame_rate.frame_us();
+    if forward { t + frame_us } else { t - frame_us }
+}
+
 /// Every clip id on the unlocked layers, layer by layer (Ctrl+A).
 fn select_all(project: &Project) -> Vec<String> {
     project
@@ -1917,6 +1926,29 @@ mod tests {
             .unwrap();
         let next = right_part(&again, &right, 7_000_000).unwrap();
         assert_eq!(7_000_000, again.find_clip(&next).unwrap().1.start_us);
+    }
+
+    /// #184: one Next frame (or Right) from a clip's start, and one Previous frame (or Left) from
+    /// its end, land where Split works. At 60 fps it takes two steps.
+    #[test]
+    fn a_frame_step_from_a_clip_edge_lands_where_split_works() {
+        let mut layer = clipra_model::Layer::new("l1");
+        layer.clips = vec![Clip::new("v", ClipType::Video, 2_000_000, 4_000_000)];
+        let mut project = Project::new("p", "Frames");
+        project.layers = vec![layer];
+        let clip = project.layers[0].clips[0].clone();
+        let (start, end) = (clip.start_us, clip.end_us());
+        let splits = |t| SplitClip::can_split(&clip, t);
+
+        assert_eq!(clipra_model::FrameRate::Fps30, project.format.frame_rate);
+        assert!(splits(frame_step(&project, start, true)));
+        assert!(splits(frame_step(&project, end, false)));
+
+        project.format.frame_rate = clipra_model::FrameRate::Fps60;
+        let once = |t, forward| frame_step(&project, t, forward);
+        assert!(!splits(once(start, true)));
+        assert!(splits(once(once(start, true), true)));
+        assert!(splits(once(once(end, false), false)));
     }
 
     fn photo(id: &str) -> MediaAsset {

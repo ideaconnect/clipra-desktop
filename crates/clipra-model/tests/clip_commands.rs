@@ -286,6 +286,16 @@ fn a_clip_can_be_split_only_a_frame_inside_it() {
     assert!(SplitClip::can_split(&c, 500_000));
 }
 
+/// The default frame rate's frame lands exactly on the first place Split works (#184).
+#[test]
+fn a_frame_at_thirty_fps_lands_where_split_works() {
+    let project = captioned();
+    let talk = clip(&project, "talk");
+    let frame_us = FrameRate::Fps30.frame_us();
+    assert!(SplitClip::can_split(talk, talk.start_us + frame_us));
+    assert!(SplitClip::can_split(talk, talk.end_us() - frame_us));
+}
+
 /// The other side of
 /// [`a_partner_the_cut_barely_misses_goes_with_the_part_it_mostly_plays_in`]: a partner that
 /// ends just after the cut is not split either, but its middle is before the cut, so it stays.
