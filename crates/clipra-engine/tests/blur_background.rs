@@ -156,6 +156,21 @@ fn check_fill(what: &str, frame: &Image, top: f32, bottom: f32) {
             "{what}: the fill's middle at row {y} is {:?}, not a mix",
             frame.rgb(w / 2, y)
         );
+        // Still mixed a twenty-seventh of the width from the middle (about three quarters of the
+        // blur's deviation). The middle alone doesn't show the blur: the small texture drawn back
+        // up mixes it too, but without the blur these show the picture's own colours.
+        let [r, _, b] = frame.rgb(w / 2 - w / 27, y);
+        assert!(
+            (150..=218).contains(&r) && (42..=110).contains(&b),
+            "{what}: the fill left of the middle at row {y} is {:?}, not blurred",
+            frame.rgb(w / 2 - w / 27, y)
+        );
+        let [r, _, b] = frame.rgb(w / 2 + w / 27, y);
+        assert!(
+            (42..=120).contains(&r) && (140..=208).contains(&b),
+            "{what}: the fill right of the middle at row {y} is {:?}, not blurred",
+            frame.rgb(w / 2 + w / 27, y)
+        );
     }
 }
 
@@ -322,6 +337,20 @@ fn a_mosaic_cell_fills_with_its_own_picture() {
     check_fill("top cell", &top_cell, top, 1.0 - top);
     for (x, y) in [(20, 340), (180, 480), (340, 630)] {
         near("the empty cell", frame.rgb(x, y), [0, 0, 0], 2);
+    }
+    // The fill covers its cell, not the frame: below the picture (rows 59 to 261) the cell shows
+    // the bottom quarters, which a fill drawn over the frame and cut to the cell leaves out.
+    // Every point is at least 130 px from a line between two quarters, so the blur does not
+    // reach it (as in `the_fill_follows_the_clips_flip_and_turn`).
+    let quarters = render_once(gpu, &drawn_quartered(&blur, 360, 640), 500_000);
+    for (what, x, y, colour) in [
+        ("above, left", 40, 30, RED),
+        ("above, right", 320, 30, GREEN),
+        ("below, left", 40, 295, BLUE),
+        ("below, right", 320, 295, YELLOW),
+    ] {
+        let what = format!("the cell's fill {what}");
+        near(&what, quarters.rgb(x, y), colour, 12);
     }
 }
 
