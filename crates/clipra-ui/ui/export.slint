@@ -491,11 +491,15 @@ component SettingsPage inherits Rectangle {
 
     // The offer comes and goes with the codec (#165): when it goes while it has the keyboard
     // (Cancel, or Turn on OpenH264 making it unneeded), the shortcuts take it back, same as the
-    // preview's compare button (#90). Kept outside every spaced layout, like `compare-fallback`
-    // and `zoom-fallback` in editor.slint: a 0 x 0 sibling inside one still counts for its
-    // spacing and would move the codec column's options down.
+    // preview's compare button (#90). Custom's Bitrate field does the same when a click on
+    // another Quality takes it away while it has the keyboard (#207). Kept outside every spaced
+    // layout, like `compare-fallback` and `zoom-fallback` in editor.slint: a 0 x 0 sibling
+    // inside one still counts for its spacing and would move the column's options down.
     openh264-fallback := FocusFallback {
         shown: ExportState.codec-needs-openh264;
+    }
+    bitrate-fallback := FocusFallback {
+        shown: ExportState.quality == 3;
     }
 
     VerticalLayout {
@@ -727,13 +731,21 @@ component SettingsPage inherits Rectangle {
                                 ExportState.quality-changed(i);
                             }
                         }
-                        // Custom: the video bitrate, typed.
+                        // Custom: the video bitrate, typed. It counts as it is typed (#207), as
+                        // on the phone: a click on Export or 4K takes no keyboard, so a number
+                        // that waited for Enter would not count yet. When another Quality
+                        // takes the field away while it has the keyboard, the shortcuts take it
+                        // back (`bitrate-fallback`, declared above, outside this spaced layout).
                         if ExportState.quality == 3: NumericField {
                             label: @tr("Bitrate");
                             value: ExportState.custom-mbps;
                             unit: @tr("Mbps");
+                            live: true;
                             edited(text) => {
                                 ExportState.custom-mbps-edited(text);
+                            }
+                            changed has-keyboard => {
+                                bitrate-fallback.focused = self.has-keyboard;
                             }
                         }
                     }
