@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use clipra_engine::export::{
-    ExportControl, ExportError, ExportProgress, ExportResult, ExportServices, as_mp4, codec_kind,
-    export_project, file_name, free_path,
+    ExportControl, ExportError, ExportProgress, ExportResult, ExportServices, codec_kind,
+    export_project, file_name, free_export_path, picked_path,
 };
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
@@ -77,7 +77,9 @@ pub fn tools() -> Vec<Tool> {
                     (
                         "path",
                         string(
-                            "The file (absolute; default: the export folder, named after the project)",
+                            "The file (absolute; an .mp4 of exactly this name is replaced; when \
+                             .mp4 had to be added and that name is taken, a number is added; \
+                             default: the export folder, named after the project)",
                         ),
                     ),
                     (
@@ -361,11 +363,11 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             if !path.is_absolute() {
                 return Err("path must be absolute.".into());
             }
-            as_mp4(path)
+            picked_path(path, &settings.saved_extras(&project), Path::exists)
         }
-        None => free_path(
-            &engine.dirs.exports(),
-            &file_name(&project.name),
+        None => free_export_path(
+            engine.dirs.exports().join(file_name(&project.name)),
+            &settings.saved_extras(&project),
             Path::exists,
         ),
     };

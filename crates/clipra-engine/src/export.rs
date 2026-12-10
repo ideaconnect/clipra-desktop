@@ -47,6 +47,8 @@ pub enum ExportError {
     Gpu(String),
     #[error("cancelled")]
     Cancelled,
+    #[error("the output file is one of the project's originals")]
+    ReplacesOriginal,
 }
 
 /// Pause, resume and cancel, shared with the export thread.
@@ -428,7 +430,13 @@ fn save_extras(
         if cancelled() {
             break;
         }
-        let path = request.out.with_extension(extra.extension());
+        let plain = request.out.with_extension(extra.extension());
+        let folder = plain.parent().unwrap_or_else(|| Path::new(""));
+        let name = plain
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let path = free_path(folder, &name, Path::exists);
         let result: Result<bool, String> = match extra {
             ExportExtra::Captions => match &request.project {
                 Some(p) => std::fs::write(&path, Srt::write(&Srt::cues(p)))
@@ -456,7 +464,14 @@ fn save_extras(
                 saved.push((*extra, path));
             }
             Ok(false) => {}
-            Err(e) => log::warn!("export extra {extra:?}: {e}"),
+            Err(e) => {
+                log::warn!("export extra {extra:?}: {e}");
+                if let Err(e) = std::fs::remove_file(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("can't delete {}: {e}", path.display());
+                }
+            }
         }
     }
     saved
@@ -511,6 +526,9 @@ pub fn export_project(
     control: &ExportControl,
     progress: &mut dyn FnMut(ExportProgress),
 ) -> Result<ExportResult, ExportError> {
+    if is_original(project, &out) {
+        return Err(ExportError::ReplacesOriginal);
+    }
     let resolver = DesktopResolver::new(services.cache.clone(), services.luts, Purpose::Export);
     let drawn = settings.drawn(project);
     // The timeline reads the camera motion from the cache only: a stabilized clip whose media
@@ -606,6 +624,34 @@ pub fn free_path(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> Pa
         .unwrap_or(first)
 }
 
+/// `out` (an `.mp4`), numbered when it or one of `extras`' plain names next to it is taken: as
+/// [`free_path`], but a name is free only when the video and every extra are (#158, so an export
+/// never overwrites an extra by numbering only the video).
+pub fn free_export_path(
+    out: PathBuf,
+    extras: &BTreeSet<ExportExtra>,
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let is_free = |path: &Path| {
+        !taken(path)
+            && extras
+                .iter()
+                .all(|e| !taken(&path.with_extension(e.extension())))
+    };
+    if is_free(&out) {
+        return out;
+    }
+    let folder = out.parent().unwrap_or_else(|| Path::new(""));
+    let stem = out
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (1..)
+        .map(|n| folder.join(format!("{stem} ({n}).mp4")))
+        .find(|path| is_free(path))
+        .unwrap_or(out)
+}
+
 /// `path` as an MP4: the extension added when there is none, and put in place of another video
 /// container's.
 pub fn as_mp4(path: PathBuf) -> PathBuf {
@@ -623,9 +669,41 @@ pub fn as_mp4(path: PathBuf) -> PathBuf {
     }
 }
 
+/// `picked` as the Save dialog returned it, made free the same way a default name is only when
+/// `as_mp4` changed it: the dialog asked about `picked` exactly, not about the name `as_mp4`
+/// would turn it into, so a `picked` that `as_mp4` leaves unchanged is used as it is, even when
+/// it is taken (#158).
+pub fn picked_path(
+    picked: PathBuf,
+    extras: &BTreeSet<ExportExtra>,
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let mp4 = as_mp4(picked.clone());
+    if mp4 == picked {
+        mp4
+    } else {
+        free_export_path(mp4, extras, taken)
+    }
+}
+
+/// Whether `out` is one of `project`'s own originals, compared after `canonicalize` so a
+/// relative path or one reached through a symlink still matches (#158); `false` when nothing is
+/// at `out` yet.
+pub fn is_original(project: &Project, out: &Path) -> bool {
+    let Ok(out) = std::fs::canonicalize(out) else {
+        return false;
+    };
+    project
+        .media
+        .iter()
+        .filter_map(DesktopResolver::original)
+        .any(|original| std::fs::canonicalize(original).is_ok_and(|p| p == out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_model::{MediaAsset, MediaKind};
 
     #[test]
     fn written_deletes_what_it_holds_unless_kept() {
@@ -648,6 +726,121 @@ mod tests {
         Written(vec![a.clone(), b.clone()]).keep();
         assert!(a.exists());
         assert!(b.exists());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// T1: a picked name is numbered when the dialog changed it (#158); the dialog's own `.mp4`
+    /// answer is used as it is even when it is taken.
+    #[test]
+    fn a_renamed_pick_is_made_free() {
+        let folder = Path::new("videos");
+        let taken = [folder.join("trip.mp4")];
+        let is_taken = |p: &Path| taken.iter().any(|t| t == p);
+        let no_extras = BTreeSet::new();
+        assert_eq!(
+            picked_path(folder.join("trip"), &no_extras, is_taken),
+            folder.join("trip (1).mp4")
+        );
+        assert_eq!(
+            picked_path(folder.join("trip.mov"), &no_extras, is_taken),
+            folder.join("trip (1).mp4")
+        );
+        assert_eq!(
+            picked_path(folder.join("trip.mp4"), &no_extras, is_taken),
+            folder.join("trip.mp4")
+        );
+        assert_eq!(
+            picked_path(folder.join("trip"), &no_extras, |_| false),
+            folder.join("trip.mp4")
+        );
+        assert_eq!(
+            picked_path(folder.join("trip v1.2"), &no_extras, |_| false),
+            folder.join("trip v1.2.mp4")
+        );
+    }
+
+    /// T2: a renamed pick is also made free when it is an extra's name that is taken, not the
+    /// video's own.
+    #[test]
+    fn a_renamed_pick_counts_a_taken_extra_too() {
+        let folder = Path::new("videos");
+        let taken = [folder.join("trip.srt")];
+        let is_taken = |p: &Path| taken.iter().any(|t| t == p);
+        let captions = [ExportExtra::Captions].into_iter().collect();
+        assert_eq!(
+            picked_path(folder.join("trip"), &captions, is_taken),
+            folder.join("trip (1).mp4")
+        );
+        assert_eq!(
+            picked_path(folder.join("trip.mp4"), &captions, is_taken),
+            folder.join("trip.mp4")
+        );
+    }
+
+    /// T3: a default name is free only when the video and every extra it would save are.
+    #[test]
+    fn a_default_name_counts_its_extras_too() {
+        let folder = Path::new("videos");
+        let out = folder.join("day-one.mp4");
+        let cover = [ExportExtra::Cover].into_iter().collect();
+        let captions = [ExportExtra::Captions].into_iter().collect();
+        let no_extras = BTreeSet::new();
+
+        let jpg_taken = [folder.join("day-one.jpg")];
+        let jpg_is_taken = |p: &Path| jpg_taken.iter().any(|t| t == p);
+        assert_eq!(
+            free_export_path(out.clone(), &cover, jpg_is_taken),
+            folder.join("day-one (1).mp4")
+        );
+        assert_eq!(
+            free_export_path(out.clone(), &no_extras, jpg_is_taken),
+            folder.join("day-one.mp4")
+        );
+
+        let srt_taken = [folder.join("day-one.srt"), folder.join("day-one (1).srt")];
+        let srt_is_taken = |p: &Path| srt_taken.iter().any(|t| t == p);
+        assert_eq!(
+            free_export_path(out.clone(), &captions, srt_is_taken),
+            folder.join("day-one (2).mp4")
+        );
+
+        let mp4_taken = [folder.join("day-one.mp4")];
+        let mp4_is_taken = |p: &Path| mp4_taken.iter().any(|t| t == p);
+        assert_eq!(
+            free_export_path(out.clone(), &captions, mp4_is_taken),
+            folder.join("day-one (1).mp4")
+        );
+
+        assert_eq!(
+            free_export_path(out, &captions, |_| false),
+            folder.join("day-one.mp4")
+        );
+    }
+
+    /// T4: an output is one of the project's originals when it canonicalizes to the same file,
+    /// however it is spelled; never for a file the project doesn't list, or for nothing at all.
+    #[test]
+    fn originals_are_matched_after_canonicalize() {
+        let dir = std::env::temp_dir().join(format!("clipra-is-original-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let clip = dir.join("clip.mp4");
+        let other = dir.join("other.mp4");
+        std::fs::write(&clip, b"v").unwrap();
+        std::fs::write(&other, b"v").unwrap();
+        let asset = MediaAsset::new("m", crate::import::file_uri(&clip), MediaKind::Video);
+        let project = Project {
+            media: vec![asset],
+            ..Project::new("p", "P")
+        };
+
+        assert!(is_original(&project, &clip));
+        assert!(is_original(
+            &project,
+            &dir.join("sub").join("..").join("clip.mp4")
+        ));
+        assert!(!is_original(&project, &other));
+        assert!(!is_original(&project, &dir.join("gone.mp4")));
 
         std::fs::remove_dir_all(&dir).ok();
     }

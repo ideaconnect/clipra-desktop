@@ -134,6 +134,8 @@ Before the first frame, the export makes ready what the background work has not 
 
 The time-left clock (`clipra_model::export::work::ExportClock`) starts at the render's first progress, not with the run, so the preparation is not counted as render time; pauses before or during the render do not count either.
 
+An export never overwrites a file the user did not pick in the Save dialog (#158): a default name, or a name `as_mp4` had to change, is made free with `free_export_path`/`picked_path` when the video or one of its extras would take a name already there, and an extra is numbered on its own when its plain name is taken; an output that canonicalizes to one of the project's own originals is refused with `ExportError::ReplacesOriginal`, before `export_project` does anything else.
+
 ## 7. Audio (`clipra-audio`)
 
 - Decoded audio is resampled to 48 kHz stereo `f32`.

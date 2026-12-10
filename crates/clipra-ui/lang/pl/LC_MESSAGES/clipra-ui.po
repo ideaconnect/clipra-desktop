@@ -1889,6 +1889,9 @@ msgstr "Brakuje miejsca na film. Zwolnij trochę miejsca i spróbuj ponownie."
 msgid "Something went wrong while exporting. Try again."
 msgstr "Coś poszło nie tak podczas eksportu. Spróbuj ponownie."
 
+msgid "This file is one of the project's originals. Choose another name."
+msgstr "Ten plik jest jednym z oryginałów projektu. Wybierz inną nazwę."
+
 msgid "Video saved"
 msgstr "Film zapisany"
 
