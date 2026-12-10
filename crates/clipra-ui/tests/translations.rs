@@ -2,7 +2,10 @@
 //! `@tr` string in `ui/`, each `@tr` string of the Slint std-widgets it imports, and each `tr`,
 //! `trf`, `tr_n` and `trc` string of the view models in `src/` and its folders, has a Polish
 //! translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file has no stale or duplicate
-//! entries. No word reaches the screen from `ui/` without `@tr`. Numbers that code reads back
+//! entries. A Polish entry also may not be `#, fuzzy`, must have exactly as many plural forms as
+//! the catalogue's header declares, and must carry the same placeholders (`{}`, `{n}`, `{name}`)
+//! as its msgid, except that a plural's form 0 (Polish uses it for 1 only) may drop a single
+//! `{n}`. No word reaches the screen from `ui/` without `@tr`. Numbers that code reads back
 //! (path commands, the values screen readers read) are unlocalized, because Slint writes
 //! fractions with the interface language's separator.
 
@@ -137,47 +140,281 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The view models' sources, in `src/` and its folders (`src/captions/`).
-/// msgid (and msgid_plural) → whether every msgstr of the entry is non-empty.
-fn po_entries(po: &str) -> Vec<(String, bool)> {
-    let mut entries = Vec::new();
-    let mut ids: Vec<String> = Vec::new();
-    let mut context: Option<String> = None;
-    let mut translated = true;
-    let flush =
-        |ids: &mut Vec<String>, translated: &mut bool, entries: &mut Vec<(String, bool)>| {
-            for id in ids.drain(..) {
-                if !id.is_empty() {
-                    entries.push((id, *translated));
+/// One `.po` entry, read whole: `msgid` (and, for a string with a context, `id` is `msgid`
+/// keyed by `msgctxt` as `with_context` does; `msgid` itself stays the raw text), `msgid_plural`
+/// if the entry is a plural, every seen `msgstr`/`msgstr[i]` form kept by its index (continuation
+/// lines joined into one string), and whether `#, fuzzy` was set on it.
+struct Entry {
+    id: String,
+    msgid: String,
+    plural: Option<String>,
+    fuzzy: bool,
+    forms: Vec<(usize, String)>,
+}
+
+/// Appends `value` to the form `i` of `forms` (creating it if this is its first line).
+fn push_form(forms: &mut Vec<(usize, String)>, i: usize, value: &str) {
+    match forms.iter_mut().find(|(index, _)| *index == i) {
+        Some((_, s)) => s.push_str(value),
+        None => forms.push((i, value.to_string())),
+    }
+}
+
+/// Every entry of `po`, and the catalogue's `nplurals` (from the header's `Plural-Forms`,
+/// defaulting to 3 without one). The header entry (`msgid ""`) is read for `nplurals` only and
+/// is not among the returned entries; a *wrapped* msgid (`msgid ""` followed by continuation
+/// lines that make it non-empty) is a normal entry. A `#` line (not `#~`), a `msgctxt` or a
+/// `msgid` that comes right after a `msgstr` starts the next entry, as gettext does not require
+/// a blank line between entries; `#~` (obsolete) lines are ignored outright.
+fn po_entries(po: &str) -> (usize, Vec<Entry>) {
+    #[derive(PartialEq, Clone, Copy)]
+    enum Field {
+        None,
+        Context,
+        Id,
+        Plural,
+        Str(usize),
+    }
+
+    fn flush(
+        context: &mut Option<String>,
+        msgid: &mut String,
+        plural: &mut Option<String>,
+        fuzzy: &mut bool,
+        forms: &mut Vec<(usize, String)>,
+        started: &mut bool,
+        nplurals: &mut usize,
+        entries: &mut Vec<Entry>,
+    ) {
+        // Nothing accumulated yet (including right after an earlier flush this same line, e.g.
+        // a comment flushing before `msgid` also checks whether to flush): leave any pending
+        // flag (`#, fuzzy` read ahead of the entry it belongs to) alone instead of clearing it.
+        if !*started {
+            return;
+        }
+        if msgid.is_empty() {
+            if let Some((_, header)) = forms.iter().find(|(i, _)| *i == 0) {
+                for line in header.lines() {
+                    if let Some(rest) = line.strip_prefix("Plural-Forms: nplurals=")
+                        && let Some(n) = rest
+                            .split(|c: char| !c.is_ascii_digit())
+                            .next()
+                            .and_then(|n| n.parse().ok())
+                    {
+                        *nplurals = n;
+                    }
                 }
             }
-            *translated = true;
-        };
-    for line in po.lines() {
-        let line = line.trim();
-        if let Some(v) = line.strip_prefix("msgctxt ") {
-            flush(&mut ids, &mut translated, &mut entries);
-            context = Some(string_literal(v).expect("msgctxt").0);
-        } else if let Some(v) = line.strip_prefix("msgid ") {
-            if context.is_none() {
-                flush(&mut ids, &mut translated, &mut entries);
-            }
-            let msgid = string_literal(v).expect("msgid").0;
-            ids.push(match context.take() {
-                Some(c) => with_context(&c, &msgid),
-                None => msgid,
+        } else {
+            let id = match context.take() {
+                Some(c) => with_context(&c, msgid),
+                None => msgid.clone(),
+            };
+            entries.push(Entry {
+                id,
+                msgid: msgid.clone(),
+                plural: plural.clone(),
+                fuzzy: *fuzzy,
+                forms: forms.clone(),
             });
-        } else if let Some(v) = line.strip_prefix("msgid_plural ") {
-            ids.push(string_literal(v).expect("msgid_plural").0);
-        } else if line.starts_with("msgstr") {
-            let value = &line[line.find('"').expect("msgstr value")..];
-            if string_literal(value).expect("msgstr").0.is_empty() {
-                translated = false;
+        }
+        *context = None;
+        msgid.clear();
+        *plural = None;
+        *fuzzy = false;
+        forms.clear();
+        *started = false;
+    }
+
+    let mut entries = Vec::new();
+    let mut nplurals = 3;
+    let (mut context, mut msgid, mut plural) = (None::<String>, String::new(), None::<String>);
+    let mut fuzzy = false;
+    let mut forms: Vec<(usize, String)> = Vec::new();
+    let mut started = false;
+    let mut field = Field::None;
+
+    macro_rules! flush_now {
+        () => {
+            flush(
+                &mut context,
+                &mut msgid,
+                &mut plural,
+                &mut fuzzy,
+                &mut forms,
+                &mut started,
+                &mut nplurals,
+                &mut entries,
+            )
+        };
+    }
+
+    for raw in po.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("#~") {
+            continue;
+        }
+        if line.starts_with('#') {
+            if matches!(field, Field::Str(_)) {
+                flush_now!();
+                field = Field::None;
+            }
+            if let Some(flags) = line.strip_prefix("#,")
+                && flags.split(',').any(|f| f.trim() == "fuzzy")
+            {
+                fuzzy = true;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("msgctxt ") {
+            flush_now!();
+            started = true;
+            context = Some(string_literal(rest).expect("msgctxt").0);
+            field = Field::Context;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("msgid_plural ") {
+            plural
+                .get_or_insert_with(String::new)
+                .push_str(&string_literal(rest).expect("msgid_plural").0);
+            field = Field::Plural;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("msgid ") {
+            if field != Field::Context {
+                flush_now!();
+            }
+            started = true;
+            msgid.push_str(&string_literal(rest).expect("msgid").0);
+            field = Field::Id;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("msgstr[") {
+            let (n, rest) = rest.split_once("] ").unwrap_or(("0", rest));
+            let i: usize = n.parse().unwrap_or(0);
+            push_form(&mut forms, i, &string_literal(rest).expect("msgstr[i]").0);
+            field = Field::Str(i);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("msgstr ") {
+            push_form(&mut forms, 0, &string_literal(rest).expect("msgstr").0);
+            field = Field::Str(0);
+            continue;
+        }
+        if line.starts_with('"') {
+            let value = string_literal(line).expect("continuation").0;
+            match field {
+                Field::Context => context.get_or_insert_with(String::new).push_str(&value),
+                Field::Id => msgid.push_str(&value),
+                Field::Plural => plural.get_or_insert_with(String::new).push_str(&value),
+                Field::Str(i) => push_form(&mut forms, i, &value),
+                Field::None => {}
             }
         }
     }
-    flush(&mut ids, &mut translated, &mut entries);
-    entries
+    flush_now!();
+    (nplurals, entries)
+}
+
+/// The placeholders of `s`, in order: each `{`, then letters, digits or `_` (or nothing), then
+/// `}`, kept as its inner text (`""` for `{}`, `"n"` for `{n}`).
+fn placeholders(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c != '{' {
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while let Some(&(j, ch)) = chars.peek() {
+            if ch.is_alphanumeric() || ch == '_' {
+                chars.next();
+                end = j + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if let Some(&(_, '}')) = chars.peek() {
+            out.push(s[start..end].to_string());
+            chars.next();
+        }
+    }
+    out
+}
+
+/// `None` when `text`'s placeholders are the same sorted list as `expected`'s; otherwise, a
+/// description of the mismatch. When `allow_missing_n` is set, `text` may also match `expected`
+/// with exactly one `"n"` removed and nothing else different (a plural's form 0, which Polish
+/// uses for 1 only).
+fn placeholder_problem(expected: &str, text: &str, allow_missing_n: bool) -> Option<String> {
+    let mut want = placeholders(expected);
+    want.sort();
+    let mut got = placeholders(text);
+    got.sort();
+    if got == want {
+        return None;
+    }
+    if allow_missing_n {
+        if let Some(pos) = want.iter().position(|p| p == "n") {
+            let mut without_n = want.clone();
+            without_n.remove(pos);
+            if got == without_n {
+                return None;
+            }
+        }
+    }
+    Some(format!("placeholders {got:?}, expected {want:?}"))
+}
+
+/// One line per problem in `entries`' Polish translations, against `nplurals` plural forms: a
+/// `#, fuzzy` entry, a missing or empty msgstr, a plural entry whose forms are not exactly
+/// `0..nplurals`, and placeholders that differ from the msgid (or, for a plural, from
+/// `msgid_plural`; form 0 may lack a single `{n}`).
+fn translation_problems(entries: &[Entry], nplurals: usize) -> Vec<String> {
+    let mut problems = Vec::new();
+    for entry in entries {
+        if entry.fuzzy {
+            problems.push(format!("fuzzy, not used: {:?}", entry.id));
+            continue;
+        }
+        match &entry.plural {
+            None => match entry.forms.iter().find(|(i, _)| *i == 0) {
+                None => problems.push(format!("no Polish translation: {:?}", entry.id)),
+                Some((_, text)) if text.is_empty() => {
+                    problems.push(format!("empty Polish string: {:?}", entry.id));
+                }
+                Some((_, text)) => {
+                    if let Some(p) = placeholder_problem(&entry.msgid, text, false) {
+                        problems.push(format!("{:?}: {p}", entry.id));
+                    }
+                }
+            },
+            Some(plural_id) => {
+                let mut forms: Vec<usize> = entry.forms.iter().map(|(i, _)| *i).collect();
+                forms.sort_unstable();
+                let expected: Vec<usize> = (0..nplurals).collect();
+                if forms != expected {
+                    problems.push(format!(
+                        "{:?}: {} form(s) {forms:?}, expected {nplurals}",
+                        entry.id,
+                        forms.len()
+                    ));
+                    continue;
+                }
+                for (i, text) in &entry.forms {
+                    if text.is_empty() {
+                        problems.push(format!("empty Polish string: {:?} form {i}", entry.id));
+                        continue;
+                    }
+                    if let Some(p) = placeholder_problem(plural_id, text, *i == 0) {
+                        problems.push(format!("{:?} form {i}: {p}", entry.id));
+                    }
+                }
+            }
+        }
+    }
+    problems
 }
 
 #[test]
@@ -207,27 +444,24 @@ fn every_string_has_a_polish_translation() {
     }
 
     let po = std::fs::read_to_string(root.join("lang/pl/LC_MESSAGES/clipra-ui.po")).unwrap();
-    let entries = po_entries(&po);
-    let untranslated: Vec<_> = entries
-        .iter()
-        .filter(|(_, t)| !t)
-        .map(|(id, _)| id)
-        .collect();
-    assert!(
-        untranslated.is_empty(),
-        "empty Polish strings: {untranslated:?}"
-    );
+    let (nplurals, entries) = po_entries(&po);
+    let problems = translation_problems(&entries, nplurals);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    let mut ids = Vec::new();
+    for entry in &entries {
+        ids.push(entry.id.clone());
+        if let Some(plural_id) = &entry.plural {
+            ids.push(plural_id.clone());
+        }
+    }
     let mut seen = BTreeSet::new();
-    let duplicates: Vec<_> = entries
-        .iter()
-        .filter(|(id, _)| !seen.insert(id.clone()))
-        .map(|(id, _)| id)
-        .collect();
+    let duplicates: Vec<_> = ids.iter().filter(|id| !seen.insert((*id).clone())).collect();
     assert!(
         duplicates.is_empty(),
         "entries twice in the Polish .po: {duplicates:?}"
     );
-    let known: BTreeSet<String> = entries.into_iter().map(|(id, _)| id).collect();
+    let known: BTreeSet<String> = ids.into_iter().collect();
     let missing: Vec<_> = used.difference(&known).collect();
     assert!(
         missing.is_empty(),
@@ -238,6 +472,121 @@ fn every_string_has_a_polish_translation() {
         stale.is_empty(),
         "no longer used, remove from the Polish .po: {stale:?}"
     );
+}
+
+/// A `.po` snippet: the header declaring `nplurals` forms, then `body`.
+fn snippet(nplurals: usize, body: &str) -> String {
+    format!(
+        "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals={nplurals}; plural=(n != 1);\\n\"\n\n{body}"
+    )
+}
+
+/// T1: placeholders must be the same sorted list as the msgid's, not merely the same set.
+#[test]
+fn placeholders_must_match_the_msgid() {
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Frame {} of {}\"\nmsgstr \"Klatka {} z {}\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+
+    let (n, entries) = po_entries(&snippet(3, "msgid \"Frame {} of {}\"\nmsgstr \"Klatka {}\"\n"));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+
+    let (n, entries) = po_entries(&snippet(3, "msgid \"{seconds} s\"\nmsgstr \"{} s\"\n"));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+}
+
+/// T2: a plural entry needs exactly `nplurals` forms.
+#[test]
+fn a_plural_entry_needs_every_form() {
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Imported {n} caption\"\nmsgid_plural \"Imported {n} captions\"\n\
+         msgstr[0] \"Zaimportowano {n} napis\"\nmsgstr[1] \"Zaimportowano {n} napisy\"\n\
+         msgstr[2] \"Zaimportowano {n} napisów\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Imported {n} caption\"\nmsgid_plural \"Imported {n} captions\"\n\
+         msgstr[0] \"Zaimportowano {n} napis\"\nmsgstr[1] \"Zaimportowano {n} napisy\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+}
+
+/// T3: a plural's form 0 may lack `{n}` (Polish uses it for 1 only), but no other form may, and
+/// the exception does not widen to the singular msgid.
+#[test]
+fn form_zero_may_drop_the_count() {
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Replaces the caption, edits included.\"\n\
+         msgid_plural \"Replaces the {n} captions, edits included.\"\n\
+         msgstr[0] \"Zastąpi napis, razem z poprawkami.\"\n\
+         msgstr[1] \"Zastąpi {n} napisy, razem z poprawkami.\"\n\
+         msgstr[2] \"Zastąpi {n} napisów, razem z poprawkami.\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Replaces the caption, edits included.\"\n\
+         msgid_plural \"Replaces the {n} captions, edits included.\"\n\
+         msgstr[0] \"Zastąpi napis, razem z poprawkami.\"\n\
+         msgstr[1] \"Zastąpi {n} napisy, razem z poprawkami.\"\n\
+         msgstr[2] \"Zastąpi napisów, razem z poprawkami.\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Imported {n} caption\"\nmsgid_plural \"Imported {n} captions\"\n\
+         msgstr[0] \"Zaimportowano napis\"\nmsgstr[1] \"Zaimportowano {n} napisy\"\n\
+         msgstr[2] \"Zaimportowano {n} napisów\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+}
+
+/// T4: `nplurals` comes from the header, not a constant 3.
+#[test]
+fn nplurals_comes_from_the_header() {
+    let (n, entries) = po_entries(&snippet(
+        2,
+        "msgid \"{n} day\"\nmsgid_plural \"{n} days\"\n\
+         msgstr[0] \"{n} dzień\"\nmsgstr[1] \"{n} dni\"\n",
+    ));
+    assert_eq!(n, 2);
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+
+    let (n, entries) = po_entries(&snippet(
+        2,
+        "msgid \"{n} day\"\nmsgid_plural \"{n} days\"\n\
+         msgstr[0] \"{n} dzień\"\nmsgstr[1] \"{n} dni\"\nmsgstr[2] \"{n} dni\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+}
+
+/// T5: a `#, fuzzy` entry is not a translation.
+#[test]
+fn a_fuzzy_entry_is_not_used() {
+    let (n, entries) = po_entries(&snippet(3, "#, fuzzy\nmsgid \"Undo\"\nmsgstr \"Cofnij\"\n"));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+
+    let (n, entries) = po_entries(&snippet(3, "msgid \"Undo\"\nmsgstr \"Cofnij\"\n"));
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+}
+
+/// T6: a wrapped msgid (and msgstr) is read whole, like `tr.rs`'s own `parse_po`.
+#[test]
+fn a_wrapped_msgid_is_read_whole() {
+    let (n, entries) =
+        po_entries(&snippet(3, "msgid \"\"\n\"Re\"\n\"do\"\nmsgstr \"\"\n\"Pon\"\n\"ów\"\n"));
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, "Redo");
+    assert_eq!(entries[0].forms, vec![(0, "Ponów".to_string())]);
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
 }
 
 /// The operands of the top-level `+` in `expr`, outside strings and parentheses.
