@@ -26,8 +26,8 @@ use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, DeleteClips,
     DuplicateClip, Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget,
     LinkClips, MediaAsset, MediaKind, MoveClip, MoveKeyframe, MoveLayer, Project, Reason,
-    SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, TrimClip, UnlinkClip,
-    random_id,
+    SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, SplitClips, TrimClip,
+    UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -602,6 +602,18 @@ impl EditorVm {
         let playhead = self.playhead();
         let ripple = ui.window.global::<EditorState>().get_ripple();
         match tool {
+            // Several clips selected (Ctrl+A, paste, an agent's `select_clips`): every one the
+            // playhead crosses, as one edit (#159).
+            TimelineTool::Split if self.selection.len() > 1 => {
+                let cut = split_targets(&self.project(), &self.selection, playhead);
+                if cut.is_empty() {
+                    self.say(ui, EditorMessage::CantSplitHere);
+                } else if self.edit(ui, SplitClips::new(cut.clone(), playhead)) {
+                    self.selection =
+                        selection_after_split(&self.project(), &self.selection, &cut, playhead);
+                    self.refresh(ui);
+                }
+            }
             TimelineTool::Split => {
                 let Some(id) = self.selected() else { return };
                 if self.edit(ui, SplitClip::new(id.clone(), playhead)) {
@@ -1883,6 +1895,42 @@ fn select_all(project: &Project) -> Vec<String> {
         .collect()
 }
 
+/// The clips Split cuts when several are selected (#159): the selected ones on unlocked layers
+/// that the playhead crosses with at least [`clipra_model::MIN_CLIP_US`] on each side
+/// ([`SplitClip::can_split`]), in the selection's order.
+fn split_targets(project: &Project, selection: &[String], at_us: i64) -> Vec<String> {
+    selection
+        .iter()
+        .filter(|id| {
+            project
+                .find_clip(id)
+                .is_some_and(|(layer, clip)| !layer.locked && SplitClip::can_split(clip, at_us))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The selection after Split cut `cut` at `at_us` (#159): each cut clip gives its place to its
+/// right part, so the next Split further along cuts it again. A cut clip whose right part went
+/// (a caption part without words) stays selected as its left part, one whose left part went
+/// drops out, and the clips the playhead missed stay selected.
+fn selection_after_split(
+    project: &Project,
+    selection: &[String],
+    cut: &[String],
+    at_us: i64,
+) -> Vec<String> {
+    selection
+        .iter()
+        .filter_map(|id| {
+            if !cut.contains(id) {
+                return Some(id.clone());
+            }
+            right_part(project, id, at_us).or_else(|| project.find_clip(id).map(|_| id.clone()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2068,5 +2116,177 @@ mod tests {
         assert!(deleted.layers[0].clips.is_empty());
         assert!(deleted.layers[1].clips.is_empty());
         assert_eq!(1, deleted.layers[2].clips.len());
+    }
+
+    /// L1: a 0-4 s, b 4-8 s; L2: c 0-8 s (#159's issue).
+    fn abc_project() -> Project {
+        let mut l1 = clipra_model::Layer::new("l1");
+        l1.clips = vec![
+            Clip::new("a", ClipType::Video, 0, 4_000_000),
+            Clip::new("b", ClipType::Video, 4_000_000, 4_000_000),
+        ];
+        let mut l2 = clipra_model::Layer::new("l2");
+        l2.clips = vec![Clip::new("c", ClipType::Video, 0, 8_000_000)];
+        let mut project = Project::new("p", "Split several");
+        project.layers = vec![l1, l2];
+        project
+    }
+
+    fn bounds(project: &Project, id: &str) -> (i64, i64) {
+        let (_, clip) = project.find_clip(id).unwrap();
+        (clip.start_us, clip.end_us())
+    }
+
+    /// #159: Ctrl+A then Split cuts every selected clip the playhead crosses, as one edit, and
+    /// hands each cut clip's place to its right part so the next Split further along cuts it
+    /// again.
+    #[test]
+    fn split_targets_cuts_every_selected_clip_the_playhead_crosses() {
+        let project = abc_project();
+        let selected = select_all(&project);
+        assert_eq!(vec!["a", "b", "c"], selected);
+
+        let cut = split_targets(&project, &selected, 6_000_000);
+        assert_eq!(vec!["b", "c"], cut);
+
+        let split = SplitClips::new(cut.clone(), 6_000_000)
+            .apply(&project)
+            .unwrap();
+        assert_eq!(5, split.layers.iter().map(|l| l.clips.len()).sum::<usize>());
+        assert_eq!((0, 4_000_000), bounds(&split, "a"));
+        assert_eq!((4_000_000, 6_000_000), bounds(&split, "b"));
+        assert_eq!((0, 6_000_000), bounds(&split, "c"));
+        let b_right = right_part(&split, "b", 6_000_000).expect("b's right part");
+        let c_right = right_part(&split, "c", 6_000_000).expect("c's right part");
+        assert_eq!((6_000_000, 8_000_000), bounds(&split, &b_right));
+        assert_eq!((6_000_000, 8_000_000), bounds(&split, &c_right));
+
+        let after = selection_after_split(&split, &selected, &cut, 6_000_000);
+        assert_eq!(vec!["a".to_string(), b_right, c_right], after);
+    }
+
+    /// #159: `split_targets` needs at least [`clipra_model::MIN_CLIP_US`] of a selected clip on
+    /// each side of the playhead.
+    #[test]
+    fn split_targets_needs_the_minimum_clip_length_on_each_side() {
+        let project = abc_project();
+        let selected = vec!["a".to_string(), "b".to_string()];
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(empty, split_targets(&project, &selected, 4_000_000));
+        assert_eq!(empty, split_targets(&project, &selected, 4_000_001));
+        assert_eq!(empty, split_targets(&project, &selected, 3_999_999));
+        assert_eq!(empty, split_targets(&project, &selected, 9_000_000));
+        assert_eq!(
+            vec!["b"],
+            split_targets(&project, &selected, 4_000_000 + clipra_model::MIN_CLIP_US)
+        );
+        assert_eq!(
+            vec!["a"],
+            split_targets(&project, &selected, 4_000_000 - clipra_model::MIN_CLIP_US)
+        );
+    }
+
+    /// #159: a selected clip the playhead misses is left out of `split_targets` and whole after
+    /// the edit.
+    #[test]
+    fn split_targets_only_counts_clips_the_playhead_crosses() {
+        let project = abc_project();
+        let selected = vec!["c".to_string(), "a".to_string()];
+        assert_eq!(vec!["c"], split_targets(&project, &selected, 6_000_000));
+
+        let split = SplitClips::new(vec!["c".to_string()], 6_000_000)
+            .apply(&project)
+            .unwrap();
+        assert_eq!((4_000_000, 8_000_000), bounds(&split, "b"));
+    }
+
+    /// #159: a selected clip on a locked layer is left out of `split_targets`, as `SplitClips`
+    /// would refuse the whole edit for it.
+    #[test]
+    fn split_targets_leaves_out_a_locked_layer() {
+        let mut project = abc_project();
+        let mut locked_layer = clipra_model::Layer::new("l3");
+        locked_layer.clips = vec![Clip::new("d", ClipType::Video, 0, 8_000_000)];
+        locked_layer.locked = true;
+        project.layers.push(locked_layer);
+
+        let selected = vec!["d".to_string(), "b".to_string()];
+        assert_eq!(vec!["b"], split_targets(&project, &selected, 6_000_000));
+
+        let split = SplitClips::new(vec!["b".to_string()], 6_000_000)
+            .apply(&project)
+            .unwrap();
+        assert_eq!((0, 8_000_000), bounds(&split, "d"));
+        assert_eq!((4_000_000, 6_000_000), bounds(&split, "b"));
+    }
+
+    /// #159: a multi-select Split keeps linked partners linked in their right parts.
+    #[test]
+    fn split_clips_keeps_linked_partners_linked_in_the_right_parts() {
+        let mut v_layer = clipra_model::Layer::new("l1");
+        v_layer.clips = vec![Clip::new("v", ClipType::Video, 0, 8_000_000)];
+        let mut s_layer = clipra_model::Layer::new("l2");
+        s_layer.clips = vec![Clip::new("s", ClipType::Audio, 0, 8_000_000)];
+        let mut project = Project::new("p", "Linked split");
+        project.layers = vec![v_layer, s_layer];
+        project.links = vec![clipra_model::LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["v".into(), "s".into()],
+        }];
+
+        let selected = select_all(&project);
+        assert_eq!(vec!["v", "s"], selected);
+        let cut = split_targets(&project, &selected, 6_000_000);
+        assert_eq!(vec!["v", "s"], cut);
+
+        let split = SplitClips::new(cut.clone(), 6_000_000)
+            .apply(&project)
+            .unwrap();
+        assert_eq!(4, split.layers.iter().map(|l| l.clips.len()).sum::<usize>());
+        let v_right = right_part(&split, "v", 6_000_000).expect("v's right part");
+        let s_right = right_part(&split, "s", 6_000_000).expect("s's right part");
+        assert_eq!(vec![s_right.clone()], split.linked_partners(&v_right));
+
+        let after = selection_after_split(&split, &selected, &cut, 6_000_000);
+        assert_eq!(vec![v_right, s_right], after);
+    }
+
+    /// #159: a cut caption whose part lost its words (#147) drops out of the selection, while
+    /// one whose cut the playhead missed stays selected under its own id.
+    #[test]
+    fn split_clips_drops_a_wordless_caption_part_from_the_selection() {
+        let mut video_layer = clipra_model::Layer::new("l1");
+        video_layer.clips = vec![Clip::new("x", ClipType::Video, 0, 8_000_000)];
+        let mut early_layer = clipra_model::Layer::new("l2");
+        let mut early = Clip::new("early", ClipType::Caption, 0, 8_000_000);
+        early.caption = Some(clipra_model::CaptionSpec::new(vec![
+            clipra_model::Word::new("hi", 1_000_000, 2_000_000),
+        ]));
+        early_layer.clips = vec![early];
+        let mut late_layer = clipra_model::Layer::new("l3");
+        let mut late = Clip::new("late", ClipType::Caption, 0, 8_000_000);
+        late.caption = Some(clipra_model::CaptionSpec::new(vec![
+            clipra_model::Word::new("bye", 7_000_000, 8_000_000),
+        ]));
+        late_layer.clips = vec![late];
+        let mut project = Project::new("p", "Caption split");
+        project.layers = vec![video_layer, early_layer, late_layer];
+
+        let selected = select_all(&project);
+        assert_eq!(vec!["x", "early", "late"], selected);
+        let cut = split_targets(&project, &selected, 6_000_000);
+        assert_eq!(vec!["x", "early", "late"], cut);
+
+        let split = SplitClips::new(cut.clone(), 6_000_000)
+            .apply(&project)
+            .unwrap();
+        // "late"'s left part had no words (its only word is after the cut) and went; "early"'s
+        // right part had no words (its only word is before the cut) and went instead.
+        assert!(split.find_clip("late").is_none());
+        assert!(split.find_clip("early").is_some());
+
+        let x_right = right_part(&split, "x", 6_000_000).expect("x's right part");
+        let after = selection_after_split(&split, &selected, &cut, 6_000_000);
+        assert_eq!(vec![x_right, "early".to_string()], after);
     }
 }
