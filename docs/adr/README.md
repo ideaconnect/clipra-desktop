@@ -7,7 +7,7 @@ The decisions come from the design review held on 2026-11-30 (the "grilling" ses
 | ADR | Decision |
 |---|---|
 | [0001](0001-desktop-stack.md) | Rust, Slint, wgpu on one shared Vulkan device |
-| [0002](0002-license-policy.md) | License policy: permissive allowlist, three reviewed exceptions, enforced by cargo-deny |
+| [0002](0002-license-policy.md) | License policy: permissive allowlist, reviewed exceptions, enforced by cargo-deny |
 | [0003](0003-project-format.md) | The mobile project format, read and written as is |
 | [0004](0004-media-engine.md) | Media engine: FFmpeg with Vulkan Video, 16-bit float compositor, SDR output |
 | [0005](0005-ai-runtimes.md) | AI runtimes: GPU first, measured |
