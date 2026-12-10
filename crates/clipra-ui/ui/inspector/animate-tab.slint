@@ -3,13 +3,14 @@
 // and Out have a length, typed in seconds.
 
 import { Theme } from "../theme.slint";
+import { FocusFallback } from "../components/base.slint";
 import { Chip, ChipLook } from "../components/chips.slint";
 import { NumericField, SectionLabel } from "../components/controls.slint";
 import { ChoiceView, InspectorState } from "state.slint";
 
 // A title and its chips, None first; the picked one is filled. With a `length`, how long the
 // picked animation lasts, in seconds, beside the title.
-component ChoiceRow inherits VerticalLayout {
+component ChoiceRow {
     in property <string> title;
     in property <[ChoiceView]> choices;
     // "0.6"; empty without a length (nothing picked, or Loop).
@@ -17,38 +18,51 @@ component ChoiceRow inherits VerticalLayout {
     callback picked(index: int);
     callback length-edited(text: string);
 
-    spacing: Theme.space-3;
+    // None takes the length away with its `if`: when it goes while it has the keyboard, the
+    // shortcuts take it back (#211), as Export's Bitrate field does (#207). Kept outside the
+    // spaced layout below: a 0 x 0 sibling inside one still counts for its spacing and would
+    // move the chips down.
+    length-fallback := FocusFallback {
+        shown: root.length != "";
+    }
 
-    HorizontalLayout {
-        // As tall with the length as without, so the chips stay put when it shows.
-        min-height: 32px;
+    VerticalLayout {
         spacing: Theme.space-3;
-        SectionLabel {
-            horizontal-stretch: 1;
-            text: root.title;
-            small: true;
-        }
-        if root.length != "": NumericField {
-            width: 128px;
-            height: 32px;
-            label: @tr("Length");
-            value: root.length;
-            unit: "s";
-            edited(text) => {
-                root.length-edited(text);
+
+        HorizontalLayout {
+            // As tall with the length as without, so the chips stay put when it shows.
+            min-height: 32px;
+            spacing: Theme.space-3;
+            SectionLabel {
+                horizontal-stretch: 1;
+                text: root.title;
+                small: true;
+            }
+            if root.length != "": NumericField {
+                width: 128px;
+                height: 32px;
+                label: @tr("Length");
+                value: root.length;
+                unit: "s";
+                edited(text) => {
+                    root.length-edited(text);
+                }
+                changed has-keyboard => {
+                    length-fallback.focused = self.has-keyboard;
+                }
             }
         }
-    }
-    FlexboxLayout {
-        spacing: Theme.space-2;
-        accessible-role: radio-group;
-        accessible-label: root.title;
-        for choice[i] in root.choices: Chip {
-            text: choice.label;
-            selected: choice.selected;
-            look: ChipLook.light;
-            clicked => {
-                root.picked(i);
+        FlexboxLayout {
+            spacing: Theme.space-2;
+            accessible-role: radio-group;
+            accessible-label: root.title;
+            for choice[i] in root.choices: Chip {
+                text: choice.label;
+                selected: choice.selected;
+                look: ChipLook.light;
+                clicked => {
+                    root.picked(i);
+                }
             }
         }
     }
