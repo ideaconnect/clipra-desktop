@@ -14,6 +14,7 @@ mod caption_commands;
 mod caption_translation;
 mod clip_commands;
 mod color_commands;
+mod copy_paste;
 mod cut_time_ranges;
 mod edit_command;
 mod edit_history;
@@ -45,6 +46,7 @@ pub use clip_commands::{
     SetTranscripts, SetTransform, SplitClip, SplitClips, TrimClip, random_id,
 };
 pub use color_commands::{PasteColor, SetColor};
+pub use copy_paste::{CopiedClips, PasteClips};
 pub use cut_time_ranges::CutTimeRanges;
 pub use edit_command::{AllOf, EditCommand, EditRejected, LayerTarget, NewId, Reason};
 pub use edit_history::EditHistory;

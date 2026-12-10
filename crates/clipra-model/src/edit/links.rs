@@ -27,6 +27,16 @@ impl Project {
         partners
     }
 
+    /// The clips that go with `clip` when it is deleted: its linked partners, or none for a
+    /// caption, which goes alone (#179). Copy and Cut take the same clips along (#196).
+    pub(crate) fn taken_along(&self, clip: &Clip) -> Vec<String> {
+        if clip.r#type == ClipType::Caption {
+            Vec::new()
+        } else {
+            self.linked_partners(&clip.id)
+        }
+    }
+
     /// `clip`'s detached sound, or the video a detached sound came from (#41): linked partners
     /// of the same media that play in step with it (same start, length, media span and speed). A
     /// speed change keeps them in step. Trims don't change what plays when, so a partner trimmed
