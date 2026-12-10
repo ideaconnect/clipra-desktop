@@ -693,6 +693,9 @@ impl EditorVm {
     // Copy and paste.
 
     fn copy(&mut self, cut: bool, ui: &Rc<Ui>) {
+        if self.selection.is_empty() {
+            return;
+        }
         let project = self.project();
         let copied = match CopiedClips::of(&project, &self.selection) {
             Ok(copied) => copied,
