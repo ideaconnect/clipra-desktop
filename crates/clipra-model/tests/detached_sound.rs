@@ -1,7 +1,7 @@
 //! The mobile `DetachedSoundTest`: a video's sound detached onto its own clip (#41) stays in
 //! sync through moves, splits, deletes, trims, speed changes and freeze frames.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use clipra_model::*;
@@ -155,6 +155,97 @@ fn with_captions(
         clip_ids,
     });
     project
+}
+
+/// A caption from `start` to `end` saying `first` in its first half and `second` in its second.
+fn worded_caption(id: &str, start: i64, end: i64, first: &str, second: &str) -> Clip {
+    let half = (end - start) / 2;
+    Clip {
+        caption: Some(CaptionSpec::new(vec![
+            Word::new(first, 0, half),
+            Word::new(second, half, end - start),
+        ])),
+        ..Clip::new(id, ClipType::Caption, start, end - start)
+    }
+}
+
+/// L3 with cap1 (2-4 s, "a" and "b"), cap2 (4-6 s, "c" and "d") and cap3 (6-8 s, "e" and "f").
+fn caption_layer() -> Layer {
+    Layer {
+        clips: vec![
+            worded_caption("cap1", 2 * SEC, 4 * SEC, "a", "b"),
+            worded_caption("cap2", 4 * SEC, 6 * SEC, "c", "d"),
+            worded_caption("cap3", 6 * SEC, 8 * SEC, "e", "f"),
+        ],
+        ..Layer::new("L3")
+    }
+}
+
+fn captions_group(source_id: &str) -> LinkGroup {
+    LinkGroup {
+        id: "gc".into(),
+        clip_ids: [source_id, "cap1", "cap2", "cap3"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    }
+}
+
+/// The mobile `withCaptions`: Auto captions from "sound" (Listen to: Voiceover), linked to it,
+/// not to "street", on [`caption_layer`].
+fn sound_captions() -> Project {
+    let mut project = detached();
+    project.layers.push(caption_layer());
+    project.links.push(captions_group("sound"));
+    project
+}
+
+/// The mobile `mirrorCaptions`, the mirror of [`sound_captions`]: the captions are linked to
+/// "street" directly (as Auto captions from the video would be), and the sound is detached
+/// afterwards, so "sound" reaches them only through "street" (#208).
+fn mirror_captions() -> Project {
+    let mut project = project();
+    project.layers.push(caption_layer());
+    project.links.push(captions_group("street"));
+    ExtractAudio::new("street")
+        .ids(ids(&["sound", "g"]))
+        .apply(&project)
+        .unwrap()
+}
+
+/// Every caption word's start on the timeline, by its text.
+fn word_starts(project: &Project) -> BTreeMap<String, i64> {
+    project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .flat_map(|clip| {
+            clip.caption
+                .iter()
+                .flat_map(|c| &c.words)
+                .map(|w| (w.text.clone(), clip.start_us + w.start_us))
+        })
+        .collect()
+}
+
+fn starts(words: &[(&str, i64)]) -> BTreeMap<String, i64> {
+    words.iter().map(|(w, at)| (w.to_string(), *at)).collect()
+}
+
+fn has_captions(project: &Project) -> bool {
+    project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .any(|c| c.r#type == ClipType::Caption)
+}
+
+fn clip_ids(project: &Project) -> BTreeSet<String> {
+    project
+        .layers
+        .iter()
+        .flat_map(|l| l.clips.iter().map(|c| c.id.clone()))
+        .collect()
 }
 
 /// The clip on `left_id`'s own layer that starts at `at_us`: the right part a split made there.
@@ -701,4 +792,197 @@ fn an_id_given_twice_splits_it_only_once() {
     );
     let after: usize = split.layers.iter().map(|l| l.clips.len()).sum();
     assert_eq!(before + 2, after);
+}
+
+// Captions made from a detached sound are linked to the sound, not to the video, so a command
+// that only carried a clip's direct partners along left them behind (#208, the phone's #352).
+// These check that every command reaches the whole chain: the video, through the sound, to its
+// captions. The phone's T4 and T5 (Cut left and Cut right) have no desktop command.
+
+#[test]
+fn moving_the_video_takes_the_sounds_captions_along() {
+    let moved = apply_and_check_inverse(MoveClip::new("street", 3 * SEC), &sound_captions());
+    assert_eq!(
+        starts(&[
+            ("a", 3 * SEC),
+            ("b", 4 * SEC),
+            ("c", 5 * SEC),
+            ("d", 6 * SEC),
+            ("e", 7 * SEC),
+            ("f", 8 * SEC),
+        ]),
+        word_starts(&moved)
+    );
+}
+
+#[test]
+fn ripple_deleting_an_earlier_clip_takes_the_sounds_captions_along() {
+    let edited = apply_and_check_inverse(
+        DeleteClip::new("intro"),
+        &without(&sound_captions(), "song"),
+    );
+    assert_eq!(
+        starts(&[
+            ("a", 0),
+            ("b", SEC),
+            ("c", 2 * SEC),
+            ("d", 3 * SEC),
+            ("e", 4 * SEC),
+            ("f", 5 * SEC),
+        ]),
+        word_starts(&edited)
+    );
+}
+
+#[test]
+fn deleting_the_video_deletes_the_sounds_captions_too() {
+    let edited = apply_and_check_inverse(DeleteClip::new("street"), &sound_captions());
+    assert!(!has_captions(&edited));
+    assert!(edited.links.is_empty());
+}
+
+#[test]
+fn a_speed_change_ripples_the_sounds_captions_too() {
+    let fast = apply_and_check_inverse(
+        SetSpeed::new("intro", rate(2.0)),
+        &without(&sound_captions(), "song"),
+    );
+    assert_eq!(
+        starts(&[
+            ("a", SEC),
+            ("b", 2 * SEC),
+            ("c", 3 * SEC),
+            ("d", 4 * SEC),
+            ("e", 5 * SEC),
+            ("f", 6 * SEC),
+        ]),
+        word_starts(&fast)
+    );
+}
+
+#[test]
+fn a_freeze_frame_moves_the_sounds_captions_with_what_waits() {
+    let frozen = apply_and_check_inverse(
+        FreezeFrame {
+            duration_us: SEC,
+            ..FreezeFrame::new("intro", SEC)
+        }
+        .ids(ids(&["intro-2", "still"])),
+        &without(&sound_captions(), "song"),
+    );
+    assert_eq!(
+        starts(&[
+            ("a", 3 * SEC),
+            ("b", 4 * SEC),
+            ("c", 5 * SEC),
+            ("d", 6 * SEC),
+            ("e", 7 * SEC),
+            ("f", 8 * SEC),
+        ]),
+        word_starts(&frozen)
+    );
+}
+
+#[test]
+fn a_mirror_chain_moves_and_deletes_together_through_the_video() {
+    let mirror = mirror_captions();
+    let moved = apply_and_check_inverse(MoveClip::new("sound", 3 * SEC), &mirror);
+    assert_eq!(
+        starts(&[
+            ("a", 3 * SEC),
+            ("b", 4 * SEC),
+            ("c", 5 * SEC),
+            ("d", 6 * SEC),
+            ("e", 7 * SEC),
+            ("f", 8 * SEC),
+        ]),
+        word_starts(&moved)
+    );
+
+    let deleted = apply_and_check_inverse(DeleteClip::new("sound"), &mirror);
+    assert!(!has_captions(&deleted));
+    assert!(deleted.find_clip("street").is_none());
+}
+
+#[test]
+fn snap_targets_leave_out_the_sounds_captions_too() {
+    let targets = Snapping::targets(&sound_captions(), 0, Some("street"), &[]);
+    assert!(
+        [4 * SEC, 6 * SEC, 8 * SEC]
+            .iter()
+            .all(|t| !targets.contains(t)),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn copy_cut_and_paste_brings_the_sounds_captions_back_together() {
+    let base = sound_captions();
+    let copied = CopiedClips::of(&base, &["street".to_string()]).unwrap();
+    let mut history = EditHistory::new(base.clone());
+    let cut = history.apply(DeleteClip::new("street")).unwrap();
+    let pasted = history
+        .apply(PasteClips::new(copied, 2 * SEC).ids(ids(&[
+            "street'", "sound'", "cap1'", "cap2'", "cap3'", "g'", "gc'",
+        ])))
+        .unwrap();
+    assert_eq!(
+        starts(&[
+            ("a", 2 * SEC),
+            ("b", 3 * SEC),
+            ("c", 4 * SEC),
+            ("d", 5 * SEC),
+            ("e", 6 * SEC),
+            ("f", 7 * SEC),
+        ]),
+        word_starts(&pasted)
+    );
+    let mut chain = pasted.linked_chain("street'");
+    chain.sort();
+    assert_eq!(vec!["cap1'", "cap2'", "cap3'", "sound'"], chain);
+    assert_eq!(*cut, *history.undo());
+    assert_eq!(base, *history.undo());
+}
+
+/// #208: `DeleteClips` of a video and its detached sound deletes the same clips whichever comes
+/// first, the video's own captions included. Before the chain, the sound first took the video
+/// along as its partner, the video was then skipped as already taken, and its captions stayed.
+#[test]
+fn deleting_a_sound_and_its_video_takes_the_videos_captions_whichever_order() {
+    let mirror = mirror_captions();
+    for ripple in [true, false] {
+        for order in [["sound", "street"], ["street", "sound"]] {
+            let deleted = apply_and_check_inverse(
+                DeleteClips {
+                    clip_ids: order.into_iter().map(String::from).collect(),
+                    ripple,
+                },
+                &mirror,
+            );
+            assert_eq!(
+                BTreeSet::from(["intro", "outro", "song"].map(String::from)),
+                clip_ids(&deleted),
+                "{order:?}, ripple {ripple}"
+            );
+            assert!(deleted.links.is_empty());
+        }
+    }
+}
+
+/// The chain goes breadth first: the direct partners in their groups' order, then theirs.
+#[test]
+fn the_linked_chain_takes_the_direct_partners_first() {
+    assert_eq!(
+        vec!["sound", "cap1", "cap2", "cap3"],
+        sound_captions().linked_chain("street")
+    );
+    assert_eq!(
+        vec!["street", "cap1", "cap2", "cap3"],
+        mirror_captions().linked_chain("sound")
+    );
+    assert_eq!(
+        vec!["sound", "cap2", "cap3", "street"],
+        sound_captions().linked_chain("cap1")
+    );
+    assert!(project().linked_chain("street").is_empty());
 }

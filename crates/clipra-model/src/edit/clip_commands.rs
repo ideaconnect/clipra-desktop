@@ -339,9 +339,10 @@ impl EditCommand for SplitClips {
     }
 }
 
-/// Deletes a clip and its linked partners. With `ripple` (on by default in the editor), the
-/// clips after it on its layer close the gap, and their linked partners move with them. A caption
-/// goes alone and never ripples: its source and the other captions stay on their words (#179).
+/// Deletes a clip and everything linked to it, as far as the links reach (#208). With `ripple`
+/// (on by default in the editor), the clips after it on its layer close the gap, and everything
+/// linked to them moves with them. A caption goes alone and never ripples: its source and the
+/// other captions stay on their words (#179).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteClip {
     pub clip_id: String,
@@ -381,7 +382,7 @@ impl EditCommand for DeleteClip {
             .collect();
         let mut with_partners = id_set(&later);
         for id in &later {
-            with_partners.extend(removed.linked_partners(id));
+            with_partners.extend(removed.linked_chain(id));
         }
         removed.shift_clips(&with_partners, -clip.duration_us)
     }
@@ -397,10 +398,11 @@ impl EditCommand for DeleteClip {
 ///    already took) is not enough: with ripple on, an earlier clip's gap can move a later one's
 ///    linked partner onto another clip before its own turn comes, and the whole edit is refused.
 ///    Taking the latest start first avoids that.
-/// 3. A clip an earlier delete of this command already removed (one of another clip's linked
-///    partners, or an id given twice) is skipped; every other one gets [`DeleteClip`] with
-///    `ripple`, unchanged: its own linked partners go with it, and with ripple on it closes its
-///    own gap on its own layer.
+/// 3. A clip an earlier delete of this command already removed (linked to another clip, or an
+///    id given twice) is skipped; every other one gets [`DeleteClip`] with `ripple`, unchanged:
+///    everything linked to it, as far as the links reach, goes with it, and with ripple on it
+///    closes its own gap on its own layer. Since a skipped clip went with its whole chain, the
+///    clips removed don't depend on which of them comes first (#208).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteClips {
     pub clip_ids: Vec<String>,
@@ -550,7 +552,8 @@ impl EditCommand for TrimClip {
 /// clip (its linked clips across the time and theirs, the transcript, the way in kept on the
 /// left part and the way out on the right) and inserts a still of that frame (speed 0, no way in
 /// or out). The right parts, the rest of the clip's layer and of an in-step detached sound's
-/// layer, and their linked clips, move later (#149). Refused where Split is.
+/// layer, and everything linked to them, as far as the links reach, move later (#149, #208).
+/// Refused where Split is.
 #[derive(Clone, Debug)]
 pub struct FreezeFrame {
     pub clip_id: String,
@@ -619,8 +622,8 @@ impl EditCommand for FreezeFrame {
             new_id: self.new_id.clone(),
         }
         .apply(project)?;
-        // The right parts and what comes after them wait, with their linked partners. Read the
-        // partners after the split: the right parts' link group exists only there.
+        // The right parts and what comes after them wait, with everything linked to them (#208).
+        // Read the links after the split: the right parts' link group exists only there.
         let waiting: HashSet<String> = split
             .layers
             .iter()
@@ -631,7 +634,7 @@ impl EditCommand for FreezeFrame {
             .collect();
         let mut moving = waiting.clone();
         for id in &waiting {
-            moving.extend(split.linked_partners(id));
+            moving.extend(split.linked_chain(id));
         }
         let edited = split.shift_clips(&moving, duration_us)?;
         // The still holds the clip as it looks at the cut, and its steadied look: it is stabilized
@@ -1001,7 +1004,8 @@ impl EditCommand for SetTranscripts {
 
 /// Plays a clip at `speed` (#22): a constant speed or a ramp, forwards or reversed, with its
 /// pitch kept. The clip's length follows from its media, and the clips after it on its layer
-/// (with their linked partners) move to keep their places after it.
+/// (with everything linked to them, as far as the links reach, #208) move to keep their places
+/// after it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetSpeed {
     pub clip_id: String,
@@ -1103,7 +1107,7 @@ impl EditCommand for SetSpeed {
             .collect();
         let mut with_partners = id_set(&later);
         for id in &later {
-            with_partners.extend(project.linked_partners(id));
+            with_partners.extend(project.linked_chain(id));
         }
         with_partners
             .retain(|id| !ids.contains(id.as_str()) && !captions.iter().any(|c| c.id == *id));

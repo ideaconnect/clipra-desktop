@@ -1,6 +1,9 @@
 //! Copy, Cut and Paste of clips (#196, ported from the phone's #340): `CopiedClips::of` takes
 //! exactly the clips [`DeleteClips`] would remove with the selection, and `PasteClips` puts them
 //! back at the playhead, keeping their spacing and their own layers where it can.
+//!
+//! The tests carry the names of the phone's `CopyPasteTest`; tests 11, 12 and 16 are the
+//! desktop's own (several selected clips, and a locked layer).
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Mutex;
@@ -211,19 +214,19 @@ fn paste_a(base: &Project, at_us: i64) -> Project {
 }
 
 #[test]
-fn own_layer_free_with_a_free_layer_below_stays_on_its_own_layer() {
+fn a_copy_stays_on_its_own_layer_where_it_is_free() {
     let pasted = paste_a(&layers_project(&[]), 10 * SEC);
     assert_eq!("L2", layer_of(&pasted, "a2"));
 }
 
 #[test]
-fn own_layer_taken_there_with_room_below_and_above_goes_above() {
+fn a_taken_own_layer_sends_the_copy_above() {
     let pasted = paste_a(&layers_project(&["L2"]), 10 * SEC);
     assert_eq!("L3", layer_of(&pasted, "a2"));
 }
 
 #[test]
-fn own_layer_locked_goes_above() {
+fn a_locked_own_layer_sends_the_copy_above() {
     let locked = SetLayerLocked::new("L2", true)
         .apply(&layers_project(&[]))
         .unwrap();
@@ -232,7 +235,7 @@ fn own_layer_locked_goes_above() {
 }
 
 #[test]
-fn no_room_on_or_above_makes_a_new_layer_on_top() {
+fn no_room_on_or_above_its_layer_makes_a_new_layer_on_top() {
     let pasted = paste_a(&layers_project(&["L2", "L3", "L4"]), 10 * SEC);
     assert_eq!(5, pasted.layers.len());
     assert_eq!("newlayer", layer_of(&pasted, "a2"));
@@ -242,7 +245,7 @@ fn no_room_on_or_above_makes_a_new_layer_on_top() {
 /// Test 5: copying "street" takes its sound and both its captions along; pasted at 12 s, each
 /// keeps its distance from "street"'s old start (2 s), on the layer it came from.
 #[test]
-fn copying_street_takes_its_sound_and_captions_and_keeps_their_spacing() {
+fn a_copy_takes_the_clips_delete_takes_along() {
     let base = fixture();
     let copied = CopiedClips::of(&base, &selection(&["street"])).unwrap();
     let pasted = PasteClips::new(copied, 12 * SEC)
@@ -267,25 +270,45 @@ fn copying_street_takes_its_sound_and_captions_and_keeps_their_spacing() {
     let mut original_partners = pasted.linked_partners("street");
     original_partners.sort();
     assert_eq!(vec!["cap1", "cap2", "sound"], original_partners);
+}
 
-    let copied_transcript = pasted
-        .transcripts
-        .iter()
-        .find(|t| t.clip_id == "street2")
+/// Test 5t: the copy can be edited by text: it has the original's words, and the original keeps
+/// its own.
+#[test]
+fn the_copy_has_the_originals_transcript() {
+    let base = fixture();
+    let copied = CopiedClips::of(&base, &selection(&["street"])).unwrap();
+    let pasted = PasteClips::new(copied, 12 * SEC)
+        .ids(ids(&[
+            "street2", "sound2", "cap1-2", "cap2-2", "g2", "gcap2",
+        ]))
+        .apply(&base)
         .unwrap();
-    assert_eq!(clip(&base, "street").id, "street"); // sanity: the original is untouched
-    let original_transcript = base
-        .transcripts
-        .iter()
-        .find(|t| t.clip_id == "street")
-        .unwrap();
-    assert_eq!(original_transcript.words, copied_transcript.words);
+    let transcript_of = |project: &Project, id: &str| {
+        let found: Vec<Transcript> = project
+            .transcripts
+            .iter()
+            .filter(|t| t.clip_id == id)
+            .cloned()
+            .collect();
+        assert_eq!(1, found.len(), "{id}'s transcripts");
+        found.into_iter().next().unwrap()
+    };
+    let original = transcript_of(&base, "street");
+    assert_eq!(
+        Transcript {
+            clip_id: "street2".into(),
+            ..original.clone()
+        },
+        transcript_of(&pasted, "street2")
+    );
+    assert_eq!(original, transcript_of(&pasted, "street"));
 }
 
 /// Test 6: Copy, then `DeleteClips` with ripple, then Paste at "street"'s old start gives the
 /// project back, ids aside.
 #[test]
-fn copy_delete_and_paste_at_the_old_start_gives_the_project_back() {
+fn cut_then_paste_in_place_gives_the_project_back() {
     let original = fixture();
     let copied = CopiedClips::of(&original, &selection(&["street"])).unwrap();
     let deleted = DeleteClips {
@@ -317,7 +340,7 @@ fn copy_delete_and_paste_at_the_old_start_gives_the_project_back() {
 /// Test 7: a linked title 1 s before its clip; Paste puts both at their new distance from the
 /// playhead, and refuses when the title would start before 0.
 #[test]
-fn a_linked_title_keeps_its_distance_and_refuses_before_zero() {
+fn the_copied_clip_lands_at_the_playhead_and_a_partner_before_zero_refuses() {
     let base = Project {
         layers: vec![
             Layer {
@@ -352,7 +375,7 @@ fn a_linked_title_keeps_its_distance_and_refuses_before_zero() {
 
 /// Test 8: through `EditHistory`, one Undo after a Paste gives the project back.
 #[test]
-fn undo_after_a_paste_gives_the_project_back() {
+fn one_undo_takes_the_paste_back() {
     let base = fixture();
     let copied = CopiedClips::of(&base, &selection(&["street"])).unwrap();
     let mut history = EditHistory::new(base.clone());
@@ -369,7 +392,7 @@ fn undo_after_a_paste_gives_the_project_back() {
 
 /// Test 9: a caption copied alone makes no link group.
 #[test]
-fn a_caption_is_copied_alone_with_no_group() {
+fn a_caption_is_copied_alone() {
     let base = fixture();
     let copied = CopiedClips::of(&base, &selection(&["cap1"])).unwrap();
     assert_eq!(selection(&["cap1"]), copied.clip_ids);
@@ -382,7 +405,7 @@ fn a_caption_is_copied_alone_with_no_group() {
 /// Test 10: both captions copied, pasted where their own layer is gone and the lower layers are
 /// free: both still land on the same new layer on top, never below where they were.
 #[test]
-fn both_captions_land_on_one_new_layer_when_theirs_is_gone() {
+fn a_copy_whose_layer_is_gone_goes_on_a_new_layer_on_top() {
     let base = fixture();
     let copied = CopiedClips::of(&base, &selection(&["cap1", "cap2"])).unwrap();
     let without_l3 = without_layer(base, "L3");
@@ -477,25 +500,29 @@ fn copy_takes_exactly_what_delete_removes() {
     }
 }
 
-/// Test 13: media a copy plays that has left the project since the copy comes back; media the
-/// project still has, under a changed link, keeps that link.
+/// Test 13: media a copy plays that has left the project since the copy comes back.
 #[test]
-fn paste_brings_back_dropped_media_but_never_overrides_a_relink() {
+fn a_paste_brings_back_media_that_left_the_project() {
     let base = project();
     let copied = CopiedClips::of(&base, &selection(&["intro"])).unwrap();
-
     let mut undone_import = base.clone();
     undone_import.media.retain(|m| m.id != "i");
     for layer in &mut undone_import.layers {
         layer.clips.retain(|c| c.id != "intro");
     }
-    let pasted = PasteClips::new(copied.clone(), 20 * SEC)
+    let pasted = PasteClips::new(copied, 20 * SEC)
         .ids(ids(&["intro2"]))
         .apply(&undone_import)
         .unwrap();
     assert_eq!(base.asset("i"), pasted.asset("i"));
     assert_eq!(undone_import.media.len() + 1, pasted.media.len());
+}
 
+/// Test 13: media the project still has, under a changed link, keeps that link.
+#[test]
+fn a_paste_keeps_the_link_of_media_the_project_still_has() {
+    let base = project();
+    let copied = CopiedClips::of(&base, &selection(&["intro"])).unwrap();
     let mut relinked = base.clone();
     for m in &mut relinked.media {
         if m.id == "i" {
@@ -510,10 +537,24 @@ fn paste_brings_back_dropped_media_but_never_overrides_a_relink() {
     assert_eq!(relinked.media.len(), pasted_over_relink.media.len());
 }
 
+/// A paste of clips whose media the project has adds no media.
+#[test]
+fn an_ordinary_paste_leaves_the_media_as_they_were() {
+    let base = fixture();
+    let copied = CopiedClips::of(&base, &selection(&["street"])).unwrap();
+    let pasted = PasteClips::new(copied, 12 * SEC)
+        .ids(ids(&[
+            "street2", "sound2", "cap1-2", "cap2-2", "g2", "gcap2",
+        ]))
+        .apply(&base)
+        .unwrap();
+    assert_eq!(base.media, pasted.media);
+}
+
 /// Test 14: the copy is a snapshot (a trim of the original after Copy doesn't change the
 /// paste's length), and pasting the same copy twice links each paste only among its own.
 #[test]
-fn the_copy_is_a_snapshot_and_each_paste_is_linked_only_among_its_own() {
+fn a_copy_pastes_again_as_it_was_copied() {
     let base = Project {
         layers: vec![
             Layer {
@@ -549,18 +590,33 @@ fn the_copy_is_a_snapshot_and_each_paste_is_linked_only_among_its_own() {
 }
 
 /// Test 15: copying "sound", whose partner "street" sits on a lower layer, gives the sound's
-/// copy the first id.
+/// copy the first id. With the chain (#208, the phone's #352), copying the sound from the
+/// fixture, whose captions are linked to "street", copies "street" and its captions too, as
+/// Delete takes them along.
 #[test]
-fn copying_a_clip_whose_partner_sits_lower_gives_the_clip_the_first_id() {
+fn the_copied_clips_copy_gets_the_first_id() {
     let base = fixture();
     let copied = CopiedClips::of(&base, &selection(&["sound"])).unwrap();
+    assert_eq!(
+        vec!["street", "sound", "cap1", "cap2"],
+        copied
+            .clips
+            .iter()
+            .map(|(_, c)| c.id.as_str())
+            .collect::<Vec<_>>()
+    );
     let pasted = PasteClips::new(copied, 20 * SEC)
-        .ids(ids(&["first", "second", "g2"]))
+        .ids(ids(&[
+            "sound2", "street2", "cap1-2", "cap2-2", "g2", "gcap2",
+        ]))
         .apply(&base)
         .unwrap();
-    assert_eq!(20 * SEC, clip(&pasted, "first").start_us);
-    assert_eq!("L2", layer_of(&pasted, "first"));
-    assert_eq!("L1", layer_of(&pasted, "second"));
+    assert_eq!(ClipType::Audio, clip(&pasted, "sound2").r#type);
+    assert_eq!(20 * SEC, clip(&pasted, "sound2").start_us);
+    assert_eq!("L2", layer_of(&pasted, "sound2"));
+    assert_eq!(ClipType::Video, clip(&pasted, "street2").r#type);
+    assert_eq!("L1", layer_of(&pasted, "street2"));
+    assert_eq!(vec!["street2"], pasted.linked_partners("sound2"));
 }
 
 /// Test 16: Copy works on a locked layer, and takes "street"'s partners along even though

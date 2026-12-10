@@ -231,8 +231,8 @@ impl EditCommand for AddSound {
 }
 
 /// Moves a clip in time and, optionally, to another layer: a higher layer makes it cover what's
-/// below. Dropping it above the top layer ([`LayerTarget::NewOnTop`]) creates a layer. Linked
-/// clips move by the same time.
+/// below. Dropping it above the top layer ([`LayerTarget::NewOnTop`]) creates a layer.
+/// Everything linked to it, as far as the links reach, moves by the same time (#208).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveClip {
     pub clip_id: String,
@@ -278,9 +278,10 @@ impl EditCommand for MoveClip {
             layer.clips.retain(|c| c.id != self.clip_id);
             layer
         });
-        // Linked partners (a caption, detached sound) keep their layers and follow in time.
+        // The linked chain (a caption, detached sound, and anything linked to them) keeps its
+        // layers and follows in time.
         removed.with_clip_on(&to_layer_id, &moved)?.shift_clips(
-            &id_set(&project.linked_partners(&self.clip_id)),
+            &id_set(&project.linked_chain(&self.clip_id)),
             self.start_us - clip.start_us,
         )
     }
