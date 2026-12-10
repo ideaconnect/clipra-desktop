@@ -346,6 +346,7 @@ impl EditorVm {
         };
         let options = setup.options(&project);
         let stop = Arc::new(AtomicBool::new(false));
+        let cache = ui.ctx.cache.clone();
         setup.stop = Some(stop.clone());
         setup.waiting_for_model = false;
         setup.import_failed = false;
@@ -358,6 +359,7 @@ impl EditorVm {
                 let result = transcribe(
                     &project,
                     &request,
+                    &cache,
                     &mut |p| {
                         if last.elapsed() >= PROGRESS_EVERY {
                             last = Instant::now();

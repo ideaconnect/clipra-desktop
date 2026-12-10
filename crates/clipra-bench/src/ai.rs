@@ -24,7 +24,7 @@ use crate::media;
 /// One Auto captions run over the speech clip with Whisper base, as the app runs it (model
 /// loaded, sound decoded and transcribed, language detected): how long it took, and where it
 /// ran.
-pub fn captions(models: &Path, media_dir: &Path) -> Result<(Duration, String)> {
+pub fn captions(models: &Path, media_dir: &Path, cache: &MediaCache) -> Result<(Duration, String)> {
     if !Whisper::is_available() {
         bail!("this build has no whisper.cpp (CLIPRA_NO_WHISPER)");
     }
@@ -60,7 +60,13 @@ pub fn captions(models: &Path, media_dir: &Path) -> Result<(Duration, String)> {
         use_gpu: true,
     };
     let started = Instant::now();
-    let transcripts = transcribe(&project, &request, &mut |_| {}, &AtomicBool::new(false))?;
+    let transcripts = transcribe(
+        &project,
+        &request,
+        cache,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )?;
     let elapsed = started.elapsed();
     let words: usize = transcripts.iter().map(|t| t.words.len()).sum();
     if words < 50 {

@@ -79,9 +79,9 @@ impl Animations {
         Self::LENGTH_US.min(clip_duration_us / 2).max(1)
     }
 
-    /// How long `animation`'s In lasts on a clip `duration_us` long: [`Self::length_us`], or,
-    /// desktop, the length set for it (at least 0.1 s), at most half the clip when it also goes
-    /// out and at most the whole clip when it doesn't.
+    /// How long `animation`'s In lasts on a clip `duration_us` long: [`Self::length_us`], or the
+    /// length set for it (at least 0.1 s), at most half the clip when it also goes out and at
+    /// most the whole clip when it doesn't.
     pub fn enter_length_us(animation: &Animation, duration_us: i64) -> i64 {
         Self::length_set(animation.enter_us, animation.exit.is_some(), duration_us)
     }

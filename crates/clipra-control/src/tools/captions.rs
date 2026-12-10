@@ -331,6 +331,7 @@ fn auto_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         use_gpu: call.host.settings().use_gpu,
     };
     let host = call.host.clone();
+    let cache = call.host.engine().cache.clone();
     let title = format!("Auto captions of {}", project.name);
     let job = call.jobs.start("auto_captions", title, move |job| {
         let stop = job.cancel_flag();
@@ -338,6 +339,7 @@ fn auto_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         let result = transcribe(
             &project,
             &request,
+            &cache,
             &mut |p| {
                 if p - last >= 0.01 {
                     last = p;

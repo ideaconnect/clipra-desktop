@@ -165,8 +165,9 @@ fn the_same_file_again_changes_nothing() {
     assert_eq!(project, project.with_asset(stamp()));
 }
 
-/// Desktop (#93): in a Blur project a new video or photo shows whole, so the blurred fill shows
-/// around it; on a colour it covers the frame, as on mobile. Sound has no picture to place.
+/// #93: in a Blur project a new video or photo shows whole, so the blurred fill shows around it;
+/// on a colour it covers the frame. Sound has no picture to place. Mobile does the same since
+/// ideaconnect/clipra#344.
 #[test]
 fn new_pictures_show_whole_on_a_blur_background() {
     let video = MediaAsset {

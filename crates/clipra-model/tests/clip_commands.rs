@@ -639,9 +639,9 @@ fn freeze_frame_keeps_the_way_in_on_the_left_and_the_way_out_on_the_right() {
         assert_eq!(still_animation, clip(&edited, "still").animation);
     }
 
-    // Desktop: enter_us and exit_us (clip.rs:792-798) split the same way; a loop keeps the
-    // still's animation from being dropped entirely, so this is the only case that catches a
-    // still that keeps the lengths.
+    // enter_us and exit_us (crates/clipra-model/src/clip.rs:792-798) split the same way; a loop
+    // keeps the still's animation from being dropped entirely, so this is the only case that
+    // catches a still that keeps the lengths.
     let desktop = Animation {
         enter: Some("fade".into()),
         enter_us: Some(400_000),
