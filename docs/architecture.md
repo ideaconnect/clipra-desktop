@@ -94,7 +94,7 @@ Rules:
 
 ### Session
 
-A `Session` is an open project: its edit history and autosave. It holds the project's lock (`project.lock` in the project's folder, an OS file lock that the system lets go of when the process ends, however it ends), so a project is open in one place at a time: a second window or a headless agent opening it is refused, and so are Home's rename and delete (#162). Autosave writes each save to a file of its own, syncs it to the disk and renames it over `project.json`, so the file is always one whole save.
+A `Session` is an open project: its edit history and autosave. It holds the project's lock (`project.lock` in the project's folder, an OS file lock that the system lets go of when the process ends, however it ends), so a project is open in one place at a time: a second window or a headless agent opening it is refused, and so are Home's rename and delete (#162). Autosave writes each save to a file of its own, syncs it to the disk and renames it over `project.json`, so the file is always one whole save. A failed save (a full disk) keeps the edits and is tried again every 5 s, with the next edit and when the project closes, and the editor shows "Couldn't save your edits" while it fails. A run of edits is written at the latest 1 s after its first edit, even while edits keep coming.
 
 ### Preview player
 
