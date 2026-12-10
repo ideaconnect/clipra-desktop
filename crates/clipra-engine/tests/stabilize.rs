@@ -1,7 +1,8 @@
 //! Video stabilization's analysis (#54) on a handheld-looking test clip (the mobile
 //! `StabilizerTest`): a picture shaken and slowly panned by keyframes, at 1080 x 1920. The camera
 //! path found matches the shake that was put in, and steadied, the clip keeps its pan; the GPU
-//! and the CPU find the same path; the result is kept in the cache in the mobile format.
+//! and the CPU find the same path; the result is kept in the cache in the mobile format. An
+//! export made before the analysis ran is steadied too (#156).
 
 mod shaky;
 
@@ -10,15 +11,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use clipra_engine::FrameImporter;
 use clipra_engine::cache::MediaCache;
-use clipra_engine::import::file_uri;
+use clipra_engine::export::{ExportControl, ExportError, ExportServices, export_project};
+use clipra_engine::import::{file_uri, inspect};
 use clipra_engine::jobs::Jobs;
 use clipra_engine::render::CameraMotion;
+use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::stabilize::{Device, Stabilizer, analyse, read};
+use clipra_engine::voice_cleaner::VoiceCleaner;
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
+use clipra_model::export::ExportSettings;
 use clipra_model::stabilizing::Stabilizing;
-use clipra_model::{MediaAsset, MediaKind};
+use clipra_model::{
+    Clip, ClipType, Format, FrameRate, Layer, MediaAsset, MediaKind, MediaRef, Project, Resolution,
+    Stabilization,
+};
+
+/// The share of the shake an export of the stabilized clip may keep (mobile `STEADIED`; on the
+/// Pixel 9 emulator it kept 18 %, and all of it when the export didn't analyse the clip first).
+const STEADIED: f64 = 0.5;
 
 const WIDTH: u32 = 1080;
 const HEIGHT: u32 = 1920;
@@ -223,5 +236,103 @@ fn the_analysis_is_kept_in_the_cache_and_can_be_stopped() {
     asset.uri = "file:///nowhere/gone.mp4".into();
     assert!(!stabilizer.prepare(&asset, &|| false));
     assert!(stabilizer.failed().contains("gone"));
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// How far the picture moves across from frame to frame, on average, in widths.
+fn shake_of(motion: &CameraMotion) -> f64 {
+    let steps = &motion.steps[1..];
+    steps.iter().map(|s| f64::from(s.dx.abs())).sum::<f64>() / steps.len() as f64
+}
+
+/// Mobile `anExportBeforeTheAnalysisIsSteadied` (#156): a stabilized clip exported with nothing
+/// analysed yet is analysed first, and the video comes out steadied.
+#[test]
+fn an_export_before_the_analysis_is_steadied() {
+    let Some(setup) = setup() else { return };
+    let root = std::env::temp_dir().join(format!(
+        "clipra-stabilize-export-{}",
+        clipra_engine::library::new_id()
+    ));
+    let cache = MediaCache::new(root.join("cache"));
+    let shaken = inspect(&setup.clip).unwrap();
+    let clip = Clip {
+        source: Some(MediaRef::new(&shaken.id, 0, shaken.duration_us)),
+        stabilize: Some(Stabilization::default()),
+        ..Clip::new("v", ClipType::Video, 0, shaken.duration_us)
+    };
+    let project = Arc::new(Project {
+        format: Format {
+            frame_rate: FrameRate::Fps30,
+            ..Format::default()
+        },
+        media: vec![shaken.clone()],
+        layers: vec![Layer {
+            clips: vec![clip],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("stabilizer-export-test", "Stabilizer export test")
+    });
+
+    let stabilizer = Stabilizer::new(cache.clone(), Some(setup.gpu.clone()), setup.hw.clone());
+    let importer = Arc::new(FrameImporter::new(setup.gpu.clone()).unwrap());
+    let voices = VoiceCleaner::new(
+        cache.clone(),
+        clipra_ml::ModelStore::new(root.join("models")),
+    );
+    let analyzer = SoundAnalyzer::new(cache.clone());
+    let luts = root.join("luts");
+    let services = ExportServices {
+        gpu: &setup.gpu,
+        hw: setup.hw.as_ref(),
+        importer: &importer,
+        cache: &cache,
+        luts: &luts,
+        voices: &voices,
+        analyzer: &analyzer,
+        stabilizer: &stabilizer,
+    };
+    let settings = ExportSettings {
+        resolution: Resolution::Hd,
+        ..ExportSettings::for_project(&project.format)
+    };
+    let out = root.join("steadied.mp4");
+    assert!(stabilizer.motion(&shaken.id).is_none());
+    match export_project(
+        &services,
+        &project,
+        &settings,
+        out.clone(),
+        &ExportControl::default(),
+        &mut |_| {},
+    ) {
+        Ok(result) => eprintln!("exported with {}", result.encoder),
+        Err(ExportError::Media(e)) => return eprintln!("no H.264 encoder here: {e}"),
+        Err(e) => panic!("{e}"),
+    }
+
+    // The export analysed the clip first, and kept the analysis.
+    let before = shake_of(
+        &stabilizer
+            .motion(&shaken.id)
+            .expect("analysed by the export"),
+    );
+    let exported = analyse(
+        &out,
+        Device::Gpu {
+            gpu: &setup.gpu,
+            hw: setup.hw.as_deref(),
+        },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap()
+    .unwrap();
+    let after = shake_of(&exported.motion);
+    eprintln!("mean |dx| per frame: shaken {before:.5}, exported {after:.5}");
+    assert!(
+        after < before * STEADIED,
+        "shaken {before}, exported {after}"
+    );
     std::fs::remove_dir_all(root).ok();
 }

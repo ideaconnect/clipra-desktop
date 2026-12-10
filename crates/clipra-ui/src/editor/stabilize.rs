@@ -1,7 +1,8 @@
 //! Stabilize (#54), the mobile `StabilizeScreen` as a panel over the inspector: turned on, the
 //! clip's media is analysed in the background unless its camera motion is known, and the
 //! strength sets how much it is steadied, at the cost of a crop (mobile `setStabilize`,
-//! `cancelStabilize`, `retryStabilize`, `stabilizeAnalysis`).
+//! `cancelStabilize`, `retryStabilize`, `stabilizeAnalysis`). A stabilized clip whose camera
+//! motion the cache doesn't have is analysed again when the project opens or changes (#156).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -61,6 +62,16 @@ impl EditorVm {
             self.request_motion(ui, &asset);
         }
         self.refresh_stabilize(ui);
+    }
+
+    /// Asks for the camera motion of every stabilized clip whose media has none (#156, mobile
+    /// `requestAll`), such as after Clear cache or for a project from the phone, and follows
+    /// those analyses, so the panel shows the progress of one that runs. Called when the project
+    /// opens and with every change.
+    pub(crate) fn request_stabilizing(&mut self, ui: &Rc<Ui>) {
+        let project = self.project();
+        let asked = ui.ctx.stabilizer.request_all(&ui.ctx.jobs, &project);
+        self.stabilizing.extend(asked);
     }
 
     fn request_motion(&mut self, ui: &Rc<Ui>, asset: &MediaAsset) {
