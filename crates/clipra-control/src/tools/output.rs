@@ -4,10 +4,12 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use clipra_engine::export::{
-    ExportControl, ExportError, ExportServices, as_mp4, codec_kind, export_project, file_name,
-    free_path,
+    ExportControl, ExportError, ExportProgress, ExportResult, ExportServices, as_mp4, codec_kind,
+    export_project, file_name, free_path,
 };
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
@@ -25,7 +27,7 @@ use super::{
     string, strings, time, wait_argument, wait_seconds,
 };
 use crate::describe::{self, RESOLUTIONS};
-use crate::jobs::JobEnd;
+use crate::jobs::{JobEnd, JobHandle};
 
 /// A frame's long side by default, and at most.
 const FRAME_SIDE: u32 = 640;
@@ -376,7 +378,6 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let title = format!("Export of {}", project.name);
     let job = call.jobs.start("export", title, move |job| {
         let engine = host.engine();
-        let control = ExportControl::default();
         let luts = engine.dirs.luts();
         let stabilizer = engine.stabilizer();
         let services = ExportServices {
@@ -389,56 +390,93 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             analyzer: &engine.analyzer,
             stabilizer: &stabilizer,
         };
-        job.progress(Some(0.0), "preparing the stabilization and the sound");
-        let mut last = -1.0f64;
-        let result = export_project(
-            &services,
-            &project,
-            &settings,
-            out.clone(),
-            &control,
-            &mut |p| {
-                if job.cancelled() {
-                    control.cancel();
-                }
-                let f = f64::from(p.fraction());
-                if f - last >= 0.005 {
-                    last = f;
-                    let note = match p.remaining() {
-                        Some(left) => format!(
-                            "{}/{} frames, {} s left",
-                            p.frames_done,
-                            p.frames_total,
-                            left.as_secs()
-                        ),
-                        None => format!("{}/{} frames", p.frames_done, p.frames_total),
-                    };
-                    job.progress(Some(f), note);
-                }
-            },
-        );
-        match result {
-            Ok(done) => {
-                let bytes = std::fs::metadata(&done.path).map_or(0, |m| m.len());
-                let extras: Vec<String> = done
-                    .extras
-                    .iter()
-                    .map(|(_, p)| p.to_string_lossy().into_owned())
-                    .collect();
-                JobEnd::Done(json!({
-                    "path": done.path.to_string_lossy(),
-                    "bytes": bytes,
-                    "frames": done.frames,
-                    "encoder": done.encoder,
-                    "seconds": (done.elapsed.as_secs_f64() * 10.0).round() / 10.0,
-                    "extras": extras,
-                }))
-            }
-            Err(ExportError::Cancelled) => JobEnd::Cancelled,
-            Err(e) => JobEnd::Failed(e.to_string()),
-        }
+        export_job(job, |control, progress| {
+            export_project(&services, &project, &settings, out, control, progress)
+        })
     });
     Ok(call.wait_for(&job, wait_seconds(args)))
+}
+
+/// How often an export's job is checked for a cancel.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// Runs an export (`export_project`, given its control and where its progress goes) as `job`'s
+/// work: its progress becomes the job's, and what it made, or why it stopped, the job's end.
+/// The job's cancel reaches the export's control wherever the export is (#181): in the
+/// preparation before the first frame (the stabilization analysis and the sound), between
+/// frames, or after the last one, where the export deletes what it wrote (#166).
+fn export_job(
+    job: &JobHandle,
+    export: impl FnOnce(
+        &ExportControl,
+        &mut dyn FnMut(ExportProgress),
+    ) -> Result<ExportResult, ExportError>,
+) -> JobEnd {
+    let control = ExportControl::default();
+    job.progress(Some(0.0), "preparing the stabilization and the sound");
+    let mut last = -1.0f64;
+    let result = cancelling(job, &control, || {
+        export(&control, &mut |p| progress(job, &mut last, p))
+    });
+    match result {
+        Ok(done) => {
+            let bytes = std::fs::metadata(&done.path).map_or(0, |m| m.len());
+            let extras: Vec<String> = done
+                .extras
+                .iter()
+                .map(|(_, p)| p.to_string_lossy().into_owned())
+                .collect();
+            JobEnd::Done(json!({
+                "path": done.path.to_string_lossy(),
+                "bytes": bytes,
+                "frames": done.frames,
+                "encoder": done.encoder,
+                "seconds": (done.elapsed.as_secs_f64() * 10.0).round() / 10.0,
+                "extras": extras,
+            }))
+        }
+        Err(ExportError::Cancelled) => JobEnd::Cancelled,
+        Err(e) => JobEnd::Failed(e.to_string()),
+    }
+}
+
+/// Runs `work` while a thread beside it checks every [`CANCEL_POLL`] whether `job` was
+/// cancelled and then cancels `control`. The thread ends when `work` does.
+fn cancelling<T>(job: &JobHandle, control: &ExportControl, work: impl FnOnce() -> T) -> T {
+    std::thread::scope(|scope| {
+        let (ended, end) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            while end.recv_timeout(CANCEL_POLL) == Err(RecvTimeoutError::Timeout) {
+                if job.cancelled() {
+                    control.cancel();
+                    return;
+                }
+            }
+        });
+        let out = work();
+        drop(ended);
+        out
+    })
+}
+
+/// Reports an export's progress `p` as `job`'s, each half percent; `last` is the fraction
+/// reported last.
+fn progress(job: &JobHandle, last: &mut f64, p: ExportProgress) {
+    let f = f64::from(p.fraction());
+    if f - *last < 0.005 {
+        return;
+    }
+    *last = f;
+    let note = match p.remaining() {
+        Some(left) => format!(
+            "{}/{} frames, {} s left",
+            p.frames_done,
+            p.frames_total,
+            left.as_secs()
+        ),
+        None => format!("{}/{} frames", p.frames_done, p.frames_total),
+    };
+    job.progress(Some(f), note);
 }
 
 fn jobs(call: &Call<'_>, _: &Args<'_>) -> Outcome {
@@ -548,7 +586,11 @@ fn download_model(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::Instant;
+
     use super::*;
+    use crate::jobs::{JobState, Jobs};
     use clipra_model::{FrameRate, Resolution};
 
     /// A format away from every default, so a test fails if a value slips through unchanged.
@@ -654,6 +696,53 @@ mod tests {
                 codec: VideoCodec::H264,
                 ..own
             }
+        );
+    }
+
+    /// #181: a job's cancel during the preparation reaches the export at its next stop check,
+    /// before the first frame, and the job ends cancelled within `job_cancel`'s wait. The export
+    /// here prepares as `export_project` does (the stabilization analysis, then
+    /// `sound_prep::prepare`), asking its control's stop check before each step, for up to 5 s,
+    /// and only then renders a frame.
+    #[test]
+    fn a_cancel_during_the_preparation_stops_the_export_before_its_first_frame() {
+        let jobs = Jobs::new("h");
+        let rendered = Arc::new(AtomicU64::new(0));
+        let frames = rendered.clone();
+        let (preparing, prepares) = mpsc::channel();
+        let job = jobs.start("export", "Export of Lisbon weekend", move |job| {
+            export_job(job, |control, progress| {
+                preparing.send(()).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    if control.stop_check() {
+                        return Err(ExportError::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                frames.fetch_add(1, Ordering::Relaxed);
+                progress(ExportProgress {
+                    frames_done: 1,
+                    frames_total: 90,
+                    elapsed: Duration::from_millis(30),
+                });
+                Err(if control.is_cancelled() {
+                    ExportError::Cancelled
+                } else {
+                    ExportError::Gpu("the test renders one frame".into())
+                })
+            })
+        });
+        prepares.recv().unwrap();
+
+        // As job_cancel does.
+        job.cancel();
+        let state = job.wait(Duration::from_secs(10), &AtomicBool::new(false), &|_, _| {});
+        assert_eq!(state, JobState::Cancelled);
+        assert_eq!(
+            rendered.load(Ordering::Relaxed),
+            0,
+            "the cancel reached the export only after a frame"
         );
     }
 }
