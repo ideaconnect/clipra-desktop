@@ -1,8 +1,9 @@
 //! The compositor of one frame (ADR 0004, decision 5), a port of the mobile `LayerCompositor`'s
-//! pass chaining: clear to the background (with the Blur background's fills, #93, a desktop
-//! addition), then draw the layers L1 up. Each clip goes through stabilization, its grade, its
-//! filters (one masked), its cutout, then lands on the canvas with its blend mode; adjustment
-//! clips grade the canvas so far; transitions draw both clips alone and combine them.
+//! pass chaining: clear to the background (with the Blur background's fills, #93; mobile draws
+//! them by the same rules since ideaconnect/clipra#344), then draw the layers L1 up. Each clip
+//! goes through stabilization, its grade, its filters (one masked), its cutout, then lands on
+//! the canvas with its blend mode; adjustment clips grade the canvas so far; transitions draw
+//! both clips alone and combine them.
 //!
 //! It knows nothing of projects or the timeline: the engine describes each frame as a
 //! [`Frame`] (what to draw, where, with what look) and the compositor records the passes.
