@@ -238,11 +238,38 @@ fn with_captions(defaults: ExportDefaults, index: i32) -> Option<ExportDefaults>
     })
 }
 
+/// The sizes under Storage in bytes, as last measured (mobile's `cacheBytes` and `modelBytes`):
+/// kept as numbers and written at each refresh, so a language change shows them with its own
+/// decimal separator without measuring again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sizes {
+    /// Proxies and caches; `None` while measuring, which keeps Clear off.
+    cache: Option<u64>,
+    /// The installed AI models; `None` until first measured.
+    models: Option<u64>,
+}
+
+impl Sizes {
+    /// The two texts Settings shows, in the interface language of the call: "1.2 GB", Polish
+    /// "1,2 GB"; empty where nothing is measured.
+    fn texts(self) -> (String, String) {
+        let text = |bytes: Option<u64>| bytes.map(crate::tr::size).unwrap_or_default();
+        (text(self.cache), text(self.models))
+    }
+}
+
 thread_local! {
     /// The screen Settings goes back to.
     static BACK_TO: Cell<Screen> = const { Cell::new(Screen::Home) };
     /// The last check for updates, kept so a language change words it again.
     static UPDATE: RefCell<Option<UpdateOutcome>> = const { RefCell::new(None) };
+    /// The last measured sizes, kept so a language change writes them again.
+    static SIZES: Cell<Sizes> = const {
+        Cell::new(Sizes {
+            cache: None,
+            models: None,
+        })
+    };
 }
 
 /// The folders Settings shows: name and path.
@@ -311,6 +338,7 @@ pub fn refresh(ui: &Rc<Ui>) {
     state.set_folders(ModelRc::new(VecModel::from(folders)));
     state.set_version(version_text(&BUILD).into());
     state.set_flatpak(clipra_platform::is_flatpak());
+    show_sizes(ui);
     show_update(ui);
     // OpenH264 first: what it may encode with decides whether H.264 needs it.
     crate::openh264_vm::refresh(ui);
@@ -365,10 +393,21 @@ fn show_update(ui: &Rc<Ui>) {
     state.set_update_url(url.into());
 }
 
+/// Writes the sizes under Storage in the interface language.
+fn show_sizes(ui: &Rc<Ui>) {
+    let (cache, models) = SIZES.get().texts();
+    let state = ui.window.global::<SettingsState>();
+    state.set_cache_size(cache.into());
+    state.set_models_size(models.into());
+}
+
 /// Measures the cache and the installed models on a job.
 fn measure(ui: &Rc<Ui>) {
-    let state = ui.window.global::<SettingsState>();
-    state.set_cache_size(SharedString::default());
+    SIZES.set(Sizes {
+        cache: None,
+        ..SIZES.get()
+    });
+    show_sizes(ui);
     let cache = ui.ctx.cache.clone();
     let models = ui.ctx.dirs.models();
     ui.ctx
@@ -383,10 +422,13 @@ fn measure(ui: &Rc<Ui>) {
                 .map(|m| store.bytes_on_disk(m))
                 .sum();
             post(move |ui| {
+                SIZES.set(Sizes {
+                    cache: Some(cache_bytes),
+                    models: Some(model_bytes),
+                });
                 let state = ui.window.global::<SettingsState>();
-                state.set_cache_size(crate::tr::size(cache_bytes).into());
                 state.set_cache_empty(cache_bytes == 0);
-                state.set_models_size(crate::tr::size(model_bytes).into());
+                show_sizes(ui);
             });
         });
 }
@@ -532,6 +574,29 @@ mod tests {
             tag: tag.into(),
             url: format!("{RELEASES_URL}/tag/{tag}"),
         }
+    }
+
+    /// The sizes under Storage follow a language change without a new measurement (issue #170):
+    /// they are kept in bytes and written in the language of each refresh, both ways.
+    #[test]
+    fn the_storage_sizes_follow_a_language_change_without_measuring_again() {
+        let measured = Sizes {
+            cache: Some(1_200_000_000),
+            models: Some(8_600_000),
+        };
+        let english = ("1.2 GB".to_string(), "8.6 MB".to_string());
+        let polish = ("1,2 GB".to_string(), "8,6 MB".to_string());
+        assert_eq!(measured.texts(), english);
+        assert_eq!(crate::tr::in_polish(|| measured.texts()), polish);
+        assert_eq!(measured.texts(), english);
+        // While the cache is measured again its text stays empty (Clear stays off), and the
+        // models keep their last size.
+        let measuring = Sizes {
+            cache: None,
+            ..measured
+        };
+        assert_eq!(measuring.texts(), (String::new(), "8.6 MB".to_string()));
+        assert_eq!(Sizes::default().texts(), (String::new(), String::new()));
     }
 
     #[test]
