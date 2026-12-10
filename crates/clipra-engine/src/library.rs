@@ -498,6 +498,56 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// A project file whose schema version is 0 or below is never written by Clipra
+    /// (#157): `list`, `load` and `import` refuse it instead of panicking, and the rest of
+    /// the library keeps working.
+    #[test]
+    fn a_project_file_of_version_0_is_skipped_and_refused() {
+        let root = temp();
+        let dirs = AppDirs::under(&root);
+        let library = Library::new(dirs.clone());
+        std::fs::create_dir_all(dirs.recordings()).unwrap();
+        let voice_path = dirs.recordings().join("voice.wav");
+        std::fs::write(&voice_path, b"wav").unwrap();
+        let mut asset = clipra_model::MediaAsset::new(
+            "voice.wav",
+            crate::import::file_uri(&voice_path),
+            clipra_model::MediaKind::Audio,
+        );
+        asset.recorded = true;
+        let mut good = Project::new(new_id(), "Lisbon");
+        good.media = vec![asset];
+        library.save(&good).unwrap();
+
+        let bad_folder = dirs.projects().join("broken");
+        std::fs::create_dir_all(&bad_folder).unwrap();
+        let bad_file = bad_folder.join("project.json");
+        std::fs::write(&bad_file, r#"{"version":0,"id":"x","name":"Broken"}"#).unwrap();
+
+        let names: Vec<String> = library
+            .list()
+            .iter()
+            .map(|e| e.project.id.clone())
+            .collect();
+        assert_eq!(names, [good.id.clone()]);
+        assert!(matches!(
+            library.load("broken"),
+            Err(LibraryError::Format(ProjectJsonError::UnknownVersion(0)))
+        ));
+        assert!(matches!(
+            library.import(&bad_file, &new_id()),
+            Err(LibraryError::Format(ProjectJsonError::UnknownVersion(0)))
+        ));
+        assert_eq!(library.list().len(), 1);
+
+        library.delete(&good.id).unwrap();
+        assert!(
+            voice_path.exists(),
+            "a project that can't be read keeps its recordings"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn ids_are_unique_uuids() {
         let ids: std::collections::HashSet<String> = (0..1000).map(|_| new_id()).collect();

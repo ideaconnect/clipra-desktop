@@ -25,6 +25,9 @@ pub enum ProjectJsonError {
     Invalid(#[from] serde_json::Error),
     #[error("not a project document: the top level is not an object")]
     NotAnObject,
+    /// A `version` below 1: no Clipra ever wrote one.
+    #[error("not a project document: schema version {0} does not exist")]
+    UnknownVersion(i64),
 }
 
 pub struct ProjectJson {
@@ -68,6 +71,9 @@ impl ProjectJson {
         let current = 1 + self.migrations.len() as i64;
         if version > current {
             return Err(ProjectJsonError::NewerVersion(version));
+        }
+        if version < 1 {
+            return Err(ProjectJsonError::UnknownVersion(version));
         }
         while version < current {
             document = (self.migrations[(version - 1) as usize])(document);

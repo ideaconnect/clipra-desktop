@@ -8,6 +8,13 @@ use std::sync::Mutex;
 use clipra_model::*;
 use serde_json::Value;
 
+/// Version 1 named the project "title"; version 2 calls it "name" (a test-only schema).
+fn rename_title(mut document: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let title = document.remove("title").unwrap();
+    document.insert("name".into(), title);
+    document
+}
+
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!(
         "{}/tests/fixtures/{name}",
@@ -219,14 +226,6 @@ fn a_freeze_frames_part_round_trips_and_other_clips_write_none() {
 
 #[test]
 fn migrations_run_in_order_up_to_the_current_version() {
-    // Version 1 named the project "title"; version 2 calls it "name" (a test-only schema).
-    fn rename_title(
-        mut document: serde_json::Map<String, Value>,
-    ) -> serde_json::Map<String, Value> {
-        let title = document.remove("title").unwrap();
-        document.insert("name".into(), title);
-        document
-    }
     let migrating = ProjectJson::with_migrations(vec![rename_title]);
     let v1 = r#"{"version":1,"id":"p1","title":"Old project","format":{"ratio":"Square1x1"}}"#;
     let migrated = migrating.decode(v1).unwrap();
@@ -244,6 +243,29 @@ fn a_document_from_a_newer_version_is_refused() {
     assert!(matches!(
         ProjectJson::new().decode(&future),
         Err(ProjectJsonError::NewerVersion(2))
+    ));
+}
+
+#[test]
+fn a_document_below_version_1_is_refused() {
+    for v in [0i64, -1, i64::MIN] {
+        let document = format!(r#"{{"version":{v},"id":"p1","name":"x"}}"#);
+        assert!(
+            matches!(
+                ProjectJson::new().decode(&document),
+                Err(ProjectJsonError::UnknownVersion(found)) if found == v
+            ),
+            "version {v}"
+        );
+    }
+}
+
+#[test]
+fn a_migrating_schema_refuses_version_0_too() {
+    let migrating = ProjectJson::with_migrations(vec![rename_title]);
+    assert!(matches!(
+        migrating.decode(r#"{"version":0,"id":"p1","name":"x"}"#),
+        Err(ProjectJsonError::UnknownVersion(0))
     ));
 }
 

@@ -384,7 +384,10 @@ pub fn bind(ui: &Rc<Ui>) {
                                 e.show_missing(ui);
                             }
                         }
-                        Err(e) => log::warn!("can't import {}: {e}", file.display()),
+                        Err(e) => {
+                            log::warn!("can't import {}: {e}", file.display());
+                            say(ui, HomeMessage::ImportFailed);
+                        }
                     }
                 }
             });
