@@ -261,6 +261,30 @@ fn transitions_sit_on_their_cuts() {
 }
 
 #[test]
+fn a_transition_next_to_an_adjustment_clip_is_not_played() {
+    // Saved by a version that let a transition onto the cut a | fx (#160).
+    let adjustment = Clip::new("fx", ClipType::Adjustment, 2_000_000, 2_000_000);
+    let with_cut = Project {
+        layers: vec![layer("L1", vec![video_clip("a", 0), adjustment])],
+        transitions: vec![Transition::new("t", "L1", 2_000_000, "dissolve")],
+        ..project()
+    };
+    let timeline = ProjectRender::timeline(&with_cut, &resolver());
+    let layer = &timeline.layers[0];
+    assert!(layer.transitions.is_empty());
+    // The adjustment still renders, so its look still draws.
+    assert_eq!(
+        vec!["a", "fx"],
+        layer
+            .clips
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(RenderSource::Adjustment, layer.clips[1].source);
+}
+
+#[test]
 fn a_transition_longer_than_its_clips_plays_only_what_fits() {
     // b is 0.3 s long, so at most 0.6 s fits; one saved by an older version may be longer.
     let with_cut = Project {

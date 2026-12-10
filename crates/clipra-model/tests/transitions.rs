@@ -544,3 +544,77 @@ fn a_transition_follows_its_clips_and_is_fitted_to_them() {
     assert_eq!(600_000, cut.max_transition_us());
     assert_eq!(Some("t"), kept.transition_on(&cut).map(|t| t.id.as_str()));
 }
+
+// An adjustment clip has no picture of its own, so it never takes a transition (#160, mobile
+// #307). L1: a | b (two videos). L2: v (video) | fx | fx2 (adjustments) | w (video).
+fn adjustment_project() -> Project {
+    Project {
+        layers: vec![
+            layer(
+                "L1",
+                vec![video("a", 0, 4 * SEC), video("b", 4 * SEC, 4 * SEC)],
+            ),
+            layer(
+                "L2",
+                vec![
+                    video("v", 0, 3 * SEC),
+                    Clip::new("fx", ClipType::Adjustment, 3 * SEC, 2 * SEC),
+                    Clip::new("fx2", ClipType::Adjustment, 5 * SEC, SEC),
+                    video("w", 6 * SEC, 2 * SEC),
+                ],
+            ),
+        ],
+        ..project()
+    }
+}
+
+#[test]
+fn an_adjustment_clip_meets_no_cut() {
+    let project = adjustment_project();
+    assert_eq!(
+        vec![("a", "b")],
+        project
+            .cuts()
+            .iter()
+            .map(|c| (c.from.id.as_str(), c.to.id.as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert!(project.cut_after("v").is_none());
+    assert!(project.cut_after("fx").is_none());
+    assert!(project.cut_after("fx2").is_none());
+    for time_us in [3 * SEC, 5 * SEC, 6 * SEC] {
+        assert!(set("L2", time_us, "dissolve").apply(&project).is_err());
+    }
+}
+
+#[test]
+fn apply_to_all_puts_no_transition_next_to_an_adjustment_clip() {
+    let edited = ApplyTransitionToAll::new(Some("dissolve"))
+        .apply(&adjustment_project())
+        .unwrap();
+    let [transition] = edited.transitions.as_slice() else {
+        panic!("one transition");
+    };
+    assert_eq!("L1", transition.layer_id);
+    assert_eq!(4 * SEC, transition.cut_time_us);
+}
+
+#[test]
+fn a_transition_saved_next_to_an_adjustment_clip_is_dropped_at_the_next_edit() {
+    // Saved by a version that let a transition onto the cut v | fx.
+    let saved = Project {
+        transitions: vec![Transition::new("old", "L2", 3 * SEC, "dissolve")],
+        ..adjustment_project()
+    };
+    let mut history = EditHistory::new(saved);
+    history
+        .apply(SetColor::new(
+            "fx",
+            Some(ColorGrade {
+                saturation: -100.0,
+                ..ColorGrade::default()
+            }),
+        ))
+        .unwrap();
+    assert!(history.project().transitions.is_empty());
+}
