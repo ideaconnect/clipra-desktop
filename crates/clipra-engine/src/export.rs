@@ -32,6 +32,7 @@ use crate::render::timeline::{RenderClip, RenderTimeline};
 use crate::resolver::{DesktopResolver, Purpose};
 use crate::sound_analysis::SoundAnalyzer;
 use crate::source::{GpuFrameRef, VideoSource};
+use crate::stabilize::Stabilizer;
 use crate::video_import::FrameImporter;
 use crate::voice_cleaner::VoiceCleaner;
 
@@ -483,7 +484,7 @@ fn write_cover(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), Strin
 }
 
 /// What [`export_project`] needs besides the project: the GPU, the caches, and the background
-/// sound work it finishes first.
+/// work it finishes first (the sound, the stabilization analysis).
 pub struct ExportServices<'a> {
     pub gpu: &'a Arc<SharedDevice>,
     pub hw: Option<&'a Arc<HwDevice>>,
@@ -493,12 +494,15 @@ pub struct ExportServices<'a> {
     pub luts: &'a Path,
     pub voices: &'a VoiceCleaner,
     pub analyzer: &'a SoundAnalyzer,
+    /// The window's stabilizer, so a media the editor is analysing is not analysed twice.
+    pub stabilizer: &'a Stabilizer,
 }
 
-/// Exports `project` with `settings` into `out`, from the original media: the cleaned voices,
-/// the speech for ducking and the loudness of normalized clips are made first where the
-/// background work has not finished (#37 to #40), then every frame is rendered at the output
-/// size. The Export screen and AI agents (`clipra --mcp`) export through this.
+/// Exports `project` with `settings` into `out`, from the original media: the camera motion of
+/// stabilized clips (#156), the cleaned voices, the speech for ducking and the loudness of
+/// normalized clips are made first where the background work has not finished (#37 to #40),
+/// then every frame is rendered at the output size. The Export screen and AI agents
+/// (`clipra --mcp`) export through this.
 pub fn export_project(
     services: &ExportServices<'_>,
     project: &Arc<Project>,
@@ -508,8 +512,14 @@ pub fn export_project(
     progress: &mut dyn FnMut(ExportProgress),
 ) -> Result<ExportResult, ExportError> {
     let resolver = DesktopResolver::new(services.cache.clone(), services.luts, Purpose::Export);
+    let drawn = settings.drawn(project);
+    // The timeline reads the camera motion from the cache only: a stabilized clip whose media
+    // is not analysed yet would be drawn unsteadied (#156).
+    services
+        .stabilizer
+        .prepare_all(&drawn, &|| control.stop_check());
     let drawn = crate::sound_prep::prepare(
-        &settings.drawn(project),
+        &drawn,
         services.voices,
         services.analyzer,
         services.cache,
