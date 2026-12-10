@@ -23,7 +23,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 - **Clip**: one item on a layer: Video, Photo, Text card, Text, Caption, Audio or Adjustment. A clip has a start, a duration and, for media clips, a source range (in point, out point).
 - **Adjustment clip**: a clip whose colour grade, filters and mask apply to every layer below it.
 - **Linked clips** (`LinkGroup`): clips that move and cut together, for example a video and its detached audio, or captions and their source.
-- **Playhead**: the current time. **Split** cuts the selected clips at the playhead.
+- **Playhead**: the current time. **Split** cuts each selected clip that the playhead crosses, at the playhead.
 - **Snap**: magnetic alignment to cuts, the playhead and beat markers. **Ripple**: deleting or trimming closes the gap on the layer.
 - **Transition**: an effect over a cut between two clips on one layer, with a type, duration and easing.
 - **Keyframe**: a value at a time for transform, opacity or a mask; values in between are interpolated.

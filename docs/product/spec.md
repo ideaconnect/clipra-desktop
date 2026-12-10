@@ -63,7 +63,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 | Home, End | Start, end of the project |
 | Up, Down | Previous, next cut |
 | I, O | Mark in, mark out on the selected clip (trim to playhead) |
-| S or Ctrl+B | Split at the playhead |
+| S or Ctrl+B | Split the selected clips at the playhead (with several selected, each one it crosses, as one edit) |
 | Delete, Backspace | Delete the selection (ripple when Ripple is on) |
 | Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y | Undo, redo |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D | Copy, cut, paste at the playhead, duplicate |
