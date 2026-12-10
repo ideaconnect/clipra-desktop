@@ -357,7 +357,7 @@ fn captions(paths: &Paths) -> Result<Measurement> {
     let mut times = Vec::new();
     let mut place = String::new();
     for _ in 0..3 {
-        let (took, on) = ai::captions(&paths.models, &paths.media)?;
+        let (took, on) = ai::captions(&paths.models, &paths.media, &cache(paths))?;
         times.push(took.as_secs_f64());
         place = on;
     }
