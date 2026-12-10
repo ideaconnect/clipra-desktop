@@ -5,7 +5,7 @@ mod inspector;
 
 pub(crate) use inspector::{animation_lengths, parse_number, with_animation_length};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,11 +23,11 @@ use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::session::Session;
 use clipra_gpu::wgpu;
 use clipra_model::{
-    AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, DeleteClips,
+    AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, CopiedClips, DeleteClips,
     DuplicateClip, Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget,
-    LinkClips, MediaAsset, MediaKind, MoveClip, MoveKeyframe, MoveLayer, Project, Reason,
-    SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, SplitClips, TrimClip,
-    UnlinkClip, random_id,
+    LinkClips, MediaAsset, MediaKind, MoveClip, MoveKeyframe, MoveLayer, PasteClips, Project,
+    Reason, SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, SplitClips,
+    TrimClip, UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -143,7 +143,7 @@ pub struct EditorVm {
     shuttle: Option<shuttle::Shuttle>,
     /// Linked was pressed on an unlinked clip: the next clip clicked is linked with it.
     linking: Option<String>,
-    clipboard: Vec<Clip>,
+    clipboard: Option<CopiedClips>,
     message: Option<Instant>,
     /// The last value of `session.save_failing()`: a toast shows only on the false-to-true
     /// edge, not on every tick while saves keep failing.
@@ -232,7 +232,7 @@ impl EditorVm {
             shown_us: -1,
             shuttle: None,
             linking: None,
-            clipboard: Vec::new(),
+            clipboard: None,
             message: None,
             save_failing: false,
             waves: HashMap::new(),
@@ -694,47 +694,43 @@ impl EditorVm {
 
     fn copy(&mut self, cut: bool, ui: &Rc<Ui>) {
         let project = self.project();
-        self.clipboard = self
-            .selection
-            .iter()
-            .filter_map(|id| project.find_clip(id).map(|(_, c)| c.clone()))
-            .collect();
+        let copied = match CopiedClips::of(&project, &self.selection) {
+            Ok(copied) => copied,
+            Err(refused) => {
+                self.say(ui, message_of(&refused));
+                return;
+            }
+        };
         if cut {
-            self.tool(ui, TimelineTool::Delete);
+            let ripple = ui.window.global::<EditorState>().get_ripple();
+            let clip_ids = self.selection.clone();
+            if self.edit(ui, DeleteClips { clip_ids, ripple }) {
+                self.clipboard = Some(copied);
+            }
+        } else {
+            self.clipboard = Some(copied);
         }
     }
 
-    /// Pastes the copied clips at the playhead, keeping their spacing, on the lowest layers
-    /// with room (each clip like a click in the library).
+    /// Pastes the clipboard at the playhead, keeping its clips' spacing and layers, as one undo
+    /// step.
     fn paste(&mut self, ui: &Rc<Ui>) {
-        let Some(first) = self.clipboard.iter().map(|c| c.start_us).min() else {
+        let Some(copied) = self.clipboard.clone() else {
             return;
         };
         let playhead = self.playhead();
-        let mut pasted = Vec::new();
-        for clip in self.clipboard.clone() {
-            let project = self.project();
-            let mut copy = clip.clone();
-            copy.id = random_id();
-            copy.start_us = playhead + (clip.start_us - first);
-            let free = project.layers.iter().find(|layer| {
-                !layer.locked
-                    && layer
-                        .clips
-                        .iter()
-                        .all(|c| !(c.start_us < copy.end_us() && copy.start_us < c.end_us()))
-            });
-            let target = match free {
-                Some(l) => LayerTarget::existing(l.id.clone()),
-                None => LayerTarget::new_on_top(random_id()),
-            };
-            let id = copy.id.clone();
-            if self.edit(ui, AddClip::new(copy, target)) {
-                pasted.push(id);
-            }
-        }
-        if !pasted.is_empty() {
-            self.selection = pasted;
+        let selected_ids: VecDeque<String> = copied.clip_ids.iter().map(|_| random_id()).collect();
+        let selection: Vec<String> = selected_ids.iter().cloned().collect();
+        let remaining = std::sync::Mutex::new(selected_ids);
+        let command = PasteClips::new(copied, playhead).ids(move || {
+            remaining
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(random_id)
+        });
+        if self.edit(ui, command) {
+            self.selection = selection;
             self.refresh(ui);
         }
     }
