@@ -160,4 +160,99 @@ mod tests {
             }
         }
     }
+
+    /// The MIME types that make a file manager offer Clipra for each extension the import dialog
+    /// lists (`FileType::Media`), as the desktop file's `MimeType` names them (#169). Names from
+    /// shared-mime-info 2.4 (`freedesktop.org.xml`): the type of the extension's pattern, or an
+    /// alias of it (`video/x-msvideo`, `audio/x-wav`). Vorbis and Opus files are
+    /// `audio/x-vorbis+ogg` and `audio/x-opus+ogg`, kinds of `audio/ogg`: GIO counts an app that
+    /// names only `audio/ogg` as a fallback for them, not as a recommended app.
+    const DESKTOP_TYPES: &[(&str, &str)] = &[
+        ("mp4", "video/mp4"),
+        ("mov", "video/quicktime"),
+        ("m4v", "video/mp4"),
+        ("mkv", "video/x-matroska"),
+        ("webm", "video/webm"),
+        ("avi", "video/x-msvideo"),
+        ("mts", "video/mp2t"),
+        ("m2ts", "video/mp2t"),
+        ("3gp", "video/3gpp"),
+        ("mxf", "application/mxf"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("png", "image/png"),
+        ("webp", "image/webp"),
+        ("heic", "image/heif"),
+        ("heif", "image/heif"),
+        ("avif", "image/avif"),
+        ("bmp", "image/bmp"),
+        ("tif", "image/tiff"),
+        ("tiff", "image/tiff"),
+        ("gif", "image/gif"),
+        ("mp3", "audio/mpeg"),
+        ("m4a", "audio/mp4"),
+        ("aac", "audio/aac"),
+        ("wav", "audio/x-wav"),
+        ("flac", "audio/flac"),
+        ("ogg", "audio/ogg"),
+        ("ogg", "audio/x-vorbis+ogg"),
+        ("opus", "audio/ogg"),
+        ("opus", "audio/x-opus+ogg"),
+        ("wma", "audio/x-ms-wma"),
+    ];
+
+    /// The entries of the desktop file's `MimeType` key.
+    fn desktop_mime_types() -> Vec<String> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/linux/tech.idct.Clipra.desktop");
+        let entry = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = entry
+            .lines()
+            .filter_map(|l| l.strip_prefix("MimeType="))
+            .collect();
+        assert_eq!(lines.len(), 1, "one MimeType line in {}", path.display());
+        lines[0]
+            .split(';')
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Every extension the import dialog lists has a MIME type in `DESKTOP_TYPES`, and the table
+    /// has no row for an extension the dialog does not list.
+    #[test]
+    fn every_media_extension_has_a_desktop_type() {
+        let offered = FileType::Media.extensions();
+        let without: Vec<_> = offered
+            .iter()
+            .filter(|e| !DESKTOP_TYPES.iter().any(|(x, _)| x == *e))
+            .collect();
+        assert!(
+            without.is_empty(),
+            "no MIME type for {without:?}: add a row and the type to the desktop file"
+        );
+        let stale: Vec<_> = DESKTOP_TYPES
+            .iter()
+            .filter(|(x, _)| !offered.contains(x))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "rows for extensions the dialog does not list: {stale:?}"
+        );
+    }
+
+    /// The desktop file's `MimeType` names every type of `DESKTOP_TYPES`, so a file manager offers
+    /// Clipra for every file the import dialog takes.
+    #[test]
+    fn the_desktop_file_names_every_media_type() {
+        let listed = desktop_mime_types();
+        let missing: Vec<_> = DESKTOP_TYPES
+            .iter()
+            .filter(|(_, t)| !listed.iter().any(|l| l == t))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not in the desktop file's MimeType: {missing:?}"
+        );
+    }
 }
