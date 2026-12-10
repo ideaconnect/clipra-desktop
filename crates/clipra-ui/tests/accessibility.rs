@@ -22,6 +22,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use clipra_model::export::ExportSettings;
 use clipra_ui::*;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 use i_slint_core::accessibility::{AccessibleStringProperty, nearest_accessible_item};
@@ -3442,6 +3443,148 @@ fn the_openh264_offer_gives_the_keyboard_to_the_shortcuts_when_nothing_takes_its
     x.set_codec_needs_openh264(false);
     settle(&app);
     assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+}
+
+/// Clicks the control named `label` with role `role`, as the pointer would.
+fn click_on(app: &AppWindow, label: &str, role: AccessibleRole) {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(role))
+        .unwrap_or_else(|| panic!("no {role:?} named {label}"))
+        .mock_single_click(PointerEventButton::Left);
+    settle(app);
+}
+
+/// What Export's stand-ins saw: the Quality rows picked, and the bitrate each export started
+/// with.
+#[derive(Default)]
+struct QualityCalls {
+    picked: Vec<i32>,
+    started: Vec<f64>,
+}
+
+/// Shows `settings`' Quality and bitrate, as `show_settings` does.
+fn show_quality(app: &AppWindow, settings: &ExportSettings) {
+    let x = app.global::<ExportState>();
+    x.set_quality(export_vm::quality_row(settings) as i32);
+    x.set_custom_mbps(format!("{:.1}", settings.video_mbps()).into());
+}
+
+/// Export at Custom 27.0, with stand-ins for the view model's Quality, Bitrate and Export
+/// callbacks. Each one changes the settings and shows them inside itself, with no settle, as
+/// `export_vm.rs` does: a preset clears Custom (`with_quality`), a typed bitrate is taken when
+/// it is a number (`with_custom_mbps`), and Export records the bitrate it starts with, then shows
+/// Progress and gives the keyboard to the shortcuts (`begin`, then `show_page`). A test that set
+/// the state after the click would run another order than the app.
+fn custom_bitrate_sample(app: &AppWindow) -> Rc<RefCell<QualityCalls>> {
+    export_sample(app);
+    let x = app.global::<ExportState>();
+    x.set_page(ExportPage::Settings);
+    x.set_can_export(true);
+    let settings = Rc::new(RefCell::new(ExportSettings {
+        custom_mbps: Some(27.0),
+        ..ExportSettings::default()
+    }));
+    show_quality(app, &settings.borrow());
+    let calls = Rc::new(RefCell::new(QualityCalls::default()));
+
+    let (weak, held, log) = (app.as_weak(), settings.clone(), calls.clone());
+    x.on_quality_changed(move |i| {
+        log.borrow_mut().picked.push(i);
+        let picked = usize::try_from(i)
+            .ok()
+            .and_then(|i| export_vm::with_quality(&held.borrow(), i));
+        if let Some(picked) = picked {
+            *held.borrow_mut() = picked;
+        }
+        show_quality(&weak.unwrap(), &held.borrow());
+    });
+    let (weak, held) = (app.as_weak(), settings.clone());
+    x.on_custom_mbps_edited(move |text| {
+        let typed = export_vm::with_custom_mbps(&held.borrow(), &text);
+        if let Some(typed) = typed {
+            *held.borrow_mut() = typed;
+        }
+        show_quality(&weak.unwrap(), &held.borrow());
+    });
+    let (weak, held, log) = (app.as_weak(), settings, calls.clone());
+    x.on_start(move || {
+        log.borrow_mut().started.push(held.borrow().video_mbps());
+        let app = weak.unwrap();
+        app.global::<ExportState>().set_page(ExportPage::Progress);
+        app.invoke_focus_shortcuts();
+    });
+    settle(app);
+    calls
+}
+
+/// Clicks the Bitrate field, selects what it shows and types `typed`, without Enter.
+fn type_bitrate(app: &AppWindow, typed: &str) {
+    click_on(app, "Bitrate", AccessibleRole::TextInput);
+    assert_eq!(focused_label(app), "Bitrate");
+    press_with(app, Key::Control, "a");
+    for c in typed.chars() {
+        press(app, c.to_string());
+    }
+}
+
+/// A Custom bitrate counts as it is typed (#207): typed and not confirmed with Enter, Export
+/// still takes it. A click on Export takes no keyboard, so a number that waited for Enter or for
+/// the keyboard to leave would reach the settings only after the export had started.
+#[test]
+fn export_takes_the_bitrate_as_it_is_typed() {
+    let (app, _keys) = window();
+    let calls = custom_bitrate_sample(&app);
+    type_bitrate(&app, "35");
+    click_on(&app, "Export", AccessibleRole::Button);
+    assert_eq!(calls.borrow().started, [35.0]);
+}
+
+/// A preset clicked while the Bitrate field has the keyboard takes the field away and drops
+/// the typed number; the shortcuts then take the keyboard, so Space plays (#207). Slint drops
+/// the focus with the field, and without the fallback no control would get keys.
+#[test]
+fn a_preset_taking_the_bitrate_away_gives_the_keyboard_to_the_shortcuts() {
+    let (app, keys) = window();
+    let calls = custom_bitrate_sample(&app);
+    let x = app.global::<ExportState>();
+    for (preset, row) in [("High", 2), ("Smaller", 0)] {
+        if x.get_quality() != 3 {
+            click_on(&app, "Custom", AccessibleRole::RadioButton);
+        }
+        type_bitrate(&app, "35");
+        calls.borrow_mut().picked.clear();
+        click_on(&app, preset, AccessibleRole::RadioButton);
+        assert_eq!(calls.borrow().picked, [row], "{preset}");
+        assert_eq!(x.get_quality(), row, "{preset}");
+        assert!(
+            focus(&app).is_some_and(|f| f.is_shortcuts()),
+            "{preset}: {:?}",
+            focus(&app)
+        );
+        keys.borrow_mut().clear();
+        press(&app, " ");
+        press(&app, "j");
+        assert_eq!(*keys.borrow(), [" ", "j"], "{preset}");
+    }
+}
+
+/// The Bitrate field going leaves a keyboard on another control where it is (#207): only the
+/// field's own keyboard goes to the shortcuts.
+#[test]
+fn a_preset_leaves_a_keyboard_elsewhere_where_it_is() {
+    let (app, _keys) = window();
+    let _calls = custom_bitrate_sample(&app);
+    type_bitrate(&app, "35");
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Burn in" {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), "Burn in");
+    click_on(&app, "High", AccessibleRole::RadioButton);
+    assert_eq!(app.global::<ExportState>().get_quality(), 2);
+    assert_eq!(focused_label(&app), "Burn in");
 }
 
 /// Settings' H.264 encoding buttons take turns at the keyboard the same way as the Export

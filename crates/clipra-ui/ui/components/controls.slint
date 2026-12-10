@@ -210,13 +210,18 @@ export component SectionLabel inherits HorizontalLayout {
 }
 
 // An inspector number box: label on the left, the value in Geist Mono on the right ("X 0 px").
-// The value is edited in place; `edited` reports the typed text on Enter or when focus leaves.
+// The value is edited in place; `edited` reports the typed text on Enter or when focus leaves,
+// and with `live` also on each edit, so the number counts as it is typed (Export's Bitrate,
+// #207: a click on Export takes no keyboard, so the field would still hold the number then).
 export component NumericField inherits Rectangle {
     in property <string> label;
     in property <string> value;
     // Shown after the value: "px", "%", or "°" (which sits without a space).
     in property <string> unit;
     in property <bool> enabled: true;
+    in property <bool> live;
+    // Whether the value has the keyboard, for a `FocusFallback` beside a field under an `if`.
+    out property <bool> has-keyboard: input.has-focus;
     callback edited(text: string);
 
     height: 40px;
@@ -277,6 +282,11 @@ export component NumericField inherits Rectangle {
                     accessible-label: root.label;
                     accepted => {
                         root.edited(self.text);
+                    }
+                    edited => {
+                        if root.live {
+                            root.edited(self.text);
+                        }
                     }
                     changed has-focus => {
                         if !self.has-focus {
