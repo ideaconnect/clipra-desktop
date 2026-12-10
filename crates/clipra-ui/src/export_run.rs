@@ -120,6 +120,7 @@ pub fn start(
     let ctx = &ui.ctx;
     let (gpu, hw, importer) = (ctx.gpu.clone(), ctx.hw.clone(), ctx.importer.clone());
     let (cache, voices, analyzer) = (ctx.cache.clone(), ctx.voices.clone(), ctx.analyzer.clone());
+    let stabilizer = ctx.stabilizer.clone();
     let luts = ctx.dirs.luts();
     std::thread::Builder::new()
         .name("export".into())
@@ -132,6 +133,7 @@ pub fn start(
                 luts: &luts,
                 voices: &voices,
                 analyzer: &analyzer,
+                stabilizer: &stabilizer,
             };
             let mut last: Option<Instant> = None;
             let result = export_project(&services, &project, &settings, out, &control, &mut |p| {

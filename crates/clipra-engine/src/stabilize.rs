@@ -30,7 +30,7 @@ use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, Frame, HwDevice, MediaError, StreamKind, VideoDecoder, to_rgba};
 use clipra_model::kotlin::is_blank;
 use clipra_model::stabilizing::CameraStep;
-use clipra_model::{MediaAsset, MediaKind, Project};
+use clipra_model::{ClipType, MediaAsset, MediaKind, Project};
 
 use crate::cache::MediaCache;
 use crate::import::uri_path;
@@ -648,20 +648,41 @@ impl Stabilizer {
         }
     }
 
-    /// Requests the analysis of every stabilized clip's media, such as after the cache was
-    /// cleared.
-    pub fn request_all(self: &Arc<Self>, jobs: &Jobs, project: &Project) {
-        for clip in project.layers.iter().flat_map(|l| &l.clips) {
-            if clip.stabilize.is_none() {
+    /// Requests the analysis of every stabilized video clip's media that has no camera motion,
+    /// such as after the cache was cleared or for a project from the phone (mobile `requestAll`,
+    /// #156); the editor asks when a project opens and with every change. A media whose analysis
+    /// failed is left until it is asked for again (Retry), and one with neither a proxy nor its
+    /// original until it is relinked. The media asked for, queued now or already: the ones the
+    /// editor follows.
+    pub fn request_all(self: &Arc<Self>, jobs: &Jobs, project: &Project) -> Vec<String> {
+        let failed = self.failed();
+        let mut asked = Vec::new();
+        for asset in steadied_media(project) {
+            if asset.kind != MediaKind::Video
+                || failed.contains(&asset.id)
+                || self.cache.stabilize(&asset.id).exists()
+                || self.source(asset).is_none()
+            {
                 continue;
             }
-            if let Some(asset) = clip
-                .source
-                .as_ref()
-                .and_then(|s| project.asset(&s.media_id))
-            {
-                self.request(jobs, asset);
+            self.request(jobs, asset);
+            asked.push(asset.id.clone());
+        }
+        asked
+    }
+
+    /// Analyses, before an export, the media of every stabilized video clip that has no camera
+    /// motion yet (mobile `prepareAll`, #156), so the export is steadied as the preview is once
+    /// the analysis lands. A media the background job is analysing is waited for; one that
+    /// can't be read leaves its clips unsteadied, tried once however many clips play it.
+    /// `stopped` is asked before each media and inside its analysis, and may block while the
+    /// export is paused (#167).
+    pub fn prepare_all(&self, project: &Project, stopped: &dyn Fn() -> bool) {
+        for asset in steadied_media(project) {
+            if stopped() {
+                return;
             }
+            self.prepare(asset, stopped);
         }
     }
 
@@ -697,6 +718,17 @@ impl Stabilizer {
         }
     }
 
+    /// The file `asset` is analysed from: its proxy, or its original; `None` when neither is
+    /// there.
+    fn source(&self, asset: &MediaAsset) -> Option<PathBuf> {
+        let proxy = self.cache.proxy(&asset.id);
+        if proxy.exists() {
+            Some(proxy)
+        } else {
+            uri_path(&asset.uri).filter(|p| p.is_file())
+        }
+    }
+
     fn set_progress(&self, media_id: &str, progress: Option<f32>) {
         let mut state = self.state.lock().unwrap();
         match progress {
@@ -712,14 +744,9 @@ impl Stabilizer {
         asset: &MediaAsset,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Option<Analysis>, MediaError> {
-        let proxy = self.cache.proxy(&asset.id);
-        let source = if proxy.exists() {
-            proxy
-        } else {
-            uri_path(&asset.uri)
-                .filter(|p| p.is_file())
-                .ok_or_else(|| unsupported("the media is missing"))?
-        };
+        let source = self
+            .source(asset)
+            .ok_or_else(|| unsupported("the media is missing"))?;
         let mut progress = |p: f32| self.set_progress(&asset.id, Some(p));
         if let Some(gpu) = &self.gpu {
             let device = Device::Gpu {
@@ -735,9 +762,28 @@ impl Stabilizer {
     }
 }
 
+/// The media of the clips [`CameraMotion::over`] steadies (stabilized video clips), each once,
+/// in the order the layers play them.
+fn steadied_media(project: &Project) -> Vec<&MediaAsset> {
+    let mut seen = HashSet::new();
+    project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .filter(|clip| clip.stabilize.is_some() && clip.r#type == ClipType::Video)
+        .filter_map(|clip| project.asset(&clip.source.as_ref()?.media_id))
+        .filter(|asset| seen.insert(asset.id.as_str()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
+    use clipra_model::{Clip, Layer, MediaRef, Stabilization};
+
     use super::*;
+    use crate::export::ExportControl;
 
     #[test]
     fn floats_are_written_as_kotlin_writes_them() {
@@ -858,5 +904,154 @@ mod tests {
         let out = parallel((0..50).collect(), 6, |i: i32| i * 2);
         assert_eq!(out, (0..50).map(|i| i * 2).collect::<Vec<_>>());
         assert!(parallel(Vec::<i32>::new(), 6, |i| i).is_empty());
+    }
+
+    // The analysis an export makes first and the one the editor asks for (#156), ported from
+    // the mobile `StabilizerPrepareAllTest`. No GPU: the stabilizer analyses on the CPU, and
+    // every media here is missing or no video, so each analysis tried fails at once and lands in
+    // `failed`: that set shows which media were tried.
+
+    fn scratch(name: &str) -> (PathBuf, Stabilizer) {
+        let root = std::env::temp_dir().join(format!(
+            "clipra-stabilize-{name}-{}",
+            crate::library::new_id()
+        ));
+        let stabilizer = Stabilizer::new(MediaCache::new(&root), None, None);
+        (root, stabilizer)
+    }
+
+    fn video(id: &str) -> MediaAsset {
+        MediaAsset::new(id, format!("file:///nowhere/{id}.mp4"), MediaKind::Video)
+    }
+
+    fn clip(id: &str, media_id: &str, r#type: ClipType, stabilized: bool) -> Clip {
+        Clip {
+            source: Some(MediaRef::new(media_id, 0, 2_000_000)),
+            stabilize: stabilized.then(Stabilization::default),
+            ..Clip::new(id, r#type, 0, 2_000_000)
+        }
+    }
+
+    /// A stabilized clip not analysed yet ("shaky", played by a clip on each layer), one that
+    /// isn't stabilized ("plain"), one whose motion is known ("known") and a stabilized photo,
+    /// which nothing steadies ("photo").
+    fn project(stabilizer: &Stabilizer) -> Project {
+        let known = CameraMotion {
+            aspect: 16.0 / 9.0,
+            steps: vec![CameraStep {
+                time_us: 0,
+                dx: 0.0,
+                dy: 0.0,
+                angle: 0.0,
+                scale: 1.0,
+            }],
+        };
+        write(&stabilizer.cache.stabilize("known"), &known).unwrap();
+        let mut photo = video("photo");
+        photo.kind = MediaKind::Photo;
+        Project {
+            media: vec![video("shaky"), video("plain"), video("known"), photo],
+            layers: vec![
+                Layer {
+                    clips: vec![
+                        clip("shaky", "shaky", ClipType::Video, true),
+                        clip("plain", "plain", ClipType::Video, false),
+                        clip("known", "known", ClipType::Video, true),
+                    ],
+                    ..Layer::new("L1")
+                },
+                Layer {
+                    clips: vec![
+                        clip("photo", "photo", ClipType::Photo, true),
+                        clip("shaky again", "shaky", ClipType::Video, true),
+                    ],
+                    ..Layer::new("L2")
+                },
+            ],
+            ..Project::new("p", "Stabilized")
+        }
+    }
+
+    fn ids(failed: HashSet<String>) -> Vec<String> {
+        let mut ids: Vec<String> = failed.into_iter().collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_media_that_cant_be_read_is_failed() {
+        let (root, stabilizer) = scratch("unreadable");
+        assert!(!stabilizer.prepare(&video("shaky"), &|| false));
+        assert_eq!(ids(stabilizer.failed()), ["shaky"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn only_the_stabilized_video_clips_without_motion_are_analysed() {
+        let (root, stabilizer) = scratch("prepare-all");
+        let project = project(&stabilizer);
+        // Each media once, however many clips play it.
+        let steadied: Vec<&str> = steadied_media(&project)
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(steadied, ["shaky", "known"]);
+
+        stabilizer.prepare_all(&project, &|| false);
+
+        assert_eq!(ids(stabilizer.failed()), ["shaky"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_cancelled_export_analyses_nothing() {
+        let (root, stabilizer) = scratch("cancelled");
+        let project = project(&stabilizer);
+        let control = ExportControl::default();
+        control.cancel();
+
+        stabilizer.prepare_all(&project, &|| control.stop_check());
+
+        assert!(stabilizer.failed().is_empty());
+        assert!(stabilizer.progress().is_empty());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_opened_project_asks_for_the_motion_the_cache_lost() {
+        let (root, stabilizer) = scratch("request-all");
+        let stabilizer = Arc::new(stabilizer);
+        let mut project = project(&stabilizer);
+        // "shaky" is there now (but no video, so its analysis fails); "gone" is a stabilized
+        // clip whose media is neither there nor has a proxy, which waits for a relink.
+        let file = root.join("shaky.mp4");
+        std::fs::write(&file, b"not a video").unwrap();
+        project.media[0].uri = crate::import::file_uri(&file);
+        project.media.push(video("gone"));
+        project.layers[1]
+            .clips
+            .push(clip("gone", "gone", ClipType::Video, true));
+
+        // One worker, held, so what is asked for waits in the queue.
+        let jobs = Jobs::new(1);
+        let (hold, held) = mpsc::channel::<()>();
+        jobs.add("hold", Priority::Now, move || {
+            held.recv().ok();
+        });
+        assert_eq!(stabilizer.request_all(&jobs, &project), ["shaky"]);
+        assert_eq!(jobs.pending(), 2);
+        // Asked again while queued: followed still, and not queued twice.
+        assert_eq!(stabilizer.request_all(&jobs, &project), ["shaky"]);
+        assert_eq!(jobs.pending(), 2);
+
+        hold.send(()).unwrap();
+        jobs.wait_idle();
+        assert_eq!(ids(stabilizer.failed()), ["shaky"]);
+        // A failed analysis is left until it is asked for again (Retry).
+        assert!(stabilizer.request_all(&jobs, &project).is_empty());
+        assert_eq!(jobs.pending(), 0);
+        assert!(stabilizer.request(&jobs, &project.media[0]));
+        jobs.wait_idle();
+        std::fs::remove_dir_all(root).ok();
     }
 }

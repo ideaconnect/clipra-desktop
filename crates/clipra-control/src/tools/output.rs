@@ -378,6 +378,7 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         let engine = host.engine();
         let control = ExportControl::default();
         let luts = engine.dirs.luts();
+        let stabilizer = engine.stabilizer();
         let services = ExportServices {
             gpu: &gpu.device,
             hw: gpu.hw.as_ref(),
@@ -386,8 +387,9 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             luts: &luts,
             voices: &engine.voices,
             analyzer: &engine.analyzer,
+            stabilizer: &stabilizer,
         };
-        job.progress(Some(0.0), "preparing the sound");
+        job.progress(Some(0.0), "preparing the stabilization and the sound");
         let mut last = -1.0f64;
         let result = export_project(
             &services,

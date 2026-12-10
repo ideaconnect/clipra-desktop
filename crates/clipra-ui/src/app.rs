@@ -156,6 +156,7 @@ impl Ui {
         self.window.set_screen(Screen::Editor);
         if let Some(e) = self.editor.borrow_mut().as_mut() {
             e.request_proxies(self);
+            e.request_stabilizing(self);
             e.refresh(self);
         }
         self.window.invoke_focus_shortcuts();

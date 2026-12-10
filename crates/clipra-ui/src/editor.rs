@@ -300,6 +300,7 @@ impl EditorVm {
         self.request_proxies(ui);
         self.request_sound(ui);
         self.request_reversed(ui);
+        self.request_stabilizing(ui);
         let project = self.project();
         let live: HashSet<&str> = project
             .layers
