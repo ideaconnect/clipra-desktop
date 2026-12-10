@@ -261,8 +261,8 @@ export component Timeline inherits Rectangle {
     }
     // The inside trim handle's reach on a clip `width` wide, capped so it stops at the Missing
     // media label's inset (`label-left` on a selected clip) rather than reaching under the
-    // label (#164): the handle's area and the label's pointer area, drawn separately, must agree
-    // on where one ends and the other begins, so both read this function.
+    // label (#164): its own 16 px is a selected clip's `label-left` (line 607), and the two
+    // change together.
     pure function trim-reach-inside(missing: bool, width: length) -> length {
         missing ? min(16px, root.trim-reach(width)) : root.trim-reach(width)
     }
@@ -604,6 +604,8 @@ export component Timeline inherits Rectangle {
             property <length> view-start: max(0px, -self.left);
             property <length> view-end: min(self.width, root.lanes-width - self.left);
             property <bool> chip: root.chip-label(c.kind);
+            // Its 16 px on a selected clip is `trim-reach-inside`'s own cap (above): the two
+            // change together.
             property <length> label-left: c.selected ? 16px : 6px;
             // The top of the label's chip: higher on a sound clip, whose waveform fills the middle.
             property <length> label-top: root.is-audio(c.kind) ? 3px : 5px;
@@ -1183,6 +1185,24 @@ export component Timeline inherits Rectangle {
                     }
                 }
             }
+
+            // A screen reader finds the selected clip's keyframes here, inside the clip's list
+            // item (#188): a button per marker, at the marker's place. It takes no pointer: the
+            // markers are drawn, and take the pointer, in their own loop after the trim handles'
+            // reach (#164), where they are outside the clip.
+            if c.selected && root.moving-clip != i: Rectangle {
+                for k[j] in c.keyframes: keyframe-button := Rectangle {
+                    x: k - 12px;
+                    y: 0;
+                    width: 24px;
+                    height: 24px;
+                    accessible-role: button;
+                    accessible-label: @tr("Keyframe {}", j + 1);
+                    accessible-action-default => {
+                        root.keyframe-clicked(i, j);
+                    }
+                }
+            }
         }
 
         // What takes the pointer for the selected clips' trim handles: the bar and up to 12 px
@@ -1239,6 +1259,8 @@ export component Timeline inherits Rectangle {
         // The diamond is 10 px; each marker's own area stops halfway to its neighbour, so two
         // keyframes close together do not take each other's press (`keyframe-touch` below), and
         // is 24 x 24 around a keyframe alone at either end (WCAG 2.5.8).
+        // A screen reader never reaches this loop (#188): `keyframe-touch` below takes
+        // accessible-role: none, and the clip's own list item holds a button per keyframe instead.
         for c[i] in root.clips: Rectangle {
             x: root.trimmed-left(i, c.x);
             y: root.lane-top(c.lane);
@@ -1271,11 +1293,9 @@ export component Timeline inherits Rectangle {
                         x: j > 0 ? max(0px, (c.keyframes[j - 1] - k) / 2 + 12px) : 0px;
                         width: (j < c.keyframes.length - 1 ? min(24px, (c.keyframes[j + 1] - k) / 2 + 12px) : 24px) - self.x;
                         mouse-cursor: MouseCursor.pointer;
-                        accessible-role: button;
-                        accessible-label: @tr("Keyframe {}", j + 1);
-                        accessible-action-default => {
-                            root.keyframe-clicked(i, j);
-                        }
+                        // Screen readers skip this area (#188): the clip's own list item holds
+                        // a button for this keyframe instead, at the same place.
+                        accessible-role: none;
                         property <bool> moving;
                         moved => {
                             if !self.pressed {

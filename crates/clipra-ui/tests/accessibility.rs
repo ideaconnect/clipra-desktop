@@ -1053,6 +1053,204 @@ fn trim_handles_take_24_px_at_any_clip_width() {
     }
 }
 
+/// The number in a "Keyframe N" button's label (the new per-keyframe buttons inside a selected
+/// clip's list item, #188), never the inspector's own un-numbered "Keyframe" marks
+/// (`inspector/clip-tab.slint:61`, shown only when the inspector's clip has keyframes, which the
+/// samples below leave empty).
+fn keyframe_button_number(el: &ElementHandle) -> Option<u32> {
+    if el.accessible_role() != Some(AccessibleRole::Button) {
+        return None;
+    }
+    el.accessible_label()?
+        .strip_prefix("Keyframe ")?
+        .parse()
+        .ok()
+}
+
+/// A selected clip's keyframes are buttons inside its own list item (#188): #187 moved the
+/// markers that take the pointer into a loop of their own, after the trim handles' reach and
+/// outside every clip, which also took their accessible buttons out of the clip
+/// (`accessible_descendents`, i-slint-core's AccessKit tree follows the element tree, not what
+/// is drawn on top). A quiet button per keyframe, inside the clip, at the marker's own place,
+/// puts them back.
+#[test]
+fn a_selected_clips_keyframes_are_buttons_inside_it() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+
+    let keyframe_clicks = Rc::new(RefCell::new(Vec::new()));
+    let log = keyframe_clicks.clone();
+    e.on_timeline_keyframe_clicked(move |i, k| log.borrow_mut().push((i, k)));
+    let clip_clicks = Rc::new(RefCell::new(Vec::new()));
+    let log = clip_clicks.clone();
+    e.on_clip_clicked(move |i| log.borrow_mut().push(i));
+
+    let clip = |x: f32, width: f32, lane: i32, label: &str, keyframes: &[f32]| TimelineClipView {
+        x,
+        width,
+        lane,
+        kind: ClipKind::Video,
+        label: label.into(),
+        duration: "9.2 seconds".into(),
+        selected: true,
+        keyframes: model(keyframes.to_vec()),
+        ..Default::default()
+    };
+
+    struct Case {
+        name: &'static str,
+        clips: Vec<TimelineClipView>,
+        scroll: f32,
+        // Each clip's own keyframe count, for the "inside" check's expected labels.
+        keyframes: Vec<usize>,
+    }
+    let cases = [
+        Case {
+            name: "one clip, both edges",
+            clips: vec![clip(0.0, 200.0, 0, "a.mp4", &[0.0, 100.0, 200.0])],
+            scroll: 0.0,
+            keyframes: vec![3],
+        },
+        Case {
+            name: "two clips",
+            clips: vec![
+                clip(0.0, 200.0, 0, "a.mp4", &[40.0, 160.0]),
+                clip(300.0, 150.0, 1, "b.mp4", &[70.0]),
+            ],
+            scroll: 0.0,
+            keyframes: vec![2, 1],
+        },
+        Case {
+            name: "two clips, scrolled",
+            clips: vec![
+                clip(0.0, 200.0, 0, "a.mp4", &[40.0, 160.0]),
+                clip(300.0, 150.0, 1, "b.mp4", &[70.0]),
+            ],
+            scroll: 40.0,
+            keyframes: vec![2, 1],
+        },
+    ];
+
+    let mut problems = Vec::new();
+    for Case {
+        name,
+        clips,
+        scroll,
+        keyframes,
+    } in cases
+    {
+        e.set_clips(model(clips));
+        e.set_timeline_scroll(scroll);
+        settle(&app);
+        keyframe_clicks.borrow_mut().clear();
+        clip_clicks.borrow_mut().clear();
+
+        let clip_handles: Vec<_> =
+            ElementHandle::find_by_element_id(&app, "Timeline::clip").collect();
+        assert_eq!(clip_handles.len(), keyframes.len(), "{name}: clip elements");
+
+        // Inside: each clip's list item holds its own buttons, "Keyframe 1" to "Keyframe n", in
+        // order, and nothing else named "Keyframe N".
+        let mut inside_buttons = Vec::new();
+        for (ci, clip_el) in clip_handles.iter().enumerate() {
+            let found: Vec<ElementHandle> = clip_el
+                .query_descendants()
+                .match_predicate(|el| keyframe_button_number(el).is_some())
+                .find_all()
+                .into_iter()
+                .collect();
+            let labels: Vec<String> = found
+                .iter()
+                .map(|el| el.accessible_label().unwrap().to_string())
+                .collect();
+            let want: Vec<String> = (1..=keyframes[ci])
+                .map(|n| format!("Keyframe {n}"))
+                .collect();
+            if labels != want {
+                problems.push(format!(
+                    "{name}: inside: clip {ci} holds {labels:?}, wants {want:?}"
+                ));
+            }
+            inside_buttons.extend(found);
+        }
+        let window_total = app
+            .root_element()
+            .query_descendants()
+            .match_predicate(|el| keyframe_button_number(el).is_some())
+            .find_all()
+            .len();
+        if window_total != inside_buttons.len() {
+            problems.push(format!(
+                "{name}: only: {window_total} \"Keyframe N\" buttons in the window, {} inside a clip",
+                inside_buttons.len()
+            ));
+        }
+
+        // Place: each button sits at its marker's rectangle, 24 x 24, in the same order the
+        // markers' own loop draws them (both loops run over the same clips and keyframes).
+        let markers: Vec<Rect> = ElementHandle::find_by_element_id(&app, "Timeline::marker")
+            .map(|e| rect(&e))
+            .collect();
+        if markers.len() != inside_buttons.len() {
+            problems.push(format!(
+                "{name}: place: {} markers, {} buttons",
+                markers.len(),
+                inside_buttons.len()
+            ));
+        } else {
+            for (el, marker) in inside_buttons.iter().zip(&markers) {
+                let r = rect(el);
+                let size = el.size();
+                let close = (r.0 - marker.0).abs() < 0.5
+                    && (r.1 - marker.1).abs() < 0.5
+                    && (r.2 - marker.2).abs() < 0.5
+                    && (r.3 - marker.3).abs() < 0.5;
+                if !close || size.width != 24.0 || size.height != 24.0 {
+                    problems.push(format!(
+                        "{name}: place: {:?} is {} x {} at {r:?}, wants 24 x 24 at {marker:?}",
+                        el.accessible_label().unwrap_or_default(),
+                        size.width,
+                        size.height
+                    ));
+                }
+            }
+        }
+
+        // Action: the last clip's "Keyframe 1" calls timeline-keyframe-clicked once, with that
+        // clip's own index and keyframe 0, and never clip-clicked. Any clip but the first: on
+        // clip 0 a swapped (keyframe, clip) call would pass unnoticed, both being 0.
+        let last = clip_handles.len() - 1;
+        let Some(kf1) = clip_handles[last]
+            .query_descendants()
+            .match_predicate(|el| {
+                el.accessible_label()
+                    .is_some_and(|label| label == "Keyframe 1")
+            })
+            .find_all()
+            .into_iter()
+            .next()
+        else {
+            problems.push(format!(
+                "{name}: action: no \"Keyframe 1\" inside the last clip"
+            ));
+            continue;
+        };
+        kf1.invoke_accessible_default_action();
+        settle(&app);
+        let got = keyframe_clicks.borrow().clone();
+        if got != [(last as i32, 0)] || !clip_clicks.borrow().is_empty() {
+            problems.push(format!(
+                "{name}: action: timeline-keyframe-clicked {got:?}, clip-clicked {:?}, wants [({last}, 0)] and none",
+                clip_clicks.borrow()
+            ));
+        }
+        keyframe_clicks.borrow_mut().clear();
+        clip_clicks.borrow_mut().clear();
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// Tab goes through Home in reading order: header, quick actions, the AI status, the projects,
 /// then New project; every stop shows a ring; Space and Enter press the focused control.
 #[test]
