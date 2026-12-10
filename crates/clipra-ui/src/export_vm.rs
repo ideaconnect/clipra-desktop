@@ -492,7 +492,7 @@ pub fn size_text(bytes: u64, decimal: char) -> String {
     )
 }
 
-pub use clipra_engine::export::{as_mp4, file_name, free_path};
+pub use clipra_engine::export::{as_mp4, file_name, free_export_path, free_path, picked_path};
 
 /// The Also save chips the project offers (mobile `AlsoSave`): the cover and the project always,
 /// the captions when it has some, the sound when something plays some.
@@ -568,6 +568,9 @@ fn failure_text(failure: Failure) -> String {
         }
         Failure::Storage => {
             tr("There is not enough space to save the video. Free some space and try again.")
+        }
+        Failure::ReplacesOriginal => {
+            tr("This file is one of the project's originals. Choose another name.")
         }
         Failure::Other => tr("Something went wrong while exporting. Try again."),
     }
@@ -741,7 +744,11 @@ impl ExportVm {
         self.settings =
             opening_settings(&project, defaults, playhead, &self.encodings, &self.limits);
         let folder = self.folder.clone().unwrap_or_else(|| ui.ctx.dirs.exports());
-        self.out = free_path(&folder, &file_name(&project.name), Path::exists);
+        self.out = free_export_path(
+            folder.join(file_name(&project.name)),
+            &self.settings.saved_extras(&project),
+            Path::exists,
+        );
         self.left_out.clear();
         self.generation += 1;
         self.cover = Image::default();
@@ -845,7 +852,12 @@ impl ExportVm {
                 return;
             };
             on(|x, ui| {
-                x.out = as_mp4(picked);
+                let extras = x
+                    .project
+                    .as_ref()
+                    .map(|p| x.settings.saved_extras(p))
+                    .unwrap_or_default();
+                x.out = picked_path(picked, &extras, Path::exists);
                 x.folder = x.out.parent().map(Path::to_path_buf);
                 x.show_settings(ui);
             });

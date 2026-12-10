@@ -33,6 +33,8 @@ pub enum Failure {
     MissingMedia,
     /// The disk is full.
     Storage,
+    /// The output picked is one of the project's own originals.
+    ReplacesOriginal,
     Other,
 }
 
@@ -43,6 +45,7 @@ pub fn failure_of(error: &ExportError) -> Option<Failure> {
     const NOT_FOUND: i32 = -2;
     Some(match error {
         ExportError::Cancelled => return None,
+        ExportError::ReplacesOriginal => Failure::ReplacesOriginal,
         ExportError::Media(MediaError::Unsupported(_)) => Failure::Unsupported,
         // The engine's own file work: the folder, the rename, the extras.
         ExportError::Media(MediaError::Io(e)) => match e.kind() {
@@ -219,6 +222,10 @@ mod tests {
             Some(Failure::Other)
         );
         assert_eq!(failure_of(&ExportError::Cancelled), None);
+        assert_eq!(
+            failure_of(&ExportError::ReplacesOriginal),
+            Some(Failure::ReplacesOriginal)
+        );
     }
 
     #[test]

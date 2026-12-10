@@ -481,6 +481,132 @@ fn a_finished_export_keeps_its_files() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// T5: the extras never overwrite a file of the same name that was already there; each taken
+/// name gets its own number, and the older files keep their bytes (#158).
+#[test]
+fn extras_never_overwrite_a_file_of_the_same_name() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e8");
+    let out = dir.join("video.mp4");
+    let srt = out.with_extension("srt");
+    let otio = out.with_extension("otio");
+    std::fs::write(&srt, b"older captions").unwrap();
+    std::fs::write(&otio, b"older project").unwrap();
+    let extras = [ExportExtra::Captions, ExportExtra::Project]
+        .into_iter()
+        .collect();
+    let project = clipra_model::Project::new("p", "E8");
+    let request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.clone(),
+        extras,
+        project: Some(Arc::new(project)),
+        cover_us: 0,
+    };
+    let result = export(
+        &gpu,
+        hw.as_ref(),
+        &importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &ExportControl::default(),
+        &mut |_| {},
+    );
+    let done = result.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(std::fs::read(&srt).unwrap(), b"older captions");
+    assert_eq!(std::fs::read(&otio).unwrap(), b"older project");
+    let names: Vec<String> = done
+        .extras
+        .iter()
+        .map(|(_, p)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["video (1).srt", "video (1).otio"]);
+    for (_, path) in &done.extras {
+        assert!(path.exists());
+    }
+
+    std::fs::remove_file(&out).ok();
+    std::fs::remove_file(&srt).ok();
+    std::fs::remove_file(&otio).ok();
+    for (_, path) in &done.extras {
+        std::fs::remove_file(path).ok();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// T6: `export_project` refuses an output that is one of the project's originals, before any
+/// rendering starts, and the original keeps its bytes (#158).
+#[test]
+fn export_project_refuses_to_replace_an_original() {
+    use clipra_engine::cache::MediaCache;
+    use clipra_engine::export::{ExportServices, export_project};
+    use clipra_engine::import::file_uri;
+    use clipra_engine::sound_analysis::SoundAnalyzer;
+    use clipra_engine::stabilize::Stabilizer;
+    use clipra_engine::voice_cleaner::VoiceCleaner;
+    use clipra_model::export::ExportSettings;
+    use clipra_model::{MediaAsset, MediaKind, Project};
+
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("e9");
+    let clip = dir.join("clip.mp4");
+    std::fs::write(&clip, b"the original bytes").unwrap();
+    let asset = MediaAsset::new("m", file_uri(&clip), MediaKind::Video);
+    let project = Arc::new(Project {
+        media: vec![asset],
+        ..Project::new("p", "E9")
+    });
+
+    let cache = MediaCache::new(dir.join("cache"));
+    let stabilizer = Stabilizer::new(cache.clone(), Some(gpu.clone()), hw.clone());
+    let voices = VoiceCleaner::new(
+        cache.clone(),
+        clipra_ml::ModelStore::new(dir.join("models")),
+    );
+    let analyzer = SoundAnalyzer::new(cache.clone());
+    let luts = dir.join("luts");
+    let services = ExportServices {
+        gpu: &gpu,
+        hw: hw.as_ref(),
+        importer: &importer,
+        cache: &cache,
+        luts: &luts,
+        voices: &voices,
+        analyzer: &analyzer,
+        stabilizer: &stabilizer,
+    };
+    let settings = ExportSettings::for_project(&project.format);
+
+    let result = export_project(
+        &services,
+        &project,
+        &settings,
+        clip.clone(),
+        &ExportControl::default(),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(result, Err(ExportError::ReplacesOriginal)),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(&clip).unwrap(), b"the original bytes");
+    assert!(!dir.join("clip.mp4.part").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Serves one file from disk, from any offset, whatever the URL.
 struct FromDisk(PathBuf);
 
