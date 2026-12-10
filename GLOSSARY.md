@@ -5,12 +5,13 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 ## Projects and media
 
 - **Project**: one edit: its format, layers, clips, media, transitions, links, transcripts and settings. Stored as one `project.json` (ADR 0003). Never "timeline file" or "document".
-- **Library** (desktop): the app-managed folder of projects shown on Home (`$XDG_DATA_HOME/clipra/projects`).
+- **Project library** (desktop; `Library` in code): the app-managed folder of projects shown on Home (`$XDG_DATA_HOME/clipra/projects`).
+- **Media library**: the editor's column next to the tool rail with the project's media (This project) and the computer's files (Files; Gallery on mobile). Import adds media there, and its items drag onto any layer. The column shows the panel of the tool chosen on the rail (Audio, Text, Effects, Transitions, Captions).
 - **Format**: the project's ratio (9:16, 16:9, 1:1, 4:5, 4:3, 21:9), mosaic layout, resolution (HD, FHD, 2K, 4K, named by the short side), frame rate (24, 25, 30, 50, 60) and background.
-- **Background**: what fills the frame where no clip covers it, and the colour of new text cards: Black, White, Yellow or Blur. **Blur** ("Blurred fill" in New project; desktop draws it, mobile shows black) fills it with the lowest video or photo, scaled to cover the frame or its cell and blurred; its cards are black.
+- **Background**: what fills the frame where no clip covers it, and the colour of new text cards: Black, White, Yellow or Blur. **Blur** ("Blurred fill" in the desktop's New project) fills it with the lowest video or photo, scaled to cover the frame or its cell and blurred; its cards are black.
 - **Mosaic layout** and **cell**: a split-screen layout (Single, Split 2, Split 3, 2×2, 3×3) and one of its areas, which clips drop into.
 - **Media asset** (`MediaAsset`): a source file used by the project: video, photo or audio.
-- **Media id** or **fingerprint**: SHA-256 of the file size (as decimal text), the first 1 MB and the last 1 MB. It identifies a file across moves and devices.
+- **Media id** or **fingerprint**: SHA-256 of the file size (as decimal text), the first and the last MiB (1,048,576 bytes). It identifies a file across moves and devices.
 - **Missing media**: a media asset whose file cannot be found. **Relink** finds it again by fingerprint.
 - **Original**: the user's source file. Export always reads originals.
 - **Proxy**: a smaller copy of an original (1080p on the short side on desktop, key frame every second) used for editing when the original cannot be decoded in real time. Setting: Auto, Always, Off.
@@ -24,7 +25,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 - **Adjustment clip**: a clip whose colour grade, filters and mask apply to every layer below it.
 - **Linked clips** (`LinkGroup`): clips that move and cut together, for example a video and its detached audio, or captions and their source.
 - **Playhead**: the current time. **Split** cuts each selected clip that the playhead crosses, at the playhead.
-- **Snap**: magnetic alignment to cuts, the playhead and beat markers. **Ripple**: deleting or trimming closes the gap on the layer.
+- **Snap**: magnetic alignment to cuts, the playhead and beat markers. **Ripple**: deleting a clip closes its gap on its layer, and the linked clips of the clips after it move with them; a caption is deleted alone and never ripples. Trimming never ripples.
 - **Transition**: an effect over a cut between two clips on one layer, with a type, duration and easing.
 - **Keyframe**: a value at a time for transform, opacity or a mask; values in between are interpolated.
 - **Speed**: a constant speed (0.25× to 4×) or a **speed ramp** (Montage, Hero, Bullet, Flash in, Flash out, Custom). Pitch is kept.
@@ -56,7 +57,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 
 ## Export
 
-- **Export**: rendering the project from originals into an MP4 (H.264, HEVC or AV1 with AAC), with quality Smaller, Recommended or High, and extras (cover `.jpg`, `.srt`, audio-only `.m4a`, project `.otio`).
+- **Export**: rendering the project from originals into an MP4 (H.264, HEVC or AV1 with AAC), with quality Smaller, Recommended or High, or a custom bitrate in Mbps (Custom; on mobile, the Custom bitrate switch), and extras (cover `.jpg`, `.srt`, audio-only `.m4a`, project `.otio`).
 - **Export defaults**: the codec, quality and captions a project's first export starts with, chosen in Settings. The resolution and frame rate follow the project's format; a project that was exported keeps its own export settings.
 - **Snapshot** (desktop): the copy of the project an export renders from, so editing can continue.
 - **OpenH264** (desktop): Cisco's H.264 encoder, the software fallback when the GPU cannot encode H.264. Never shipped: downloaded from Cisco only when the user asks, turned on and off in Settings, loaded by FFmpeg at run time. In the UI next to "OpenH264 Video Codec provided by Cisco Systems, Inc.". Never "openh264 plugin" or "codec pack".

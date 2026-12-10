@@ -22,8 +22,6 @@
 //!
 //! - A clip is planned without its picture: mobile fetches the picture first and skips a clip
 //!   without one; here [`FramePlan::frame`] skips it, which draws the same frame.
-//! - The Blur background (#93), which mobile draws as black, fills the frame and each mosaic
-//!   cell with its lowest video or photo, blurred ([`FramePlan::fills`]).
 //! - The output size is the plan's own, not necessarily the timeline's: geometry, cells, effects
 //!   and transitions are all relative to the frame, so a timeline draws the same at any size.
 

@@ -1,6 +1,6 @@
 //! The Blur background (#93): behind a picture that doesn't fill the frame, the picture itself,
 //! scaled to cover the frame and blurred, in the preview and the export alike, and in a mosaic
-//! cell its cell only. A desktop feature: the mobile app draws Blur as black.
+//! cell its cell only. The mobile app draws it by the same rules (ideaconnect/clipra#344).
 
 mod common;
 

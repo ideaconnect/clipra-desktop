@@ -18,29 +18,30 @@ Screens referenced below live in `design/screens/` (see `design/README.md`). The
 
 Screens: `TabletHome`, `NewProject`, `Main`.
 
-- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media. A file that can't be read is not imported, and Home says "Couldn't read that file" (the media rule in section 3 says the same for the editor). Under the library, the support bar (section 17).
+- Home shows the project library as a grid with format badge, duration and last edited, an inline New project panel, quick actions (Auto captions, Text card, Mosaic layout, Import media), and the on-device AI status with a link to AI models. Desktop: no "Go Pro" entry. Each project has "Show in file manager"; Home has "Import project", which copies a `project.json` (for example one from the phone) into the library and starts relinking its media. A file that can't be read is not imported, and Home says "Couldn't read that file" (the media rule in section 3 says the same for the editor). Under the library, the support bar (section 17).
 - Auto captions on Home starts a new project: after Create the file dialog opens, and once the picked media brings sound, Auto captions (section 12) opens over the editor. Without sound the editor says to add a clip with sound first.
 - Aspect ratios: 9:16 (Reels), 16:9 (YouTube), 1:1 (Square), 4:5 (Feed), 4:3 (Classic), 21:9 (Cinema).
 - Layouts ("mosaic" = split screen): Single, Split 2, Split 3, 2×2, 3×3. Each cell is a region clips can be dropped into.
 - Resolution: HD 720p, FHD 1080p, 2K 1440p, 4K 2160p. The number is the short side in every ratio; the long side follows the ratio, rounded to an even number. Output size is shown live (for example 9:16 FHD = 1080 × 1920, 16:9 4K = 3840 × 2160, 21:9 FHD = 2520 × 1080).
 - Frame rate: 24, 25, 30, 50, 60.
 - Background: Black, White, Yellow, Blur. Fills empty space and is the default colour of text cards.
-- Desktop: Blur ("Blurred fill" in New project) fills the empty space of the frame, and of each mosaic cell, with its lowest video or photo on screen, turned and mirrored as the clip is, scaled to cover it and blurred, behind every layer, in the preview and the export alike; where there is none it is black. Across a transition the two clips' fills cross-fade. Videos and photos added to a Blur project are placed whole (Fit) so the fill shows around them; on a colour they cover the frame (Fill), as on mobile. The mobile app draws Blur as black.
-- Desktop: new text cards (Home's Text card and the Text card template) take the project's background colour, with black words on White and Yellow and white words on Black; on a Blur project they are black. The mobile app makes them black whatever the background. Saved templates keep their own colours.
-- Projects autosave continuously. The project format is the mobile one, versioned (ADR 0003).
-- Desktop: media is added with the file dialog, with "Import" on Home, or by dragging files from the file manager onto the media library, the preview or the timeline (section 3.1).
+- Blur ("Blurred fill" in the desktop's New project, "Blur" on mobile) fills the empty space of the frame, and of each mosaic cell, with its lowest video or photo on screen, turned and mirrored as the clip is, scaled to cover it and blurred, behind every layer, in the preview and the export alike; where there is none it is black. Across a transition the two clips' fills cross-fade. Videos and photos added to a Blur project are placed whole (Fit) so the fill shows around them; on a colour they cover the frame (Fill).
+- New text cards (Home's Text card and the Text card template) take the project's background colour, with black words on White and Yellow and white words on Black; on a Blur project they are black. Saved templates keep their own colours.
+- Projects autosave continuously. A save that fails (a full disk) keeps the edits and is tried again every 5 s, and the editor says "Couldn't save your edits. Free up disk space and they'll be saved." when saving starts to fail. The project format is the mobile one, versioned (ADR 0003).
+- Desktop: a project is open in one place at a time. Opening, renaming or deleting a project that another Clipra window or an AI agent has open is refused, and Home says "This project is open in another Clipra window, or an AI agent is working on it. Close it there first."
+- Desktop: media is added with Import media on Home (a new project) or Import in the editor's media library, both with the file dialog, or by dragging files from the file manager onto the media library, the preview or the timeline (section 3.1).
 
 ## 3. Editor and timeline
 
 Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip-selected`, `Editor--after-split`.
 
 - Header: close, project name, format line (`16:9 · 3840×2160 · 30 fps · auto-saved`, with `making proxies` before `auto-saved` while proxies are being made, and `proxies` while some play in the preview), undo, redo, Export.
-- Tool rail: Media, Audio, Text, Effects, Transitions, Captions. Library panel next to it, then the preview, then the inspector.
+- Tool rail: Media, Audio, Text, Effects, Transitions, Captions. The media library column next to it, then the preview, then the inspector.
 - Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, hold to compare (while the selected clip has a filter), preview zoom, full screen. Previous frame and next frame (Left and Right) move the playhead by one frame of the project's frame rate, rounded up to a whole microsecond (33,334 µs at 30 fps), so one step from a clip's edge lands where Split works. Add keyframe (Delete keyframe on a keyframe) is in the Clip tab's Transform row.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
 - Timeline: ruler, playhead (desktop: a movable playhead, not the phone's fixed centre), layer header column with hide, mute and lock (drag a header up or down to reorder the layers: a line shows where the layer lands, Esc cancels; the header's right-click menu has Move layer up and Move layer down), layers L1 to L6 shown in the design (more can be added), transitions on cuts, linked clips, beat markers on music.
 - Timeline toolbar: Split, Delete, Duplicate, Speed, Freeze, Stabilize, Detach audio, Linked, Add layer, Snap, Ripple, zoom.
-- Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Detach audio (the phone's Extract), Replace.
+- Clip tools (also on the clip's right-click menu): Split, Speed, Audio, Filters, Mask, Layer, Color, Cutout, Stabilize, Linked, Duplicate, Delete, Crop, Freeze, Reverse, Detach audio (the phone's Extract), Replace. The right-click menu lists the tools the clip's kind takes, in this order, then Cut, Copy and Paste, then Delete.
 - Stabilize: smooths out handheld shake. Clipra tracks the camera motion, smooths it and moves each frame onto the smooth path, zooming in just enough that no edge shows. Strength 0 to 100 (default 50) trades smoothness against crop, and the crop is shown. The analysis runs in the background; the clip plays unstabilized until it is ready. An export made before then analyses the clip first, so the video is steadied. A clip whose analysis the cache lost (Clear cache, a project from the phone) is analysed again when the project opens. A freeze frame's still is steadied as the part it was frozen from, so it keeps the look of the frame it holds.
 - Editing rules: snapping on by default; ripple delete on by default; split at playhead; trim with handles; drag between layers; drop above the top layer creates a new layer.
 - Linked clips: a caption or a sound can be linked to a source clip so they move and get cut together. Linked partners of the selected clip are outlined.
@@ -52,12 +53,12 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
 
 - One window, one project open at a time. Minimum size 1280 × 720; the design's 1280 × 800 is the reference size. The splitters between library, preview, inspector and timeline can be dragged; sizes are remembered. No floating or dockable panels in v1.
 - Mouse: hover states, right-click menus on clips, layers and media, wheel to scroll the timeline, Ctrl+wheel to zoom it. On a clip among several selected ones (Ctrl+A), the clip menu's Cut, Copy and Delete act on the whole selection; its other clip tools (Split, Replace and the rest) select that clip alone and act on it. A touchpad pinch to zoom waits for gesture support in winit's Wayland backend, which Slint uses.
-- Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts:
+- Keyboard: every control is reachable with Tab and has a visible focus ring. Shortcuts, in the editor (Ctrl+, also on Home; Esc as its row says):
 
 | Shortcut | Action |
 |---|---|
 | Space | Play or pause |
-| J, K, L | Play backwards, pause, play forwards (press again to speed up: 2x, 4x, 8x; sound only at 1x) |
+| J, K, L | Play backwards, pause, play forwards (press again to speed up: 2x, 4x, 8x; sound only when L plays at 1x) |
 | Left, Right | Previous, next frame |
 | Shift+Left, Shift+Right | One second back, forward |
 | Home, End | Start, end of the project |
@@ -106,7 +107,7 @@ Screens: `TabletEditor--speed-tab`, `TabletEditor--animate-tab`.
 - Constant speed 0.25×, 0.5×, 1×, 1.5×, 2×, 4×. Pitch is kept.
 - Speed ramps: Montage, Hero, Bullet, Flash in, Flash out, Custom.
 - Clip animations: In (Fade, Zoom in, Slide up, Spin), Out (None, Fade, Zoom out, Slide down), Loop (Ken Burns, Shake, Pulse).
-- In and Out last 0.6 s, or half a shorter clip. Desktop: each has a Length, typed in seconds (at least 0.1 s; at most half the clip when it animates both ways, the whole clip when it animates one way). It is saved as the optional `enterUs` and `exitUs` of the animation; the mobile app ignores them and uses 0.6 s.
+- In and Out last 0.6 s, or half a shorter clip. Desktop: each has a Length, typed in seconds (at least 0.1 s; at most half the clip when it animates both ways, the whole clip when it animates one way). It is saved as the optional `enterUs` and `exitUs` of the animation. The mobile app keeps them and plays them by the same rule, and offers a Length as a menu of the lengths that fit (0.1, 0.3, 0.6, 1, 1.5, 2, 3 and 5 s).
 - Freeze frame, reverse.
 
 ## 6. Filters
@@ -209,7 +210,7 @@ Screens: `Cutout`, `Cutout--chroma-key`.
 
 Screens: `Reframe`, `Reframe--square-face`.
 
-- Creates a copy of a project in a new ratio (9:16, 1:1, 4:5) with a crop window that follows the subject.
+- Creates a copy of a project in a new ratio (9:16, 1:1, 4:5 or 16:9, never the project's own) with a crop window that follows the subject.
 - Follow: Subject, Face, Fixed. Camera motion from smooth to quick. Keep titles and captions inside the frame.
 - The crop path can be adjusted later with keyframes.
 - Desktop: the same, a copy opened in the editor; the open project stays as it was (the owner kept the copy on 2026-11-30).
@@ -224,11 +225,11 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 - 4K needs a 2160p hardware encoder; the app checks before export.
 - Desktop: the check is per resolution, for the chosen codec, in the project's ratio. A resolution whose output frame (9:16 4K is 2160 × 3840) the codec's encoder can't encode is shown disabled, with the reason under the row ("This GPU encodes HEVC up to 4096 × 2304."). The GPU's limit is the Vulkan Video maximum coded extent of the codec's 8-bit 4:2:0 profile, read at start-up and compared with the frame's width and height, each rounded up to the encoder's granularity as FFmpeg does. The software encoders' limits come from their own documentation: OpenH264 takes up to 36,864 macroblocks (4096 × 2304, or another frame of that area), SVT-AV1 up to 16384 × 8704. Where the GPU can't encode a size and the software encoder can, the export uses the software encoder, with the notice. A saved or default resolution that doesn't fit moves down to the largest that does.
 - Quality: Smaller, Recommended, High. Captions: Burn in, Separate `.srt`, Off.
-- Desktop: Quality also has Custom, a video bitrate typed in Mbps (0.5 to 200). It starts from the bitrate shown when it is picked and stays whatever the resolution, frame rate and codec. It is saved as the optional `customMbps`; the mobile app ignores it and exports at the preset under it.
-- Also save: captions `.srt`, audio-only `.m4a`, thumbnail `.jpg`, project `.otio`.
+- Desktop: Quality also has Custom, a video bitrate typed in Mbps (0.5 to 200). It starts from the bitrate shown when it is picked and stays whatever the resolution, frame rate and codec. It is saved as the optional `customMbps`, beside the preset under it. The mobile app keeps it and exports with it, and offers it as a Custom bitrate switch under the three presets.
+- Also save: cover `.jpg`, project `.otio`, captions `.srt` (when the project has captions) and audio-only `.m4a` (when something plays sound). The cover is the frame picked on the strip of the project's frames (click, drag, or the arrows, Home and End), at first the one at the playhead.
 - Estimated size. Base H.264 bitrates at 30 fps: 720p 7.5, 1080p 12, 1440p 24, 2160p 45 Mbps. Multipliers: frame rate above 30 ×1.5; quality ×0.6 / ×1 / ×1.6; HEVC ×0.6; AV1 ×0.5. Size = bitrate × duration / 8 + about 1.3 MB of audio.
 - Desktop: the output file is chosen with a Save dialog; the default folder is `~/Videos/Clipra`. The export never replaces a file the user did not pick there: a default name, or a name `.mp4` had to be added to, gets a number (`trip (1).mp4`) when the video or one of its extras is taken; an extra whose own name is taken gets a number of its own, as on mobile; an output that is one of the project's originals is refused.
-- Desktop: export renders from a snapshot of the project, from original media, in the background. Editing can continue and does not change the running export. Progress shows in the header; pause, resume, cancel. One export at a time. When the window doesn't have the keyboard focus, a desktop notification says "Video saved" with the file's name, or "The export didn't finish" with the reason. A cancelled export shows none, and neither does an export that ends while the window has the focus (the header's status and the Saved screen show it). Closing the window during an export asks "Quit and cancel export?".
+- Desktop: export renders from a snapshot of the project, from original media, in the background. Editing can continue and does not change the running export. Progress shows in the header; pause, resume, cancel. One export at a time. When the window doesn't have the keyboard focus, a desktop notification says "Video saved" with the file's name, or "The export didn't finish" with the reason. A cancelled export shows none, and neither does an export that ends while the window has the focus (the header's status and the Saved screen show it). Closing the window during an export asks "Quit and cancel export?". Closing the project during an export asks "Close project and cancel export?". When some clips' files are missing, Export first asks "Some media is missing", listing them: Export anyway leaves those clips out, Cancel or Esc goes back to the settings.
 - When done: the Saved screen with play, "Show in folder", "Open", "Copy path" and Back to editing (desktop replaces Share and Open Gallery).
 
 ## 17. Ads and Clipra Pro
@@ -262,7 +263,7 @@ Screen: `Onboarding`.
 
 Screens: all `Tablet*` boards.
 
-- Landscape layout: tool rail (Media, Audio, Text, Effects, Transitions, Captions), a library panel, the preview, an inspector, and a full-width timeline with layer headers.
+- Landscape layout: tool rail (Media, Audio, Text, Effects, Transitions, Captions), the media library column, the preview, an inspector, and a full-width timeline with layer headers.
 - Desktop: the borders between the panes can be dragged: the timeline's top (the timeline keeps at least 200 px and the row above at least 348 px), the library's right edge and the inspector's left edge (from the boards' 300 and 320 px up to 640 px, leaving the preview at least 400 px). A double-click puts a border back. The sizes are kept between sessions. By default the timeline takes 40% of the height under the header, at least the board's 320 px, so the boards' 1280 × 800 shows the board's sizes and a larger window gives the preview the room.
 - Desktop: a transport too narrow for its controls (a side pane dragged wider; in Polish, `Dopasuj · 100%` beside compare at the boards' 540 px) keeps previous frame, play and next frame in the middle, and the sides give way in steps so no control overlaps another: the timecode drops the duration (a screen reader still hears it with the timecode), the zoom chip shows only its percentage (`100%` for `Fit · 100%`), then it goes. Compare and full screen always stay.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
@@ -274,10 +275,12 @@ Screens: all `Tablet*` boards.
 - Language: System (default), English, Polski.
 - Proxies: Auto, Always, Off.
 - Export defaults: the codec (as on Export: a codec this machine cannot encode is shown disabled with the reason), the quality (Smaller, Recommended, High) and the captions (Burn in, Separate `.srt`, Off) that a project's first export starts with; the resolution and frame rate follow the project's format. Until they are changed: H.264, Recommended, Burn in. A project that was exported keeps its own settings. A default codec the machine cannot encode becomes H.264 on the first export, as a saved one does (section 16). Desktop: Custom quality is not a default, as a bitrate that stays the same at every resolution and frame rate doesn't follow the project's format.
-- Storage: "Proxies and caches" with their size and "Clear" (named "Clear proxies and caches" for screen readers), which asks "Clear proxies and caches?" first; models (section 18).
+- Storage: "Proxies and caches" with their size and "Clear" (named "Clear proxies and caches" for screen readers), which asks "Clear proxies and caches?" first and is off while a project is open or an export runs (the note under it says why); models (section 18).
+- Folders: Projects, Exports, AI models and Proxies and caches, each with its path and "Show in file manager".
 - AI models: metered-connection prompt, Use the GPU.
 - Desktop: H.264 encoding: the switch "OpenH264 Video Codec provided by Cisco Systems, Inc." (default on; downloading turns it on; off, Clipra never loads OpenH264, downloaded or not), Download with its size or Remove, and what Clipra uses (section 16). Turning it off keeps the file; Remove deletes it.
-- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, Slint's attribution, and Cisco's OpenH264 binary license in full, always shown), privacy notes, a privacy policy link (desktop: the desktop's own policy, not the Android app's: `https://clipra.idct.tech/desktop/privacy`, in Polish `https://clipra.idct.tech/desktop/prywatnosc`, which names every host the app contacts, as listed in sections 1, 16, 18 and 22), who makes Clipra (IDCT: name, what it is, its address, and a link to idct.tech), and "Ideas and bugs", which opens the mail program with the running version in the subject.
+- Privacy: "On this computer" (media, transcripts and edits never leave it), what goes online (no account and no telemetry; only downloads of AI models and OpenH264 when the user asks, and Check for updates), and a privacy policy link (desktop: the desktop's own policy, not the Android app's: `https://clipra.idct.tech/desktop/privacy`, in Polish `https://clipra.idct.tech/desktop/prywatnosc`, which names every host the app contacts, as listed in sections 1, 16, 18 and 22).
+- About: version, "Check for updates" (section 22), open source licenses (including FFmpeg's license and source offer, Slint's attribution, and Cisco's OpenH264 binary license in full, always shown), who makes Clipra (IDCT: name, what it is, its address, and a link to idct.tech), and "Ideas and bugs", which opens the mail program with the running version in the subject.
 
 ## 22. Check for updates
 
