@@ -176,24 +176,25 @@ fn po_entries(po: &str) -> (usize, Vec<Entry>) {
         Str(usize),
     }
 
-    fn flush(
-        context: &mut Option<String>,
-        msgid: &mut String,
-        plural: &mut Option<String>,
-        fuzzy: &mut bool,
-        forms: &mut Vec<(usize, String)>,
-        started: &mut bool,
-        nplurals: &mut usize,
-        entries: &mut Vec<Entry>,
-    ) {
+    /// The entry under construction: the state `flush` reads and clears.
+    struct Pending {
+        context: Option<String>,
+        msgid: String,
+        plural: Option<String>,
+        fuzzy: bool,
+        forms: Vec<(usize, String)>,
+        started: bool,
+    }
+
+    fn flush(pending: &mut Pending, nplurals: &mut usize, entries: &mut Vec<Entry>) {
         // Nothing accumulated yet (including right after an earlier flush this same line, e.g.
         // a comment flushing before `msgid` also checks whether to flush): leave any pending
         // flag (`#, fuzzy` read ahead of the entry it belongs to) alone instead of clearing it.
-        if !*started {
+        if !pending.started {
             return;
         }
-        if msgid.is_empty() {
-            if let Some((_, header)) = forms.iter().find(|(i, _)| *i == 0) {
+        if pending.msgid.is_empty() {
+            if let Some((_, header)) = pending.forms.iter().find(|(i, _)| *i == 0) {
                 for line in header.lines() {
                     if let Some(rest) = line.strip_prefix("Plural-Forms: nplurals=")
                         && let Some(n) = rest
@@ -206,48 +207,37 @@ fn po_entries(po: &str) -> (usize, Vec<Entry>) {
                 }
             }
         } else {
-            let id = match context.take() {
-                Some(c) => with_context(&c, msgid),
-                None => msgid.clone(),
+            let id = match pending.context.take() {
+                Some(c) => with_context(&c, &pending.msgid),
+                None => pending.msgid.clone(),
             };
             entries.push(Entry {
                 id,
-                msgid: msgid.clone(),
-                plural: plural.clone(),
-                fuzzy: *fuzzy,
-                forms: forms.clone(),
+                msgid: pending.msgid.clone(),
+                plural: pending.plural.clone(),
+                fuzzy: pending.fuzzy,
+                forms: pending.forms.clone(),
             });
         }
-        *context = None;
-        msgid.clear();
-        *plural = None;
-        *fuzzy = false;
-        forms.clear();
-        *started = false;
+        pending.context = None;
+        pending.msgid.clear();
+        pending.plural = None;
+        pending.fuzzy = false;
+        pending.forms.clear();
+        pending.started = false;
     }
 
     let mut entries = Vec::new();
     let mut nplurals = 3;
-    let (mut context, mut msgid, mut plural) = (None::<String>, String::new(), None::<String>);
-    let mut fuzzy = false;
-    let mut forms: Vec<(usize, String)> = Vec::new();
-    let mut started = false;
+    let mut pending = Pending {
+        context: None,
+        msgid: String::new(),
+        plural: None,
+        fuzzy: false,
+        forms: Vec::new(),
+        started: false,
+    };
     let mut field = Field::None;
-
-    macro_rules! flush_now {
-        () => {
-            flush(
-                &mut context,
-                &mut msgid,
-                &mut plural,
-                &mut fuzzy,
-                &mut forms,
-                &mut started,
-                &mut nplurals,
-                &mut entries,
-            )
-        };
-    }
 
     for raw in po.lines() {
         let line = raw.trim();
@@ -256,25 +246,26 @@ fn po_entries(po: &str) -> (usize, Vec<Entry>) {
         }
         if line.starts_with('#') {
             if matches!(field, Field::Str(_)) {
-                flush_now!();
+                flush(&mut pending, &mut nplurals, &mut entries);
                 field = Field::None;
             }
             if let Some(flags) = line.strip_prefix("#,")
                 && flags.split(',').any(|f| f.trim() == "fuzzy")
             {
-                fuzzy = true;
+                pending.fuzzy = true;
             }
             continue;
         }
         if let Some(rest) = line.strip_prefix("msgctxt ") {
-            flush_now!();
-            started = true;
-            context = Some(string_literal(rest).expect("msgctxt").0);
+            flush(&mut pending, &mut nplurals, &mut entries);
+            pending.started = true;
+            pending.context = Some(string_literal(rest).expect("msgctxt").0);
             field = Field::Context;
             continue;
         }
         if let Some(rest) = line.strip_prefix("msgid_plural ") {
-            plural
+            pending
+                .plural
                 .get_or_insert_with(String::new)
                 .push_str(&string_literal(rest).expect("msgid_plural").0);
             field = Field::Plural;
@@ -282,37 +273,53 @@ fn po_entries(po: &str) -> (usize, Vec<Entry>) {
         }
         if let Some(rest) = line.strip_prefix("msgid ") {
             if field != Field::Context {
-                flush_now!();
+                flush(&mut pending, &mut nplurals, &mut entries);
             }
-            started = true;
-            msgid.push_str(&string_literal(rest).expect("msgid").0);
+            pending.started = true;
+            pending
+                .msgid
+                .push_str(&string_literal(rest).expect("msgid").0);
             field = Field::Id;
             continue;
         }
         if let Some(rest) = line.strip_prefix("msgstr[") {
             let (n, rest) = rest.split_once("] ").unwrap_or(("0", rest));
             let i: usize = n.parse().unwrap_or(0);
-            push_form(&mut forms, i, &string_literal(rest).expect("msgstr[i]").0);
+            push_form(
+                &mut pending.forms,
+                i,
+                &string_literal(rest).expect("msgstr[i]").0,
+            );
             field = Field::Str(i);
             continue;
         }
         if let Some(rest) = line.strip_prefix("msgstr ") {
-            push_form(&mut forms, 0, &string_literal(rest).expect("msgstr").0);
+            push_form(
+                &mut pending.forms,
+                0,
+                &string_literal(rest).expect("msgstr").0,
+            );
             field = Field::Str(0);
             continue;
         }
         if line.starts_with('"') {
             let value = string_literal(line).expect("continuation").0;
             match field {
-                Field::Context => context.get_or_insert_with(String::new).push_str(&value),
-                Field::Id => msgid.push_str(&value),
-                Field::Plural => plural.get_or_insert_with(String::new).push_str(&value),
-                Field::Str(i) => push_form(&mut forms, i, &value),
+                Field::Context => pending
+                    .context
+                    .get_or_insert_with(String::new)
+                    .push_str(&value),
+                Field::Id => pending.msgid.push_str(&value),
+                Field::Plural => pending
+                    .plural
+                    .get_or_insert_with(String::new)
+                    .push_str(&value),
+                Field::Str(i) => push_form(&mut pending.forms, i, &value),
                 Field::None => {}
             }
         }
     }
-    flush_now!();
+    flush(&mut pending, &mut nplurals, &mut entries);
     (nplurals, entries)
 }
 
@@ -355,13 +362,11 @@ fn placeholder_problem(expected: &str, text: &str, allow_missing_n: bool) -> Opt
     if got == want {
         return None;
     }
-    if allow_missing_n {
-        if let Some(pos) = want.iter().position(|p| p == "n") {
-            let mut without_n = want.clone();
-            without_n.remove(pos);
-            if got == without_n {
-                return None;
-            }
+    if allow_missing_n && let Some(pos) = want.iter().position(|p| p == "n") {
+        let mut without_n = want.clone();
+        without_n.remove(pos);
+        if got == without_n {
+            return None;
         }
     }
     Some(format!("placeholders {got:?}, expected {want:?}"))
@@ -456,7 +461,10 @@ fn every_string_has_a_polish_translation() {
         }
     }
     let mut seen = BTreeSet::new();
-    let duplicates: Vec<_> = ids.iter().filter(|id| !seen.insert((*id).clone())).collect();
+    let duplicates: Vec<_> = ids
+        .iter()
+        .filter(|id| !seen.insert((*id).clone()))
+        .collect();
     assert!(
         duplicates.is_empty(),
         "entries twice in the Polish .po: {duplicates:?}"
@@ -490,7 +498,10 @@ fn placeholders_must_match_the_msgid() {
     ));
     assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
 
-    let (n, entries) = po_entries(&snippet(3, "msgid \"Frame {} of {}\"\nmsgstr \"Klatka {}\"\n"));
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Frame {} of {}\"\nmsgstr \"Klatka {}\"\n",
+    ));
     assert_eq!(translation_problems(&entries, n).len(), 1);
 
     let (n, entries) = po_entries(&snippet(3, "msgid \"{seconds} s\"\nmsgstr \"{} s\"\n"));
@@ -581,8 +592,10 @@ fn a_fuzzy_entry_is_not_used() {
 /// T6: a wrapped msgid (and msgstr) is read whole, like `tr.rs`'s own `parse_po`.
 #[test]
 fn a_wrapped_msgid_is_read_whole() {
-    let (n, entries) =
-        po_entries(&snippet(3, "msgid \"\"\n\"Re\"\n\"do\"\nmsgstr \"\"\n\"Pon\"\n\"ów\"\n"));
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"\"\n\"Re\"\n\"do\"\nmsgstr \"\"\n\"Pon\"\n\"ów\"\n",
+    ));
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].id, "Redo");
     assert_eq!(entries[0].forms, vec![(0, "Ponów".to_string())]);
