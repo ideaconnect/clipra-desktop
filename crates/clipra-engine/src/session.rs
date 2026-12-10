@@ -486,6 +486,32 @@ mod tests {
         assert!(!failing.load(Ordering::Relaxed));
     }
 
+    /// A flush while the loop waits to try a failed save again (closing or quitting then)
+    /// writes it at once, not at the next retry.
+    #[test]
+    fn a_flush_while_waiting_to_retry_saves_at_once() {
+        let full = Rc::new(Cell::new(true));
+        let room = full.clone();
+        let mut script = Scripted::new()
+            .edit(0, project("edit"))
+            .toggle(1_000, move || room.set(false))
+            .flush(1_000)
+            .end(2_000);
+        let clock = script.clock();
+        let recorder: Rc<RefCell<Vec<(u64, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let saves = recorder.clone();
+        let failing = AtomicBool::new(false);
+        run(&mut script, &failing, move |p: &Project| {
+            if full.get() {
+                return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+            }
+            saves.borrow_mut().push((clock.get(), p.name.clone()));
+            Ok(())
+        });
+        assert_eq!(*recorder.borrow(), vec![(1_000, "edit".to_string())]);
+        assert!(!failing.load(Ordering::Relaxed));
+    }
+
     /// A save that fails while `full` is set, for the two tests below that run on the real
     /// autosave thread.
     fn failable_save(
