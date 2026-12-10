@@ -39,7 +39,7 @@ sudo dnf install ffmpeg-devel clang-devel cmake gcc-c++ vulkan-headers vulkan-lo
 cargo run -p clipra
 ```
 
-`CLIPRA_NO_WHISPER=1 cargo run -p clipra` builds without whisper.cpp, and so without `glslc`: such a build has no Auto captions or Edit by text.
+`CLIPRA_WHISPER_VULKAN=0 cargo run -p clipra` builds whisper.cpp for the CPU only, which needs no `glslc`: Auto captions and Edit by text then run on the CPU. `CLIPRA_NO_WHISPER=1` builds without whisper.cpp at all: such a build has no Auto captions or Edit by text.
 
 `cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, the Open source licenses list, tests and `cargo deny`, as CI runs them for a pull request) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP, registered as `clipra-dev` ([docs/agents/mcp.md](docs/agents/mcp.md)).
 
