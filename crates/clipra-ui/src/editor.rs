@@ -145,6 +145,9 @@ pub struct EditorVm {
     linking: Option<String>,
     clipboard: Vec<Clip>,
     message: Option<Instant>,
+    /// The last value of `session.save_failing()`: a toast shows only on the false-to-true
+    /// edge, not on every tick while saves keep failing.
+    save_failing: bool,
     /// Waveforms by media id (`None`: no sound).
     waves: HashMap<String, Option<Arc<Waveform>>>,
     /// Media whose camera motion is being analysed, and when that was last checked.
@@ -231,6 +234,7 @@ impl EditorVm {
             linking: None,
             clipboard: Vec::new(),
             message: None,
+            save_failing: false,
             waves: HashMap::new(),
             stabilizing: HashSet::new(),
             stabilize_clip: None,
@@ -1195,6 +1199,12 @@ impl EditorVm {
             }
         }
         self.inspector_tick(ui);
+        // A toast when saving starts to fail, not on every tick while it keeps failing.
+        let save_failing = self.session.save_failing();
+        if save_failing && !self.save_failing {
+            self.say(ui, EditorMessage::NotSaved);
+        }
+        self.save_failing = save_failing;
         if let Some(since) = self.message
             && since.elapsed() > MESSAGE_TIME
         {
