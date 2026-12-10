@@ -44,7 +44,7 @@ On day one it does everything the mobile app does at commit `ac5c58b` (2026-11-3
 - **Hardware acceleration first.** Decode, compositing and encode on the GPU; software fallbacks exist but are never the default when hardware works. AI runs on the GPU unless a benchmark shows the CPU is faster (ADR 0005).
 - Times on the timeline are microseconds (`i64`).
 - Port mobile logic faithfully: port the Kotlin tests with the code and keep the numbers and names.
-- `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass before a pull request.
+- `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask licenses --check`, `cargo test --workspace` and `cargo deny check` pass before a pull request (`make check` runs them in CI's order). After a `Cargo.lock` change, `cargo xtask licenses` and `cargo xtask flatpak-sources` rewrite the two files that follow it (`crates/clipra-ui/src/licenses/crates.rs`, `packaging/flatpak/cargo-sources.json`).
 - User-visible strings go through `@tr()` (Slint) with English and Polish translations. Sentence case. Feature names as in `GLOSSARY.md`.
 - In code comments, docs, commit messages and UI copy, use a regular hyphen (-), never an em dash.
 - Commit messages: imperative mood, reference the issue or roadmap task (`M2-compositor`).

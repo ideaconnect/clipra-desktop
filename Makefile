@@ -12,7 +12,7 @@ RUST_LOG ?= info,zbus=warn,tracing=warn
 export RUST_LOG
 
 .DEFAULT_GOAL := help
-.PHONY: help build debug run run-debug test fmt lint deny check desktop clean distclean
+.PHONY: help build debug run run-debug test fmt lint licenses deny check desktop clean distclean
 
 help: ## List the tasks
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -42,7 +42,10 @@ lint: ## Check the formatting and run clippy, as CI does
 deny: ## Check licenses, advisories and sources (cargo deny)
 	$(CARGO) deny check
 
-check: lint test deny ## Everything a pull request needs: lint, test, deny
+licenses: ## Check the Open source licenses list against Cargo.lock, as CI does
+	$(CARGO) xtask licenses --check
+
+check: lint licenses test deny ## Everything a pull request needs, as CI runs it: lint, licenses, test, deny
 
 desktop: build ## Put the release build in the application menu, with its icon
 	$(CARGO) xtask desktop

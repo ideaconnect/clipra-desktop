@@ -928,9 +928,9 @@ pub fn catalog() -> Vec<Tool> {
             name: "check",
             title: "Check before a pull request",
             description: "Everything a pull request needs, as CI runs it: the formatting, \
-                clippy, the Open source licenses list, every test and cargo deny (make check \
-                and cargo xtask licenses --check). Stops at the first failure unless \
-                keep_going. `release` adds the desktop file and metainfo checks of a release \
+                clippy, the Open source licenses list, every test and cargo deny (make check). \
+                Stops at the first failure unless keep_going. `release` adds the desktop file \
+                and metainfo checks of a release \
                 (docs/release/publishing.md, step 4).",
             properties: json!({
                 "release": {"type": "boolean", "description": "Also validate the desktop file and the AppStream metainfo."},
@@ -1034,7 +1034,7 @@ pub fn catalog() -> Vec<Tool> {
             title: "Open source licenses list",
             description: "Generate the crate list of the Open source licenses screen (cargo \
                 xtask licenses), or with check only verify that it matches the dependency tree, \
-                as CI does.",
+                as CI does (make licenses).",
             properties: json!({
                 "check": {"type": "boolean", "description": "Only check that it is up to date."},
             }),

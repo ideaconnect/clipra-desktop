@@ -41,7 +41,7 @@ cargo run -p clipra
 
 `CLIPRA_NO_WHISPER=1 cargo run -p clipra` builds without whisper.cpp, and so without `glslc`: such a build has no Auto captions or Edit by text.
 
-`cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, tests and `cargo deny`, as a pull request needs) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP, registered as `clipra-dev` ([docs/agents/mcp.md](docs/agents/mcp.md)).
+`cargo test --workspace` runs the tests. `make` lists the everyday tasks: `make build`, `make run`, `make test`, `make check` (lint, the Open source licenses list, tests and `cargo deny`, as CI runs them for a pull request) and `make clean`. [CLAUDE.md](CLAUDE.md) has the details. `cargo xtask mcp` serves all of these tasks to an AI agent over MCP, registered as `clipra-dev` ([docs/agents/mcp.md](docs/agents/mcp.md)).
 
 ## Documentation
 
