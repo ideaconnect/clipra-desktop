@@ -701,6 +701,8 @@ fn every_control_has_a_role_and_a_name() {
     h.set_dialog(HomeDialog::None);
     h.set_message(HomeMessage::OpenElsewhere);
     audit(&app, "Home toast", &mut problems);
+    h.set_message(HomeMessage::ImportFailed);
+    audit(&app, "Home import-failed toast", &mut problems);
     h.set_message(HomeMessage::None);
 
     // The end of the first run: "Free software runs on coffee" (#101). Home's own support bar

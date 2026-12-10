@@ -28,6 +28,8 @@ export enum HomeMessage {
     none,
     // The project is open in another Clipra window, or an agent has it open (#162).
     open-elsewhere,
+    // Import project picked a file that isn't a readable project document.
+    import-failed,
 }
 
 // A project in the library grid.
@@ -972,7 +974,7 @@ export component HomeScreen inherits Rectangle {
     if HomeState.message != HomeMessage.none: Toast {
         x: (root.width - self.width) / 2;
         y: root.height - self.height - Theme.space-6;
-        text: HomeState.message == HomeMessage.open-elsewhere ? @tr("This project is open in another Clipra window, or an AI agent is working on it. Close it there first.") : "";
+        text: HomeState.message == HomeMessage.open-elsewhere ? @tr("This project is open in another Clipra window, or an AI agent is working on it. Close it there first.") : HomeState.message == HomeMessage.import-failed ? @tr("Couldn't read that file") : "";
     }
 
     if HomeState.dialog == HomeDialog.rename: RenameDialog { }
