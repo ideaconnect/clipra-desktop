@@ -4,8 +4,9 @@
 //! translation in `lang/pl/LC_MESSAGES/clipra-ui.po`, and the file has no stale or duplicate
 //! entries. A Polish entry also may not be `#, fuzzy`, must have exactly as many plural forms as
 //! the catalogue's header declares, and must carry the same placeholders (`{}`, `{n}`, `{name}`)
-//! as its msgid, except that a plural's form 0 (Polish uses it for 1 only) may drop a single
-//! `{n}`. No word reaches the screen from `ui/` without `@tr`. Numbers that code reads back
+//! as its msgid; a plural's forms are compared with its `msgid_plural`, and its form 0 (Polish
+//! uses it for 1 only) may drop a single `{n}`. No word reaches the screen from `ui/` without
+//! `@tr`. Numbers that code reads back
 //! (path commands, the values screen readers read) are unlocalized, because Slint writes
 //! fractions with the interface language's separator.
 
@@ -558,6 +559,59 @@ fn form_zero_may_drop_the_count() {
          msgstr[2] \"Zaimportowano {n} napisów\"\n",
     ));
     assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+
+    // Only `{n}` may go: a form 0 that drops `{}` and keeps `{n}` lacks a placeholder as well.
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"{n} cut · {} s shorter\"\nmsgid_plural \"{n} cuts · {} s shorter\"\n\
+         msgstr[0] \"{n} cięcie · krócej\"\nmsgstr[1] \"{n} cięcia · krócej o {} s\"\n\
+         msgstr[2] \"{n} cięć · krócej o {} s\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n).len(), 1);
+
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"{n} cut · {} s shorter\"\nmsgid_plural \"{n} cuts · {} s shorter\"\n\
+         msgstr[0] \"Jedno cięcie · krócej o {} s\"\nmsgstr[1] \"{n} cięcia · krócej o {} s\"\n\
+         msgstr[2] \"{n} cięć · krócej o {} s\"\n",
+    ));
+    assert_eq!(translation_problems(&entries, n), Vec::<String>::new());
+}
+
+/// T7: an empty or missing msgstr is reported as such, for a singular entry and for each form
+/// of a plural one.
+#[test]
+fn an_empty_or_missing_msgstr_is_not_a_translation() {
+    let (n, entries) = po_entries(&snippet(3, "msgid \"Redo\"\nmsgstr \"\"\n"));
+    let problems = translation_problems(&entries, n);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("empty Polish string"), "{problems:?}");
+
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Undo\"\nmsgid \"Redo\"\nmsgstr \"Ponów\"\n",
+    ));
+    let problems = translation_problems(&entries, n);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("no Polish translation"),
+        "{problems:?}"
+    );
+
+    // The text, not only the count: read as a translation, the empty form would be one
+    // placeholder problem (it lacks `{n}`).
+    let (n, entries) = po_entries(&snippet(
+        3,
+        "msgid \"Imported {n} caption\"\nmsgid_plural \"Imported {n} captions\"\n\
+         msgstr[0] \"Zaimportowano {n} napis\"\nmsgstr[1] \"\"\n\
+         msgstr[2] \"Zaimportowano {n} napisów\"\n",
+    ));
+    let problems = translation_problems(&entries, n);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("empty Polish string") && problems[0].contains("form 1"),
+        "{problems:?}"
+    );
 }
 
 /// T4: `nplurals` comes from the header, not a constant 3.
