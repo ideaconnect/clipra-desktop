@@ -2060,26 +2060,28 @@ fn type_length(app: &AppWindow, n: usize) {
     }
 }
 
-/// Shows the Animate tab with choice `picked[row]` of In, Out and Loop picked, as new models,
-/// as `animate_view` does: In and Out last 0.6 s, and have no length at None.
-fn show_animate(app: &AppWindow, picked: [i32; 3]) {
-    let row = |labels: &[&str], picked: i32| {
-        model(
+/// Shows the Animate tab with choice `picked[row]` of In, Out and Loop picked, written into
+/// `rows` (`lists::keep`), as `animate_view` does: In and Out last 0.6 s, and have no length at
+/// None.
+fn show_animate(app: &AppWindow, rows: &[Rc<VecModel<ChoiceView>>; 3], picked: [i32; 3]) {
+    let row = |r: usize, labels: &[&str]| {
+        clipra_ui::lists::keep(
+            &rows[r],
             labels
                 .iter()
                 .zip(0..)
                 .map(|(label, i)| ChoiceView {
                     label: (*label).into(),
-                    selected: i == picked,
+                    selected: i == picked[r],
                 })
                 .collect(),
         )
     };
     let length = |picked: i32| SharedString::from(if picked == 0 { "" } else { "0.6" });
     app.global::<InspectorState>().set_animate(AnimateTabView {
-        enter: row(&["None", "Fade", "Zoom in", "Slide up", "Spin"], picked[0]),
-        exit: row(&["None", "Fade", "Zoom out", "Slide down"], picked[1]),
-        r#loop: row(&["None", "Ken Burns", "Shake", "Pulse"], picked[2]),
+        enter: row(0, &["None", "Fade", "Zoom in", "Slide up", "Spin"]),
+        exit: row(1, &["None", "Fade", "Zoom out", "Slide down"]),
+        r#loop: row(2, &["None", "Ken Burns", "Shake", "Pulse"]),
         text: false,
         enter_length: length(picked[0]),
         exit_length: length(picked[1]),
@@ -2096,11 +2098,12 @@ fn animate_sample(app: &AppWindow) {
     let i = app.global::<InspectorState>();
     i.set_tab(InspectorTab::Animate);
     let picked = Rc::new(RefCell::new([1, 1, 0]));
-    show_animate(app, *picked.borrow());
+    let rows: Rc<[Rc<VecModel<ChoiceView>>; 3]> = Rc::default();
+    show_animate(app, &rows, *picked.borrow());
     let weak = app.as_weak();
     i.on_animation_picked(move |row, index| {
         picked.borrow_mut()[row as usize] = index;
-        show_animate(&weak.unwrap(), *picked.borrow());
+        show_animate(&weak.unwrap(), &rows, *picked.borrow());
     });
     settle(app);
     assert_eq!(
@@ -4080,7 +4083,7 @@ fn refresh_animate(app: &AppWindow, lists: &AnimateLists, shown: &AnimateCalls) 
 /// The editor with a clip's Animate tab shown, In and Out at Fade for 0.6 s and no loop, and
 /// stand-ins for a pick, a typed length and a tab picked: each sets the state and ends in a
 /// refresh, as the view model does.
-fn animate_sample(app: &AppWindow) -> (Rc<RefCell<AnimateCalls>>, Rc<AnimateLists>) {
+fn animate_tabs_sample(app: &AppWindow) -> (Rc<RefCell<AnimateCalls>>, Rc<AnimateLists>) {
     editor_sample(app);
     let calls = Rc::new(RefCell::new(AnimateCalls {
         picked: Vec::new(),
@@ -4159,9 +4162,9 @@ fn inspector_tab(app: &AppWindow, label: &str) -> ElementHandle {
 
 /// In's `Length` field: the higher of the two.
 fn in_length(app: &AppWindow) -> ElementHandle {
-    ElementHandle::find_by_accessible_label(app, "Length")
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
-        .min_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+    controls_named(app, "Length", AccessibleRole::TextInput)
+        .into_iter()
+        .next()
         .expect("In's Length field")
 }
 
@@ -4188,24 +4191,13 @@ fn tab_to(app: &AppWindow, find: impl Fn(&AppWindow) -> ElementHandle) {
     panic!("Tab never reached {:?}", find(app).accessible_label());
 }
 
-/// Clicks In's `Length`, selects what it shows and types `typed`, without Enter.
-fn type_in_length(app: &AppWindow, typed: &str) {
-    in_length(app).mock_single_click(PointerEventButton::Left);
-    settle(app);
-    assert!(has_keyboard(app, &in_length(app)), "{:?}", focus(app));
-    press_with(app, Key::Control, "a");
-    for c in typed.chars() {
-        press(app, c.to_string());
-    }
-}
-
 /// A pick in the Animate tab leaves the keyboard on the chip that has it (#212): the refresh
 /// that follows writes the rows into the models already shown, so Slint keeps the chips. A pick
 /// from the keyboard keeps it on the chip picked; a click on another chip leaves it where it is.
 #[test]
 fn a_pick_in_the_inspector_keeps_the_keyboard_on_its_chip() {
     let (app, _keys) = window();
-    let (calls, _lists) = animate_sample(&app);
+    let (calls, _lists) = animate_tabs_sample(&app);
     tab_to(&app, |app| animation_chip(app, "In", "Slide"));
     press(&app, " ");
     assert_eq!(calls.borrow().picked, [(0, 2)]);
@@ -4229,7 +4221,7 @@ fn a_pick_in_the_inspector_keeps_the_keyboard_on_its_chip() {
 #[test]
 fn the_inspector_tabs_keep_the_keyboard_through_a_refresh() {
     let (app, _keys) = window();
-    let (calls, lists) = animate_sample(&app);
+    let (calls, lists) = animate_tabs_sample(&app);
     tab_to(&app, |app| inspector_tab(app, "Clip"));
     press(&app, " ");
     assert_eq!(calls.borrow().tabs_picked, [0]);
@@ -4254,7 +4246,7 @@ fn the_inspector_tabs_keep_the_keyboard_through_a_refresh() {
 #[test]
 fn another_inspector_tab_clicked_gives_the_keyboard_to_the_shortcuts() {
     let (app, keys) = window();
-    let (calls, _lists) = animate_sample(&app);
+    let (calls, _lists) = animate_tabs_sample(&app);
     let check = |case: &str| {
         assert_eq!(calls.borrow().tabs_picked.last(), Some(&0), "{case}");
         assert_eq!(app.global::<InspectorState>().get_tab(), InspectorTab::Clip);
@@ -4268,7 +4260,7 @@ fn another_inspector_tab_clicked_gives_the_keyboard_to_the_shortcuts() {
         assert_eq!(*keys.borrow(), [" "], "{case}");
     };
 
-    type_in_length(&app, "1.2");
+    type_length(&app, 0);
     inspector_tab(&app, "Clip").mock_single_click(PointerEventButton::Left);
     settle(&app);
     check("a typed Length");
@@ -4287,8 +4279,8 @@ fn another_inspector_tab_clicked_gives_the_keyboard_to_the_shortcuts() {
 #[test]
 fn the_inspector_tab_shown_clicked_leaves_the_keyboard_where_it_is() {
     let (app, _keys) = window();
-    let (calls, _lists) = animate_sample(&app);
-    type_in_length(&app, "1.2");
+    let (calls, _lists) = animate_tabs_sample(&app);
+    type_length(&app, 0);
     inspector_tab(&app, "Animate").mock_single_click(PointerEventButton::Left);
     settle(&app);
     assert!(calls.borrow().tabs_picked.is_empty());
