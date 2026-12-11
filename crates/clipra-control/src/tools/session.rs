@@ -86,7 +86,7 @@ pub fn tools() -> Vec<Tool> {
             name: "open_project",
             title: "Open project",
             description: "Opens a project of the library in the editor (the one open before is \
-                saved and closed).",
+                saved and closed; when it can't be saved, it stays open and nothing opens).",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -98,7 +98,8 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "close_project",
             title: "Close project",
-            description: "Saves and closes the open project; the window goes back to Home.",
+            description: "Saves and closes the open project; the window goes back to Home. When \
+                it can't be saved (a full disk), it stays open with its edits and the call fails.",
             effect: Effect::Edits,
             network: false,
             schema: schema(vec![], &[]),
@@ -342,7 +343,15 @@ fn create_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         .save(&project)
         .map_err(|e| format!("The project could not be saved: {e}"))?;
     let id = project.id.clone();
-    call.host.open(project)?;
+    call.host.open(project).map_err(|e| match e {
+        // The new project is in the library; only the open one keeps it from opening (#230).
+        HostError::NotSaved(_) => format!(
+            "{e} The new project {id:?} is made and saved: open_project opens it once the open \
+             one is saved."
+        )
+        .into(),
+        e => super::ToolError::from(e),
+    })?;
     let mut answer = json!({ "created": true, "project_id": id });
     if !assets.is_empty() {
         let placed = super::timeline::place_assets(call, assets, true)?;
@@ -355,9 +364,14 @@ fn create_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 
 fn open_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let id = args.str("project_id")?;
-    let project = call.host.engine().library.load(id).map_err(|e| {
-        format!("No project {id:?} in the library ({e}); list_projects lists them.")
-    })?;
+    // The open project opens again as the editor has it: until `open` saves it, the library
+    // holds an older save, or one it can't read while saves fail (#230).
+    let project = match call.host.project()?.filter(|p| p.id == id) {
+        Some(open) => Project::clone(&open),
+        None => call.host.engine().library.load(id).map_err(|e| {
+            format!("No project {id:?} in the library ({e}); list_projects lists them.")
+        })?,
+    };
     call.host.open(project)?;
     let project = call.project()?;
     Ok(ToolResult::json(&describe::project(&project)))

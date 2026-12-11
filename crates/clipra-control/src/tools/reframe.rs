@@ -26,6 +26,7 @@ use super::{
     wait_argument, wait_seconds,
 };
 use crate::describe;
+use crate::host::HostError;
 use crate::jobs::JobEnd;
 
 /// The ratios a copy can take: the Reframe board's 9:16, 1:1 and 4:5, then 16:9
@@ -347,7 +348,13 @@ fn auto_reframe(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         // shows another screen (an export, say), which the copy would take the user away from.
         let still_open = matches!(host.project(), Ok(Some(p)) if p.id == project.id);
         let editing = matches!(host.screen().as_deref(), Ok("editor" | "none"));
-        let opened = open && still_open && editing && host.open(copy.clone()).is_ok();
+        let tried = open && still_open && editing;
+        let refused = if tried {
+            host.open(copy.clone()).err()
+        } else {
+            None
+        };
+        let opened = tried && refused.is_none();
         let mut result = json!({
             "project_id": copy.id,
             "name": copy.name,
@@ -356,7 +363,15 @@ fn auto_reframe(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             "opened": opened,
             "project": describe::project_brief(&copy),
         });
-        if open && !opened {
+        if let Some(HostError::NotSaved(e)) = &refused {
+            // The original can't be saved, so it stays open with its edits (#230).
+            result["note"] = format!(
+                "The open project couldn't be saved ({e}), so it stays open with its edits and \
+                 the copy is saved but not opened: free up disk space, then open_project opens \
+                 it."
+            )
+            .into();
+        } else if open && !opened {
             result["note"] = "Another project or screen was opened while the copy was made, \
                 so it is saved but not opened: open_project opens it."
                 .into();

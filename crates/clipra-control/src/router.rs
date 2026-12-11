@@ -2,8 +2,9 @@
 //!
 //! The window takes precedence, so what the user sees is what the agent edits. Switching between
 //! the two is said in the answer of the call that switched: from headless to the window, the
-//! project open headless is saved and closed (one project is never edited in two places); when
-//! the window closes, calls go on headless with no project open.
+//! project open headless is saved and closed (one project is never edited in two places), and
+//! while it can't be saved it stays open and calls are answered with the save's error instead of
+//! going to the window (#230); when the window closes, calls go on headless with no project open.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,7 +14,7 @@ use clipra_platform::AppDirs;
 use serde_json::{Value, json};
 
 use crate::headless::HeadlessHost;
-use crate::host::{Host, Mode};
+use crate::host::{Host, HostError, Mode};
 use crate::jobs::Jobs;
 use crate::link::WindowLink;
 use crate::tools::{self, ToolResult};
@@ -60,24 +61,31 @@ impl Router {
         link.clone()
     }
 
-    /// Notes that calls run in `now`; what the agent should know when that changed.
-    fn switched(&self, now: Mode) -> Option<String> {
+    /// Notes that calls run in `now`; what the agent should know when that changed. Moving to
+    /// the window closes the project open headless first: when it can't be saved it stays open,
+    /// calls stay where they ran, and the error is the call's answer (#230).
+    fn switched(&self, now: Mode) -> Result<Option<String>, ToolResult> {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = last.replace(now);
-        match (before, now) {
+        let before = *last;
+        let note = match (before, now) {
             (Some(Mode::Headless) | None, Mode::Window) => {
-                let closed = self.close_headless();
-                Some(match closed {
-                    Some(name) => format!(
+                let closed = self.close_headless().map_err(|e| {
+                    ToolResult::error(format!(
+                        "{e} The Clipra window is open: calls act on it once the project open \
+                         without the window is saved and closed."
+                    ))
+                })?;
+                match closed {
+                    Some(name) => Some(format!(
                         "The Clipra window is open, so this call and the next act on it. The \
                          project open without the window ({name}) was saved and closed; \
                          open_project opens it in the window."
+                    )),
+                    None if before.is_some() => Some(
+                        "The Clipra window is open, so this call and the next act on it.".into(),
                     ),
-                    None if before.is_some() => {
-                        "The Clipra window is open, so this call and the next act on it.".into()
-                    }
-                    None => return None,
-                })
+                    None => None,
+                }
             }
             (Some(Mode::Window), Mode::Headless) => Some(
                 "The Clipra window closed: calls run without a window now, and no project is \
@@ -85,14 +93,19 @@ impl Router {
                     .into(),
             ),
             _ => None,
-        }
+        };
+        *last = Some(now);
+        Ok(note)
     }
 
-    /// Saves and closes the project open headless; its name, if one was.
-    fn close_headless(&self) -> Option<String> {
-        let name = self.headless.project().ok().flatten()?.name.clone();
-        self.headless.close().ok();
-        Some(name)
+    /// Saves and closes the project open headless; its name, if one was. When it can't be
+    /// saved it stays open (#230).
+    fn close_headless(&self) -> Result<Option<String>, HostError> {
+        let Some(project) = self.headless.project()? else {
+            return Ok(None);
+        };
+        self.headless.close()?;
+        Ok(Some(project.name.clone()))
     }
 
     /// Runs tool `name`: in the window when it is open, else headless.
@@ -114,7 +127,10 @@ impl Router {
             return self.open_window(progress, stop);
         }
         if let Some(link) = self.window() {
-            let note = self.switched(Mode::Window);
+            let note = match self.switched(Mode::Window) {
+                Ok(note) => note,
+                Err(refused) => return refused,
+            };
             let result = match link.call(name, arguments, progress, stop) {
                 Ok(result) => result,
                 Err(_) => {
@@ -138,7 +154,8 @@ impl Router {
                 None => result,
             };
         }
-        let note = self.switched(Mode::Headless);
+        // Moving to headless closes nothing, so it is never refused.
+        let note = self.switched(Mode::Headless).unwrap_or_default();
         let result = tools::call(&self.host, &self.jobs, name, arguments, progress, stop);
         match note {
             Some(note) => result.with_note(note),
@@ -164,7 +181,10 @@ impl Router {
     /// Opens the window with the project open headless (`open_window`).
     fn open_window(&self, progress: &dyn Fn(Option<f64>, &str), stop: &AtomicBool) -> ToolResult {
         if let Some(link) = self.window() {
-            let note = self.switched(Mode::Window);
+            let note = match self.switched(Mode::Window) {
+                Ok(note) => note,
+                Err(refused) => return refused,
+            };
             let result = link
                 .call("open_window", None, progress, stop)
                 .unwrap_or_else(|_| ToolResult::error("The Clipra window closed."));
@@ -179,7 +199,12 @@ impl Router {
             );
         }
         let project = self.headless.open_project_id();
-        let name = self.close_headless();
+        // The window opens the project only once it is saved here: a failed save keeps it open
+        // here and starts no window (#230).
+        let name = match self.close_headless() {
+            Ok(name) => name,
+            Err(e) => return ToolResult::error(e.to_string()),
+        };
         let program = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => return ToolResult::error(format!("Clipra can't find itself: {e}")),
@@ -259,6 +284,18 @@ mod tests {
         let status: Value = serde_json::from_str(call("status", json!({})).first_text()).unwrap();
         assert_eq!(status["mode"], "headless");
 
+        // Its saves fail from now on (#230): `project.json` is a folder, which no save can
+        // replace. The edit after it is what a move to the window has to save.
+        let open_id = router.headless.open_project_id().unwrap();
+        let file = bridge_dirs.project_file(&open_id);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let renamed = call(
+            "rename_project",
+            json!({"name": "Before the window, renamed"}),
+        );
+        assert!(!renamed.is_error, "{}", text(&renamed));
+
         // A window starts listening (here a headless host stands in for its LiveHost).
         let window_dirs = AppDirs::under(&root.join("window"));
         window_dirs.create().unwrap();
@@ -270,6 +307,24 @@ mod tests {
         )
         .unwrap();
 
+        // The project open headless can't be saved, so it stays open there and the call is
+        // answered with the save's error instead of going to the window.
+        let refused = call("create_project", json!({"name": "In the window"}));
+        assert!(
+            refused.is_error
+                && text(&refused).contains("couldn't be saved")
+                && text(&refused).contains("project file:"),
+            "{}",
+            text(&refused)
+        );
+        assert_eq!(
+            router.headless.project().unwrap().unwrap().name,
+            "Before the window, renamed"
+        );
+        assert!(window.project().unwrap().is_none());
+
+        // Saves work again: the next call moves.
+        std::fs::remove_dir(&file).unwrap();
         let moved = call("create_project", json!({"name": "In the window"}));
         assert!(!moved.is_error, "{}", text(&moved));
         assert!(
@@ -281,7 +336,7 @@ mod tests {
         // The project open headless was saved and closed, never edited in two places.
         assert!(router.headless.project().unwrap().is_none());
         let saved = Library::new(bridge_dirs).list();
-        assert_eq!(saved[0].project.name, "Before the window");
+        assert_eq!(saved[0].project.name, "Before the window, renamed");
 
         // Refusals and results come back over the socket as they are.
         let refused = call("delete_clips", json!({"clip_ids": ["nope"]}));

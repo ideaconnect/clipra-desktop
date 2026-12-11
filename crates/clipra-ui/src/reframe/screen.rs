@@ -632,8 +632,11 @@ fn finished(ui: &Rc<Ui>, run: u64, outcome: Result<Option<Project>, String>) {
         r.project = None;
         r.source = None;
     });
-    if let Some(editor) = ui.editor.borrow_mut().take() {
-        editor.close();
+    // The original is saved before it closes: when that fails it stays open with its edits and
+    // its message, and the copy, saved already, waits in Home (#230).
+    if ui.close_editor().is_err() {
+        back_to_editor(ui);
+        return;
     }
     // A new id, so nothing else has it open.
     ui.open_editor(copy).ok();
@@ -666,6 +669,12 @@ pub fn key(ui: &Rc<Ui>, text: &str) -> bool {
     }
     with_reframe(|r| r.back(ui));
     true
+}
+
+/// Back to the editor, as Escape goes: tracking stops (a refused quit shows the editor's
+/// message).
+pub fn back_to_editor(ui: &Rc<Ui>) {
+    with_reframe(|r| r.back(ui));
 }
 
 /// Connects the screen's callbacks.

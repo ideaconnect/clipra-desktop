@@ -1,5 +1,6 @@
 //! The app and project tools no other test calls: duplicate_project, select_clips, playback,
-//! open_window, download_model, status; and a project open in another Clipra.
+//! open_window, download_model, status; a project open in another Clipra, and one that can't be
+//! saved.
 
 use super::*;
 
@@ -67,6 +68,53 @@ fn a_project_open_in_another_clipra_is_refused() {
     second.ok("open_project", json!({"project_id": id}));
     assert_eq!(second.project().name, "Shared, edited");
     drop(second);
+}
+
+/// A project that can't be saved stays open with its edits (#230): closing it, opening another
+/// project or the same one again, and creating one are refused with the save's error, until
+/// saves work again.
+#[test]
+fn a_project_that_cant_be_saved_stays_open() {
+    let agent = Agent::new("not-saved");
+    agent.ok("create_project", json!({"name": "Other"}));
+    let other = agent.project().id.clone();
+    agent.ok("create_project", json!({"name": "Unsaved"}));
+    let id = agent.project().id.clone();
+    // Every save fails from now on: `project.json` is a folder, which no save can replace.
+    let file = AppDirs::under(&agent.root).project_file(&id);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    // The edit comes after the folder: a flush with nothing pending answers `Ok`.
+    agent.ok("rename_project", json!({"name": "Unsaved, renamed"}));
+
+    for (tool, arguments) in [
+        ("close_project", json!({})),
+        ("open_project", json!({"project_id": other})),
+        ("open_project", json!({"project_id": id})),
+        ("create_project", json!({"name": "New"})),
+    ] {
+        let refused = agent.refused(tool, arguments);
+        assert!(
+            refused.contains("couldn't be saved")
+                && refused.contains("project file:")
+                && refused.contains("stays open with its edits"),
+            "{tool}: {refused}"
+        );
+        if tool == "create_project" {
+            assert!(
+                refused.contains("is made and saved: open_project opens it once the open one"),
+                "{tool}: {refused}"
+            );
+        }
+    }
+    assert_eq!(agent.project().name, "Unsaved, renamed");
+
+    // Saves work again: it closes, and the library holds the edit.
+    std::fs::remove_dir(&file).unwrap();
+    agent.ok("close_project", json!({}));
+    assert!(agent.host.project().unwrap().is_none());
+    let library = clipra_engine::library::Library::new(AppDirs::under(&agent.root));
+    assert_eq!(library.load(&id).unwrap().name, "Unsaved, renamed");
 }
 
 #[test]

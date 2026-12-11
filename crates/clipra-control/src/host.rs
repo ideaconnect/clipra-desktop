@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use clipra_engine::library::LibraryError;
 use clipra_engine::settings::Settings;
 use clipra_model::{EditCommand, EditRejected, Project};
 
@@ -44,6 +45,13 @@ pub enum HostError {
          --headless. Close it there first, or work on a copy (duplicate_project)."
     )]
     OpenElsewhere,
+    /// The open project couldn't be saved, so it stays open with its edits instead of closing
+    /// (#230): closing it then would lose them.
+    #[error(
+        "The open project couldn't be saved ({0}), so it stays open with its edits. Free up \
+         disk space, then call again."
+    )]
+    NotSaved(LibraryError),
     #[error("{0}")]
     Other(String),
 }
@@ -106,11 +114,13 @@ pub trait Host: Send + Sync {
     fn project(&self) -> Result<Option<Arc<Project>>, HostError>;
 
     /// Opens `project` (saved in the library) for editing, closing the one open before.
-    /// Refused while another Clipra has it open ([`HostError::OpenElsewhere`]); the one open
-    /// before then stays open.
+    /// Refused while another Clipra has it open ([`HostError::OpenElsewhere`]), or when the one
+    /// open before can't be saved ([`HostError::NotSaved`], #230); the one open before then
+    /// stays open.
     fn open(&self, project: Project) -> Result<(), HostError>;
 
-    /// Saves and closes the open project (the window goes back to Home).
+    /// Saves and closes the open project (the window goes back to Home). When the save fails
+    /// it stays open with its edits ([`HostError::NotSaved`], #230).
     fn close(&self) -> Result<(), HostError>;
 
     /// Applies an edit to the open project as one undo step; the edited project, or why the

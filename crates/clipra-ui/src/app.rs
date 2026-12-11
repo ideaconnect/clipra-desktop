@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use clipra_engine::cache::MediaCache;
 use clipra_engine::jobs::{Jobs, Priority};
-use clipra_engine::library::{Library, OpenElsewhere};
+use clipra_engine::library::{Library, LibraryError, OpenElsewhere};
 use clipra_engine::session::Session;
 use clipra_engine::settings::Settings;
 use clipra_engine::sound_analysis::SoundAnalyzer;
@@ -25,7 +25,7 @@ use crate::editor::EditorVm;
 use crate::home::HomeVm;
 use crate::models_vm::ModelsVm;
 use crate::openh264_vm::OpenH264Vm;
-use crate::{AppWindow, HomeMessage, Screen};
+use crate::{AppWindow, EditorMessage, ExportQuestion, ExportState, HomeMessage, Screen};
 
 /// What the whole app shares: the GPU, the folders, the library, background jobs, settings.
 pub struct AppContext {
@@ -113,23 +113,79 @@ pub fn post(f: impl FnOnce(&Rc<Ui>) + Send + 'static) {
     slint::invoke_from_event_loop(move || with_ui(f)).ok();
 }
 
+/// Why the editor didn't open a project.
+#[derive(Debug)]
+pub enum OpenRefused {
+    /// Another Clipra has it open (#162): Home says so.
+    Elsewhere(OpenElsewhere),
+    /// The project open now couldn't be saved, so it stays open with its edits and the editor
+    /// says so (#230).
+    NotSaved(LibraryError),
+}
+
+/// What a request to close the window does (#230).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Quit {
+    /// An export runs: "Quit and cancel export?" is asked first.
+    AskAboutExport,
+    /// The project couldn't be saved: the window stays, with the editor and its message.
+    KeepUnsaved,
+    /// The window closes.
+    Close,
+}
+
+/// The answer to a request to close the window: an export that runs is asked about first, then
+/// the open project is saved (`save`: whether that worked). A failed save keeps the window
+/// unless a request was refused for it before, so the second request while saves still fail
+/// closes, and the edits since the last save are lost (spec section 2).
+pub(crate) fn quit(exporting: bool, refused_before: bool, save: impl FnOnce() -> bool) -> Quit {
+    if exporting {
+        Quit::AskAboutExport
+    } else if save() || refused_before {
+        Quit::Close
+    } else {
+        Quit::KeepUnsaved
+    }
+}
+
 impl Ui {
-    /// Shows Home, refreshed.
-    pub fn show_home(self: &Rc<Self>) {
+    /// Shows Home, refreshed. The open editor is saved and closed first; when that save fails it
+    /// stays open with its edits and says so, and Home is not shown (#230).
+    pub fn show_home(self: &Rc<Self>) -> Result<(), LibraryError> {
+        self.close_editor()?;
+        self.home.borrow_mut().refresh(self);
+        self.window.set_screen(Screen::Home);
+        Ok(())
+    }
+
+    /// Saves the open editor's project, if one is open; when that fails the editor says so and
+    /// keeps its edits (#230).
+    fn save_editor(self: &Rc<Self>) -> Result<(), LibraryError> {
+        let mut editor = self.editor.borrow_mut();
+        let Some(editor) = editor.as_mut() else {
+            return Ok(());
+        };
+        editor
+            .save()
+            .inspect_err(|_| editor.say(self, EditorMessage::NotSaved))
+    }
+
+    /// Saves and closes the open editor; when the save fails it stays open (`save_editor`).
+    pub(crate) fn close_editor(self: &Rc<Self>) -> Result<(), LibraryError> {
+        self.save_editor()?;
         if let Some(editor) = self.editor.borrow_mut().take() {
             editor.close();
         }
-        self.home.borrow_mut().refresh(self);
-        self.window.set_screen(Screen::Home);
+        Ok(())
     }
 
     /// Opens `project` in the editor; one open already is saved and closed first (an agent
     /// opening another project). Refused while another Clipra has the project open (#162):
-    /// Home says so, and the project open now stays open.
-    pub fn open_editor(
-        self: &Rc<Self>,
-        project: clipra_model::Project,
-    ) -> Result<(), OpenElsewhere> {
+    /// Home says so, and the project open now stays open. Refused too when the project open
+    /// now can't be saved: it stays open with its edits and says so (#230).
+    pub fn open_editor(self: &Rc<Self>, project: clipra_model::Project) -> Result<(), OpenRefused> {
+        // Saved first, the same project too: reopened unsaved, it would go back to its last save.
+        self.save_editor().map_err(OpenRefused::NotSaved)?;
         // The same project again closes first, so its lock is free.
         let reopening = self
             .editor
@@ -145,7 +201,7 @@ impl Ui {
                 if self.window.get_screen() == Screen::Home {
                     crate::home::say(self, HomeMessage::OpenElsewhere);
                 }
-                return Err(refused);
+                return Err(OpenRefused::Elsewhere(refused));
             }
         };
         if let Some(open) = self.editor.borrow_mut().take() {
@@ -161,6 +217,47 @@ impl Ui {
         }
         self.window.invoke_focus_shortcuts();
         Ok(())
+    }
+
+    /// A request to close the window (its close button; Stop export after "Quit and cancel
+    /// export?", with `exporting` false): whether it may close (`quit`, #230).
+    pub fn quit_requested(self: &Rc<Self>, exporting: bool) -> slint::CloseRequestResponse {
+        let refused_before = self
+            .editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| e.quit_refused);
+        match quit(exporting, refused_before, || self.save_editor().is_ok()) {
+            Quit::AskAboutExport => {
+                self.window
+                    .global::<ExportState>()
+                    .set_question(ExportQuestion::Quit);
+                slint::CloseRequestResponse::KeepWindowShown
+            }
+            Quit::KeepUnsaved => {
+                if let Some(editor) = self.editor.borrow_mut().as_mut() {
+                    editor.quit_refused = true;
+                }
+                self.show_editor();
+                slint::CloseRequestResponse::KeepWindowShown
+            }
+            Quit::Close => slint::CloseRequestResponse::HideWindow,
+        }
+    }
+
+    /// Brings the open editor back from a screen shown over it, so its message is seen: the way
+    /// that screen's own back goes (Export and Auto-reframe tidy up as they leave).
+    fn show_editor(self: &Rc<Self>) {
+        match self.window.get_screen() {
+            Screen::Editor => return,
+            Screen::Export => crate::export_vm::back_to_editor(self),
+            Screen::Reframe => crate::reframe::back_to_editor(self),
+            _ => self.window.set_screen(Screen::Editor),
+        }
+        if let Some(editor) = self.editor.borrow_mut().as_mut() {
+            editor.refresh(self);
+        }
+        self.window.invoke_focus_shortcuts();
     }
 
     /// Refreshes what is on screen (after background work finished).
@@ -315,7 +412,8 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
             });
         },
     );
-    ui.show_home();
+    // No editor is open yet.
+    ui.show_home().ok();
     let project = match &start {
         Start::Project(id) => ui
             .ctx
@@ -344,6 +442,8 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
         crate::control::stop();
     }
     crate::export_vm::shutdown();
+    // The close request saved the project; a window let go while saves still failed (the second
+    // request, #230) gets one more try here, and a failure is in the log.
     with_ui(|ui| {
         if let Some(editor) = ui.editor.borrow_mut().take() {
             editor.close();
@@ -351,4 +451,32 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
     });
     UI.with(|u| u.borrow_mut().take());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// The answer to a request to close the window, and how many times it saved.
+    fn answer(exporting: bool, refused_before: bool, saves: bool) -> (Quit, u32) {
+        let tries = Cell::new(0);
+        let got = quit(exporting, refused_before, || {
+            tries.set(tries.get() + 1);
+            saves
+        });
+        (got, tries.get())
+    }
+
+    /// #230: an export is asked about before anything is saved; a failed save keeps the window
+    /// once, and the next request while saves still fail closes it.
+    #[test]
+    fn quitting_asks_about_an_export_then_keeps_a_project_that_cant_be_saved_once() {
+        assert_eq!(answer(true, false, false), (Quit::AskAboutExport, 0));
+        assert_eq!(answer(false, false, true), (Quit::Close, 1));
+        assert_eq!(answer(false, false, false), (Quit::KeepUnsaved, 1));
+        // The second request tries once more, and closes whatever that try did.
+        assert_eq!(answer(false, true, false), (Quit::Close, 1));
+    }
 }
