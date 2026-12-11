@@ -3,17 +3,22 @@
 //! media is never analysed twice whoever asks.
 //!
 //! `follow_face` finds the face along a clip and makes its mask follow it as keyframes, in one
-//! undo step: the `FollowFace` edit the effect stack's Follow face switch makes. `auto_reframe`
+//! undo step: the `FollowFace` edit the effect stack's Follow face switch makes, only while the
+//! path still fits the clip as it is when the job ends (#221). `auto_reframe`
 //! makes a copy of the open project in another ratio, every shot cropped to follow its subject,
 //! saves it in the library and opens it, as the Reframe screen's Create does; the project itself
 //! stays as it was. Both run as jobs.
+
+use std::sync::Arc;
 
 use clipra_engine::face_tracks::FaceQuery;
 use clipra_engine::library::new_id;
 use clipra_engine::reframer::title_boxes;
 use clipra_ml::onnx::OnnxRuntime;
 use clipra_model::reframe::{Follow, Reframe};
-use clipra_model::{AspectRatio, FaceBox, FaceTracking, Filters, FollowFace, MaskShape, Project};
+use clipra_model::{
+    AspectRatio, FaceBox, FaceTracking, Filters, FollowFace, FollowFaceIfItFits, MaskShape, Project,
+};
 use serde_json::json;
 
 use super::{
@@ -188,7 +193,7 @@ fn follow_face(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let query = FaceQuery {
         at_us: at,
         near,
-        ..FaceQuery::new(asset.clone(), clip)
+        ..FaceQuery::new(asset.clone(), clip.clone())
     };
     let host = call.host.clone();
     let project_id = project.id.clone();
@@ -216,8 +221,15 @@ fn follow_face(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         if job.cancelled() {
             return JobEnd::Cancelled;
         }
-        let command = FollowFace::new(id.clone(), Some(path), at_us).adding(effect.clone());
-        match super::captions::apply_to(host.as_ref(), &project_id, Box::new(command)) {
+        // The clip may have changed meanwhile: the path lands only while it fits it (#221).
+        let command = Arc::new(FollowFaceIfItFits::new(clip, path, at).adding(effect.clone()));
+        let edit = Box::new(Arc::clone(&command));
+        match super::captions::apply_to(host.as_ref(), &project_id, edit) {
+            Ok(()) if command.changed() => JobEnd::Failed(
+                "The clip changed while its face was tracked, so the path found no longer fits \
+                 it. It is unchanged; run follow_face again."
+                    .into(),
+            ),
             Ok(()) => JobEnd::Done(json!({
                 "clip_id": id,
                 "following": true,
