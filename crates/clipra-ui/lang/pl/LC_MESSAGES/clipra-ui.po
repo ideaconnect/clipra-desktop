@@ -2747,6 +2747,9 @@ msgstr "W tym klipie nie znaleziono twarzy"
 msgid "Couldn't track the face in this clip"
 msgstr "Nie udało się śledzić twarzy w tym klipie"
 
+msgid "The clip changed during tracking"
+msgstr "Klip zmienił się podczas śledzenia"
+
 msgid "Not available: ONNX Runtime is missing"
 msgstr "Niedostępne: brak ONNX Runtime"
 

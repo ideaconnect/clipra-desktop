@@ -10,7 +10,9 @@
 //! waits at 0%; it waits in the job queue, holding no worker, as do clips beyond the face jobs'
 //! share of the pool (all its workers but one), and turned off it leaves the queue (#89). On
 //! mobile the Masks screen belongs to one clip and its tracking ends with it; on the desktop the
-//! tracking outlives the panel and the selection.
+//! tracking outlives the panel and the selection. So the clip can be edited while it is tracked:
+//! the path lands only while it still fits the clip as it is then (#221, mobile `pathFits`), else
+//! the clip says it changed; a clip deleted meanwhile is forgotten.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +22,8 @@ use std::time::Duration;
 use clipra_engine::face_tracks::{FaceOutcome, FaceQuery};
 use clipra_ml::onnx::OnnxRuntime;
 use clipra_model::{
-    Clip, FaceBox, FaceTracking, FollowFace, KeyframeTarget, Mask, MaskShape, SetMask,
-    ToggleKeyframe,
+    Clip, FaceBox, FaceTracking, FollowFace, FollowFaceIfItFits, KeyframeTarget, Mask, MaskShape,
+    Reason, SetMask, ToggleKeyframe,
 };
 use slint::ComponentHandle;
 
@@ -40,7 +42,10 @@ const DEFAULT_FEATHER: f32 = 0.04;
 struct Tracking {
     /// The effect the mask limits, added when the clip has none of it.
     effect: String,
-    /// The playhead when it started (timeline time): the mask there is the one kept.
+    /// The clip as it was when it started: the path found fits it.
+    started: Clip,
+    /// Where the playhead was in the clip when it started (clip time): the mask there is the
+    /// one kept, wherever the clip moves meanwhile.
     at_us: i64,
 }
 
@@ -52,6 +57,8 @@ struct FollowState {
     /// The clips whose last Follow face found no face, or failed.
     no_face: BTreeSet<String>,
     failed: BTreeSet<String>,
+    /// The clips that changed while they were tracked, so the path found did not fit them.
+    changed: BTreeSet<String>,
     timer: Option<slint::Timer>,
 }
 
@@ -68,6 +75,8 @@ pub(crate) struct FollowStatus {
     pub(crate) no_face: bool,
     /// The last Follow face on the clip could not run.
     pub(crate) failed: bool,
+    /// The clip changed while its last Follow face ran, so the path found was not applied.
+    pub(crate) changed: bool,
 }
 
 impl FollowState {
@@ -83,6 +92,7 @@ impl FollowState {
                 .then(|| progress().unwrap_or(1.0)),
             no_face: self.no_face.contains(clip_id),
             failed: self.failed.contains(clip_id),
+            changed: self.changed.contains(clip_id),
         }
     }
 
@@ -91,26 +101,38 @@ impl FollowState {
         self.tracking.contains_key(clip_id)
     }
 
-    /// On for `clip_id`: its tracking starts, whatever other clips are tracked (#42), and what
-    /// its last one found is forgotten. `false` when the clip is tracked already: its job runs
-    /// on and no other is to be asked for.
-    fn start(&mut self, clip_id: &str, effect: String, at_us: i64) -> bool {
-        if self.tracks(clip_id) {
+    /// On for `clip`, from `at_us` of it (clip time): its tracking starts, whatever other clips
+    /// are tracked (#42), and what its last one found is forgotten. `false` when the clip is
+    /// tracked already: its job runs on and no other is to be asked for.
+    fn start(&mut self, clip: &Clip, effect: String, at_us: i64) -> bool {
+        if self.tracks(&clip.id) {
             return false;
         }
-        self.tracking
-            .insert(clip_id.to_owned(), Tracking { effect, at_us });
+        let started = clip.clone();
+        self.tracking.insert(
+            clip.id.clone(),
+            Tracking {
+                effect,
+                started,
+                at_us,
+            },
+        );
+        self.forget(&clip.id);
+        true
+    }
+
+    /// Forgets what the last Follow face on `clip_id` found.
+    fn forget(&mut self, clip_id: &str) {
         self.no_face.remove(clip_id);
         self.failed.remove(clip_id);
-        true
+        self.changed.remove(clip_id);
     }
 
     /// Off for `clip_id`: forgets its tracking and what its last one found; another clip's
     /// tracking and note stay (mobile cancels only its own clip's job). Whether a job of
     /// `clip_id` is to be cancelled.
     fn stop(&mut self, clip_id: &str) -> bool {
-        self.no_face.remove(clip_id);
-        self.failed.remove(clip_id);
+        self.forget(clip_id);
         self.tracking.remove(clip_id).is_some()
     }
 
@@ -119,14 +141,19 @@ impl FollowState {
     fn stop_all(&mut self) -> Vec<String> {
         self.no_face.clear();
         self.failed.clear();
+        self.changed.clear();
         std::mem::take(&mut self.tracking).into_keys().collect()
     }
 
     /// The answers `take` has for the clips being tracked: the edits that make their masks
-    /// follow the faces found. A clip with an answer is no longer tracked; no face or a failure
-    /// is kept for its note. A clip that is not tracked (it was turned off) is never asked
-    /// for, so a job that finished meanwhile changes nothing.
-    fn answers(&mut self, mut take: impl FnMut(&str) -> Option<FaceOutcome>) -> Vec<FollowFace> {
+    /// follow the faces found, while the paths fit the clips. A clip with an answer is no longer
+    /// tracked; no face or a failure is kept for its note, and what became of an edit is told
+    /// by [`Self::landed`]. A clip that is not tracked (it was turned off) is never asked for,
+    /// so a job that finished meanwhile changes nothing.
+    fn answers(
+        &mut self,
+        mut take: impl FnMut(&str) -> Option<FaceOutcome>,
+    ) -> Vec<FollowFaceIfItFits> {
         let done: Vec<(String, FaceOutcome)> = self
             .tracking
             .keys()
@@ -134,13 +161,18 @@ impl FollowState {
             .collect();
         let mut edits = Vec::new();
         for (clip_id, outcome) in done {
-            let Some(Tracking { effect, at_us }) = self.tracking.remove(&clip_id) else {
+            let Some(Tracking {
+                effect,
+                started,
+                at_us,
+            }) = self.tracking.remove(&clip_id)
+            else {
                 continue;
             };
             match outcome {
                 FaceOutcome::Found(samples) => match FaceTracking::track(&samples) {
                     Some(path) => {
-                        edits.push(FollowFace::new(clip_id, Some(path), at_us).adding(effect));
+                        edits.push(FollowFaceIfItFits::new(started, path, at_us).adding(effect));
                     }
                     None => {
                         self.no_face.insert(clip_id);
@@ -154,6 +186,23 @@ impl FollowState {
             }
         }
         edits
+    }
+
+    /// What became of an answer the editor applied, `refused` why it could not (mobile
+    /// `FollowFaces.apply`): a clip deleted meanwhile is forgotten, with no note; another
+    /// refusal (a locked layer) is a failure; a clip that changed while it was tracked says so.
+    fn landed(&mut self, edit: &FollowFaceIfItFits, refused: Option<Reason>) {
+        let clip_id = edit.clip_id().to_owned();
+        match refused {
+            Some(Reason::ClipNotFound) => {}
+            Some(_) => {
+                self.failed.insert(clip_id);
+            }
+            None if edit.changed() => {
+                self.changed.insert(clip_id);
+            }
+            None => {}
+        }
     }
 }
 
@@ -183,8 +232,8 @@ fn near(mask: Option<&Mask>) -> Option<FaceBox> {
 
 /// Follow face's line under its title, in the effect stack and the Mask panel alike (mobile
 /// `FollowFace`): that it can't run without ONNX Runtime (`available`), how far the tracking
-/// is, that no face was found or it failed, or what it does. With `true` it warns, in the
-/// danger colour.
+/// is, that no face was found, it failed or the clip changed meanwhile, or what it does. With
+/// `true` it warns, in the danger colour.
 pub(crate) fn follow_note(available: bool, follow: FollowStatus) -> (String, bool) {
     if !available {
         return (tr("Not available: ONNX Runtime is missing"), true);
@@ -196,6 +245,7 @@ pub(crate) fn follow_note(available: bool, follow: FollowStatus) -> (String, boo
         ),
         None if follow.failed => (tr("Couldn't track the face in this clip"), true),
         None if follow.no_face => (tr("No face found in this clip"), true),
+        None if follow.changed => (tr("The clip changed during tracking"), true),
         None => (tr("Tracked on this computer, frame by frame"), false),
     }
 }
@@ -385,13 +435,18 @@ impl EditorVm {
             near: near(clip.mask_at(at).as_ref()),
             ..FaceQuery::new(asset, clip.clone())
         };
-        if STATE.with(|s| s.borrow_mut().start(&clip.id, effect, playhead)) {
+        let started = STATE.with(|s| {
+            s.borrow_mut()
+                .start(&clip, effect, playhead - clip.start_us)
+        });
+        if started {
             ui_faces(ui).request(&ui.ctx.jobs, &clip.id, query);
         }
         self.refresh_mask(ui);
     }
 
-    /// Looks at every running Follow face: its progress, and its answer once it is there.
+    /// Looks at every running Follow face: its progress, and its answer once it is there. A
+    /// refused answer says why in a toast, unless its clip is gone.
     fn follow_tick(&mut self, ui: &Rc<Ui>) {
         if STATE.with(|s| s.borrow().tracking.is_empty()) {
             return;
@@ -399,7 +454,13 @@ impl EditorVm {
         let faces = ui_faces(ui);
         let edits = STATE.with(|s| s.borrow_mut().answers(|clip_id| faces.take(clip_id)));
         for edit in edits {
-            self.edit(ui, edit);
+            let refused = self.try_edit(ui, &edit).err();
+            if let Some(refused) = &refused
+                && refused.reason != Reason::ClipNotFound
+            {
+                self.refused(ui, refused);
+            }
+            STATE.with(|s| s.borrow_mut().landed(&edit, refused.map(|r| r.reason)));
         }
         self.refresh_mask(ui);
     }
@@ -449,7 +510,11 @@ pub(crate) fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::{ClipType, Effect, FaceSample};
+    use clipra_model::{
+        ClipType, DeleteClip, Edge, EditCommand, Effect, FaceSample, Keyframe, Layer, MediaAsset,
+        MediaKind, MediaRef, MoveClip, Project, ReplaceMedia, SetLayerLocked, SetSpeed,
+        SetStabilize, Speed, SplitClip, Stabilization, TrimClip,
+    };
 
     fn clip(effects: &[&str]) -> Clip {
         let mut clip = Clip::new("c", ClipType::Video, 0, 3_000_000);
@@ -482,6 +547,7 @@ mod tests {
             progress,
             no_face,
             failed,
+            changed: false,
         };
         assert_eq!(
             ("Tracking face 42%".to_string(), false),
@@ -499,6 +565,15 @@ mod tests {
             follow_note(true, status(None, false, false))
         );
         assert!(follow_note(true, status(None, false, true)).1);
+        // #221: the clip changed while it was tracked.
+        let changed = FollowStatus {
+            changed: true,
+            ..FollowStatus::default()
+        };
+        assert_eq!(
+            ("The clip changed during tracking".to_string(), true),
+            follow_note(true, changed)
+        );
         // #37: without ONNX Runtime it says so, whatever the last tracking found.
         for follow in [
             status(None, false, false),
@@ -512,10 +587,15 @@ mod tests {
         }
     }
 
+    /// A 3 s clip at 0 s on the timeline.
+    fn clip_with_id(clip_id: &str) -> Clip {
+        Clip::new(clip_id, ClipType::Video, 0, 3_000_000)
+    }
+
     /// Follow face at work on `clip_id`, started with the playhead at 1 s.
     fn tracked(clip_id: &str) -> FollowState {
         let mut state = FollowState::default();
-        assert!(state.start(clip_id, "mosaic".into(), 1_000_000));
+        assert!(state.start(&clip_with_id(clip_id), "mosaic".into(), 1_000_000));
         state
     }
 
@@ -626,10 +706,10 @@ mod tests {
         let [edit] = edits.as_slice() else {
             panic!("a face found is followed");
         };
-        assert_eq!("c", edit.clip_id);
+        assert_eq!("c", edit.clip_id());
         assert_eq!(1_000_000, edit.at_us);
         assert_eq!(Some("mosaic".to_string()), edit.add_if_missing);
-        assert_eq!(5, edit.path.as_ref().map_or(0, |p| p.len()));
+        assert_eq!(5, edit.path.len());
         assert_eq!(FollowStatus::default(), state.status("c", || None));
     }
 
@@ -655,7 +735,7 @@ mod tests {
 
         for effect in [panel, stack] {
             let mut state = FollowState::default();
-            assert!(state.start("c", effect.clone(), 1_000_000));
+            assert!(state.start(&clip, effect.clone(), 1_000_000));
             let edits = state.answers(|_| Some(found(true)));
             let [edit] = edits.as_slice() else {
                 panic!("a face found is followed");
@@ -685,7 +765,7 @@ mod tests {
         let [edit] = edits.as_slice() else {
             panic!("a face found for \"a\" is still followed");
         };
-        assert_eq!("a", edit.clip_id);
+        assert_eq!("a", edit.clip_id());
 
         // A note stays with its clip: off for another clip keeps it, off for its own clears it.
         let mut state = tracked("a");
@@ -700,9 +780,11 @@ mod tests {
         assert_eq!(FollowStatus::default(), state.status("a", || Some(0.4)));
 
         let mut state = tracked("a");
-        assert!(state.start("c", "blur".into(), 2_000_000));
+        assert!(state.start(&clip_with_id("c"), "blur".into(), 2_000_000));
         state.failed.insert("b".into());
+        state.changed.insert("d".into());
         assert_eq!(vec!["a".to_string(), "c".to_string()], state.stop_all());
+        assert_eq!(FollowStatus::default(), state.status("d", || None));
         assert_eq!(FollowStatus::default(), state.status("b", || None));
         assert!(state.stop_all().is_empty());
     }
@@ -713,9 +795,9 @@ mod tests {
     #[test]
     fn a_second_clip_starts_its_own_tracking() {
         let mut state = tracked("a");
-        assert!(state.start("c", "blur".into(), 2_000_000));
+        assert!(state.start(&clip_with_id("c"), "blur".into(), 2_000_000));
         // Already at work: nothing new is asked of the face tracker, and its start stays.
-        assert!(!state.start("a", "cinematic".into(), 0));
+        assert!(!state.start(&clip_with_id("a"), "cinematic".into(), 0));
 
         // Each clip shows its own job's progress; "c" shares "a"'s media and waits at 0.
         let progress = |id: &str| if id == "a" { Some(0.6) } else { Some(0.0) };
@@ -731,7 +813,7 @@ mod tests {
         let [edit] = edits.as_slice() else {
             panic!("the face found for \"a\" is followed");
         };
-        assert_eq!(("a", 1_000_000), (edit.clip_id.as_str(), edit.at_us));
+        assert_eq!(("a", 1_000_000), (edit.clip_id(), edit.at_us));
         assert_eq!(Some("mosaic".to_string()), edit.add_if_missing);
         assert_eq!(FollowStatus::default(), state.status("a", || None));
         assert_eq!(Some(0.3), state.status("c", || Some(0.3)).progress);
@@ -743,7 +825,7 @@ mod tests {
 
         // Answers for two clips at once: one followed, one failed, each on its own.
         let mut state = tracked("a");
-        assert!(state.start("c", "blur".into(), 2_000_000));
+        assert!(state.start(&clip_with_id("c"), "blur".into(), 2_000_000));
         let edits = state.answers(|id| {
             Some(if id == "c" {
                 found(true)
@@ -754,13 +836,13 @@ mod tests {
         let [edit] = edits.as_slice() else {
             panic!("the face found for \"c\" is followed");
         };
-        assert_eq!(("c", 2_000_000), (edit.clip_id.as_str(), edit.at_us));
+        assert_eq!(("c", 2_000_000), (edit.clip_id(), edit.at_us));
         assert_eq!(Some("blur".to_string()), edit.add_if_missing);
         assert!(state.status("a", || None).failed);
         assert!(!state.status("c", || None).failed);
 
         // On again for the clip that failed starts afresh and forgets the failure.
-        assert!(state.start("a", "mosaic".into(), 0));
+        assert!(state.start(&clip_with_id("a"), "mosaic".into(), 0));
         assert_eq!(
             FollowStatus {
                 progress: Some(0.0),
@@ -768,5 +850,264 @@ mod tests {
             },
             state.status("a", || Some(0.0))
         );
+    }
+
+    // #221: the path lands only while it still fits the clip as it is then (mobile
+    // `FollowFacesTest`, the clip rule).
+
+    /// Media `id`: 10 s of video.
+    fn video(id: &str) -> MediaAsset {
+        MediaAsset {
+            duration_us: 10_000_000,
+            width: 1920,
+            height: 1080,
+            ..MediaAsset::new(id, format!("{id}.mp4"), MediaKind::Video)
+        }
+    }
+
+    /// The probe's clip: 3 s at 1 s on the timeline, playing 2 to 5 s of "talk".
+    fn take() -> Clip {
+        Clip {
+            source: Some(MediaRef::new("talk", 2_000_000, 5_000_000)),
+            effects: vec![Effect::new("mosaic", 1.0)],
+            mask: Some(oval(0.04)),
+            ..Clip::new("take", ClipType::Video, 1_000_000, 3_000_000)
+        }
+    }
+
+    /// An oval mask over Mosaic, with `feather`.
+    fn oval(feather: f32) -> Mask {
+        Mask {
+            shape: MaskShape::Oval,
+            feather,
+            effect: Some("mosaic".into()),
+            ..Mask::default()
+        }
+    }
+
+    /// A face moving right along `clip`, at every sample.
+    fn face_along(clip: &Clip) -> FaceOutcome {
+        FaceOutcome::Found(
+            (0..clip.duration_us)
+                .step_by(FaceTracking::SAMPLE_US as usize)
+                .map(|t| {
+                    let x = 0.3 + t as f32 / 30_000_000.0;
+                    FaceSample::new(t, Some(FaceBox::new(x, 0.4, 0.1, 0.12)))
+                })
+                .collect(),
+        )
+    }
+
+    /// Follow face on `clip` (on L1, with media "talk" and "walk") from 1 s of it, with
+    /// `meanwhile` edited before the face tracker answers with the face along the clip as it
+    /// was. The answer then lands as `follow_tick` lands it: the project after, and Follow face's
+    /// state.
+    fn searched_while(clip: Clip, meanwhile: impl EditCommand) -> (Project, FollowState) {
+        let mut project = Project::new("lisbon", "lisbon");
+        project.media = vec![video("talk"), video("walk")];
+        let mut layer = Layer::new("L1");
+        layer.clips = vec![clip.clone()];
+        project.layers = vec![layer];
+
+        let mut state = FollowState::default();
+        assert!(state.start(&clip, "mosaic".into(), 1_000_000));
+        let mut project = meanwhile.apply(&project).expect("the edit meanwhile");
+        let edits = state.answers(|_| Some(face_along(&clip)));
+        let [edit] = edits.as_slice() else {
+            panic!("the face found is to be followed");
+        };
+        let refused = match edit.apply(&project) {
+            Ok(edited) => {
+                project = edited;
+                None
+            }
+            Err(refused) => Some(refused.reason),
+        };
+        state.landed(edit, refused);
+        (project, state)
+    }
+
+    /// The probe's clip in `project`.
+    fn the_take(project: &Project) -> &Clip {
+        project.find_clip("take").expect("the clip stays").1
+    }
+
+    /// The path landed: the mask follows the face, with no note.
+    fn assert_applied(meanwhile: impl EditCommand) -> Project {
+        let (project, state) = searched_while(take(), meanwhile);
+        let clip = the_take(&project);
+        assert!(clip.mask.as_ref().is_some_and(|m| m.follow_face));
+        assert!(!clip.mask_keyframes.is_empty());
+        assert_eq!(FollowStatus::default(), state.status("take", || None));
+        project
+    }
+
+    /// The path was not applied to `clip`, as `meanwhile` left it: the clip says it changed.
+    fn assert_changed_on(clip: Clip, meanwhile: impl EditCommand) -> Project {
+        let (project, state) = searched_while(clip, meanwhile);
+        let status = state.status("take", || None);
+        assert_eq!(
+            FollowStatus {
+                changed: true,
+                ..FollowStatus::default()
+            },
+            status
+        );
+        assert_eq!(
+            ("The clip changed during tracking".to_string(), true),
+            follow_note(true, status)
+        );
+        let clip = the_take(&project);
+        assert!(!clip.mask.as_ref().is_some_and(|m| m.follow_face));
+        assert!(clip.mask_keyframes.is_empty());
+        project
+    }
+
+    fn assert_changed(meanwhile: impl EditCommand) {
+        assert_changed_on(take(), meanwhile);
+    }
+
+    #[test]
+    fn a_moved_clip_keeps_its_path() {
+        let project = assert_applied(MoveClip::new("take", 4_000_000));
+        assert_eq!(4_000_000, the_take(&project).start_us);
+    }
+
+    /// A moved clip's mask keeps its look from the clip's moment where Follow face began.
+    #[test]
+    fn a_moved_clip_keeps_the_look_of_its_moment() {
+        let keyed = Clip {
+            mask_keyframes: vec![
+                Keyframe::new(0, oval(0.01)),
+                Keyframe::new(3_000_000, oval(0.3)),
+            ],
+            ..take()
+        };
+        let look = keyed.mask_at(1_000_000).expect("a mask").feather;
+        let (project, state) = searched_while(keyed, MoveClip::new("take", 4_000_000));
+        let clip = the_take(&project);
+        assert!(clip.mask.as_ref().is_some_and(|m| m.follow_face));
+        let kept = clip
+            .mask_keyframes
+            .first()
+            .expect("keyframes")
+            .value
+            .feather;
+        assert!((look - kept).abs() < 1e-6, "{look} kept as {kept}");
+        assert_eq!(FollowStatus::default(), state.status("take", || None));
+    }
+
+    #[test]
+    fn a_clip_cut_at_its_start_changed() {
+        assert_changed(TrimClip::new("take", Edge::Start, 2_000_000));
+    }
+
+    #[test]
+    fn a_clip_cut_at_its_end_keeps_its_path() {
+        let project = assert_applied(TrimClip::new("take", Edge::End, 3_000_000));
+        assert_eq!(2_000_000, the_take(&project).duration_us);
+    }
+
+    /// Longer at its end, the clip plays frames the path was never found in (c).
+    #[test]
+    fn a_clip_longer_at_its_end_changed() {
+        assert_changed(TrimClip::new("take", Edge::End, 5_000_000));
+    }
+
+    #[test]
+    fn the_left_part_of_a_split_clip_keeps_its_path() {
+        let project = assert_applied(SplitClip::new("take", 2_500_000).ids(|| "right".into()));
+        let (_, right) = project.find_clip("right").expect("the right part");
+        assert!(!right.mask.as_ref().is_some_and(|m| m.follow_face));
+        assert!(right.mask_keyframes.is_empty());
+    }
+
+    #[test]
+    fn a_sped_up_clip_changed() {
+        let speed = Speed {
+            rate: 2.0,
+            ..Speed::default()
+        };
+        assert_changed(SetSpeed::new("take", speed));
+    }
+
+    #[test]
+    fn a_slowed_down_clip_changed() {
+        let speed = Speed {
+            rate: 0.5,
+            ..Speed::default()
+        };
+        assert_changed(SetSpeed::new("take", speed));
+    }
+
+    #[test]
+    fn a_reversed_clip_changed() {
+        let speed = Speed {
+            reverse: true,
+            ..Speed::default()
+        };
+        assert_changed(SetSpeed::new("take", speed));
+    }
+
+    /// The boxes are moved by the stabilization, so a path found before it doesn't fit (b).
+    #[test]
+    fn a_steadied_clip_changed() {
+        assert_changed(SetStabilize::new("take", Some(Stabilization::default())));
+    }
+
+    /// Other media at the same media times is other frames (a).
+    #[test]
+    fn a_clip_on_other_media_changed() {
+        // Played from 0 s, so the replaced media plays the same media times (c holds).
+        let from_zero = Clip {
+            source: Some(MediaRef::new("talk", 0, 3_000_000)),
+            ..take()
+        };
+        let project = assert_changed_on(from_zero, ReplaceMedia::new("take", "walk"));
+        assert_eq!(
+            Some(MediaRef::new("walk", 0, 3_000_000)),
+            the_take(&project).source
+        );
+    }
+
+    /// A clip deleted meanwhile is forgotten: no note, and nothing to say in a toast.
+    #[test]
+    fn a_deleted_clip_is_forgotten() {
+        let (project, state) = searched_while(take(), DeleteClip::new("take"));
+        assert!(project.find_clip("take").is_none());
+        assert!(!state.tracks("take"));
+        assert_eq!(FollowStatus::default(), state.status("take", || None));
+    }
+
+    #[test]
+    fn a_locked_layer_fails() {
+        let (project, state) = searched_while(take(), SetLayerLocked::new("L1", true));
+        assert_eq!(
+            FollowStatus {
+                failed: true,
+                ..FollowStatus::default()
+            },
+            state.status("take", || None)
+        );
+        assert!(
+            !the_take(&project)
+                .mask
+                .as_ref()
+                .is_some_and(|m| m.follow_face)
+        );
+    }
+
+    /// Off, or on again, forgets that the clip changed, as it forgets the other notes.
+    #[test]
+    fn off_or_on_again_forgets_that_the_clip_changed() {
+        let cut = || TrimClip::new("take", Edge::Start, 2_000_000);
+        let (_, mut state) = searched_while(take(), cut());
+        assert!(state.status("take", || None).changed);
+        assert!(!state.stop("take"));
+        assert_eq!(FollowStatus::default(), state.status("take", || None));
+
+        let (project, mut state) = searched_while(take(), cut());
+        assert!(state.start(the_take(&project), "mosaic".into(), 0));
+        assert!(!state.status("take", || Some(0.0)).changed);
     }
 }

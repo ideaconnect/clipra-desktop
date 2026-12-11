@@ -3,7 +3,7 @@
 // the accent (a choice of one).
 
 import { Theme } from "../theme.slint";
-import { Pressable } from "base.slint";
+import { KeyboardFocus, Pressable } from "base.slint";
 
 export struct SegmentItem {
     label: string,
@@ -108,6 +108,9 @@ component SegmentFrame inherits Rectangle {
 
 // Tabs: the selected tab has a light fill and dark text (media tabs, inspector tabs).
 export component TabStrip inherits SegmentFrame {
+    // A click on another tab gives the keyboard back to the shortcuts, unless that tab has it
+    // (#212): the content of the tab shown goes with its `if`, and a control in it may have it.
+    in property <bool> click-returns-keyboard;
     accessible-role: tab-list;
 
     for item[i] in root.items: TabSegment {
@@ -126,6 +129,9 @@ export component TabStrip inherits SegmentFrame {
         accessible-item-index: i;
         accessible-item-count: root.items.length;
         clicked => {
+            if root.click-returns-keyboard && i != root.current && !self.has-focus {
+                KeyboardFocus.to-shortcuts();
+            }
             root.pick(i);
         }
     }

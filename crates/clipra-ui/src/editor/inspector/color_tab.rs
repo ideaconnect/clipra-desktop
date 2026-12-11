@@ -15,11 +15,12 @@ use clipra_model::color_math::{AutoColor, ColorMath, ColorStats};
 use clipra_model::cube_lut::{CubeLut, Luts};
 use clipra_model::{Clip, ColorGrade, HueRange, PasteColor, Project, SetColor};
 use clipra_platform::{FileKind, pick_files};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, VecModel};
 
 use super::{EditorVm, format, imported_luts, overlay, shown_tab, tabs_for};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
+use crate::lists::keep;
 use crate::tr::{tr, tr_n, trf};
 use crate::{
     ChoiceView, ColorTabView, CutoutState, EditorMessage, EditorState, EditorTool, HueRangeView,
@@ -105,9 +106,14 @@ pub(super) fn with_slider(
 }
 
 /// The HSL part of the tab for `grade` with `picked` chosen (mobile `HslTab`): the eight ranges,
-/// the hint and the picked range's shift.
-pub(super) fn with_hsl(view: ColorTabView, grade: &ColorGrade, picked: HueRange) -> ColorTabView {
-    let hues: Vec<HueRangeView> = HueRange::ALL
+/// written into `hues`, the hint and the picked range's shift.
+pub(super) fn with_hsl(
+    view: ColorTabView,
+    hues: &Rc<VecModel<HueRangeView>>,
+    grade: &ColorGrade,
+    picked: HueRange,
+) -> ColorTabView {
+    let rows: Vec<HueRangeView> = HueRange::ALL
         .iter()
         .map(|&range| HueRangeView {
             name: hue_name(range).into(),
@@ -118,7 +124,7 @@ pub(super) fn with_hsl(view: ColorTabView, grade: &ColorGrade, picked: HueRange)
     let shift = grade.hsl.get(&picked).copied().unwrap_or_default();
     let text = |v: f32| format::signed(v.round() as i32).into();
     ColorTabView {
-        hues: ModelRc::new(VecModel::from(hues)),
+        hues: keep(hues, rows),
         hsl_hint: trf(
             "Adjusting {} only, for example skin tones or sky",
             &[&hue_name(picked).to_lowercase()],
@@ -233,7 +239,7 @@ impl EditorVm {
             tint_text,
             vignette,
             vignette_text,
-            luts: ModelRc::new(VecModel::from(luts)),
+            luts: keep(&self.inspector.lists.luts, luts),
             has_lut: grade.lut.is_some(),
             lut_strength: grade.lut_strength,
             lut_strength_text: format::percent(grade.lut_strength).into(),
@@ -252,7 +258,12 @@ impl EditorVm {
             split: self.split_of(&clip.id).is_some(),
             ..Default::default()
         };
-        with_hsl(view, &grade, self.inspector.hue_range)
+        with_hsl(
+            view,
+            &self.inspector.lists.hues,
+            &grade,
+            self.inspector.hue_range,
+        )
     }
 
     // The before and after split.
@@ -610,7 +621,7 @@ mod tests {
 
     #[test]
     fn hsl_shows_the_picked_range() {
-        let view = with_hsl(ColorTabView::default(), &design(), ORANGES);
+        let view = with_hsl(ColorTabView::default(), &Rc::default(), &design(), ORANGES);
         let names: Vec<String> = view.hues.iter().map(|h| h.name.to_string()).collect();
         assert_eq!(
             names,
@@ -638,7 +649,12 @@ mod tests {
         );
 
         // A range without a shift shows zeros.
-        let reds = with_hsl(ColorTabView::default(), &design(), HueRange::Reds);
+        let reds = with_hsl(
+            ColorTabView::default(),
+            &Rc::default(),
+            &design(),
+            HueRange::Reds,
+        );
         assert!(reds.hues.row_data(0).unwrap().selected);
         assert_eq!(
             reds.hsl_hint,

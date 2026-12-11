@@ -23,6 +23,7 @@ pub mod home;
 pub mod labels;
 pub mod library;
 pub mod licenses;
+pub mod lists;
 mod masks;
 pub mod models_vm;
 pub mod onboarding;
