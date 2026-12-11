@@ -182,9 +182,10 @@ impl Reframe {
 
     /// How far, in fractions of the `source` picture, the crop's middle may be from the subject
     /// and still show it with a margin: `KEEP_IN` of half the window the `frame` cuts from the
-    /// picture as `transform` places it.
+    /// picture as `transform` places it. A crop does not count: it trims the picture where it
+    /// is without changing its size.
     pub fn leash(transform: &Transform, frame: Size, source: Size) -> Point {
-        let corners = ClipGeometry::corners(&still(transform), frame, source);
+        let corners = ClipGeometry::uncropped_corners(&still(transform), frame, source);
         let width = max_of(&corners, |p| p.x) - min_of(&corners, |p| p.x);
         let height = max_of(&corners, |p| p.y) - min_of(&corners, |p| p.y);
         Point::new(

@@ -234,6 +234,344 @@ fn the_leash_keeps_a_jumping_subject_in_frame() {
         Reframe::leash(&Transform::default(), TALL, HD).y,
         0.001
     ));
+    // A crop trims the picture where it is and does not change its size: the leash is the
+    // same with or without one.
+    let cropped = Transform {
+        crop_left: 0.1,
+        crop_right: 0.1,
+        ..Transform::default()
+    };
+    assert!(near(0.1266, Reframe::leash(&cropped, TALL, HD).x, 0.001));
+    // Desktop: the same holds with all four sides cropped, across and down (today 0.1582
+    // and 0.5).
+    let cropped_all_sides = Transform {
+        crop_left: 0.1,
+        crop_right: 0.1,
+        crop_top: 0.1,
+        crop_bottom: 0.1,
+        ..Transform::default()
+    };
+    assert!(near(
+        0.1266,
+        Reframe::leash(&cropped_all_sides, TALL, HD).x,
+        0.001
+    ));
+    assert!(near(
+        0.4,
+        Reframe::leash(&cropped_all_sides, TALL, HD).y,
+        0.001
+    ));
+}
+
+/// 41 samples: `from` for the first half, `to` for the second, at y 0.5. Unlike [`jump`], the
+/// endpoints are parameters, for leash tests that must not sit on a crop's own edge.
+fn jump_between(from: f32, to: f32) -> Vec<(i64, Option<Point>)> {
+    samples(
+        &(0..=40)
+            .map(|i| Some(Point::new(if i < 20 { from } else { to }, 0.5)))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A single clip on `background` with `transform`, reframed to 9:16 (Subject, motion 0,
+/// `samples`), then where the subject shows across the copy's width, fraction by fraction,
+/// for every sample that has a point.
+fn subject_x_across_the_copy(
+    background: Background,
+    transform: Transform,
+    samples: &[(i64, Option<Point>)],
+) -> Vec<f32> {
+    let clip = with_transform(
+        &media_clip(
+            "a",
+            ClipType::Video,
+            0,
+            4 * SEC,
+            MediaRef::new("tram", 0, 4 * SEC),
+        ),
+        transform,
+    );
+    let mut project = Project::new("p", "p");
+    project.format.ratio = AspectRatio::Landscape16x9;
+    project.format.background = background;
+    project.media = vec![video()];
+    project.layers = vec![Layer {
+        clips: vec![clip],
+        ..Layer::new("L1")
+    }];
+    let samples_map = HashMap::from([("a".to_string(), samples.to_vec())]);
+    let copy = Reframe::apply(
+        &project,
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples_map,
+        0,
+        None,
+    );
+    let (_, result) = copy.find_clip("a").unwrap();
+    samples
+        .iter()
+        .filter_map(|(time, point)| {
+            let point = (*point)?;
+            let transform = result.transform_at(*time);
+            let at = ClipGeometry::to_frame(&transform, TALL, HD, point.x, point.y);
+            Some(at.x / TALL.width as f32)
+        })
+        .collect()
+}
+
+#[test]
+fn the_subject_stays_in_the_window_on_a_cropped_fill_clip() {
+    let track = subject_x_across_the_copy(
+        Background::Black,
+        Transform {
+            crop_left: 0.1,
+            crop_right: 0.1,
+            ..Transform::default()
+        },
+        &jump_between(0.2, 0.8),
+    );
+    let min = track.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = track.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        track.iter().all(|x| (0.09..=0.91).contains(x)),
+        "min {min} max {max}"
+    );
+}
+
+#[test]
+fn the_subject_stays_in_the_window_on_a_cropped_and_flipped_blur_clip() {
+    let track = subject_x_across_the_copy(
+        Background::Blur,
+        Transform {
+            fit: Fit::Fit,
+            crop_left: 0.1,
+            crop_right: 0.1,
+            flip_horizontal: true,
+            ..Transform::default()
+        },
+        &jump_between(0.2, 0.8),
+    );
+    let min = track.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = track.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        track.iter().all(|x| (0.09..=0.91).contains(x)),
+        "min {min} max {max}"
+    );
+}
+
+#[test]
+fn the_subject_stays_in_the_window_on_a_scaled_fill_clip() {
+    let track = subject_x_across_the_copy(
+        Background::Black,
+        Transform {
+            scale: 1.5,
+            ..Transform::default()
+        },
+        &jump_between(0.1, 0.9),
+    );
+    let min = track.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = track.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        track.iter().all(|x| (0.09..=0.91).contains(x)),
+        "min {min} max {max}"
+    );
+}
+
+#[test]
+fn a_followed_blur_clip_keeps_its_crop_and_flip_in_the_copy() {
+    let cropped_and_flipped = Transform {
+        fit: Fit::Fit,
+        crop_left: 0.1,
+        crop_right: 0.1,
+        flip_horizontal: true,
+        ..Transform::default()
+    };
+    let project_with = |background: Background, transform: Transform| {
+        let clip = with_transform(
+            &media_clip(
+                "a",
+                ClipType::Video,
+                0,
+                4 * SEC,
+                MediaRef::new("tram", 0, 4 * SEC),
+            ),
+            transform,
+        );
+        let mut project = Project::new("p", "p");
+        project.format.ratio = AspectRatio::Landscape16x9;
+        project.format.background = background;
+        project.media = vec![video()];
+        project.layers = vec![Layer {
+            clips: vec![clip],
+            ..Layer::new("L1")
+        }];
+        project
+    };
+    let moving: Vec<(i64, Option<Point>)> = (0..=40)
+        .map(|i| {
+            (
+                i * Reframe::SAMPLE_US,
+                Some(Point::new(0.3 + i as f32 * 0.01, 0.5)),
+            )
+        })
+        .collect();
+    let samples = HashMap::from([("a".to_string(), moving)]);
+    let on_blur = Reframe::apply(
+        &project_with(Background::Blur, cropped_and_flipped),
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    let on_black = Reframe::apply(
+        &project_with(
+            Background::Black,
+            Transform {
+                fit: Fit::Fill,
+                ..cropped_and_flipped
+            },
+        ),
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    let (_, a) = on_blur.find_clip("a").unwrap();
+    assert_eq!(2, a.transform.keyframes.len());
+    assert!(near(0.1, a.transform.value.crop_left, 0.0001));
+    assert!(near(0.1, a.transform.value.crop_right, 0.0001));
+    assert!(a.transform.value.flip_horizontal);
+    assert!(a.transform.keyframes.iter().all(|k| {
+        k.value.crop_left == 0.1 && k.value.crop_right == 0.1 && k.value.flip_horizontal
+    }));
+    assert_eq!(on_black.find_clip("a").unwrap().1.transform, a.transform);
+}
+
+#[test]
+fn a_fill_clip_keeps_its_scale_and_crop_in_the_copy() {
+    let clip = with_transform(
+        &media_clip(
+            "a",
+            ClipType::Video,
+            0,
+            4 * SEC,
+            MediaRef::new("tram", 0, 4 * SEC),
+        ),
+        Transform {
+            fit: Fit::Fill,
+            scale: 1.5,
+            crop_top: 0.05,
+            // Desktop: the phone's fixture leaves crop_bottom unguarded.
+            crop_bottom: 0.02,
+            flip_vertical: true,
+            ..Transform::default()
+        },
+    );
+    let mut project = Project::new("p", "p");
+    project.format.ratio = AspectRatio::Landscape16x9;
+    project.format.background = Background::Black;
+    project.media = vec![video()];
+    project.layers = vec![Layer {
+        clips: vec![clip],
+        ..Layer::new("L1")
+    }];
+    let moving: Vec<(i64, Option<Point>)> = (0..=40)
+        .map(|i| {
+            (
+                i * Reframe::SAMPLE_US,
+                Some(Point::new(0.3 + i as f32 * 0.01, 0.5)),
+            )
+        })
+        .collect();
+    let samples = HashMap::from([("a".to_string(), moving)]);
+    let copy = Reframe::apply(
+        &project,
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        Reframe::DEFAULT_MOTION,
+        None,
+    );
+    let (_, a) = copy.find_clip("a").unwrap();
+    assert_eq!(2, a.transform.keyframes.len());
+    assert!(near(1.5, a.transform.value.scale, 0.0001));
+    assert!(near(0.05, a.transform.value.crop_top, 0.0001));
+    assert!(near(0.02, a.transform.value.crop_bottom, 0.0001));
+    assert!(a.transform.value.flip_vertical);
+    assert!(a.transform.keyframes.iter().all(|k| {
+        k.value.scale == 1.5
+            && k.value.crop_top == 0.05
+            && k.value.crop_bottom == 0.02
+            && k.value.flip_vertical
+    }));
+}
+
+#[test]
+fn the_leash_holds_a_jumping_subject_on_blur_the_same_as_on_black() {
+    let jumping = jump_between(0.1, 0.9);
+    let project_with = |background: Background| {
+        let clip = video().clip_on("a", 0, background);
+        let mut project = Project::new("p", "p");
+        project.format.ratio = AspectRatio::Landscape16x9;
+        project.format.background = background;
+        project.media = vec![video()];
+        project.layers = vec![Layer {
+            clips: vec![clip],
+            ..Layer::new("L1")
+        }];
+        project
+    };
+    let samples = HashMap::from([("a".to_string(), jumping.clone())]);
+    let on_blur = Reframe::apply(
+        &project_with(Background::Blur),
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        0,
+        None,
+    );
+    let on_black = Reframe::apply(
+        &project_with(Background::Black),
+        AspectRatio::Portrait9x16,
+        Follow::Subject,
+        &samples,
+        0,
+        None,
+    );
+    assert_eq!(
+        on_black.find_clip("a").unwrap().1.transform,
+        on_blur.find_clip("a").unwrap().1.transform
+    );
+    // Without this, a change of numbers could leave the leash never holding the path, and
+    // the comparison above would pass for the wrong reason.
+    let leash = Reframe::leash(
+        &Transform {
+            fit: Fit::Fill,
+            ..Transform::default()
+        },
+        TALL,
+        HD,
+    );
+    assert_ne!(
+        Reframe::path(&jumping, 0, None),
+        Reframe::path(&jumping, 0, Some(leash))
+    );
+}
+
+#[test]
+fn the_window_stays_on_the_drawn_part_of_a_cropped_clip() {
+    let cropped = Transform {
+        crop_left: 0.1,
+        crop_right: 0.1,
+        ..Transform::default()
+    };
+    let centred = Reframe::centre_on(&cropped, TALL, HD, Point::new(1.0, 0.5), MIDDLE);
+    let corners = ClipGeometry::corners(&centred, TALL, HD);
+    let right = corners.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+    assert!(near(1080.0, right, 1.0));
 }
 
 #[test]
