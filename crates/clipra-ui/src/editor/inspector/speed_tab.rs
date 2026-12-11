@@ -5,10 +5,11 @@
 use std::rc::Rc;
 
 use clipra_model::{Clip, SetSpeed, Speed, SpeedCurve};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 
 use super::{EditorVm, format};
 use crate::app::Ui;
+use crate::lists::keep;
 use crate::tr::tr;
 use crate::{ChoiceView, InspectorSlider, InspectorState, SegmentItem, SpeedTabView};
 
@@ -88,15 +89,16 @@ impl EditorVm {
         let points = custom(&speed);
         let label = |v: f32| SharedString::from(format::speed(v as f64));
         SpeedTabView {
-            constants: ModelRc::new(VecModel::from(
+            constants: keep(
+                &self.inspector.lists.constants,
                 SpeedCurve::CONSTANTS
                     .iter()
                     .map(|&c| SegmentItem {
                         label: format::speed(c).into(),
                         detail: SharedString::new(),
                     })
-                    .collect::<Vec<_>>(),
-            )),
+                    .collect(),
+            ),
             constant: match speed.ramp {
                 None => SpeedCurve::CONSTANTS
                     .iter()
@@ -104,15 +106,16 @@ impl EditorVm {
                     .map_or(-1, |i| i as i32),
                 Some(_) => -1,
             },
-            ramps: ModelRc::new(VecModel::from(
+            ramps: keep(
+                &self.inspector.lists.ramps,
                 ramps()
                     .into_iter()
                     .map(|r| ChoiceView {
                         label: ramp_label(r).into(),
                         selected: speed.ramp.as_deref() == Some(r),
                     })
-                    .collect::<Vec<_>>(),
-            )),
+                    .collect(),
+            ),
             custom: speed.ramp.as_deref() == Some(SpeedCurve::CUSTOM),
             ramp_start: points[0],
             ramp_start_text: label(points[0]),
