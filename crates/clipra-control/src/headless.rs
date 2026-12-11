@@ -68,7 +68,12 @@ impl Host for HeadlessHost {
 
     fn open(&self, project: Project) -> Result<(), HostError> {
         let mut state = self.state();
-        // Opening the open project again: it closes first, saved, so its lock is free. Another
+        // The open project is saved first, the same one too (reopened, it would go back to its
+        // last save): when that fails it stays open with its edits and nothing else opens (#230).
+        if let Some(open) = &state.session {
+            open.flush().map_err(HostError::NotSaved)?;
+        }
+        // Opening the open project again: it closes first, so its lock is free. Another
         // project opens before the one open now closes, so a refusal leaves that one open.
         if state
             .session
@@ -78,7 +83,6 @@ impl Host for HeadlessHost {
             *state = State::default();
         }
         let session = Session::open(self.engine.library.clone(), project)?;
-        // The one open before is saved as it closes (its autosave flushes when dropped).
         *state = State {
             session: Some(session),
             ..State::default()
@@ -87,10 +91,12 @@ impl Host for HeadlessHost {
     }
 
     fn close(&self) -> Result<(), HostError> {
-        let session = std::mem::take(&mut *self.state()).session;
-        if let Some(session) = session {
-            session.flush();
+        let mut state = self.state();
+        // Saved first, still open: a failed save keeps it open with its edits (#230).
+        if let Some(open) = &state.session {
+            open.flush().map_err(HostError::NotSaved)?;
         }
+        *state = State::default();
         Ok(())
     }
 

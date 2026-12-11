@@ -3,7 +3,9 @@
 //! after the first edit of a run, debounced, on a background thread, so a crash loses at most
 //! that much (roadmap M3-session). A failed save (a full disk, a permission change) keeps the
 //! edit and is tried again every `RETRY`, with the next edit and when the project closes or
-//! flushes (#155). An open project is open nowhere else: the session holds its lock (#162).
+//! flushes (#155). A flush answers with the result of its own try, so closing can keep a
+//! project open that can't be saved (#230). An open project is open nowhere else: the session
+//! holds its lock (#162).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +27,8 @@ const RETRY: Duration = Duration::from_secs(5);
 
 enum Save {
     Project(Arc<Project>),
-    Flush(Sender<()>),
+    /// Save what is pending now; the answer is that try's result (`Ok` with nothing pending).
+    Flush(Sender<Result<(), LibraryError>>),
 }
 
 /// The autosave thread's source of messages and of the time, so the loop can be driven by a
@@ -79,12 +82,12 @@ impl Autosaver {
     }
 
     /// Saves anything pending now, whether or not the last save already failed, and waits
-    /// for it.
-    fn flush(&self) {
+    /// for it: the result of that try, `Ok` when nothing was pending (#230).
+    fn flush(&self) -> Result<(), LibraryError> {
+        let stopped = || LibraryError::from(std::io::Error::other("the autosave stopped"));
         let (done, wait) = channel();
-        if self.tx.send(Save::Flush(done)).is_ok() {
-            wait.recv().ok();
-        }
+        self.tx.send(Save::Flush(done)).map_err(|_| stopped())?;
+        wait.recv().map_err(|_| stopped())?
     }
 
     /// Whether the last save failed.
@@ -95,7 +98,8 @@ impl Autosaver {
 
 impl Drop for Autosaver {
     fn drop(&mut self) {
-        self.flush();
+        // One more try; a failure is in the log already (`run`), and nobody is left to tell.
+        let _ = self.flush();
         let (tx, _) = channel();
         drop(std::mem::replace(&mut self.tx, tx));
         if let Some(t) = self.thread.take() {
@@ -110,17 +114,21 @@ fn run(
     mut save: impl FnMut(&Project) -> Result<(), LibraryError>,
 ) {
     let mut unsaved: Option<Arc<Project>> = None;
-    // A failed save keeps the project for the next try.
-    let mut save_now = |unsaved: &mut Option<Arc<Project>>| {
-        let Some(p) = unsaved.as_ref() else { return };
+    // A failed save keeps the project for the next try; the result is what a flush answers.
+    let mut save_now = |unsaved: &mut Option<Arc<Project>>| -> Result<(), LibraryError> {
+        let Some(p) = unsaved.as_ref() else {
+            return Ok(());
+        };
         match save(p) {
             Ok(()) => {
                 failing.store(false, Ordering::Relaxed);
                 *unsaved = None;
+                Ok(())
             }
             Err(e) => {
                 log::error!("autosave of {}: {e}", p.id);
                 failing.store(true, Ordering::Relaxed);
+                Err(e)
             }
         }
     };
@@ -130,13 +138,12 @@ fn run(
         match inbox.next(wait) {
             Ok(Save::Project(p)) => unsaved = Some(p),
             Ok(Save::Flush(done)) => {
-                save_now(&mut unsaved);
-                done.send(()).ok();
+                done.send(save_now(&mut unsaved)).ok();
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                save_now(&mut unsaved);
+                let _ = save_now(&mut unsaved);
                 return;
             }
         }
@@ -150,17 +157,17 @@ fn run(
             match inbox.next(Some(wait)) {
                 Ok(Save::Project(p)) => unsaved = Some(p),
                 Ok(Save::Flush(done)) => {
-                    save_now(&mut unsaved);
-                    done.send(()).ok();
+                    done.send(save_now(&mut unsaved)).ok();
                 }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => {
-                    save_now(&mut unsaved);
+                    let _ = save_now(&mut unsaved);
                     return;
                 }
             }
         }
-        save_now(&mut unsaved);
+        // A failure is logged and kept for the retry; no one waits for this try.
+        let _ = save_now(&mut unsaved);
     }
 }
 
@@ -216,9 +223,11 @@ impl Session {
         project
     }
 
-    /// Writes pending changes now (closing the project, quitting).
-    pub fn flush(&self) {
-        self.autosave.flush();
+    /// Writes pending changes now (closing the project, quitting): the result of that try, `Ok`
+    /// when nothing was pending. A failed save keeps the edits for the next try, so a caller
+    /// that would close on an error keeps the session open instead and says so (#230).
+    pub fn flush(&self) -> Result<(), LibraryError> {
+        self.autosave.flush()
     }
 
     /// Whether the last autosave failed (a full disk, a permission change): the edit is kept
@@ -254,7 +263,7 @@ mod tests {
         let mut session = Session::open(library.clone(), project).unwrap();
         let edited = session.apply(AddLayer::new("L2")).unwrap();
         assert_eq!(edited.layers.len(), 2);
-        session.flush();
+        session.flush().unwrap();
         assert_eq!(library.load(&id).unwrap().layers.len(), 2);
         // Debounced: the file catches up a moment after the last edit, without a flush().
         session.undo();
@@ -294,8 +303,8 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    // -- The scripted clock: drives `run` with no real thread and no real time, so the four
-    // -- tests below run in a few milliseconds and never sleep.
+    // -- The scripted clock: drives `run` with no real thread and no real time, so the tests
+    // -- below run in a few milliseconds and never sleep.
 
     enum Step {
         Edit(Arc<Project>),
@@ -312,6 +321,8 @@ mod tests {
         base: Instant,
         clock_ms: Rc<Cell<u64>>,
         steps: VecDeque<(u64, Step)>,
+        /// Where each flush's answer arrives, in the script's order (`answers`).
+        answers: Vec<Receiver<Result<(), LibraryError>>>,
     }
 
     impl Scripted {
@@ -320,7 +331,22 @@ mod tests {
                 base: Instant::now(),
                 clock_ms: Rc::new(Cell::new(0)),
                 steps: VecDeque::new(),
+                answers: Vec::new(),
             }
+        }
+
+        /// What each flush answered once `run` returned, in order: `true` for `Ok`.
+        fn answers(&self) -> Vec<bool> {
+            self.answers
+                .iter()
+                .enumerate()
+                .map(|(i, answer)| {
+                    answer
+                        .try_recv()
+                        .unwrap_or_else(|e| panic!("flush {i} was not answered: {e}"))
+                        .is_ok()
+                })
+                .collect()
         }
 
         /// The clock the script drives, so a test's save closure can stamp its records with
@@ -381,7 +407,8 @@ mod tests {
                     Step::Toggle(action) => action(),
                     Step::Edit(p) => return Ok(Save::Project(p)),
                     Step::Flush => {
-                        let (tx, _rx) = channel();
+                        let (tx, rx) = channel();
+                        self.answers.push(rx);
                         return Ok(Save::Flush(tx));
                     }
                     Step::End => return Err(RecvTimeoutError::Disconnected),
@@ -512,6 +539,69 @@ mod tests {
         assert!(!failing.load(Ordering::Relaxed));
     }
 
+    /// A save that fails while `full` is set, recording each save that worked with its time.
+    fn scripted_save(
+        full: Rc<Cell<bool>>,
+        clock: Rc<Cell<u64>>,
+        saves: Rc<RefCell<Vec<(u64, String)>>>,
+    ) -> impl FnMut(&Project) -> Result<(), LibraryError> {
+        move |p: &Project| {
+            if full.get() {
+                return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+            }
+            saves.borrow_mut().push((clock.get(), p.name.clone()));
+            Ok(())
+        }
+    }
+
+    /// A flush during a round of edits answers with its own try (#230): closing then can't
+    /// claim a save that failed.
+    #[test]
+    fn a_flush_during_a_round_answers_its_failed_save() {
+        let full = Rc::new(Cell::new(true));
+        let mut script = Scripted::new().edit(0, project("edit")).flush(100).end(200);
+        let saves = Rc::new(RefCell::new(Vec::new()));
+        let save = scripted_save(full, script.clock(), saves.clone());
+        let failing = AtomicBool::new(false);
+        run(&mut script, &failing, save);
+        assert_eq!(script.answers(), [false]);
+        assert!(saves.borrow().is_empty());
+    }
+
+    /// A flush while waiting to retry a failed save answers with its own try: an error while
+    /// the disk is full, `Ok` once the edit is saved (#230).
+    #[test]
+    fn a_flush_while_waiting_to_retry_answers_its_own_try() {
+        let full = Rc::new(Cell::new(true));
+        let room = full.clone();
+        let mut script = Scripted::new()
+            .edit(0, project("edit"))
+            .flush(1_000)
+            .toggle(1_500, move || room.set(false))
+            .flush(2_000)
+            .end(2_500);
+        let saves = Rc::new(RefCell::new(Vec::new()));
+        let save = scripted_save(full, script.clock(), saves.clone());
+        let failing = AtomicBool::new(false);
+        run(&mut script, &failing, save);
+        assert_eq!(script.answers(), [false, true]);
+        assert_eq!(*saves.borrow(), vec![(2_000, "edit".to_string())]);
+    }
+
+    /// With nothing pending a flush tries nothing and answers `Ok`, even while the disk is
+    /// full.
+    #[test]
+    fn a_flush_with_nothing_pending_answers_ok() {
+        let full = Rc::new(Cell::new(true));
+        let mut script = Scripted::new().flush(0).end(100);
+        let saves = Rc::new(RefCell::new(Vec::new()));
+        let save = scripted_save(full, script.clock(), saves.clone());
+        let failing = AtomicBool::new(false);
+        run(&mut script, &failing, save);
+        assert_eq!(script.answers(), [true]);
+        assert!(!failing.load(Ordering::Relaxed));
+    }
+
     /// A save that fails while `full` is set, for the two tests below that run on the real
     /// autosave thread.
     fn failable_save(
@@ -534,13 +624,13 @@ mod tests {
         let autosave = Autosaver::new(failable_save(full.clone(), saved.clone()));
         autosave.schedule(Arc::new(Project::new("p", "a")));
         autosave.schedule(Arc::new(Project::new("p", "b")));
-        autosave.flush();
+        assert!(autosave.flush().is_err());
         assert!(autosave.save_failing());
         assert!(saved.lock().unwrap().is_empty());
 
         // Room again: only the latest edit is written.
         full.store(false, Ordering::Relaxed);
-        autosave.flush();
+        assert!(autosave.flush().is_ok());
         assert_eq!(*saved.lock().unwrap(), vec!["b".to_string()]);
         assert!(!autosave.save_failing());
     }
@@ -551,7 +641,7 @@ mod tests {
         let saved = Arc::new(Mutex::new(Vec::new()));
         let autosave = Autosaver::new(failable_save(full.clone(), saved.clone()));
         autosave.schedule(Arc::new(Project::new("p", "edit")));
-        autosave.flush();
+        assert!(autosave.flush().is_err());
         assert!(saved.lock().unwrap().is_empty());
 
         full.store(false, Ordering::Relaxed);

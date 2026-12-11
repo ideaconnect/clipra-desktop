@@ -320,7 +320,7 @@ fn back(ui: &Rc<Ui>) {
         ui.window.set_screen(Screen::Editor);
         ui.refresh();
     } else {
-        ui.show_home();
+        ui.show_home().ok();
     }
     ui.window.invoke_focus_shortcuts();
 }

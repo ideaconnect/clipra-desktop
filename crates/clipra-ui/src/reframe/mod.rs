@@ -16,7 +16,7 @@ use clipra_ml::vision::DEFAULT_DEVICE;
 
 use crate::app::Ui;
 
-pub use screen::{key, open_later};
+pub use screen::{back_to_editor, key, open_later};
 
 pub(crate) use follow_face::{FollowStatus, follow_note, follow_status};
 

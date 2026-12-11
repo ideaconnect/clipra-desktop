@@ -640,6 +640,25 @@ fn auto_reframe_makes_a_copy_in_another_ratio() {
         (saved.name.as_str(), saved.format.ratio.label().as_str()),
         ("Square cut", "1:1")
     );
+
+    // #230: while the open project can't be saved it stays open, and the copy is saved but not
+    // opened, with a note that says why.
+    let file = AppDirs::under(&agent.root).project_file(&copy.id);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    agent.ok("rename_project", json!({"name": "Shorts, renamed"}));
+    let unsaved = agent.ok(
+        "auto_reframe",
+        json!({"aspect_ratio": "1:1", "follow": "fixed", "name": "Square again"}),
+    );
+    assert_eq!(unsaved["result"]["opened"], false, "{unsaved}");
+    let note = unsaved["result"]["note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains("couldn't be saved") && note.contains("project file:"),
+        "{note}"
+    );
+    assert_eq!(agent.project().id, copy.id);
+    std::fs::remove_dir(&file).unwrap();
 }
 
 /// T5: #163. On a Blur project, a video placed whole as it was added (Fit) is counted and

@@ -408,7 +408,7 @@ fn back(ui: &Rc<Ui>) {
         crate::settings_vm::refresh(ui);
         ui.window.set_screen(Screen::Settings);
     } else {
-        ui.show_home();
+        ui.show_home().ok();
     }
 }
 

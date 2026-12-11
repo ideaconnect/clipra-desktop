@@ -148,6 +148,9 @@ pub struct EditorVm {
     /// The last value of `session.save_failing()`: a toast shows only on the false-to-true
     /// edge, not on every tick while saves keep failing.
     save_failing: bool,
+    /// A request to close the window was refused because the project couldn't be saved: the
+    /// next one while saves still fail closes anyway (#230).
+    pub(crate) quit_refused: bool,
     /// Waveforms by media id (`None`: no sound).
     waves: HashMap<String, Option<Arc<Waveform>>>,
     /// Media whose camera motion is being analysed, and when that was last checked.
@@ -235,6 +238,7 @@ impl EditorVm {
             clipboard: None,
             message: None,
             save_failing: false,
+            quit_refused: false,
             waves: HashMap::new(),
             stabilizing: HashSet::new(),
             stabilize_clip: None,
@@ -266,13 +270,20 @@ impl EditorVm {
         self.player.pause();
     }
 
-    /// Saves what is pending; the editor is closing.
+    /// Saves what is pending now and waits for it: the save's result (#230). The editor closes
+    /// only after this answered `Ok`, so a failed save keeps it open with its edits.
+    pub fn save(&self) -> Result<(), clipra_engine::library::LibraryError> {
+        self.session.flush()
+    }
+
+    /// The editor is closing (`save` answered `Ok` first): what closing commits is saved too.
     pub fn close(mut self) {
         self.captions.stop();
         crate::library::closing(&mut self);
         self.cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.session.flush();
+        // A failure here is in the log; the session tries once more as it ends.
+        let _ = self.session.flush();
     }
 
     pub(crate) fn project(&self) -> Arc<Project> {
@@ -1217,6 +1228,10 @@ impl EditorVm {
             self.say(ui, EditorMessage::NotSaved);
         }
         self.save_failing = save_failing;
+        // A refused quit counts for this run of failed saves only (#230).
+        if !save_failing {
+            self.quit_refused = false;
+        }
         if let Some(since) = self.message
             && since.elapsed() > MESSAGE_TIME
         {

@@ -1438,8 +1438,14 @@ pub fn close_project(ui: &Rc<Ui>) {
         false
     });
     if !asked {
-        ui.show_home();
+        // A failed save keeps the editor open with its message (#230).
+        ui.show_home().ok();
     }
+}
+
+/// Back to the editor from Export, as Escape goes (a refused quit shows the editor's message).
+pub fn back_to_editor(ui: &Rc<Ui>) {
+    with_export(|x| x.back_to_editor(ui));
 }
 
 /// A key no control took while Export is on screen; whether it was used.
@@ -1576,28 +1582,25 @@ pub fn bind(ui: &Rc<Ui>) {
             });
             match question {
                 ExportQuestion::Quit => {
-                    ui.window.hide().ok();
+                    // The export is cancelled; the project is saved before the window goes, and
+                    // a failed save keeps it (#230).
+                    if ui.quit_requested(false) == slint::CloseRequestResponse::HideWindow {
+                        ui.window.hide().ok();
+                    }
                 }
-                ExportQuestion::CloseProject => ui.show_home(),
+                // A failed save keeps the editor open with its message (#230).
+                ExportQuestion::CloseProject => {
+                    ui.show_home().ok();
+                }
                 ExportQuestion::None => {}
             }
         })
     });
+    // Slint keeps one handler: quitting asks about a running export first, then saves (#230).
     ui.window.window().on_close_requested(|| {
-        let mut keep = false;
-        on(|x, ui| {
-            if x.exporting() {
-                ui.window
-                    .global::<ExportState>()
-                    .set_question(ExportQuestion::Quit);
-                keep = true;
-            }
-        });
-        if keep {
-            slint::CloseRequestResponse::KeepWindowShown
-        } else {
-            slint::CloseRequestResponse::HideWindow
-        }
+        let mut answer = slint::CloseRequestResponse::HideWindow;
+        with_ui(|ui| answer = ui.quit_requested(is_exporting()));
+        answer
     });
 }
 

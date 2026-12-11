@@ -17,7 +17,7 @@ use clipra_model::{EditCommand, Project};
 use clipra_platform::ControlListener;
 
 use crate::Screen;
-use crate::app::{Ui, with_ui};
+use crate::app::{OpenRefused, Ui, with_ui};
 
 /// How long a tool waits for the UI thread before it says the window is busy.
 const UI_WAIT: Duration = Duration::from_secs(60);
@@ -93,11 +93,14 @@ impl Host for LiveHost {
     }
 
     fn open(&self, project: Project) -> Result<(), HostError> {
-        on_ui(move |ui| ui.open_editor(project))?.map_err(HostError::from)
+        on_ui(move |ui| ui.open_editor(project))?.map_err(|refused| match refused {
+            OpenRefused::Elsewhere(e) => HostError::from(e),
+            OpenRefused::NotSaved(e) => HostError::NotSaved(e),
+        })
     }
 
     fn close(&self) -> Result<(), HostError> {
-        on_ui(|ui| ui.show_home())
+        on_ui(|ui| ui.show_home())?.map_err(HostError::NotSaved)
     }
 
     fn apply(&self, command: Box<dyn EditCommand>) -> Result<Arc<Project>, HostError> {

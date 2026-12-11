@@ -214,7 +214,7 @@ fn finish(ui: &Rc<Ui>, caption_model: Option<String>) {
             log::warn!("can't save the settings: {e}");
         }
     }
-    ui.show_home();
+    ui.show_home().ok();
     ui.window.invoke_focus_shortcuts();
     crate::support::ask(ui);
 }
