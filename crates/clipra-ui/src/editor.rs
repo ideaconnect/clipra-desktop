@@ -287,16 +287,29 @@ impl EditorVm {
 
     /// Applies an edit; a refused one says why in a toast.
     pub(crate) fn edit(&mut self, ui: &Rc<Ui>, command: impl EditCommand) -> bool {
-        match self.session.apply(command) {
-            Ok(_) => {
-                self.changed(ui);
-                true
-            }
+        match self.try_edit(ui, command) {
+            Ok(()) => true,
             Err(refused) => {
-                self.say(ui, message_of(&refused));
+                self.refused(ui, &refused);
                 false
             }
         }
+    }
+
+    /// Applies an edit; why it was refused, with no toast (the caller decides what to say).
+    pub(crate) fn try_edit(
+        &mut self,
+        ui: &Rc<Ui>,
+        command: impl EditCommand,
+    ) -> Result<(), EditRejected> {
+        self.session.apply(command)?;
+        self.changed(ui);
+        Ok(())
+    }
+
+    /// Says in a toast why an edit was refused.
+    pub(crate) fn refused(&mut self, ui: &Rc<Ui>, refused: &EditRejected) {
+        self.say(ui, message_of(refused));
     }
 
     /// The project changed: draws it again and refreshes the panels.

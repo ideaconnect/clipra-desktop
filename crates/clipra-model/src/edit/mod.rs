@@ -54,7 +54,7 @@ pub use effect_commands::{
     AddEffect, ApplyFilterToAll, MoveEffect, PasteEffects, RemoveEffect, SetEffectEnabled,
     SetEffectParam, SetEffectStrength, SetFilter, SetMask,
 };
-pub use follow_face::FollowFace;
+pub use follow_face::{FollowFace, FollowFaceIfItFits};
 pub use keyframe_commands::{KeyframeTarget, MoveKeyframe, SetKeyframeEasing, ToggleKeyframe};
 pub use layer_commands::{
     AddClip, AddLayer, AddSound, DeleteLayer, MoveClip, MoveLayer, SetLayerHidden, SetLayerLocked,

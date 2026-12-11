@@ -920,6 +920,14 @@ mod tests {
             ("Couldn't track the face in this clip".to_string(), true),
             follow_note(true, failed)
         );
+        let changed = FollowStatus {
+            changed: true,
+            ..FollowStatus::default()
+        };
+        assert_eq!(
+            ("The clip changed during tracking".to_string(), true),
+            follow_note(true, changed)
+        );
     }
 
     /// #37: without ONNX Runtime the panel's Follow face is the effect stack's: shown, but it
