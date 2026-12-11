@@ -2026,6 +2026,245 @@ fn the_compare_button_going_gives_the_keyboard_back() {
     assert_eq!(focused_label(&app), next);
 }
 
+/// The controls named `label` with role `role`, top to bottom, then left to right: the In row's
+/// before the Out row's.
+fn controls_named(app: &AppWindow, label: &str, role: AccessibleRole) -> Vec<ElementHandle> {
+    let mut found: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(app, label)
+        .filter(|e| e.accessible_role() == Some(role))
+        .collect();
+    found.sort_by(|a, b| {
+        let (a, b) = (a.absolute_position(), b.absolute_position());
+        a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+    });
+    found
+}
+
+/// Clicks the `n`th control named `label` with role `role` (`controls_named`), as the pointer
+/// would.
+fn click_nth(app: &AppWindow, label: &str, role: AccessibleRole, n: usize) {
+    let found = controls_named(app, label, role);
+    found
+        .get(n)
+        .unwrap_or_else(|| panic!("no {role:?} {n} named {label}: {} of them", found.len()))
+        .mock_single_click(PointerEventButton::Left);
+    settle(app);
+}
+
+/// Clicks the `n`th `Length` field, selects what it shows and types 1.2, without Enter.
+fn type_length(app: &AppWindow, n: usize) {
+    click_nth(app, "Length", AccessibleRole::TextInput, n);
+    assert_eq!(focused_label(app), "Length");
+    press_with(app, Key::Control, "a");
+    for c in "1.2".chars() {
+        press(app, c.to_string());
+    }
+}
+
+/// Shows the Animate tab with choice `picked[row]` of In, Out and Loop picked, as new models,
+/// as `animate_view` does: In and Out last 0.6 s, and have no length at None.
+fn show_animate(app: &AppWindow, picked: [i32; 3]) {
+    let row = |labels: &[&str], picked: i32| {
+        model(
+            labels
+                .iter()
+                .zip(0..)
+                .map(|(label, i)| ChoiceView {
+                    label: (*label).into(),
+                    selected: i == picked,
+                })
+                .collect(),
+        )
+    };
+    let length = |picked: i32| SharedString::from(if picked == 0 { "" } else { "0.6" });
+    app.global::<InspectorState>().set_animate(AnimateTabView {
+        enter: row(&["None", "Fade", "Zoom in", "Slide up", "Spin"], picked[0]),
+        exit: row(&["None", "Fade", "Zoom out", "Slide down"], picked[1]),
+        r#loop: row(&["None", "Ken Burns", "Shake", "Pulse"], picked[2]),
+        text: false,
+        enter_length: length(picked[0]),
+        exit_length: length(picked[1]),
+    });
+}
+
+/// The editor's Animate tab with Fade in and out, with a stand-in for the view model's
+/// `animation-picked`. It picks and shows the tab again inside itself, with no settle, as
+/// `animation_picked` and `animate_view` do: None takes the row's length away, another animation
+/// shows 0.6 s, and a Loop leaves the lengths as they are. A test that set the state after the
+/// click would run another order than the app.
+fn animate_sample(app: &AppWindow) {
+    editor_sample(app);
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Animate);
+    let picked = Rc::new(RefCell::new([1, 1, 0]));
+    show_animate(app, *picked.borrow());
+    let weak = app.as_weak();
+    i.on_animation_picked(move |row, index| {
+        picked.borrow_mut()[row as usize] = index;
+        show_animate(&weak.unwrap(), *picked.borrow());
+    });
+    settle(app);
+    assert_eq!(
+        controls_named(app, "None", AccessibleRole::RadioButton).len(),
+        3
+    );
+}
+
+/// The Text inspector of a text with Typewriter in and Fade out, with stand-ins for the view
+/// model's `enter-picked` and `exit-picked`. Each one picks and shows the text again inside
+/// itself, with no settle, as the Text inspector's view model does: None takes the row's length
+/// away, another animation shows 0.6 s.
+fn text_animation_sample(app: &AppWindow) {
+    editor_sample(app);
+    let l = app.global::<LibraryState>();
+    let text = Rc::new(RefCell::new(TextClipView {
+        place: "L3 · 3.0 s".into(),
+        words: "Day two".into(),
+        revision: 1,
+        size: 0.09,
+        enter: 1,
+        exit: 1,
+        enter_length: "0.6".into(),
+        exit_length: "0.6".into(),
+        ..Default::default()
+    }));
+    l.set_text(text.borrow().clone());
+    let length = |picked: i32| SharedString::from(if picked == 0 { "" } else { "0.6" });
+    let (weak, held) = (app.as_weak(), text.clone());
+    l.on_enter_picked(move |i| {
+        let mut text = held.borrow_mut();
+        text.enter = i;
+        text.enter_length = length(i);
+        weak.unwrap()
+            .global::<LibraryState>()
+            .set_text(text.clone());
+    });
+    let (weak, held) = (app.as_weak(), text);
+    l.on_exit_picked(move |i| {
+        let mut text = held.borrow_mut();
+        text.exit = i;
+        text.exit_length = length(i);
+        weak.unwrap()
+            .global::<LibraryState>()
+            .set_text(text.clone());
+    });
+    l.set_inspector(LibraryInspector::Text);
+    settle(app);
+    // The animation rows are at the end of the inspector, under the fold at 1280 × 800: the
+    // wheel over the In row's title scrolls down to them.
+    let title = ElementHandle::find_by_accessible_label(app, "Animation in")
+        .next()
+        .expect("the Animation in row");
+    let at = title.absolute_position();
+    let at = slint::LogicalPosition::new(at.x + 4.0, at.y + 4.0);
+    let w = app.window();
+    w.dispatch_event(WindowEvent::PointerMoved { position: at });
+    w.dispatch_event(WindowEvent::PointerScrolled {
+        position: at,
+        delta_x: 0.0,
+        delta_y: -2000.0,
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+    settle(app);
+    assert_eq!(
+        controls_named(app, "None", AccessibleRole::RadioButton).len(),
+        2
+    );
+}
+
+/// The shortcuts have the keyboard: Space reaches them.
+fn assert_shortcuts(app: &AppWindow, keys: &RefCell<Vec<String>>, step: &str) {
+    assert!(
+        focus(app).is_some_and(|f| f.is_shortcuts()),
+        "{step}: {:?}",
+        focus(app)
+    );
+    keys.borrow_mut().clear();
+    press(app, " ");
+    assert_eq!(*keys.borrow(), [" "], "{step}");
+}
+
+/// None clicked while the In or Out `Length` field has the keyboard takes the field away and
+/// drops the typed length; the shortcuts then take the keyboard, so Space plays (#211). Slint
+/// drops the focus with the field, and without the fallback no control would get keys. Again
+/// after another animation brings the field back.
+#[test]
+fn none_taking_an_animation_length_away_gives_the_keyboard_to_the_shortcuts() {
+    let (app, keys) = window();
+    animate_sample(&app);
+    // The In row's controls come first, then the Out row's.
+    for (row, name) in [(0, "In"), (1, "Out")] {
+        for pass in ["first", "again"] {
+            type_length(&app, row);
+            click_nth(&app, "None", AccessibleRole::RadioButton, row);
+            assert_eq!(
+                controls_named(&app, "Length", AccessibleRole::TextInput).len(),
+                1,
+                "{name}, {pass}"
+            );
+            assert_shortcuts(&app, &keys, &format!("{name}, {pass}"));
+            click_nth(&app, "Fade", AccessibleRole::RadioButton, row);
+        }
+    }
+}
+
+/// The same in the Text inspector's Animation in and Animation out rows (#211).
+#[test]
+fn none_taking_a_text_animation_length_away_gives_the_keyboard_to_the_shortcuts() {
+    let (app, keys) = window();
+    text_animation_sample(&app);
+    for (row, name, back) in [(0, "in", "Typewriter"), (1, "out", "Fade")] {
+        for pass in ["first", "again"] {
+            type_length(&app, row);
+            click_nth(&app, "None", AccessibleRole::RadioButton, row);
+            assert_eq!(
+                controls_named(&app, "Length", AccessibleRole::TextInput).len(),
+                1,
+                "{name}, {pass}"
+            );
+            assert_shortcuts(&app, &keys, &format!("Animation {name}, {pass}"));
+            click_on(&app, back, AccessibleRole::RadioButton);
+        }
+    }
+}
+
+/// None leaves a keyboard elsewhere where it is (#211): only the field's own keyboard goes to
+/// the shortcuts, not the other row's `Length` field's.
+#[test]
+fn none_leaves_the_other_length_its_keyboard() {
+    let (app, keys) = window();
+    animate_sample(&app);
+    type_length(&app, 0);
+    let field = focus(&app).unwrap();
+    // Out's None, a Loop, and another animation in: In's field stays, and keeps the keyboard.
+    click_nth(&app, "None", AccessibleRole::RadioButton, 1);
+    click_on(&app, "Pulse", AccessibleRole::RadioButton);
+    click_on(&app, "Slide up", AccessibleRole::RadioButton);
+    assert_eq!(focus(&app).as_ref(), Some(&field));
+    keys.borrow_mut().clear();
+    press(&app, " ");
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+}
+
+/// The Text inspector's chips are always there: a chip with the keyboard keeps it when None
+/// takes the row's `Length` field away (#211).
+#[test]
+fn none_in_the_text_inspector_leaves_a_chip_its_keyboard() {
+    let (app, _keys) = window();
+    text_animation_sample(&app);
+    app.invoke_focus_shortcuts();
+    settle(&app);
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == "Typewriter" {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), "Typewriter");
+    click_nth(&app, "None", AccessibleRole::RadioButton, 0);
+    assert_eq!(app.global::<LibraryState>().get_text().enter, 0);
+    assert_eq!(focused_label(&app), "Typewriter");
+}
+
 /// What a screen reader says about the controls whose state matters: toggles say whether they
 /// are on, tabs and choices which one is selected, sliders their value, clips their details.
 #[test]
