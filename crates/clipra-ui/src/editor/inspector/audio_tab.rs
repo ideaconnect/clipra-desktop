@@ -14,12 +14,13 @@ use clipra_model::{
     ApplyVoiceCleanupToAll, AudioSettings, Clip, ClipType, Ducking, ExtractAudio, LoudnessTargets,
     NoiseReduction, Project, SetAudio, VoiceCleanup, VoiceEngine,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 
 use super::audio_compare::{Measurement, Stretch};
 use super::{EditorVm, format};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
+use crate::lists::keep;
 use crate::tr::{tr, trf};
 use crate::{AudioTabView, EditorMessage, InspectorSlider, InspectorState, SegmentItem};
 
@@ -247,7 +248,7 @@ impl EditorVm {
             normalize: audio.loudness_target.is_some(),
             measuring: self.inspector.measuring.contains(&clip.id),
             target: lufs_text(target).into(),
-            targets: ModelRc::new(VecModel::from(targets)),
+            targets: keep(&self.inspector.lists.targets, targets),
             target_index,
             cleanup: cleanup.is_some(),
             engine: i32::from(cleanup.is_some_and(|c| c.engine == VoiceEngine::RnNoise)),

@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use clipra_model::animations::Animations;
 use clipra_model::{Animation, Clip, ClipType, SetAnimation};
-use slint::{ModelRc, VecModel};
 
 use super::{EditorVm, format};
 use crate::app::Ui;
+use crate::lists::keep;
 use crate::tr::tr;
 use crate::{AnimateTabView, ChoiceView};
 
@@ -120,22 +120,21 @@ pub(crate) fn with_length(clip: &Clip, out: bool, text: &str) -> Option<Animatio
 impl EditorVm {
     pub(super) fn animate_view(&self, clip: &Clip) -> AnimateTabView {
         let animation = clip.animation.clone().unwrap_or_default();
+        let lists = &self.inspector.lists;
         let row = |row: i32, selected: &Option<String>| {
-            ModelRc::new(VecModel::from(
-                choices(clip, row)
-                    .into_iter()
-                    .map(|id| ChoiceView {
-                        label: animation_name(id).into(),
-                        selected: selected.as_deref() == id,
-                    })
-                    .collect::<Vec<_>>(),
-            ))
+            choices(clip, row)
+                .into_iter()
+                .map(|id| ChoiceView {
+                    label: animation_name(id).into(),
+                    selected: selected.as_deref() == id,
+                })
+                .collect()
         };
         let (enter_length, exit_length) = lengths(clip);
         AnimateTabView {
-            enter: row(0, &animation.enter),
-            exit: row(1, &animation.exit),
-            r#loop: row(2, &animation.r#loop),
+            enter: keep(&lists.enter, row(0, &animation.enter)),
+            exit: keep(&lists.exit, row(1, &animation.exit)),
+            r#loop: keep(&lists.r#loop, row(2, &animation.r#loop)),
             text: is_text(clip),
             enter_length: enter_length.into(),
             exit_length: exit_length.into(),

@@ -25,17 +25,37 @@ use std::sync::Arc;
 
 use clipra_engine::render::live_edits::LiveEdits;
 use clipra_model::{BlendMode, Clip, ClipType, Effect, HueRange, Point, Project};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString, VecModel};
 
 use super::{EditorVm, with_editor};
 use crate::app::{Ui, with_ui};
+use crate::lists::keep;
 use crate::tr::tr;
 use crate::{
-    EditorState, EditorTool, InspectorSlider, InspectorState, InspectorTab, SegmentItem,
-    TransformOverlayView,
+    ChoiceView, EditorState, EditorTool, HueRangeView, InspectorSlider, InspectorState,
+    InspectorTab, KeyframeMarkView, SegmentItem, TransformOverlayView,
 };
 
 use overlay::Viewport;
+
+/// The lists of controls the inspector sends on every refresh, one model each for the
+/// inspector's life: a refresh writes its rows into them in place (`keep`), so Slint keeps the
+/// controls, and the keyboard stays on the chip or the tab that has it (#212).
+#[derive(Default)]
+pub(super) struct Lists {
+    tabs: Rc<VecModel<SegmentItem>>,
+    blends: Rc<VecModel<SharedString>>,
+    effects: Rc<VecModel<SharedString>>,
+    keyframes: Rc<VecModel<KeyframeMarkView>>,
+    hues: Rc<VecModel<HueRangeView>>,
+    luts: Rc<VecModel<ChoiceView>>,
+    targets: Rc<VecModel<SegmentItem>>,
+    constants: Rc<VecModel<SegmentItem>>,
+    ramps: Rc<VecModel<ChoiceView>>,
+    enter: Rc<VecModel<ChoiceView>>,
+    exit: Rc<VecModel<ChoiceView>>,
+    r#loop: Rc<VecModel<ChoiceView>>,
+}
 
 /// What the inspector keeps between refreshes.
 pub(super) struct InspectorVm {
@@ -87,6 +107,8 @@ pub(super) struct InspectorVm {
     revision: i32,
     /// The playhead and whether it played, when the inspector was last filled.
     filled_at: Option<(i64, bool)>,
+    /// The lists of controls, kept between refreshes.
+    lists: Lists,
 }
 
 impl InspectorVm {
@@ -117,6 +139,7 @@ impl InspectorVm {
             luts: imported_luts(&ui.ctx.dirs.luts()),
             revision: 0,
             filled_at: None,
+            lists: Lists::default(),
         }
     }
 }
@@ -236,15 +259,6 @@ pub(super) fn effect_name(id: &str) -> String {
     }
 }
 
-fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(
-        items
-            .into_iter()
-            .map(SharedString::from)
-            .collect::<Vec<_>>(),
-    ))
-}
-
 /// The tab the inspector shows of a clip with `tabs`: the one picked last, else its first.
 fn shown_tab(tabs: &[InspectorTab], chosen: InspectorTab) -> InspectorTab {
     if tabs.contains(&chosen) {
@@ -328,17 +342,21 @@ impl EditorVm {
         if let Some((lane, clip)) = current {
             let tabs = tabs_for(&project, &clip);
             let shown = shown_tab(&tabs, self.inspector.chosen);
-            state.set_tabs(ModelRc::new(VecModel::from(
+            state.set_tabs(keep(
+                &self.inspector.lists.tabs,
                 tabs.iter()
                     .map(|&t| SegmentItem {
                         label: tab_label(t).into(),
                         detail: SharedString::new(),
                     })
-                    .collect::<Vec<_>>(),
-            )));
+                    .collect(),
+            ));
             state.set_tab(shown);
             state.set_tab_index(tabs.iter().position(|&t| t == shown).unwrap_or(0) as i32);
-            state.set_blends(strings(BlendMode::ALL.map(blend_name)));
+            state.set_blends(keep(
+                &self.inspector.lists.blends,
+                BlendMode::ALL.map(|b| blend_name(b).into()).to_vec(),
+            ));
             state.set_clip(self.clip_view(&project, lane, &clip));
             match shown {
                 InspectorTab::Clip => {}

@@ -8,10 +8,11 @@ use clipra_model::{
     BlendMode, Clip, Easing, Fit, KeyframeTarget, Keyframes, Layout, MoveKeyframe, Project,
     SetBlend, SetCell, SetKeyframeEasing, ToggleKeyframe, Transform,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 
-use super::{EditorVm, blend_name, effect_name, format, normalize_degrees, strings};
+use super::{EditorVm, blend_name, effect_name, format, normalize_degrees};
 use crate::app::Ui;
+use crate::lists::keep;
 use crate::{ClipInspectorView, InspectorSlider, InspectorState, KeyframeMarkView, TransformField};
 
 /// The clip's keyframe times within it, in order (the markers).
@@ -155,11 +156,13 @@ impl EditorVm {
                 .iter()
                 .position(|&b| b == clip.blend)
                 .unwrap_or(0) as i32,
-            effects: strings(
+            effects: keep(
+                &self.inspector.lists.effects,
                 clip.effects
                     .iter()
                     .filter(|e| e.enabled)
-                    .map(|e| effect_name(&e.r#type)),
+                    .map(|e| effect_name(&e.r#type).into())
+                    .collect(),
             ),
             takes_effects: clip.takes_filters(),
             keyed: times
@@ -167,15 +170,16 @@ impl EditorVm {
                 .any(|&k| (k - time).abs() <= Keyframes::SNAP_US),
             easing: i32::from(here == Some(Easing::Linear)),
             can_key,
-            keyframes: ModelRc::new(VecModel::from(
+            keyframes: keep(
+                &self.inspector.lists.keyframes,
                 times
                     .iter()
                     .map(|&k| KeyframeMarkView {
                         at: k as f32 / clip.duration_us.max(1) as f32,
                         current: at_playhead(k),
                     })
-                    .collect::<Vec<_>>(),
-            )),
+                    .collect(),
+            ),
             playhead: offset as f32 / clip.duration_us.max(1) as f32,
             has_previous_keyframe: keyframe_from(&times, offset, false).is_some(),
             has_next_keyframe: keyframe_from(&times, offset, true).is_some(),

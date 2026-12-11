@@ -82,6 +82,7 @@ export component Inspector inherits Rectangle {
                 inset: 3px;
                 container-radius: Theme.radius-segment;
                 label: @tr("Clip settings");
+                click-returns-keyboard: true;
                 changed(i) => {
                     InspectorState.tab-picked(i);
                 }
