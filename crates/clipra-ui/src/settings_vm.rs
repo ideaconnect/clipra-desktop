@@ -13,7 +13,6 @@ use clipra_engine::jobs::Priority;
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::settings::{Language, Settings};
 use clipra_engine::updates::{self, Build, CheckError, RELEASES_URL, Release, Status};
-use clipra_ml::{ModelCatalog, ModelStore};
 use clipra_model::export::{ExportDefaults, VideoCodec};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -238,18 +237,27 @@ fn with_captions(defaults: ExportDefaults, index: i32) -> Option<ExportDefaults>
     })
 }
 
-/// The sizes under Storage in bytes, as last measured (mobile's `cacheBytes` and `modelBytes`):
+/// The sizes under Storage in bytes, as last known (mobile's `cacheBytes` and `modelBytes`):
 /// kept as numbers and written at each refresh, so a language change shows them with its own
 /// decimal separator without measuring again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Sizes {
     /// Proxies and caches; `None` while measuring, which keeps Clear off.
     cache: Option<u64>,
-    /// The installed AI models; `None` until first measured.
+    /// The installed AI models, from the AI models' list; `None` until it is first read.
     models: Option<u64>,
 }
 
 impl Sizes {
+    /// The sizes once the installed models take `bytes`; the cache keeps its size, or stays
+    /// measuring.
+    fn with_models(self, bytes: u64) -> Self {
+        Self {
+            models: Some(bytes),
+            ..self
+        }
+    }
+
     /// The two texts Settings shows, in the interface language of the call: "1.2 GB", Polish
     /// "1,2 GB"; empty where nothing is measured.
     fn texts(self) -> (String, String) {
@@ -300,6 +308,8 @@ pub fn open(ui: &Rc<Ui>) {
         editor.pause();
     }
     refresh(ui);
+    // The models are read again, as the cache is measured: one removed outside Clipra shows.
+    ui.models.borrow_mut().refresh(ui);
     measure(ui);
     ui.window.set_screen(Screen::Settings);
 }
@@ -401,7 +411,21 @@ fn show_sizes(ui: &Rc<Ui>) {
     state.set_models_size(models.into());
 }
 
-/// Measures the cache and the installed models on a job.
+/// The installed models take `bytes` now (mobile's `modelBytes` follows the model list): the
+/// AI models' list was read again, after a download, a removal or on opening a screen. The
+/// "AI models" row shows them, at once when Settings is on screen and on the way back to it
+/// from the AI models screen. The cache is not measured for this.
+pub fn models_changed(ui: &Rc<Ui>, bytes: u64) {
+    let sizes = SIZES.get();
+    let changed = sizes.with_models(bytes);
+    if changed != sizes {
+        SIZES.set(changed);
+        show_sizes(ui);
+    }
+}
+
+/// Measures the cache on a job (mobile `measureCache`); the models' size follows their list
+/// ([`models_changed`]).
 fn measure(ui: &Rc<Ui>) {
     SIZES.set(Sizes {
         cache: None,
@@ -409,22 +433,15 @@ fn measure(ui: &Rc<Ui>) {
     });
     show_sizes(ui);
     let cache = ui.ctx.cache.clone();
-    let models = ui.ctx.dirs.models();
     ui.ctx
         .jobs
         .add("measure the cache", Priority::Now, move || {
             let cache_bytes = cache.size_bytes();
-            let store = ModelStore::new(models);
-            let model_bytes: u64 = ModelCatalog::get()
-                .all()
-                .into_iter()
-                .filter(|m| store.is_installed(m))
-                .map(|m| store.bytes_on_disk(m))
-                .sum();
             post(move |ui| {
+                // The models' size may have changed while the cache was measured: it is kept.
                 SIZES.set(Sizes {
                     cache: Some(cache_bytes),
-                    models: Some(model_bytes),
+                    ..SIZES.get()
                 });
                 let state = ui.window.global::<SettingsState>();
                 state.set_cache_empty(cache_bytes == 0);
@@ -597,6 +614,39 @@ mod tests {
         };
         assert_eq!(measuring.texts(), (String::new(), "8.6 MB".to_string()));
         assert_eq!(Sizes::default().texts(), (String::new(), String::new()));
+    }
+
+    /// The models' size follows the AI models' list (issue #219) and leaves the cache as it is:
+    /// measured, or still measuring with Clear off.
+    #[test]
+    fn a_new_models_size_leaves_the_cache_as_it_is() {
+        let measured = Sizes {
+            cache: Some(1_200_000_000),
+            models: Some(8_589_309),
+        };
+        // Whisper Base downloaded next to DeepFilterNet 3.
+        let downloaded = measured.with_models(147_951_465 + 8_589_309);
+        assert_eq!(
+            Sizes {
+                cache: Some(1_200_000_000),
+                models: Some(156_540_774),
+            },
+            downloaded
+        );
+        assert_eq!(
+            downloaded.texts(),
+            ("1.2 GB".to_string(), "157 MB".to_string())
+        );
+        // Every model removed while the cache is measured.
+        let measuring = Sizes {
+            cache: None,
+            ..measured
+        };
+        assert_eq!(
+            measuring.with_models(0).texts(),
+            (String::new(), "0 B".to_string())
+        );
+        assert_eq!(None, measuring.with_models(0).cache);
     }
 
     #[test]

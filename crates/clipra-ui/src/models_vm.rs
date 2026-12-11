@@ -81,7 +81,8 @@ impl ModelsVm {
         &self.manager
     }
 
-    /// Fills the AI models screen, the metered prompt and Home's AI card.
+    /// Fills the AI models screen, the metered prompt, Home's AI card and the size of the
+    /// models in Settings.
     pub fn refresh(&mut self, ui: &Rc<Ui>) {
         let settings = ui.ctx.settings.borrow().clone();
         self.ask_on_metered
@@ -90,6 +91,7 @@ impl ModelsVm {
         self.declined
             .retain(|id| states.iter().any(|s| held(s) && s.model.id == *id));
         show_states(&ui.window, &states, &self.declined, tr::locale());
+        crate::settings_vm::models_changed(ui, installed_bytes(&states));
         let state = ui.window.global::<ModelsState>();
         state.set_ask_on_metered(settings.ask_on_metered);
         state.set_use_gpu(settings.use_gpu);
@@ -337,16 +339,27 @@ fn percent(bytes: u64, total: u64) -> u64 {
     (bytes * 100).checked_div(total).unwrap_or(0)
 }
 
-/// The bytes the installed models take, and each one's share of the storage bar.
-fn storage(states: &[ModelState]) -> (u64, Vec<StorageSlice>) {
-    let installed: Vec<(&AiModel, u64)> = states
+/// The models installed, with the bytes each takes on disk.
+fn installed_sizes<'a>(states: &[ModelState<'a>]) -> Vec<(&'a AiModel, u64)> {
+    states
         .iter()
         .filter_map(|s| match s.status {
             ModelStatus::Installed { bytes } => Some((s.model, bytes)),
             _ => None,
         })
-        .collect();
-    let total: u64 = installed.iter().map(|(_, b)| b).sum();
+        .collect()
+}
+
+/// The bytes the installed models take: the storage bar's total, and Settings' "AI models"
+/// (mobile `SettingsViewModel`'s `modelBytes`). A download counts once it is installed.
+fn installed_bytes(states: &[ModelState]) -> u64 {
+    installed_sizes(states).iter().map(|(_, b)| b).sum()
+}
+
+/// The bytes the installed models take, and each one's share of the storage bar.
+fn storage(states: &[ModelState]) -> (u64, Vec<StorageSlice>) {
+    let installed = installed_sizes(states);
+    let total = installed_bytes(states);
     let slices = installed
         .iter()
         .map(|(model, bytes)| StorageSlice {
@@ -598,6 +611,53 @@ mod tests {
             slices[0].share
         );
         assert!((slices.iter().map(|s| s.share).sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+
+    /// Settings' "AI models" follows the list (issue #219, mobile `modelBytes`): a finished
+    /// download adds its bytes and a removal takes them away; downloads under way, queued,
+    /// held or failed and the built-in models count nothing.
+    #[test]
+    fn the_installed_bytes_follow_downloads_and_removals() {
+        let catalog = ModelCatalog::get();
+        let mut states = vec![
+            state(
+                &catalog.whisper_base,
+                ModelStatus::Installed { bytes: 147_951_465 },
+            ),
+            state(
+                &catalog.whisper_tiny,
+                ModelStatus::Downloading {
+                    bytes: 38_845_857,
+                    total: 77_691_713,
+                },
+            ),
+            state(
+                &catalog.whisper_small,
+                ModelStatus::Waiting {
+                    metered: true,
+                    bytes: 87_601_967,
+                },
+            ),
+            state(&catalog.deep_filter_net, ModelStatus::Queued { bytes: 0 }),
+            state(
+                &catalog.translate_en_pl,
+                ModelStatus::Missing {
+                    failure: Some(DownloadFailure::Corrupt),
+                },
+            ),
+            state(&catalog.rnnoise, ModelStatus::BuiltIn),
+        ];
+        assert_eq!(147_951_465, installed_bytes(&states));
+
+        // Tiny's download finishes.
+        states[1].status = ModelStatus::Installed { bytes: 77_691_713 };
+        assert_eq!(147_951_465 + 77_691_713, installed_bytes(&states));
+
+        // Base is removed.
+        states[0].status = ModelStatus::Missing { failure: None };
+        assert_eq!(77_691_713, installed_bytes(&states));
+        // The storage bar on the AI models screen shows the same total.
+        assert_eq!(installed_bytes(&states), storage(&states).0);
     }
 
     #[test]
