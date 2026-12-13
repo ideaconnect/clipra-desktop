@@ -267,7 +267,9 @@ fn translates_captions_from_english_to_polish() {
     for (actual, (_, expected)) in polish.iter().zip(LINES) {
         assert_same_translation(expected, actual);
     }
-    // A second model in the same process, as a pair through English loads two.
+    // A second model in the same process, as a pair through English loads two. Without Marian
+    // (`CLIPRA_NO_MARIAN=1`) `Marian` has no `Drop`, and clippy calls this drop a no-op.
+    #[cfg_attr(not(clipra_marian), allow(clippy::drop_non_drop))]
     drop(marian);
     let translator = CaptionTranslator::new(&store);
     assert!(translator.is_ready("en", "pl"));
