@@ -248,6 +248,7 @@ impl Router {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::jobs::JobEnd;
     use crate::link;
     use clipra_engine::library::Library;
     use clipra_platform::ControlListener;
@@ -296,16 +297,43 @@ mod tests {
         );
         assert!(!renamed.is_error, "{}", text(&renamed));
 
+        // Item 1 (#234): open_window refuses to start a window while the project open
+        // headless can't be saved (#230), and the project stays open headless.
+        let still_broken = call("open_window", json!({}));
+        assert!(
+            still_broken.is_error && text(&still_broken).contains("couldn't be saved"),
+            "{}",
+            text(&still_broken)
+        );
+        assert_eq!(
+            router.headless.project().unwrap().unwrap().name,
+            "Before the window, renamed"
+        );
+
+        // Item 3 (#234): a job started headless, before the window opens, so it is one
+        // the window never owns.
+        let (release_headless, wait_headless) = std::sync::mpsc::channel::<()>();
+        let headless_job = router.jobs.start("test", "Headless job", move |_| {
+            wait_headless.recv().ok();
+            JobEnd::Done(json!({"counted": 1}))
+        });
+
         // A window starts listening (here a headless host stands in for its LiveHost).
         let window_dirs = AppDirs::under(&root.join("window"));
         window_dirs.create().unwrap();
         let window: Arc<dyn Host> = Arc::new(HeadlessHost::new(window_dirs));
+        let window_jobs = Arc::new(Jobs::new("w"));
         link::serve(
             ControlListener::bind().unwrap(),
             window.clone(),
-            Arc::new(Jobs::new("w")),
+            window_jobs.clone(),
         )
         .unwrap();
+        // The window has a job of its own, so the `jobs` check below has to add the
+        // headless one rather than replace it (item 3, row 3c).
+        let window_job = window_jobs.start("test", "Window job", |_| {
+            JobEnd::Done(json!({"counted": 0}))
+        });
 
         // The project open headless can't be saved, so it stays open there and the call is
         // answered with the save's error instead of going to the window.
@@ -345,11 +373,107 @@ mod tests {
             "{}",
             text(&refused)
         );
-        let jobs = call("jobs", json!({}));
-        assert!(!jobs.is_error);
+
+        // Item 3 (#234): `jobs` lists the window's own job, then the headless one.
+        let listed = call("jobs", json!({}));
+        assert!(!listed.is_error);
+        let listed: Value = serde_json::from_str(listed.first_text()).unwrap();
+        let ids: Vec<&str> = listed["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| j["job_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![window_job.id.as_str(), headless_job.id.as_str()]);
+
+        // `job_wait` reaches the headless job headless, wherever calls run now: it isn't
+        // done yet, so the answer isn't an error and says it is still running.
+        let waiting = call(
+            "job_wait",
+            json!({"job_id": headless_job.id, "wait_seconds": 0}),
+        );
+        assert!(
+            !waiting.is_error && text(&waiting).contains("is still running"),
+            "{}",
+            text(&waiting)
+        );
+        // The window never owns it: the same call sent straight to the window answers
+        // that it has no such job.
+        let from_window = tools::call(
+            &window,
+            &window_jobs,
+            "job_wait",
+            Some(&json!({"job_id": headless_job.id, "wait_seconds": 0})),
+            &|_, _| {},
+            &stop,
+        );
+        assert!(
+            from_window.is_error
+                && text(&from_window)
+                    == format!("There is no job {:?}; jobs lists them.", headless_job.id),
+            "{}",
+            text(&from_window)
+        );
+        // Released, the headless job finishes and job_wait reports its result.
+        release_headless.send(()).unwrap();
+        let done = call(
+            "job_wait",
+            json!({"job_id": headless_job.id, "wait_seconds": 5}),
+        );
+        let done: Value = serde_json::from_str(done.first_text()).unwrap();
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["result"], json!({"counted": 1}));
+
+        // Item 4 (#234): the window closes (its process ending, stood in for here); calls
+        // go back on headless with no project open, and the answer says so.
+        std::fs::remove_file(clipra_platform::control_address().unwrap()).ok();
+        router.link.lock().unwrap().take();
+        let status = call("status", json!({}));
+        assert!(!status.is_error);
+        assert!(
+            text(&status).contains("The Clipra window closed"),
+            "{}",
+            text(&status)
+        );
+        let status: Value =
+            serde_json::from_str(status.content.last().unwrap()["text"].as_str().unwrap()).unwrap();
+        assert_eq!(status["project"], Value::Null);
 
         router.shutdown();
         window.close().ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Item 2 (#234): `open_window` refuses under `--headless`, since `Router::window`
+    /// never looks for a window while `window_allowed` is false, and the project stays
+    /// open headless.
+    #[test]
+    fn open_window_refuses_under_headless() {
+        let root =
+            std::env::temp_dir().join(format!("clipra-router-headless-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let dirs = AppDirs::under(&root);
+        dirs.create().unwrap();
+        let router = Router::new(dirs, false);
+        let stop = AtomicBool::new(false);
+        let call =
+            |name: &str, arguments: Value| router.call(name, Some(&arguments), &|_, _| {}, &stop);
+
+        let made = call("create_project", json!({"name": "Headless only"}));
+        assert!(!made.is_error, "{}", text(&made));
+
+        let refused = call("open_window", json!({}));
+        assert!(
+            refused.is_error && text(&refused).contains("--headless"),
+            "{}",
+            text(&refused)
+        );
+        assert_eq!(
+            router.headless.project().unwrap().unwrap().name,
+            "Headless only"
+        );
+
+        router.shutdown();
         std::fs::remove_dir_all(root).ok();
     }
 }
