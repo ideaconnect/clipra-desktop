@@ -58,27 +58,27 @@
     <screenshot type="default">
       <caption>The editor with its layered timeline</caption>
       <caption xml:lang="pl">Edytor z osią czasu i warstwami</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/editor.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/editor.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit by text</caption>
       <caption xml:lang="pl">Edycja przez tekst</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
     </screenshot>
     <screenshot>
       <caption>Auto captions</caption>
       <caption xml:lang="pl">Automatyczne napisy</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/captions.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/captions.png</image>
     </screenshot>
     <screenshot>
       <caption>Cutout</caption>
       <caption xml:lang="pl">Wycinanie tła</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
     </screenshot>
     <screenshot>
       <caption>Effects</caption>
       <caption xml:lang="pl">Efekty</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v0.1.0/crates/clipra-ui/tests/snapshots/library-effects.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/library-effects.png</image>
     </screenshot>
   </screenshots>
 
@@ -119,11 +119,20 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
-    <release version="0.1.0" date="2026-11-30" type="development">
+    <release version="1.0.0" date="2026-12-14" type="stable">
       <description>
-        <p>First build of the Linux packages.</p>
-        <p xml:lang="pl">Pierwsza kompilacja pakietów dla Linuksa.</p>
+        <p>
+          The first stable release of Clipra Desktop: the editor, the captions and the audio
+          and vision tools of Clipra for Android, now on Linux. Every AI feature runs on your
+          computer, on the GPU where that is faster.
+        </p>
+        <p xml:lang="pl">
+          Pierwsze stabilne wydanie Clipry na komputery: edytor, napisy oraz narzędzia do
+          dźwięku i obrazu z Clipry na Androida, teraz na Linuksie. Każda funkcja AI działa na
+          Twoim komputerze, na karcie graficznej, gdy tak jest szybciej.
+        </p>
       </description>
+      <url type="details">https://github.com/ideaconnect/clipra-desktop/releases/tag/v1.0.0</url>
     </release>
   </releases>
 </component>

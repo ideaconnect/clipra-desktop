@@ -1,6 +1,6 @@
 # Publishing a release
 
-How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006, roadmap M11). Two channels: **GitHub Releases** (`.tar.gz`, `.rpm`, `.deb`, the FFmpeg source, the SBOM, `SHA256SUMS`) built by `.github/workflows/release.yml` on a tag, and **Flathub** (`tech.idct.Clipra`), built by Flathub from `packaging/flatpak/tech.idct.Clipra.yml`.
+How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006, roadmap M11). Two channels: **GitHub Releases** (`.tar.gz`, `.rpm`, `.deb`, a `.flatpak` bundle, the FFmpeg source, the SBOM, `SHA256SUMS`) built by `.github/workflows/release.yml` on a tag, and **Flathub** (`tech.idct.Clipra`), built by Flathub from `packaging/flatpak/tech.idct.Clipra.yml`.
 
 ## What is where
 
@@ -13,7 +13,7 @@ How to cut a Clipra Desktop release for Linux and submit it to Flathub (ADR 0006
 | `xtask/src/package.rs`, `xtask/src/sbom.rs` | `cargo xtask package`: the binary, the packages, the license texts, the SBOM |
 | `packaging/linux/` | The desktop file, the AppStream metainfo and the PNG icons (drawn from `design/logo/clipra-icon-1024.png`; the SVG is `design/logo/clipra-icon.svg`) |
 | `packaging/flatpak/` | The Flathub manifest, `cargo-sources.json` and `onnxruntime-source.md` (both written by `cargo xtask flatpak-sources`) |
-| `.github/workflows/release.yml` | On a `v*` tag: the packages in a Fedora 45 container, attached to a draft release |
+| `.github/workflows/release.yml` | On a `v*` tag: the packages in a Fedora 45 container and the Flatpak bundle in Flathub's builder image, attached to a draft release; a pull request that changes the workflow runs the same builds without the release |
 
 `cargo test -p xtask` checks that the manifest builds the same FFmpeg source, patches and options as `cargo xtask ffmpeg`, the same ONNX Runtime source, settings, dependencies and license files as `cargo xtask onnxruntime`, the whisper.cpp, SPIR-V headers and Marian archives that `crates/clipra-ml/build.rs` pins, that it builds the release of the workspace version (`CLIPRA_VERSION`), that `cargo-sources.json` matches `Cargo.lock`, that every crate in the binary is allowed by `deny.toml`, that the metainfo has a release entry for the workspace version, that every metainfo screenshot is a file of this repository outside `design/`, linked at the tag of the workspace version, and that the metainfo's Polish text names the fixed features the way the app's own `.po` translations do.
 
@@ -42,6 +42,7 @@ The packages:
 | `clipra-<version>-x86_64.deb` | The same tree with dav1d, SVT-AV1 and Opus in `/usr/lib/clipra/lib`. Built with `dpkg-deb`; `Depends` comes from the sonames the binaries need (`SYSTEM_LIBS` in `xtask/src/package.rs`) and the newest glibc symbol they use |
 | `clipra-<version>-ffmpeg-source.tar` | The FFmpeg release tarball, our patches, `configure-line.txt` and how to build it: the corresponding source of the shipped FFmpeg |
 | `clipra-<version>.spdx.json` | SPDX 2.3: Clipra, every crate compiled into the binary (from `cargo tree` and `cargo metadata`, with the license it is used under), FFmpeg, ONNX Runtime (with the licenses of everything built into it) and the bundled C libraries |
+| `clipra-<version>-x86_64.flatpak` | The Flatpak of `packaging/flatpak/tech.idct.Clipra.yml` (branch `stable`) as a single-file bundle, built by the release workflow, not by `cargo xtask package`: `flatpak install --user ./clipra-<version>-x86_64.flatpak` takes the runtime from Flathub. It does not update itself; Flathub is the channel that does |
 | `SHA256SUMS` | `sha256sum -c SHA256SUMS` |
 
 The binary finds `lib/` through its RPATH, so the launchers do not set `LD_LIBRARY_PATH`: a library path would leak into the programs Clipra starts, and a browser opened from "Check for updates" would load our FFmpeg. OpenH264 is never shipped or linked (Cisco's patent license covers only Cisco's own binaries, downloaded separately): our FFmpeg loads it at run time (patch 0002), from Cisco's binary that the app downloads when the user asks, or from the system's `libopenh264.so.8`. No package depends on it; the `.rpm` suggests Fedora's `openh264` (Cisco's build, from the Cisco repository). `cargo xtask ffmpeg` and `cargo xtask package` refuse a library that needs `libopenh264`.
@@ -55,8 +56,8 @@ A new shared library stops `cargo xtask package` until it is put in a table of `
 3. `cargo xtask licenses` and `cargo xtask flatpak-sources` if `Cargo.lock` changed.
 4. Run the checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask licenses --check`, `cargo test --workspace`, `cargo deny check`, `cargo test -p xtask`, `appstreamcli validate --no-net packaging/linux/tech.idct.Clipra.metainfo.xml`, `desktop-file-validate packaging/linux/tech.idct.Clipra.desktop`.
 5. Run `cargo xtask package` and install the packages on the reference machine (Fedora) and on the minimum machine (Ubuntu): `sudo dnf install ./dist/clipra-1.2.3-x86_64.rpm`, `sudo apt install ./dist/clipra-1.2.3-x86_64.deb`. Run the real-GPU tests (`docs/architecture.md`, section 12) and the budgets of ADR 0006 on both.
-6. Merge to `main`, then tag and push: `git tag -s v1.2.3 -m "Clipra 1.2.3" && git push origin v1.2.3`.
-7. The release workflow builds everything in `fedora:45` and attaches it to a **draft** release named "Clipra 1.2.3". Download the files, check `sha256sum -c SHA256SUMS`, install them once more, edit the notes (the metainfo notes), then publish. Drafts and pre-releases are invisible to "Check for updates", which reads the latest published release.
+6. Merge to `main`, then tag and push: `git tag -s v1.2.3 -m "Clipra 1.2.3" && git push origin v1.2.3` (`git tag -a` without a signing key).
+7. The release workflow builds the packages in `fedora:45` and the Flatpak bundle in `ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08`, and attaches them to a **draft** release named "Clipra 1.2.3". ONNX Runtime with Dawn takes hours on GitHub's runners, so it has a job of its own for the packages, and the Flatpak's modules before the app (FFmpeg, ONNX Runtime) have one too, which hands the flatpak-builder cache to the job that builds the app: each job stays inside the six-hour limit. Download the files, check `sha256sum -c SHA256SUMS`, install them once more, edit the notes (the metainfo notes), then publish. Drafts and pre-releases are invisible to "Check for updates", which reads the latest published release.
 8. Update Flathub (below).
 
 Keep `clipra-<version>-ffmpeg-source.tar` on the release page for as long as its packages are: it is how we meet the LGPL for FFmpeg (offering the source from the same place as the binaries, LGPL-2.1 section 6(d)).
