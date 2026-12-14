@@ -144,7 +144,9 @@ jobs:
 
   # The Flatpak of Flathub's manifest, as a single-file bundle that installs its runtime from
   # Flathub. The first job builds the modules before the app (FFmpeg, ONNX Runtime) into the
-  # flatpak-builder cache; the second takes the cache and builds the app.
+  # flatpak-builder cache; the second takes the cache and builds the app. The image's own
+  # runtimes cannot be updated in place (flatpak fails with "Invalid cross-device link" on the
+  # container's overlay), so the SDK and its extensions go into a per-user installation.
   flatpak-modules:
     name: Flatpak modules
     runs-on: ubuntu-24.04
@@ -160,12 +162,17 @@ jobs:
       - name: Free disk space
         run: rm -rf /host/dotnet/* /host/android/* /host/ghc/* && df -h /
       - uses: actions/checkout@v4
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      - name: Flathub
+        run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: FFmpeg and ONNX Runtime
+        run: >
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse
+          --force-clean --stop-at=clipra --state-dir=.flatpak-builder
+          build packaging/flatpak/tech.idct.Clipra.yml
+      - uses: actions/cache/save@v4
         with:
-          manifest-path: packaging/flatpak/tech.idct.Clipra.yml
-          stop-at-module: clipra
-          cache-key: flatpak-${{ github.run_id }}
-          upload-artifact: false
+          path: .flatpak-builder
+          key: flatpak-${{ github.run_id }}
 
   flatpak:
     name: Flatpak bundle
@@ -179,12 +186,14 @@ jobs:
         - /usr/share/dotnet:/host/dotnet
         - /usr/local/lib/android:/host/android
         - /opt/ghc:/host/ghc
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Free disk space
         run: rm -rf /host/dotnet/* /host/android/* /host/ghc/* && df -h /
       - uses: actions/checkout@v4
       - name: Version
-        shell: bash
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           if [[ $GITHUB_REF == refs/tags/v* && ${GITHUB_REF_NAME#v} != "$version" ]]; then
@@ -192,13 +201,22 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      - name: Flathub
+        run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - uses: actions/cache/restore@v4
         with:
-          manifest-path: packaging/flatpak/tech.idct.Clipra.yml
-          bundle: clipra-${{ env.VERSION }}-x86_64.flatpak
-          branch: stable
-          cache-key: flatpak-${{ github.run_id }}
-          upload-artifact: false
+          path: .flatpak-builder
+          key: flatpak-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Clipra
+        run: >
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse
+          --force-clean --repo=repo --default-branch=stable --state-dir=.flatpak-builder
+          build packaging/flatpak/tech.idct.Clipra.yml
+      - name: Bundle
+        run: >
+          flatpak build-bundle repo "clipra-$VERSION-x86_64.flatpak" tech.idct.Clipra stable
+          --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
       - uses: actions/upload-artifact@v4
         with:
           name: clipra-${{ env.VERSION }}-flatpak
