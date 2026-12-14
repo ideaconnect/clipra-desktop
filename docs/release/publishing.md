@@ -115,6 +115,8 @@ What to expect:
 
 ### First submission
 
+Flathub's [generative AI policy](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy) governs the submission. In its words: "Flathub manifests must not contain AI-generated or AI-assisted content", and "Disclosure does not exempt manifests from this restriction". AI tools or agents must not open or automate the submission pull request, or write its commit messages, description, review comments or replies. AI-generated code, documentation or packaging in the app must be disclosed, naming the affected parts and their approximate extent, and reviewers may reject a submission for it. The manifest in `packaging/flatpak/` was written with AI assistance: its commits carry `Co-Authored-By: Claude`. So it cannot go to Flathub as it is. The manifest submitted to Flathub, the pull request and the replies to the review have to be the submitter's own work. The bundle that the release workflow attaches to GitHub Releases is outside the policy.
+
 1. Fork `flathub/flathub` and branch from `new-pr`.
 2. Add `tech.idct.Clipra.yml`, `cargo-sources.json`, `onnxruntime-source.md`, `BSL-1.0.txt` (from `xtask/licenses`, and fix its path in the `onnxruntime` module), the FFmpeg patches and a `flathub.json` with `{"only-arches": ["x86_64"]}`. In the manifest, replace the app's `dir` source with the tagged source and fix the patch path:
 
