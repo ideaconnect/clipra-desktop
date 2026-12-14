@@ -13,7 +13,7 @@ mod network;
 mod notify;
 mod uri;
 
-pub use about::{is_flatpak, open_mailto, open_url};
+pub use about::{is_flatpak, open_mailto, open_url, request_activation_token};
 pub use control::{
     ControlListener, ControlStream, connect_control, control_address, start_detached,
 };

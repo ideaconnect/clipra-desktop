@@ -361,9 +361,7 @@ pub fn bind(ui: &Rc<Ui>) {
         })
     });
     state.on_open_source_offer(|| {
-        if let Err(e) = clipra_platform::open_url(clipra_engine::updates::RELEASES_URL) {
-            log::warn!("can't open the releases page: {e}");
-        }
+        with_ui(|ui| crate::links::open_page(ui, clipra_engine::updates::RELEASES_URL))
     });
     state.on_back(|| with_ui(|ui| ui.window.set_screen(Screen::Settings)));
 }

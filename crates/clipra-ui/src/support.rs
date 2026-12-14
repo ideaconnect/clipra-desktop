@@ -44,9 +44,7 @@ fn close(ui: &Rc<Ui>) {
 
 /// Opens `url` in the browser; the first run's question, if open, has its answer.
 fn open(ui: &Rc<Ui>, url: &str) {
-    if let Err(e) = clipra_platform::open_url(url) {
-        log::warn!("can't open {url}: {e}");
-    }
+    crate::links::open_page(ui, url);
     close(ui);
 }
 
