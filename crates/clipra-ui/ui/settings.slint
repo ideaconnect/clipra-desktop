@@ -503,8 +503,8 @@ export component SettingsScreen inherits Rectangle {
                             SettingsState.open-releases();
                         }
                     }
-                    // Who makes Clipra (mobile About's company card): IDCT, its details and
-                    // its website.
+                    // Who makes Clipra (mobile About's company card): IDCT's logo, its details
+                    // and its website.
                     Rectangle {
                         border-radius: Theme.radius-card;
                         background: Theme.surface;
@@ -514,6 +514,16 @@ export component SettingsScreen inherits Rectangle {
                             padding: Theme.space-7;
                             spacing: Theme.space-2;
                             alignment: center;
+                            HorizontalLayout {
+                                alignment: center;
+                                padding-bottom: Theme.space-3;
+                                Image {
+                                    source: @image-url("icons/idct-logo.svg");
+                                    width: 64px;
+                                    height: 60px;
+                                    accessible-role: none;
+                                }
+                            }
                             Text {
                                 text: @tr("Made by IDCT");
                                 color: Theme.text-primary;
