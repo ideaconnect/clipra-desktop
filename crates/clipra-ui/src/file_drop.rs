@@ -36,7 +36,8 @@ pub fn bind(ui: &Rc<Ui>) {
         .global::<EditorState>()
         .on_files_dropped(|lane, x| with_ui(|ui| files_dropped(ui, lane, x)));
 
-    // X11, Windows and macOS.
+    // X11, Windows and macOS. The window has one such handler, so the other winit events the app
+    // takes come through here too.
     ui.window.window().on_winit_window_event(|_, event| {
         match event {
             WindowEvent::DroppedFile(path) => gather(path.clone()),
@@ -45,6 +46,8 @@ pub fn bind(ui: &Rc<Ui>) {
             // whichever window has the focus by then), so hold-to-compare (#17) ends it here
             // instead.
             WindowEvent::Focused(false) => with_editor(|e, _| e.end_compare()),
+            // A link's activation token (`links`).
+            WindowEvent::ActivationTokenDone { .. } => crate::links::window_event(event),
             _ => {}
         }
         EventResult::Propagate

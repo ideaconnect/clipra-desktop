@@ -992,6 +992,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "smithay-clipboard",
+ "winit",
  "zbus",
 ]
 

@@ -19,6 +19,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::app::{Ui, post, with_ui};
 use crate::export_vm::{CAPTION_MODES, QUALITIES};
+use crate::links;
 use crate::tr::{tr, trf};
 use crate::{FolderView, HomeState, Screen, SettingsState, UpdateCheck};
 
@@ -518,18 +519,6 @@ fn check_for_updates(ui: &Rc<Ui>) {
     }
 }
 
-fn open_url(url: &str) {
-    if let Err(e) = clipra_platform::open_url(url) {
-        log::warn!("can't open {url}: {e}");
-    }
-}
-
-fn open_mailto(link: &str) {
-    if let Err(e) = clipra_platform::open_mailto(link) {
-        log::warn!("can't open the mail program: {e}");
-    }
-}
-
 /// Keys of Settings and the screens over it: Ctrl+, opens Settings (spec 3.1), Esc goes back.
 /// Returns whether the key was taken.
 pub fn key(ui: &Rc<Ui>, text: &str, control: bool, alt: bool) -> bool {
@@ -567,18 +556,23 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_show_folder(|i| with_ui(|ui| show_folder(ui, i)));
     state.on_check_for_updates(|| with_ui(check_for_updates));
     state.on_open_release(|| {
-        with_ui(|ui| open_url(&ui.window.global::<SettingsState>().get_update_url()))
+        with_ui(|ui| {
+            let url = ui.window.global::<SettingsState>().get_update_url();
+            links::open_page(ui, &url);
+        })
     });
-    state.on_open_releases(|| open_url(RELEASES_URL));
+    state.on_open_releases(|| with_ui(|ui| links::open_page(ui, RELEASES_URL)));
     state.on_licenses(|| {
         with_ui(|ui| {
             crate::licenses::refresh(ui);
             ui.window.set_screen(Screen::Licenses);
         })
     });
-    state.on_website(|| open_url(WEBSITE_URL));
-    state.on_report(|| open_mailto(&report_mailto(&version_text(&BUILD))));
-    state.on_privacy_policy(|| open_url(privacy_policy_url(crate::tr::locale())));
+    state.on_website(|| with_ui(|ui| links::open_page(ui, WEBSITE_URL)));
+    state.on_report(|| with_ui(|ui| links::open_mail(ui, &report_mailto(&version_text(&BUILD)))));
+    state.on_privacy_policy(|| {
+        with_ui(|ui| links::open_page(ui, privacy_policy_url(crate::tr::locale())))
+    });
     state.on_back(|| with_ui(back));
 }
 
