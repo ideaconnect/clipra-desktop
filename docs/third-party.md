@@ -100,7 +100,7 @@ The Open source licenses screen shows these texts, kept in `crates/clipra-ui/lic
 
 ## Icons and logo
 
-The icons are drawn from the design's own SVGs (`design/static/`), so they carry no third-party license. The Clipra logo is in `design/logo/`.
+The icons are drawn from the design's own SVGs (`design/static/`), so they carry no third-party license. The Clipra logo is in `design/logo/`. The IDCT logo in About (`crates/clipra-ui/ui/icons/idct-logo.svg`, drawn white) is IDCT's own.
 
 ## Release packages
 
