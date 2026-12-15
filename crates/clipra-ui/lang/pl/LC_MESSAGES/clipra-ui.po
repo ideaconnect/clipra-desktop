@@ -1440,8 +1440,8 @@ msgstr "{} i {}"
 msgid "No hardware decoding for {}"
 msgstr "Brak sprzętowego dekodowania {}"
 
-msgid "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or use the Flathub build, which includes them."
-msgstr "Takie filmy dekoduje procesor, co jest wolniejsze, a Clipra tworzy dla nich proxy. Aby to naprawić, zainstaluj kodeki wideo sterownika grafiki (w Fedorze sterowniki Mesa freeworld z RPM Fusion) albo użyj wersji z Flathuba, która je zawiera."
+msgid "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or install the .flatpak file from the release page, which includes them."
+msgstr "Takie filmy dekoduje procesor, co jest wolniejsze, a Clipra tworzy dla nich proxy. Aby to naprawić, zainstaluj kodeki wideo sterownika grafiki (w Fedorze sterowniki Mesa freeworld z RPM Fusion) albo zainstaluj plik .flatpak ze strony wydania, który je zawiera."
 
 msgid "Reset grade"
 msgstr "Resetuj kolor"
