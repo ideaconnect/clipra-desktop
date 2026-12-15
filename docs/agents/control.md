@@ -1,6 +1,6 @@
 # Editing with Clipra from an AI agent (`clipra --mcp`)
 
-`clipra --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with a tool for each editing feature of Clipra: projects, media, the timeline and layers, how clips look and sound, text, captions, Edit by text, frames to look at, export and the AI models. An agent edits with it as a person would, through the same commands as the editor's buttons, so the project format, the editor's rules and the undo history hold.
+`clipra --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with a tool for each editing feature of Clipra but the few under [Not covered yet](#not-covered-yet): projects, media, the timeline and layers, how clips look and sound, text, captions, Edit by text, frames to look at, export and the AI models. An agent edits with it as a person would, through the same commands as the editor's buttons, so the project format, the editor's rules and the undo history hold.
 
 This server edits videos. The one that builds, tests and packages Clipra's code is `clipra-dev` ([mcp.md](mcp.md)).
 

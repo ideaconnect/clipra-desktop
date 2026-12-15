@@ -213,7 +213,7 @@ See ADR 0006: the reference machine (Strix Halo) and the minimum machine (Suseł
 
 ## 14. AI agents (`clipra-control`)
 
-`clipra --mcp` is a Model Context Protocol server (stdio) with a tool for each editing feature, so an AI agent edits with Clipra as a person would (`docs/agents/control.md`):
+`clipra --mcp` is a Model Context Protocol server (stdio) with a tool for each editing feature but a few, so an AI agent edits with Clipra as a person would (`docs/agents/control.md`, whose "Not covered yet" lists the few without one):
 
 ```
 agent --stdio--> clipra --mcp: mcp.rs, router.rs --control socket (link.rs)--> the window: LiveHost on the UI thread

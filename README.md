@@ -108,7 +108,7 @@ The Tears of Steel project above has five layers: the video graded with a LUT an
 ### AI tools that stay on your computer
 
 - **Cutout** lifts people off their background, frame by frame, with no green screen. Behind them goes the layer below, a blur, transparency or a colour. A **chroma key** handles green screens.
-- **Auto-reframe** makes a 9:16, 1:1 or 4:5 copy of a project whose crop follows the people or a face. The crop is a path of keyframes that you can still edit.
+- **Auto-reframe** makes a 9:16, 1:1, 4:5 or 16:9 copy of a project, in any ratio but its own, whose crop follows the people or a face. The crop is a path of keyframes that you can still edit.
 - **Masks that follow a face**, to blur or pixelate someone, and **Stabilize** for shaky footage.
 - **AI voice cleanup** removes wind, traffic and room noise with DeepFilterNet 3, or RNNoise as a light option.
 - **Only the models you want:** each is downloaded once, from its official source, pinned and checked with SHA-256, and then works offline. Clipra asks first on a metered connection.
@@ -124,7 +124,7 @@ The Tears of Steel project above has five layers: the video graded with a LUT an
 
 - **24 filters and 24 transitions**, an effect stack on every clip with a strength for each effect, and rectangle and oval masks.
 - **Colour grade:** exposure, contrast, saturation, temperature, tint, vignette and HSL, plus LUTs, built in or your own `.cube` files.
-- **Text and titles** with 12 effects, animations and templates: Title, Lower third, Subtitle, Callout and End credits.
+- **Text and titles** with 11 effects, animations and templates: Title, Lower third, Subtitle, Callout and End credits.
 - **Sound:** loudness normalization to -14, -16 or -23 LUFS, noise reduction, music that ducks under speech, beat markers that cuts snap to, and voiceover recording.
 
 <p align="center">
@@ -152,7 +152,7 @@ The Tears of Steel project above has five layers: the video graded with a LUT an
 
 - **Open source** under the Apache License 2.0, with every dependency and its license listed in [docs/third-party.md](docs/third-party.md) and on the app's Open source licenses screen.
 - **The same project format as Clipra for Android:** import a project made on the phone and Clipra relinks its media.
-- **AI agents can edit with it.** `clipra --mcp` is an MCP server with a tool for each editing feature, acting in the open window or headless ([docs/agents/control.md](docs/agents/control.md)).
+- **AI agents can edit with it.** `clipra --mcp` is an MCP server with a tool for each editing feature but a few, acting in the open window or headless ([docs/agents/control.md](docs/agents/control.md) lists the tools and, under "Not covered yet", the few without one).
 
 ## Fast, because it runs on your GPU
 

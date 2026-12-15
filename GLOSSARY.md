@@ -43,7 +43,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 
 ## Text and captions
 
-- **Text card**: a full-frame text clip with a background. **Text**: a text clip over other layers. Both have a font, an effect (12) and animations.
+- **Text card**: a full-frame text clip with a background. **Text**: a text clip over other layers. Both have a font, an effect (11, or none) and animations.
 - **Text template**: a saved text style (Title, Lower third, Subtitle, Callout, End credits, or the user's own).
 - **Auto captions**: captions made from speech by Whisper, with a style (Clean, Bold pop, Boxed, Karaoke, Minimal).
 - **Transcript**: the words, fillers and pauses of a clip with their times (`Word`, kind Word, Filler or Pause), in media time.
