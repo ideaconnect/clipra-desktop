@@ -1231,8 +1231,8 @@ msgstr "Sprawdź aktualizacje"
 msgid "Checking…"
 msgstr "Sprawdzanie…"
 
-msgid "Update from your software centre."
-msgstr "Zaktualizuj w centrum oprogramowania."
+msgid "To update, install the new .flatpak file from the release page."
+msgstr "Aby zaktualizować, zainstaluj nowy plik .flatpak ze strony wydania."
 
 msgid "Open the release page"
 msgstr "Otwórz stronę wydania"

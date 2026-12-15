@@ -289,7 +289,7 @@ Screens: all `Tablet*` boards.
 - About also has Open-source licenses, Releases on GitHub and Support Clipra (section 17).
 - A click asks GitHub for the latest published release of `ideaconnect/clipra-desktop` (drafts and pre-releases excluded) and shows "Clipra is up to date" or "Clipra X is available" with a link to the release page; a pre-release of X is older than X. A release build newer than the latest published release (a release candidate, or a release installed from its draft before publishing) shows "Clipra X is newer than the latest published release (Y)."; a release build that cannot be compared with the latest release shows "The latest release is Y." Development builds show their build instead of comparing.
 - Desktop: a build is a release when `cargo xtask package` or the Flatpak built it (with `CLIPRA_VERSION`). Any other build is a development build: About shows its version with "(development build)", and Check for updates still asks GitHub but answers "This is a development build (version). The latest release is X."
-- In the Flatpak build the result adds "Update from your software centre".
+- In a Flatpak build, "Clipra X is available" adds "To update, install the new .flatpak file from the release page.", and a screen reader hears it with the result. Every Flatpak today is the release's single-file bundle (ADR 0006 item 9). It does not update itself, and no software centre or `flatpak update` finds a new version for it. A Flathub install would look the same from inside the sandbox (`/.flatpak-info` does not name the installation's remote), so this line has to change when Clipra is on Flathub.
 
 ## 23. Languages and accessibility
 

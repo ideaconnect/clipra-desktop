@@ -1,6 +1,7 @@
 //! What Settings, About needs from the system: opening a web page in the browser, opening the
 //! mail program with a `mailto:` link ("Ideas and bugs"), and knowing how Clipra was installed
-//! (spec section 22: the Flatpak build updates from the software centre).
+//! (spec section 22: today's only Flatpak, the release's single-file bundle, does not update
+//! itself; a Flathub install would look the same from inside the sandbox).
 //!
 //! A link opens in the browser that is already running, in a new tab, and on Wayland that
 //! browser's window comes to the front only with an activation token from the compositor
@@ -48,7 +49,8 @@ pub fn request_activation_token(window: &Window) -> Option<AsyncRequestSerial> {
     imp::request_activation_token(window)
 }
 
-/// Clipra runs inside a Flatpak sandbox (the Flathub build, ADR 0006).
+/// Clipra runs inside a Flatpak sandbox: today the release's single-file bundle (ADR 0006 item 9);
+/// a Flathub install looks the same from inside.
 pub fn is_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists()
 }
