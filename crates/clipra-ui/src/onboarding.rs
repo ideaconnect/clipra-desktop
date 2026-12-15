@@ -117,8 +117,9 @@ pub fn first_run_notices(caps: &GpuCaps, decode: Option<&DecodeSupport>) -> Vec<
         };
         notices.push((
             trf("No hardware decoding for {}", &[&codecs]),
+            // The Flatpak today is the release's .flatpak bundle (ADR 0006 item 9); name Flathub here once Clipra is listed there (#249).
             tr(
-                "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or use the Flathub build, which includes them.",
+                "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or install the .flatpak file from the release page, which includes them.",
             ),
         ));
     }
@@ -405,6 +406,18 @@ mod tests {
             first_run_notices(&vulkan_h264, None)[0].0,
             "No hardware decoding for H.264 and HEVC"
         );
+    }
+
+    /// #249: the decoding notice names a Flatpak that exists, the release's .flatpak file, in
+    /// English and Polish. Clipra is not on Flathub.
+    #[test]
+    fn the_decoding_notice_names_the_release_flatpak() {
+        const EN: &str = "These videos decode on the processor, which is slower, and Clipra makes proxies for them. To fix it, install your graphics driver's video codecs (on Fedora, the freeworld Mesa drivers from RPM Fusion), or install the .flatpak file from the release page, which includes them.";
+        const PL: &str = "Takie filmy dekoduje procesor, co jest wolniejsze, a Clipra tworzy dla nich proxy. Aby to naprawić, zainstaluj kodeki wideo sterownika grafiki (w Fedorze sterowniki Mesa freeworld z RPM Fusion) albo zainstaluj plik .flatpak ze strony wydania, który je zawiera.";
+        let none = caps((1, 3), 0);
+        let body = || first_run_notices(&none, None).remove(0).1;
+        assert_eq!(body(), EN);
+        assert_eq!(crate::tr::in_polish(body), PL);
     }
 
     #[test]
