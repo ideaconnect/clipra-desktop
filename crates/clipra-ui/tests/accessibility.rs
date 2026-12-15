@@ -3286,6 +3286,53 @@ fn settings_about_buttons_say_what_they_open() {
     ]);
 }
 
+/// Check for updates in a Flatpak (#243): the release's bundle does not update itself, so
+/// "Clipra X is available" says how to install the new one, on screen and to a screen reader
+/// (the card's description). Not outside a Flatpak, not with another result. English and Polish.
+#[test]
+fn settings_update_tells_a_flatpak_how_to_update() {
+    const EN: &str = "To update, install the new .flatpak file from the release page.";
+    const PL: &str = "Aby zaktualizować, zainstaluj nowy plik .flatpak ze strony wydania.";
+    let (app, _) = window();
+    app.set_screen(Screen::Settings);
+    let s = app.global::<SettingsState>();
+    let hint = |flatpak: bool, update: UpdateCheck, message: &str| {
+        s.set_flatpak(flatpak);
+        s.set_update(update);
+        s.set_update_message(message.into());
+        app.window()
+            .set_size(slint::LogicalSize::new(WIDTH, 3000.0));
+        settle(&app);
+        let found: Vec<_> = ElementHandle::find_by_accessible_label(&app, message).collect();
+        app.window()
+            .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
+        settle(&app);
+        assert_eq!(found.len(), 1, "the update card {message:?}");
+        assert_eq!(found[0].accessible_role(), Some(AccessibleRole::Text));
+        found[0]
+            .accessible_description()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(
+        hint(true, UpdateCheck::Available, "Clipra 1.0.1 is available"),
+        EN
+    );
+    assert_eq!(
+        hint(false, UpdateCheck::Available, "Clipra 1.0.1 is available"),
+        ""
+    );
+    assert_eq!(
+        hint(true, UpdateCheck::UpToDate, "Clipra is up to date"),
+        ""
+    );
+    slint::select_bundled_translation("pl").unwrap();
+    assert_eq!(
+        hint(true, UpdateCheck::Available, "Dostępna jest Clipra 1.0.1"),
+        PL
+    );
+}
+
 /// Storage's Clear (#35): the button shows mobile's word, and its name says what it clears,
 /// because a screen reader going from button to button hears only the name. Enter asks first,
 /// and Clear in the question clears. In English and Polish.

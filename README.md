@@ -181,6 +181,7 @@ Clipra runs on Linux on x86_64 with Wayland. Download the file for your system f
 
 - **Codecs:** the Flatpak brings Mesa's video codecs with it, so H.264 and HEVC decode on the GPU on every distribution. The `.rpm`, `.deb` and `.tar.gz` use your system's Mesa. On stock Fedora that means H.264 and HEVC decode in software, and Clipra tells you so on its first start.
 - **Checksums:** every release has `SHA256SUMS`, a software bill of materials and the source of the FFmpeg it ships.
+- **Updates of the `.flatpak`:** it does not update from a software centre or with `flatpak update`. When Check for updates in Settings, About finds a new version, download its `.flatpak` and install it over the old one with `flatpak install --user ./clipra-<version>-x86_64.flatpak`, naming the new file. With the old file in the same folder, `./clipra-*-x86_64.flatpak` names both, and `flatpak install` stops with "Too many arguments".
 
 ### Requirements
 

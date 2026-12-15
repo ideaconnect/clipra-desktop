@@ -70,7 +70,7 @@ export global SettingsState {
     in property <string> update-message;
     // The release page the check found.
     in property <string> update-url;
-    // The Flatpak build updates from the software centre.
+    // Clipra runs in a Flatpak sandbox: an update found says how to install the new bundle (spec section 22).
     in property <bool> flatpak;
     callback check-for-updates();
     // Opens the release the check found.
@@ -116,6 +116,8 @@ export component SettingsScreen inherits Rectangle {
     // Which of H.264 encoding's Download/Retry (1), Cancel (2) or Remove (3) has the keyboard,
     // -1 for none (spec 3.1): a press that gives way to the counterpart hands it on (#165).
     private property <int> keyboard-at: -1;
+    // How the Flatpak updates (spec section 22): the release's bundle does not update itself.
+    private property <string> update-hint: SettingsState.update == UpdateCheck.available && SettingsState.flatpak ? @tr("To update, install the new .flatpak file from the release page.") : "";
 
     background: Theme.background;
     accessible-role: groupbox;
@@ -454,6 +456,7 @@ export component SettingsScreen inherits Rectangle {
                         border-color: SettingsState.update == UpdateCheck.available ? Theme.accent-selected-border : Theme.border-subtle;
                         accessible-role: text;
                         accessible-label: SettingsState.update-message;
+                        accessible-description: root.update-hint;
                         HorizontalLayout {
                             padding-left: Theme.space-7;
                             padding-right: Theme.space-3;
@@ -472,8 +475,8 @@ export component SettingsScreen inherits Rectangle {
                                     wrap: word-wrap;
                                     accessible-role: none;
                                 }
-                                if SettingsState.update == UpdateCheck.available && SettingsState.flatpak: Text {
-                                    text: @tr("Update from your software centre.");
+                                if root.update-hint != "": Text {
+                                    text: root.update-hint;
                                     color: Theme.text-secondary;
                                     font-size: Theme.caption-size;
                                     wrap: word-wrap;
