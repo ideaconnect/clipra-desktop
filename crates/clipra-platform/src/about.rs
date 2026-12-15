@@ -81,14 +81,27 @@ mod imp {
         std::thread::Builder::new()
             .name("open-link".into())
             .spawn(move || {
-                if let Err(e) = portal(&uri, token.as_deref()) {
-                    log::debug!("the OpenURI portal can't open {uri} ({e}), so xdg-open does");
-                    if let Err(e) = open::that_detached(&uri) {
-                        log::warn!("can't open {uri}: {e}");
-                    }
-                }
+                open_with(&uri, token.as_deref(), portal, |uri| {
+                    open::that_detached(uri)
+                });
             })?;
         Ok(())
+    }
+
+    /// Opens `uri` through `portal` with the token, and through `fallback` (`xdg-open`) only
+    /// when the portal fails.
+    fn open_with<E: std::fmt::Display>(
+        uri: &str,
+        activation_token: Option<&str>,
+        portal: impl FnOnce(&str, Option<&str>) -> Result<(), E>,
+        fallback: impl FnOnce(&str) -> std::io::Result<()>,
+    ) {
+        if let Err(e) = portal(uri, activation_token) {
+            log::debug!("the OpenURI portal can't open {uri} ({e}), so xdg-open does");
+            if let Err(e) = fallback(uri) {
+                log::warn!("can't open {uri}: {e}");
+            }
+        }
     }
 
     /// `org.freedesktop.portal.OpenURI.OpenURI`: the desktop opens `uri` with its default app
@@ -96,10 +109,7 @@ mod imp {
     /// ignore it). The portal opens web and mail links without asking which app to use.
     fn portal(uri: &str, activation_token: Option<&str>) -> zbus::Result<()> {
         let bus = Builder::session()?.method_timeout(TIMEOUT).build()?;
-        let mut options: HashMap<&str, Value> = HashMap::new();
-        if let Some(token) = activation_token {
-            options.insert("activation_token", Value::from(token));
-        }
+        let options = portal_options(activation_token);
         // No parent window: the portal asks nothing for these links.
         bus.call_method(
             Some("org.freedesktop.portal.Desktop"),
@@ -109,6 +119,83 @@ mod imp {
             &("", uri, options),
         )?;
         Ok(())
+    }
+
+    /// `OpenURI`'s options: `activation_token`, where there is a token.
+    fn portal_options(activation_token: Option<&str>) -> HashMap<&'static str, Value<'_>> {
+        let mut options: HashMap<&str, Value> = HashMap::new();
+        if let Some(token) = activation_token {
+            options.insert("activation_token", Value::from(token));
+        }
+        options
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::cell::RefCell;
+
+        use super::*;
+
+        #[test]
+        fn a1_the_portal_opens_the_link_and_the_fallback_is_not_used() {
+            let calls = RefCell::new(Vec::new());
+
+            open_with(
+                "https://example.com",
+                Some("tok"),
+                |uri, token| {
+                    calls.borrow_mut().push(format!("portal {uri} {token:?}"));
+                    Ok::<(), std::convert::Infallible>(())
+                },
+                |uri| {
+                    calls.borrow_mut().push(format!("fallback {uri}"));
+                    Ok(())
+                },
+            );
+
+            assert_eq!(
+                calls.into_inner(),
+                vec!["portal https://example.com Some(\"tok\")".to_owned()]
+            );
+        }
+
+        #[test]
+        fn a2_the_portal_fails_so_the_fallback_opens_the_link() {
+            let calls = RefCell::new(Vec::new());
+
+            open_with(
+                "mailto:ideas@example.com",
+                None,
+                |uri, token| {
+                    calls.borrow_mut().push(format!("portal {uri} {token:?}"));
+                    Err("no portal")
+                },
+                |uri| {
+                    calls.borrow_mut().push(format!("fallback {uri}"));
+                    Ok(())
+                },
+            );
+
+            assert_eq!(
+                calls.into_inner(),
+                vec![
+                    "portal mailto:ideas@example.com None".to_owned(),
+                    "fallback mailto:ideas@example.com".to_owned(),
+                ]
+            );
+        }
+
+        #[test]
+        fn a3_the_portals_options_carry_the_token_only_where_there_is_one() {
+            let with_token = portal_options(Some("tok"));
+            assert_eq!(with_token.len(), 1);
+            assert_eq!(
+                with_token.get("activation_token"),
+                Some(&Value::from("tok"))
+            );
+
+            assert!(portal_options(None).is_empty());
+        }
     }
 }
 

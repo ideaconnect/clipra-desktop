@@ -25,7 +25,7 @@ use crate::app::Ui;
 const TOKEN_WAIT: Duration = Duration::from_secs(1);
 
 /// What a button opens.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Link {
     /// An `https://` page, in the browser.
     Page(String),
@@ -33,9 +33,54 @@ enum Link {
     Mail(String),
 }
 
+/// A link to open now, with the token that brings its app to the front.
+#[derive(Debug, PartialEq)]
+struct Launch {
+    link: Link,
+    token: Option<String>,
+}
+
+/// Links waiting for their window's activation token, by the request's serial:
+/// `AsyncRequestSerial` in the app, an integer in the tests.
+struct Waiting<S> {
+    links: Vec<(S, Link)>,
+}
+
+impl<S: PartialEq> Waiting<S> {
+    const fn new() -> Self {
+        Self { links: Vec::new() }
+    }
+
+    /// `link` now waits for the activation token of `serial`.
+    fn wait(&mut self, serial: S, link: Link) {
+        self.links.push((serial, link));
+    }
+
+    /// The token of `serial` came: the link that waited for it, with that token.
+    fn arrived(&mut self, serial: S, token: String) -> Option<Launch> {
+        let link = self.take(&serial)?;
+        Some(Launch {
+            link,
+            token: Some(token),
+        })
+    }
+
+    /// `TOKEN_WAIT` passed: the link still waiting for `serial`, without a token.
+    fn timed_out(&mut self, serial: S) -> Option<Launch> {
+        let link = self.take(&serial)?;
+        Some(Launch { link, token: None })
+    }
+
+    /// The link that waits for `serial`, no longer waiting.
+    fn take(&mut self, serial: &S) -> Option<Link> {
+        let at = self.links.iter().position(|(s, _)| s == serial)?;
+        Some(self.links.remove(at).1)
+    }
+}
+
 thread_local! {
     /// Links waiting for their window's activation token, by the request's serial.
-    static WAITING: RefCell<Vec<(AsyncRequestSerial, Link)>> = const { RefCell::new(Vec::new()) };
+    static WAITING: RefCell<Waiting<AsyncRequestSerial>> = const { RefCell::new(Waiting::new()) };
 }
 
 /// Opens an `https://` page in the browser and brings it to the front.
@@ -55,14 +100,14 @@ fn open(ui: &Rc<Ui>, link: Link) {
         .with_winit_window(clipra_platform::request_activation_token)
         .flatten();
     let Some(serial) = serial else {
-        launch(&link, None);
+        launch(&Launch { link, token: None });
         return;
     };
-    WAITING.with(|w| w.borrow_mut().push((serial, link)));
+    WAITING.with(|w| w.borrow_mut().wait(serial, link));
     slint::Timer::single_shot(TOKEN_WAIT, move || {
-        if let Some(link) = take(serial) {
+        if let Some(job) = WAITING.with(|w| w.borrow_mut().timed_out(serial)) {
             log::debug!("no activation token came, so the link opens without one");
-            launch(&link, None);
+            launch(&job);
         }
     });
 }
@@ -70,30 +115,110 @@ fn open(ui: &Rc<Ui>, link: Link) {
 /// The window's events: a token that arrived opens the link that waits for it.
 pub fn window_event(event: &WindowEvent) {
     if let WindowEvent::ActivationTokenDone { serial, token } = event
-        && let Some(link) = take(*serial)
+        && let Some(job) =
+            WAITING.with(|w| w.borrow_mut().arrived(*serial, token.clone().into_raw()))
     {
-        launch(&link, Some(&token.clone().into_raw()));
+        launch(&job);
     }
 }
 
-/// The link that waits for the token of `serial`, no longer waiting.
-fn take(serial: AsyncRequestSerial) -> Option<Link> {
-    WAITING.with(|w| {
-        let mut waiting = w.borrow_mut();
-        let at = waiting.iter().position(|(s, _)| *s == serial)?;
-        Some(waiting.remove(at).1)
-    })
-}
-
-fn launch(link: &Link, token: Option<&str>) {
-    let (opened, what) = match link {
-        Link::Page(url) => (clipra_platform::open_url(url, token), url.as_str()),
+fn launch(job: &Launch) {
+    let (opened, what) = match &job.link {
+        Link::Page(url) => (
+            clipra_platform::open_url(url, job.token.as_deref()),
+            url.as_str(),
+        ),
         Link::Mail(link) => (
-            clipra_platform::open_mailto(link, token),
+            clipra_platform::open_mailto(link, job.token.as_deref()),
             "the mail program",
         ),
     };
     if let Err(e) = opened {
         log::warn!("can't open {what}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(name: &str) -> Link {
+        Link::Mail(name.to_owned())
+    }
+
+    #[test]
+    fn l1_a_token_for_a_waiting_link_returns_it_with_the_token() {
+        let mut waiting: Waiting<u32> = Waiting::new();
+        waiting.wait(1, link("a"));
+
+        assert_eq!(
+            waiting.arrived(1, "tok".to_owned()),
+            Some(Launch {
+                link: link("a"),
+                token: Some("tok".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn l2_a_link_that_got_its_token_is_not_found_again() {
+        let mut waiting: Waiting<u32> = Waiting::new();
+        waiting.wait(1, link("a"));
+        assert_eq!(
+            waiting.arrived(1, "tok".to_owned()),
+            Some(Launch {
+                link: link("a"),
+                token: Some("tok".to_owned()),
+            })
+        );
+
+        assert_eq!(waiting.timed_out(1), None);
+        assert_eq!(waiting.arrived(1, "tok2".to_owned()), None);
+    }
+
+    #[test]
+    fn l3_a_timed_out_link_opens_without_a_token_and_is_not_found_again() {
+        let mut waiting: Waiting<u32> = Waiting::new();
+        waiting.wait(1, link("a"));
+
+        assert_eq!(
+            waiting.timed_out(1),
+            Some(Launch {
+                link: link("a"),
+                token: None,
+            })
+        );
+        assert_eq!(waiting.arrived(1, "late".to_owned()), None);
+    }
+
+    #[test]
+    fn l4_each_serial_finds_its_own_link() {
+        let mut waiting: Waiting<u32> = Waiting::new();
+        waiting.wait(1, link("a"));
+        waiting.wait(2, link("b"));
+        waiting.wait(3, link("c"));
+
+        assert_eq!(
+            waiting.arrived(2, "tok-b".to_owned()),
+            Some(Launch {
+                link: link("b"),
+                token: Some("tok-b".to_owned()),
+            })
+        );
+        assert_eq!(waiting.arrived(4, "tok-x".to_owned()), None);
+        assert_eq!(
+            waiting.timed_out(1),
+            Some(Launch {
+                link: link("a"),
+                token: None,
+            })
+        );
+        assert_eq!(
+            waiting.arrived(3, "tok-c".to_owned()),
+            Some(Launch {
+                link: link("c"),
+                token: Some("tok-c".to_owned()),
+            })
+        );
     }
 }
