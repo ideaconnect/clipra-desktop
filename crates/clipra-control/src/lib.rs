@@ -1,6 +1,7 @@
 //! AI agents control Clipra (docs/agents/control.md): `clipra --mcp` is a Model Context Protocol
-//! server with a tool for each of the editor's features: projects, media, the timeline, layers,
-//! the look of clips, text, captions, Edit by text, frames to look at, export and the AI models.
+//! server with a tool for each of the editor's features but a few (see "Not covered yet"):
+//! projects, media, the timeline, layers, the look of clips, text, captions, Edit by text,
+//! frames to look at, export and the AI models.
 //!
 //! The tools act on the open Clipra window when there is one, so the user watches every edit
 //! land in the editor and can undo it there; without a window they run headless, on the same
