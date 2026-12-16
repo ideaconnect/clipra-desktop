@@ -58,27 +58,27 @@
     <screenshot type="default">
       <caption>The editor with its layered timeline</caption>
       <caption xml:lang="pl">Edytor z osią czasu i warstwami</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/editor.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/editor.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit by text</caption>
       <caption xml:lang="pl">Edycja przez tekst</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
     </screenshot>
     <screenshot>
       <caption>Auto captions</caption>
       <caption xml:lang="pl">Automatyczne napisy</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/captions.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/captions.png</image>
     </screenshot>
     <screenshot>
       <caption>Cutout</caption>
       <caption xml:lang="pl">Wycinanie tła</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
     </screenshot>
     <screenshot>
       <caption>Effects</caption>
       <caption xml:lang="pl">Efekty</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.0/crates/clipra-ui/tests/snapshots/library-effects.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/library-effects.png</image>
     </screenshot>
   </screenshots>
 
@@ -119,6 +119,23 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.0.1" date="2026-12-17" type="stable">
+      <description>
+        <p>
+          Corrects two messages that sent you to places that do not have Clipra. In the Flatpak,
+          Check for updates now says how to update: install the new .flatpak file from the
+          release page. The first-start notice about missing hardware decoding now names that
+          file too, instead of a Flathub build.
+        </p>
+        <p xml:lang="pl">
+          Poprawia dwa komunikaty, które odsyłały do miejsc, w których nie ma Clipry. We
+          Flatpaku Sprawdź aktualizacje mówi teraz, jak zaktualizować aplikację: zainstaluj nowy
+          plik .flatpak ze strony wydania. Komunikat o braku sprzętowego dekodowania przy
+          pierwszym uruchomieniu też wskazuje teraz ten plik zamiast wersji z Flathuba.
+        </p>
+      </description>
+      <url type="details">https://github.com/ideaconnect/clipra-desktop/releases/tag/v1.0.1</url>
+    </release>
     <release version="1.0.0" date="2026-12-14" type="stable">
       <description>
         <p>
