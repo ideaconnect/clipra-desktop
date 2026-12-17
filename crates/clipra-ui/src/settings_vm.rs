@@ -489,11 +489,11 @@ fn show_folder(ui: &Rc<Ui>, index: i32) {
     else {
         return;
     };
-    if let Err(e) =
-        std::fs::create_dir_all(&path).and_then(|()| clipra_platform::show_in_folder(&path))
-    {
+    if let Err(e) = std::fs::create_dir_all(&path) {
         log::warn!("can't show {}: {e}", path.display());
+        return;
     }
+    links::show_in_folder(ui, &path);
 }
 
 /// Asks GitHub for the latest release, off the UI thread. Only a click gets here.

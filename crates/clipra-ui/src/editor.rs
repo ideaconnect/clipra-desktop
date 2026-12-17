@@ -1169,7 +1169,7 @@ impl EditorVm {
     }
 
     /// A media item's "Show in file manager".
-    fn media_show_file(&self, index: i32) {
+    fn media_show_file(&self, ui: &Rc<Ui>, index: i32) {
         let Some(id) = usize::try_from(index)
             .ok()
             .and_then(|i| self.media_ids.get(i))
@@ -1180,9 +1180,7 @@ impl EditorVm {
         let Some(path) = project.asset(id).and_then(DesktopResolver::original) else {
             return;
         };
-        if let Err(e) = clipra_platform::show_in_folder(&path) {
-            log::warn!("can't show {}: {e}", path.display());
-        }
+        crate::links::show_in_folder(ui, &path);
     }
 
     // Drawing.
@@ -1857,7 +1855,7 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_clip_menu(|index, action| with_editor(|e, ui| e.clip_menu(ui, index, action)));
     state.on_layer_menu(|lane, action| with_editor(|e, ui| e.layer_menu(ui, lane, action)));
     state.on_layer_moved(|lane, to| with_editor(|e, ui| e.layer_moved(ui, lane, to)));
-    state.on_media_show_file(|index| with_editor(|e, _| e.media_show_file(index)));
+    state.on_media_show_file(|index| with_editor(|e, ui| e.media_show_file(ui, index)));
     state.on_timeline_keyframe_clicked(|index, k| {
         with_editor(|e, _| e.timeline_keyframe_clicked(index, k));
     });
