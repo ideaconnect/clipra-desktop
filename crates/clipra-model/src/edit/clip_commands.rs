@@ -485,7 +485,8 @@ impl EditCommand for DuplicateClip {
 
 /// Moves a clip's start or end edge to `to_us` on the timeline, taking or giving back source
 /// media. A video or sound clip can't reach past its media; no clip gets shorter than
-/// [`MIN_CLIP_US`] or overlaps its neighbours.
+/// [`MIN_CLIP_US`] or overlaps its neighbours. A caption keeps each word where it is said, by
+/// the rule [`SplitClip`] uses, and a trim that would take its last word is refused (#253).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrimClip {
     pub clip_id: String,
@@ -526,7 +527,22 @@ impl EditCommand for TrimClip {
             .and_then(|s| project.asset(&s.media_id));
         // Keyframes stay where they are on the timeline (#21); the media and any ramp follow the
         // edge (#22).
-        let keyed = clip.clone().with_keyframes_shifted(clip.start_us - start);
+        let mut keyed = clip.clone().with_keyframes_shifted(clip.start_us - start);
+        // A caption's words are timed from its start: each moves by the same distance, and only
+        // the words `split_at` would keep in the part between the new edges stay (#253, the
+        // phone's #412).
+        if let Some(c) = &mut keyed.caption {
+            let had_words = !c.words.is_empty();
+            for w in &mut c.words {
+                w.start_us += clip.start_us - start;
+                w.end_us += clip.start_us - start;
+            }
+            c.words
+                .retain(|w| w.start_us >= 0 && w.start_us < end - start);
+            if had_words && c.words.is_empty() {
+                return rejected(Reason::OutOfRange);
+            }
+        }
         let trimmed = match asset {
             // A still has no source length to respect.
             Some(asset) if asset.kind != MediaKind::Photo => {
