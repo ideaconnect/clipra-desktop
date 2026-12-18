@@ -484,6 +484,104 @@ fn trim_takes_and_gives_back_media() {
 }
 
 #[test]
+fn trimming_a_captions_start_drops_the_words_no_longer_in_it_and_keeps_the_rest_on_their_speech() {
+    let edited =
+        apply_and_check_inverse_on(TrimClip::new("c1", Edge::Start, 12 * SEC), captioned());
+    assert_eq!(12 * SEC, clip(&edited, "c1").start_us);
+    assert_eq!(
+        vec![Word::new("it", 700_000, 900_000)],
+        caption(clip(&edited, "c1")).words
+    );
+}
+
+#[test]
+fn trimming_a_captions_end_drops_the_words_no_longer_in_it() {
+    let edited = apply_and_check_inverse_on(TrimClip::new("c1", Edge::End, 12 * SEC), captioned());
+    assert_eq!(
+        vec![
+            Word::new("We", 0, 400_000),
+            Word::new("made", 400_000, 800_000),
+        ],
+        caption(clip(&edited, "c1")).words
+    );
+}
+
+#[test]
+fn pulling_a_captions_start_out_keeps_the_words_on_their_speech() {
+    let edited =
+        apply_and_check_inverse_on(TrimClip::new("c0", Edge::Start, 9_500_000), captioned());
+    assert_eq!(
+        vec![Word::new("Hi", 500_000, 1_000_000)],
+        caption(clip(&edited, "c0")).words
+    );
+}
+
+#[test]
+fn trimming_past_a_captions_last_word_is_refused() {
+    let error = TrimClip::new("c2", Edge::Start, 14 * SEC)
+        .apply(&captioned())
+        .unwrap_err();
+    assert_eq!(Reason::OutOfRange, error.reason);
+}
+
+#[test]
+fn trimming_a_captions_start_fixes_its_srt_cue() {
+    let edited = TrimClip::new("c1", Edge::Start, 12 * SEC)
+        .apply(&captioned())
+        .unwrap();
+    assert_eq!(Cue::new(12 * SEC, 13 * SEC, "it"), Srt::cues(&edited)[1]);
+}
+
+#[test]
+fn a_word_right_on_the_new_edge_goes_with_one_side_only() {
+    let start =
+        apply_and_check_inverse_on(TrimClip::new("c1", Edge::Start, 12_700_000), captioned());
+    assert_eq!(
+        vec![Word::new("it", 0, 200_000)],
+        caption(clip(&start, "c1")).words
+    );
+
+    let end = apply_and_check_inverse_on(TrimClip::new("c1", Edge::End, 12_700_000), captioned());
+    assert_eq!(
+        vec![
+            Word::new("We", 0, 400_000),
+            Word::new("made", 400_000, 800_000),
+        ],
+        caption(clip(&end, "c1")).words
+    );
+}
+
+#[test]
+fn trim_leaves_a_wordless_caption_and_a_plain_clip_as_they_were() {
+    let mut project = captioned();
+    project.layers[1]
+        .clips
+        .push(caption_with_words("w", 16 * SEC, 17 * SEC, vec![]));
+    project.layers.push(layer(
+        "L3",
+        vec![Clip {
+            text: Some(TextSpec::new("Title")),
+            ..Clip::new("title", ClipType::Text, 0, 3 * SEC)
+        }],
+    ));
+
+    let trimmed_w =
+        apply_and_check_inverse_on(TrimClip::new("w", Edge::Start, 16_500_000), project.clone());
+    assert_eq!(16_500_000, clip(&trimmed_w, "w").start_us);
+    assert_eq!(500_000, clip(&trimmed_w, "w").duration_us);
+    assert!(caption(clip(&trimmed_w, "w")).words.is_empty());
+
+    let trimmed_title =
+        apply_and_check_inverse_on(TrimClip::new("title", Edge::Start, SEC), project);
+    assert_eq!(SEC, clip(&trimmed_title, "title").start_us);
+    assert_eq!(2 * SEC, clip(&trimmed_title, "title").duration_us);
+    assert_eq!(
+        Some(TextSpec::new("Title")),
+        clip(&trimmed_title, "title").text
+    );
+}
+
+#[test]
 fn freeze_frame_holds_a_frame_and_pushes_the_rest() {
     let edited = apply_and_check_inverse(
         FreezeFrame {

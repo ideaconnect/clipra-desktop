@@ -97,7 +97,9 @@ pub fn tools() -> Vec<Tool> {
             name: "trim_clip",
             title: "Trim clip",
             description: "Moves a clip's start or end edge to a time on the timeline, showing \
-                more or less of its media (never past the media's own ends).",
+                more or less of its media (never past the media's own ends). A caption keeps \
+                each word where it is said: the words left outside it go, and a trim that would \
+                take its last word is refused.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
