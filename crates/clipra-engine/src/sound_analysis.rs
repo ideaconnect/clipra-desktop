@@ -215,7 +215,11 @@ impl SoundAnalyzer {
     /// that ducks the others, and, once a clip ducks under all speech, every other clip with
     /// sound (mobile `requestSpeech` and the export's `prepareVoices`).
     pub fn speech_wanted<'a>(&self, project: &'a Project) -> Vec<&'a MediaAsset> {
-        let clips: Vec<&Clip> = project.layers.iter().flat_map(|l| &l.clips).collect();
+        let clips: Vec<&Clip> = project
+            .layers
+            .iter()
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
+            .collect();
         let under_all = clips.iter().any(|c| c.audio.duck_under_speech.is_some());
         let mut wanted: Vec<&MediaAsset> = Vec::new();
         for clip in clips {

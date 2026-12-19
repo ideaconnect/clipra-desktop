@@ -1,5 +1,7 @@
 //! Relinking missing media (#216). Ported from the mobile `edit/RelinkMedia.kt`.
 
+use std::sync::Arc;
+
 use crate::clip::{Clip, MediaRef};
 use crate::edit::clip_commands::MIN_CLIP_US;
 use crate::edit::edit_command::{EditCommand, EditRejected, Reason, rejected};
@@ -90,7 +92,7 @@ impl RelinkMedia {
         let clips: Vec<&Clip> = project
             .layers
             .iter()
-            .flat_map(|l| &l.clips)
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
             .filter(|c| c.source.as_ref().is_some_and(|s| s.media_id == media_id))
             .collect();
         let moved = clips
@@ -159,7 +161,7 @@ impl EditCommand for RelinkMedia {
                 .as_ref()
                 .is_some_and(|s| s.media_id == self.media_id)
             {
-                *clip = Self::fit(clip, asset);
+                *clip = Arc::new(Self::fit(clip, asset));
             }
         }
         Ok(edited)

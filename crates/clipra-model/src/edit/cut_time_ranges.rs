@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use crate::clip::Clip;
 use crate::edit::edit_command::{EditCommand, EditRejected, NewId};
@@ -46,27 +47,26 @@ impl CutTimeRanges {
                 if clip.end_us() <= from {
                     clips.push(clip);
                 } else if clip.start_us >= to {
-                    clips.push(Clip {
-                        start_us: clip.start_us - length,
-                        ..clip
-                    });
+                    let mut moved = clip;
+                    Arc::make_mut(&mut moved).start_us -= length;
+                    clips.push(moved);
                 } else if clip.start_us >= from && clip.end_us() <= to {
-                    gone.insert(clip.id);
+                    gone.insert(clip.id.clone());
                 } else if clip.start_us < from && clip.end_us() > to {
                     let right = Clip {
                         start_us: from,
                         ..after(&clip, to, self.new_id.next())
                     };
                     parts.push((clip.id.clone(), right.id.clone()));
-                    clips.push(before(&clip, from));
-                    clips.push(right);
+                    clips.push(Arc::new(before(&clip, from)));
+                    clips.push(Arc::new(right));
                 } else if clip.start_us < from {
-                    clips.push(before(&clip, from));
+                    clips.push(Arc::new(before(&clip, from)));
                 } else {
-                    clips.push(Clip {
+                    clips.push(Arc::new(Clip {
                         start_us: from,
                         ..after(&clip, to, clip.id.clone())
-                    });
+                    }));
                 }
             }
             layer.clips = clips;
@@ -87,16 +87,18 @@ impl CutTimeRanges {
         for (left, right) in &parts {
             for group in &mut edited.links {
                 if group.clip_ids.contains(left) {
-                    group.clip_ids.push(right.clone());
+                    Arc::make_mut(group).clip_ids.push(right.clone());
                 }
             }
-            let kept: Vec<Transcript> = edited
+            let kept: Vec<Arc<Transcript>> = edited
                 .transcripts
                 .iter()
                 .filter(|t| t.clip_id == *left)
-                .map(|t| Transcript {
-                    clip_id: right.clone(),
-                    ..t.clone()
+                .map(|t| {
+                    Arc::new(Transcript {
+                        clip_id: right.clone(),
+                        ..Transcript::clone(t)
+                    })
                 })
                 .collect();
             edited.transcripts.extend(kept);

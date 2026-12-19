@@ -11,6 +11,7 @@
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clipra_engine::audio_mix::PreviewMixer;
 use clipra_engine::cache::MediaCache;
@@ -418,7 +419,7 @@ fn the_mixer_plays_the_cleaned_voice_once_it_is_ready() {
     let project = Project {
         media: vec![asset.clone()],
         layers: vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "Voice")

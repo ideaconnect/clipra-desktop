@@ -1,5 +1,7 @@
 //! The mobile `AdjustmentTest`: adjustment clips (#23) grade every layer below them.
 
+use std::sync::Arc;
+
 use clipra_model::*;
 
 const SEC: i64 = 1_000_000;
@@ -8,14 +10,14 @@ fn project() -> Project {
     Project {
         layers: vec![
             Layer {
-                clips: vec![Clip {
+                clips: vec![Arc::new(Clip {
                     source: Some(MediaRef::new("m", 0, 10 * SEC)),
                     ..Clip::new("v", ClipType::Video, 0, 10 * SEC)
-                }],
+                })],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![Clip::new("t", ClipType::Text, 6 * SEC, 2 * SEC)],
+                clips: vec![Arc::new(Clip::new("t", ClipType::Text, 6 * SEC, 2 * SEC))],
                 ..Layer::new("L2")
             },
         ],
@@ -27,7 +29,7 @@ fn adjustment(start: i64) -> Clip {
     Clip::new("fx", ClipType::Adjustment, start, 3 * SEC)
 }
 
-fn ids(clips: &[Clip]) -> Vec<&str> {
+fn ids(clips: &[Arc<Clip>]) -> Vec<&str> {
     clips.iter().map(|c| c.id.as_str()).collect()
 }
 

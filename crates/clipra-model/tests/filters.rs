@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use clipra_model::filters::Filters;
 use clipra_model::*;
@@ -49,21 +50,21 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    Clip {
+                    Arc::new(Clip {
                         effects: vec![Effect::new("chroma-key", 0.8)],
                         ..clip("a", ClipType::Video)
-                    },
-                    clip("music", ClipType::Audio),
+                    }),
+                    Arc::new(clip("music", ClipType::Audio)),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![clip("b", ClipType::Photo)],
+                clips: vec![Arc::new(clip("b", ClipType::Photo))],
                 locked: true,
                 ..Layer::new("L2")
             },
             Layer {
-                clips: vec![clip("c", ClipType::Photo)],
+                clips: vec![Arc::new(clip("c", ClipType::Photo))],
                 ..Layer::new("L3")
             },
         ],
@@ -132,7 +133,7 @@ fn the_same_filter_keeps_its_parameters() {
     };
     for layer in &mut mosaic.layers {
         for clip in layer.clips.iter_mut().filter(|c| c.id == "a") {
-            clip.effects = vec![sized.clone()];
+            Arc::make_mut(clip).effects = vec![sized.clone()];
         }
     }
     let stronger = SetFilter::new("a", Some("mosaic"), 1.0)

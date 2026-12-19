@@ -10,6 +10,7 @@
 //! transport), where the frame sits as Slint lays it out.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use clipra_model::{
     CellRect, Cells, Clip, ClipGeometry, ClipType, Layer, Point, Project, SetTransform, Size,
@@ -420,7 +421,7 @@ pub(super) fn clip_at<'p>(
         .iter()
         .rev()
         .filter(|l: &&Layer| !l.hidden)
-        .flat_map(|l| &l.clips)
+        .flat_map(|l| l.clips.iter().map(Arc::as_ref))
         .filter(|c| c.contains(time_us) && has_handles(c))
         .filter(|c| !matches!(c.r#type, ClipType::Text | ClipType::Caption))
         .find(|c| {
@@ -1063,11 +1064,11 @@ mod tests {
         let mut text = Clip::new("t", ClipType::Text, 0, 2_000_000);
         text.text = Some(clipra_model::TextSpec::new("Hi"));
         let mut l1 = Layer::new("L1");
-        l1.clips.push(video("main", 1.0));
+        l1.clips.push(Arc::new(video("main", 1.0)));
         let mut l2 = Layer::new("L2");
-        l2.clips.push(video("pip", 0.3));
+        l2.clips.push(Arc::new(video("pip", 0.3)));
         let mut l3 = Layer::new("L3");
-        l3.clips.push(text);
+        l3.clips.push(Arc::new(text));
         project.layers = vec![l1, l2, l3];
 
         let v = view();

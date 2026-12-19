@@ -402,6 +402,7 @@ impl EditorVm {
 mod tests {
     use super::*;
     use clipra_model::{EditCommand, Keyframe, Size};
+    use std::sync::Arc;
 
     const HD: Size = Size {
         width: 1920,
@@ -466,7 +467,7 @@ mod tests {
         let mut photo = Clip::new("c", clipra_model::ClipType::Photo, 0, 2_000_000);
         photo.cell = Some(2);
         let mut layer = clipra_model::Layer::new("L1");
-        layer.clips.push(photo);
+        layer.clips.push(Arc::new(photo));
         project.layers = vec![layer];
         project
     }
@@ -577,12 +578,12 @@ mod tests {
         // What the button issues (mobile `toggleKeyframe`), on a clip at 1 s.
         let mut project = Project::new("p", "P");
         let mut layer = clipra_model::Layer::new("L1");
-        layer.clips.push(Clip::new(
+        layer.clips.push(Arc::new(Clip::new(
             "c",
             clipra_model::ClipType::Photo,
             1_000_000,
             2_000_000,
-        ));
+        )));
         project.layers.push(layer);
         let keyed = ToggleKeyframe::new("c", 1_500_000, KeyframeTarget::Transform)
             .apply(&project)

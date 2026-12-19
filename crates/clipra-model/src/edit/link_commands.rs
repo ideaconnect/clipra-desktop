@@ -2,6 +2,8 @@
 //!
 //! Ported from the mobile `edit/LinkCommands.kt`.
 
+use std::sync::Arc;
+
 use crate::edit::edit_command::{EditCommand, EditRejected, NewId, Reason, rejected};
 use crate::project::{LinkGroup, Project};
 
@@ -39,7 +41,7 @@ impl EditCommand for LinkClips {
         if self.clip_id == self.other_id {
             return rejected(Reason::OutOfRange);
         }
-        let groups: Vec<&LinkGroup> = project
+        let groups: Vec<&Arc<LinkGroup>> = project
             .links
             .iter()
             .filter(|g| {
@@ -70,7 +72,7 @@ impl EditCommand for LinkClips {
             .iter()
             .filter(|l| !groups.contains(l))
             .cloned()
-            .chain([group])
+            .chain([Arc::new(group)])
             .collect();
         Ok(edited)
     }
@@ -95,7 +97,11 @@ impl EditCommand for UnlinkClip {
         project.clip_with_layer(&self.clip_id)?;
         let mut edited = project.clone();
         for group in &mut edited.links {
-            group.clip_ids.retain(|id| *id != self.clip_id);
+            if group.clip_ids.contains(&self.clip_id) {
+                Arc::make_mut(group)
+                    .clip_ids
+                    .retain(|id| *id != self.clip_id);
+            }
         }
         edited.links.retain(|g| g.clip_ids.len() > 1);
         Ok(edited)

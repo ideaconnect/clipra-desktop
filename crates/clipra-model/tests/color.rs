@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use clipra_model::color_math::{AutoColor, ColorMath, ColorStats};
 use clipra_model::cube_lut::{CubeLut, Luts};
@@ -247,16 +248,19 @@ fn the_grade_is_set_pasted_and_saved() {
     let project = Project {
         layers: vec![
             Layer {
-                clips: vec![clip("a", ClipType::Video), clip("b", ClipType::Photo)],
+                clips: vec![
+                    Arc::new(clip("a", ClipType::Video)),
+                    Arc::new(clip("b", ClipType::Photo)),
+                ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![clip("music", ClipType::Audio)],
+                clips: vec![Arc::new(clip("music", ClipType::Audio))],
                 ..Layer::new("L2")
             },
             Layer {
                 locked: true,
-                clips: vec![clip("c", ClipType::Video)],
+                clips: vec![Arc::new(clip("c", ClipType::Video))],
                 ..Layer::new("L3")
             },
         ],
@@ -309,7 +313,7 @@ fn reset_clears_every_hue_range_and_paste_carries_them() {
     };
     let project = Project {
         layers: vec![Layer {
-            clips: vec![clip("a"), clip("b")],
+            clips: vec![Arc::new(clip("a")), Arc::new(clip("b"))],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "Colour")

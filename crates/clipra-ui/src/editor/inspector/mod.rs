@@ -310,11 +310,12 @@ impl EditorVm {
     /// The selected clip, with its layer's place (0 = L1).
     pub(super) fn selected_clip(&self) -> Option<(usize, Clip)> {
         let id = self.selected()?;
-        self.project()
-            .layers
-            .iter()
-            .enumerate()
-            .find_map(|(i, l)| l.clips.iter().find(|c| c.id == id).map(|c| (i, c.clone())))
+        self.project().layers.iter().enumerate().find_map(|(i, l)| {
+            l.clips
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (i, Clip::clone(c)))
+        })
     }
 
     /// Fills the inspector and the handles from the project, at the playhead.
@@ -696,17 +697,17 @@ mod tests {
         };
         let mut layer = Layer::new("L1");
         layer.clips = vec![
-            clip("sunset", ClipType::Video, Some("sunset")),
-            clip("stamp", ClipType::Photo, Some("stamp")),
-            clip("guitar", ClipType::Audio, Some("guitar")),
-            clip("silent", ClipType::Video, Some("silent")),
+            Arc::new(clip("sunset", ClipType::Video, Some("sunset"))),
+            Arc::new(clip("stamp", ClipType::Photo, Some("stamp"))),
+            Arc::new(clip("guitar", ClipType::Audio, Some("guitar"))),
+            Arc::new(clip("silent", ClipType::Video, Some("silent"))),
             {
                 let mut c = clip("day-one", ClipType::Text, None);
                 c.text = Some(TextSpec::new("Day one"));
-                c
+                Arc::new(c)
             },
-            clip("cap", ClipType::Caption, None),
-            clip("warm", ClipType::Adjustment, None),
+            Arc::new(clip("cap", ClipType::Caption, None)),
+            Arc::new(clip("warm", ClipType::Adjustment, None)),
         ];
         project.layers = vec![layer];
         project

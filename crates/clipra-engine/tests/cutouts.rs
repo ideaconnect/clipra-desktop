@@ -330,7 +330,7 @@ fn the_masks_a_job_made_reach_the_export() {
     let mut project = Project::new("cutout", "Cutout");
     project.media = vec![media.clone()];
     let mut layer = Layer::new("L1");
-    layer.clips = vec![clip];
+    layer.clips = vec![Arc::new(clip)];
     project.layers = vec![layer];
 
     // The 820 x 1024 portrait's face, tie and curtain, in the 320 x 400 export.

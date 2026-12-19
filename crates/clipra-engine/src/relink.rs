@@ -94,6 +94,7 @@ pub fn relink_all(project: &Project, relinks: &[RelinkMedia]) -> Project {
 mod tests {
     use super::*;
     use clipra_model::{Clip, ClipType, Layer, MediaKind, MediaRef};
+    use std::sync::Arc;
 
     #[test]
     fn a_phone_project_relinks_from_a_folder() {
@@ -110,7 +111,7 @@ mod tests {
         let mut clip = Clip::new("c1", ClipType::Video, 0, 500_000);
         clip.source = Some(MediaRef::new(phone.id.clone(), 100_000, 600_000));
         let mut layer = Layer::new("L1");
-        layer.clips.push(clip);
+        layer.clips.push(Arc::new(clip));
         let project = Project {
             media: vec![phone],
             layers: vec![layer],

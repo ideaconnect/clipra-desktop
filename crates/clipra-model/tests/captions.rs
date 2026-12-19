@@ -66,10 +66,10 @@ fn project_with(options: CaptionOptions) -> Project {
     Project {
         format: Format::default(),
         layers: vec![Layer {
-            clips: vec![source()],
+            clips: vec![Arc::new(source())],
             ..Layer::new("L1")
         }],
-        transcripts: vec![Transcript::new("src", "en", words())],
+        transcripts: vec![Arc::new(Transcript::new("src", "en", words()))],
         caption_options: options,
         ..Project::new("p", "p")
     }
@@ -458,7 +458,7 @@ fn running_again_keeps_the_look_and_layer_and_captions_new_clips() {
         ..Clip::new("title", ClipType::Text, 40_000_000, 2_000_000)
     };
     let titled = first.clone().update_layer(&home, |mut l| {
-        l.clips.push(title.clone());
+        l.clips.push(Arc::new(title.clone()));
         l
     });
     let styled = SetCaptionLook {
@@ -485,10 +485,10 @@ fn running_again_keeps_the_look_and_layer_and_captions_new_clips() {
     };
     let heard = Transcript::new("new", "en", vec![w("Hi.", 1.0, 1.5)]);
     let mut with_clip = translated.clone().update_layer("L1", |mut l| {
-        l.clips.push(added.clone());
+        l.clips.push(Arc::new(added.clone()));
         l
     });
-    with_clip.transcripts.push(heard);
+    with_clip.transcripts.push(Arc::new(heard));
 
     let again = CreateCaptions::new(["src", "new"])
         .ids(new_id)
@@ -509,6 +509,7 @@ fn running_again_keeps_the_look_and_layer_and_captions_new_clips() {
         .clips
         .iter()
         .filter(|c| c.r#type == ClipType::Caption)
+        .map(Arc::as_ref)
         .collect();
     let others: Vec<&str> = top
         .clips
@@ -548,7 +549,7 @@ fn a_look_applies_to_every_caption() {
         .unwrap()
         .clips
         .iter()
-        .map(caption)
+        .map(|c| caption(c))
         .collect();
     assert!(
         captions

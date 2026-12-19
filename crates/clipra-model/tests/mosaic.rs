@@ -109,7 +109,7 @@ fn four_clips_fill_a_fresh_two_by_two() {
     let placed: Vec<(&str, &Clip)> = project
         .layers
         .iter()
-        .flat_map(|l| l.clips.iter().map(move |c| (l.id.as_str(), c)))
+        .flat_map(|l| l.clips.iter().map(move |c| (l.id.as_str(), &**c)))
         .collect();
     // One cell each, all from the start, cell 0 on the main layer and one layer per cell above.
     assert_eq!(

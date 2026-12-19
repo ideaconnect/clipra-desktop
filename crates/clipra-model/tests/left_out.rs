@@ -1,6 +1,8 @@
 //! The clips an export leaves out because their media can't be read (#212). Ported from the
 //! mobile `LeftOutTest`.
 
+use std::sync::Arc;
+
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::{Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, TextSpec};
 
@@ -57,18 +59,18 @@ fn layer(id: &str, hidden: bool, muted: bool) -> Layer {
 fn project_with(l2: Layer, l3: Layer) -> Project {
     let mut l1 = Layer::new("L1");
     l1.clips = vec![
-        clip("a", ClipType::Video, 0, Some("tram")),
-        clip("b", ClipType::Video, 4, Some("tram")),
+        Arc::new(clip("a", ClipType::Video, 0, Some("tram"))),
+        Arc::new(clip("b", ClipType::Video, 4, Some("tram"))),
     ];
     let l2 = Layer {
         clips: vec![
-            clip("photo", ClipType::Photo, 2, Some("stamp")),
-            clip("title", ClipType::Text, 0, None),
+            Arc::new(clip("photo", ClipType::Photo, 2, Some("stamp"))),
+            Arc::new(clip("title", ClipType::Text, 0, None)),
         ],
         ..l2
     };
     let l3 = Layer {
-        clips: vec![clip("music", ClipType::Audio, 1, Some("fado"))],
+        clips: vec![Arc::new(clip("music", ClipType::Audio, 1, Some("fado")))],
         ..l3
     };
     Project {
@@ -156,7 +158,7 @@ fn a_video_counts_while_it_shows_or_plays_sound() {
     let left_out = |layer: Layer, asset: MediaAsset| -> Vec<String> {
         let project = Project {
             layers: vec![Layer {
-                clips: vec![clip("v", ClipType::Video, 0, Some(&asset.id))],
+                clips: vec![Arc::new(clip("v", ClipType::Video, 0, Some(&asset.id)))],
                 ..layer
             }],
             media: vec![asset],

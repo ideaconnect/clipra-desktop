@@ -1,5 +1,7 @@
 //! The mobile `VoiceCleanupTest`: AI voice cleanup (#39).
 
+use std::sync::Arc;
+
 use clipra_model::*;
 
 fn clip(id: &str, media: &str, r#type: ClipType) -> Clip {
@@ -26,18 +28,18 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    clip("a", "talk", ClipType::Video),
-                    clip("b", "silent", ClipType::Video),
+                    Arc::new(clip("a", "talk", ClipType::Video)),
+                    Arc::new(clip("b", "silent", ClipType::Video)),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![clip("c", "song", ClipType::Audio)],
+                clips: vec![Arc::new(clip("c", "song", ClipType::Audio))],
                 ..Layer::new("L2")
             },
             Layer {
                 locked: true,
-                clips: vec![clip("d", "talk", ClipType::Video)],
+                clips: vec![Arc::new(clip("d", "talk", ClipType::Video))],
                 ..Layer::new("L3")
             },
         ],

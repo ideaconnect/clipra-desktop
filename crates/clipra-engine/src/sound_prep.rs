@@ -6,6 +6,7 @@
 //! loudness away after the clip was measured.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clipra_model::{Clip, ClipType, MediaAsset, Project};
 
@@ -64,8 +65,9 @@ pub fn measured(project: &Project, cache: &MediaCache, stopped: &dyn Fn() -> boo
         };
         match loudness(&path, from_us, to_us) {
             Ok(Some((lufs, peak))) => {
-                clip.audio.measured_lufs = Some(lufs);
-                clip.audio.true_peak_db = Some(peak);
+                let audio = &mut Arc::make_mut(clip).audio;
+                audio.measured_lufs = Some(lufs);
+                audio.true_peak_db = Some(peak);
             }
             Ok(None) => {}
             Err(e) => log::warn!("can't measure {}: {e}", path.display()),

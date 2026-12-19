@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clipra_engine::import::inspect;
@@ -272,7 +273,7 @@ pub fn layered(
                 .collect();
         }
         let mut layer = Layer::new(format!("L{}", i + 1));
-        layer.clips.push(clip);
+        layer.clips.push(Arc::new(clip));
         project.layers.push(layer);
         if !project.media.iter().any(|m| m.id == asset.id) {
             project.media.push(asset);

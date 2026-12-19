@@ -48,7 +48,7 @@ pub use json::{ProjectJson, ProjectJsonError, SCHEMA_VERSION};
 pub use keyframes::Keyframes;
 pub use project::{
     CaptionOptions, Easing, Layer, LinkGroup, MediaAsset, MediaKind, Project, Transcript,
-    Transition, Word, WordKind,
+    Transition, Word, WordKind, shared,
 };
 pub use speed_curve::SpeedCurve;
 pub use srt::{Cue, LegacyEncoding, Srt};

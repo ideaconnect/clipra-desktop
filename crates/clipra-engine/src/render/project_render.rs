@@ -232,7 +232,7 @@ impl ProjectRender {
             .layers
             .iter()
             .filter(|layer| !layer.muted)
-            .flat_map(|layer| &layer.clips)
+            .flat_map(|layer| layer.clips.iter().map(Arc::as_ref))
             .collect();
         let under_all = clips.iter().any(|c| c.audio.duck_under_speech.is_some());
         clips

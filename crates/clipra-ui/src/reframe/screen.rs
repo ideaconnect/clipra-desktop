@@ -143,7 +143,7 @@ fn followed(project: &Project, playhead: i64) -> Option<&Clip> {
         .layers
         .iter()
         .rev()
-        .flat_map(|l| &l.clips)
+        .flat_map(|l| l.clips.iter().map(Arc::as_ref))
         .find(|c| {
             Reframe::follows(c, project.format.background)
                 && playhead >= c.start_us
@@ -778,7 +778,7 @@ mod tests {
             },
             media: vec![asset],
             layers: vec![Layer {
-                clips: vec![clip],
+                clips: vec![Arc::new(clip)],
                 ..Layer::new("L1")
             }],
             ..Project::new("lisbon", "Lisbon weekend")
@@ -828,7 +828,7 @@ mod tests {
     fn project_on(background: Background) -> Project {
         let mut project = project();
         project.format.background = background;
-        project.layers[0].clips[0] = project.media[0].clip_on("v", 0, background);
+        project.layers[0].clips[0] = Arc::new(project.media[0].clip_on("v", 0, background));
         project
     }
 

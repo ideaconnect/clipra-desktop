@@ -11,6 +11,7 @@
 mod space;
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clipra_ml::onnx::OnnxRuntime;
@@ -90,7 +91,12 @@ pub(crate) fn tool_clip(
     playhead_us: i64,
     fits: impl Fn(&Clip) -> bool,
 ) -> Option<Clip> {
-    let clips = || project.layers.iter().flat_map(|l| &l.clips);
+    let clips = || {
+        project
+            .layers
+            .iter()
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
+    };
     selected
         .and_then(|id| clips().find(|c| c.id == id))
         .filter(|c| fits(c))
@@ -99,7 +105,7 @@ pub(crate) fn tool_clip(
                 .layers
                 .iter()
                 .rev()
-                .flat_map(|l| &l.clips)
+                .flat_map(|l| l.clips.iter().map(Arc::as_ref))
                 .find(|c| fits(c) && c.contains(playhead_us))
         })
         .or_else(|| clips().find(|c| fits(c)))
@@ -802,7 +808,7 @@ pub(crate) fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::{ClipType, Effect, Layer, MediaAsset, MediaKind, MediaRef};
+    use clipra_model::{ClipType, Effect, Layer, MediaAsset, MediaKind, MediaRef, shared};
 
     /// The Masks board's oval over the face (mobile `MasksScreenTest`).
     fn oval() -> Mask {
@@ -834,7 +840,7 @@ mod tests {
         asset.height = 1920;
         project.media = vec![asset];
         let mut layer = Layer::new("L1");
-        layer.clips = clips;
+        layer.clips = shared(clips);
         project.layers = vec![layer];
         project
     }
@@ -1019,7 +1025,7 @@ mod tests {
         text.text = Some(clipra_model::TextSpec::new("Hi"));
         let mut project = project(vec![low]);
         let mut top = Layer::new("L2");
-        top.clips = vec![high, text];
+        top.clips = vec![Arc::new(high), Arc::new(text)];
         project.layers.push(top);
         let fits = |c: &Clip| c.takes_filters();
         let at =

@@ -314,6 +314,7 @@ mod tests {
     };
 
     use super::*;
+    use std::sync::Arc;
 
     fn w(text: &str, at: f64, d: f64, filler: bool) -> Word {
         Word::with(
@@ -344,16 +345,16 @@ mod tests {
         talk.source = Some(MediaRef::new("a", 12_000_000, 22_000_000));
         project.layers = vec![
             Layer {
-                clips: vec![sunset],
+                clips: vec![Arc::new(sunset)],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![talk],
+                clips: vec![Arc::new(talk)],
                 ..Layer::new("L2")
             },
         ];
         project.transcripts = vec![
-            Transcript::new(
+            Arc::new(Transcript::new(
                 "sunset",
                 "en",
                 vec![
@@ -371,8 +372,8 @@ mod tests {
                     w("uh,", 10.6, 0.3, true),
                     w("unreal.", 10.9, 0.7, false),
                 ],
-            ),
-            Transcript::new(
+            )),
+            Arc::new(Transcript::new(
                 "voice",
                 "en",
                 vec![
@@ -398,7 +399,7 @@ mod tests {
                     w("holds,", 19.8, 0.6, false),
                     w("you know.", 20.6, 0.4, true),
                 ],
-            ),
+            )),
         ];
         project
     }

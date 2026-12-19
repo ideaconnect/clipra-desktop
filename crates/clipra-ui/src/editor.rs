@@ -2010,14 +2010,14 @@ mod tests {
         };
         let mut project = Project::new("p", "Outline");
         project.layers = vec![
-            layer("l1", vec![clip("video", ClipType::Video)]),
-            layer("l2", vec![clip("sound", ClipType::Audio)]),
-            layer("l3", vec![clip("caption", ClipType::Caption)]),
-            layer("l4", vec![clip("other", ClipType::Video)]),
+            layer("l1", vec![Arc::new(clip("video", ClipType::Video))]),
+            layer("l2", vec![Arc::new(clip("sound", ClipType::Audio))]),
+            layer("l3", vec![Arc::new(clip("caption", ClipType::Caption))]),
+            layer("l4", vec![Arc::new(clip("other", ClipType::Video))]),
         ];
         project.links = vec![
-            group("g", &["video", "sound"]),
-            group("gc", &["sound", "caption"]),
+            Arc::new(group("g", &["video", "sound"])),
+            Arc::new(group("gc", &["sound", "caption"])),
         ];
         let outlined = |selection: &[&str]| {
             let selection: Vec<String> = selection.iter().map(|s| s.to_string()).collect();
@@ -2045,7 +2045,7 @@ mod tests {
     fn a_split_hands_on_to_its_right_part() {
         let clip = |id: &str, start_us: i64| Clip::new(id, ClipType::Video, start_us, 10_000_000);
         let mut layer = clipra_model::Layer::new("l1");
-        layer.clips = vec![clip("a", 0), clip("b", 10_000_000)];
+        layer.clips = vec![Arc::new(clip("a", 0)), Arc::new(clip("b", 10_000_000))];
         let mut project = Project::new("p", "Split");
         project.layers = vec![layer];
         let split = SplitClip::new("a", 4_000_000).apply(&project).unwrap();
@@ -2065,7 +2065,12 @@ mod tests {
     #[test]
     fn a_frame_step_from_a_clip_edge_lands_where_split_works() {
         let mut layer = clipra_model::Layer::new("l1");
-        layer.clips = vec![Clip::new("v", ClipType::Video, 2_000_000, 4_000_000)];
+        layer.clips = vec![Arc::new(Clip::new(
+            "v",
+            ClipType::Video,
+            2_000_000,
+            4_000_000,
+        ))];
         let mut project = Project::new("p", "Frames");
         project.layers = vec![layer];
         let clip = project.layers[0].clips[0].clone();
@@ -2089,7 +2094,7 @@ mod tests {
 
     fn one_video() -> Project {
         let mut layer = clipra_model::Layer::new("l1");
-        layer.clips = vec![Clip::new("v", ClipType::Video, 0, 4_000_000)];
+        layer.clips = vec![Arc::new(Clip::new("v", ClipType::Video, 0, 4_000_000))];
         let mut project = Project::new("p", "Drops");
         project.layers = vec![layer];
         project
@@ -2174,18 +2179,18 @@ mod tests {
     #[test]
     fn select_all_leaves_out_locked_layers_and_deletes_the_rest() {
         let mut video_layer = clipra_model::Layer::new("l1");
-        video_layer.clips = vec![Clip::new("video", ClipType::Video, 0, 4_000_000)];
+        video_layer.clips = vec![Arc::new(Clip::new("video", ClipType::Video, 0, 4_000_000))];
         let mut sound_layer = clipra_model::Layer::new("l2");
-        sound_layer.clips = vec![Clip::new("sound", ClipType::Audio, 0, 4_000_000)];
+        sound_layer.clips = vec![Arc::new(Clip::new("sound", ClipType::Audio, 0, 4_000_000))];
         let mut locked_layer = clipra_model::Layer::new("l3");
-        locked_layer.clips = vec![Clip::new("locked", ClipType::Video, 0, 4_000_000)];
+        locked_layer.clips = vec![Arc::new(Clip::new("locked", ClipType::Video, 0, 4_000_000))];
         locked_layer.locked = true;
         let mut project = Project::new("p", "Select all");
         project.layers = vec![video_layer, sound_layer, locked_layer];
-        project.links = vec![clipra_model::LinkGroup {
+        project.links = vec![Arc::new(clipra_model::LinkGroup {
             id: "g".into(),
             clip_ids: vec!["video".into(), "sound".into()],
-        }];
+        })];
 
         let selected = select_all(&project);
         assert_eq!(vec!["video".to_string(), "sound".to_string()], selected);
@@ -2205,11 +2210,11 @@ mod tests {
     fn abc_project() -> Project {
         let mut l1 = clipra_model::Layer::new("l1");
         l1.clips = vec![
-            Clip::new("a", ClipType::Video, 0, 4_000_000),
-            Clip::new("b", ClipType::Video, 4_000_000, 4_000_000),
+            Arc::new(Clip::new("a", ClipType::Video, 0, 4_000_000)),
+            Arc::new(Clip::new("b", ClipType::Video, 4_000_000, 4_000_000)),
         ];
         let mut l2 = clipra_model::Layer::new("l2");
-        l2.clips = vec![Clip::new("c", ClipType::Video, 0, 8_000_000)];
+        l2.clips = vec![Arc::new(Clip::new("c", ClipType::Video, 0, 8_000_000))];
         let mut project = Project::new("p", "Split several");
         project.layers = vec![l1, l2];
         project
@@ -2289,7 +2294,7 @@ mod tests {
     fn split_targets_leaves_out_a_locked_layer() {
         let mut project = abc_project();
         let mut locked_layer = clipra_model::Layer::new("l3");
-        locked_layer.clips = vec![Clip::new("d", ClipType::Video, 0, 8_000_000)];
+        locked_layer.clips = vec![Arc::new(Clip::new("d", ClipType::Video, 0, 8_000_000))];
         locked_layer.locked = true;
         project.layers.push(locked_layer);
 
@@ -2307,15 +2312,15 @@ mod tests {
     #[test]
     fn split_clips_keeps_linked_partners_linked_in_the_right_parts() {
         let mut v_layer = clipra_model::Layer::new("l1");
-        v_layer.clips = vec![Clip::new("v", ClipType::Video, 0, 8_000_000)];
+        v_layer.clips = vec![Arc::new(Clip::new("v", ClipType::Video, 0, 8_000_000))];
         let mut s_layer = clipra_model::Layer::new("l2");
-        s_layer.clips = vec![Clip::new("s", ClipType::Audio, 0, 8_000_000)];
+        s_layer.clips = vec![Arc::new(Clip::new("s", ClipType::Audio, 0, 8_000_000))];
         let mut project = Project::new("p", "Linked split");
         project.layers = vec![v_layer, s_layer];
-        project.links = vec![clipra_model::LinkGroup {
+        project.links = vec![Arc::new(clipra_model::LinkGroup {
             id: "g".into(),
             clip_ids: vec!["v".into(), "s".into()],
-        }];
+        })];
 
         let selected = select_all(&project);
         assert_eq!(vec!["v", "s"], selected);
@@ -2339,19 +2344,19 @@ mod tests {
     #[test]
     fn split_clips_drops_a_wordless_caption_part_from_the_selection() {
         let mut video_layer = clipra_model::Layer::new("l1");
-        video_layer.clips = vec![Clip::new("x", ClipType::Video, 0, 8_000_000)];
+        video_layer.clips = vec![Arc::new(Clip::new("x", ClipType::Video, 0, 8_000_000))];
         let mut early_layer = clipra_model::Layer::new("l2");
         let mut early = Clip::new("early", ClipType::Caption, 0, 8_000_000);
         early.caption = Some(clipra_model::CaptionSpec::new(vec![
             clipra_model::Word::new("hi", 1_000_000, 2_000_000),
         ]));
-        early_layer.clips = vec![early];
+        early_layer.clips = vec![Arc::new(early)];
         let mut late_layer = clipra_model::Layer::new("l3");
         let mut late = Clip::new("late", ClipType::Caption, 0, 8_000_000);
         late.caption = Some(clipra_model::CaptionSpec::new(vec![
             clipra_model::Word::new("bye", 7_000_000, 8_000_000),
         ]));
-        late_layer.clips = vec![late];
+        late_layer.clips = vec![Arc::new(late)];
         let mut project = Project::new("p", "Caption split");
         project.layers = vec![video_layer, early_layer, late_layer];
 

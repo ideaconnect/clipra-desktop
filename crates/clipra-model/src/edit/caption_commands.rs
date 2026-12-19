@@ -1,6 +1,7 @@
 //! Caption commands (#45, #46). Ported from the mobile `edit/CaptionCommands.kt`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::caption_text::CaptionText;
 use crate::captions::{CaptionPosition, CaptionSegments, CaptionSpec, CaptionStyle};
@@ -9,7 +10,7 @@ use crate::edit::caption_translation::ShowCaptionLanguage;
 use crate::edit::clip_commands::MIN_CLIP_US;
 use crate::edit::edit_command::{EditCommand, EditRejected, NewId, Reason, rejected};
 use crate::kotlin::coerce_in;
-use crate::project::{Layer, LinkGroup, Project, Word, WordKind};
+use crate::project::{Layer, LinkGroup, Project, Word, WordKind, shared};
 use crate::srt::Cue;
 
 /// Turns the transcripts of `source_clip_ids` into caption clips (#45), one undo step:
@@ -172,7 +173,10 @@ impl EditCommand for CreateCaptions {
                 .collect();
             captions.push((source_id.clone(), clips));
         }
-        let mut all: Vec<Clip> = captions.iter().flat_map(|(_, c)| c.clone()).collect();
+        let mut all: Vec<Arc<Clip>> = captions
+            .iter()
+            .flat_map(|(_, c)| c.iter().cloned().map(Arc::new))
+            .collect();
         all.sort_by_key(|c| c.start_us);
         if !all.is_empty() {
             let free = |layer: &Layer| {
@@ -222,7 +226,7 @@ impl EditCommand for CreateCaptions {
         edited
             .layers
             .retain(|l| !(old_layers.contains(&l.id) && l.clips.is_empty()));
-        edited.links.extend(links);
+        edited.links.extend(links.into_iter().map(Arc::new));
         if old.is_empty() {
             Ok(edited)
         } else {
@@ -251,7 +255,10 @@ impl EditCommand for SetCaptionLook {
     fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
         let mut edited = project.clone();
         for layer in edited.layers.iter_mut().filter(|l| !l.locked) {
-            for caption in layer.clips.iter_mut().filter_map(|c| c.caption.as_mut()) {
+            for clip in layer.clips.iter_mut().filter(|c| c.caption.is_some()) {
+                let Some(caption) = Arc::make_mut(clip).caption.as_mut() else {
+                    continue;
+                };
                 caption.style = self.style.unwrap_or(caption.style);
                 caption.position = self.position.unwrap_or(caption.position);
                 caption.scale = coerce_in(
@@ -391,7 +398,7 @@ impl EditCommand for SplitCaption {
             .with_clip_on(&layer.id, &right)?;
         for group in &mut edited.links {
             if group.clip_ids.contains(&self.clip_id) {
-                group.clip_ids.push(right.id.clone());
+                Arc::make_mut(group).clip_ids.push(right.id.clone());
             }
         }
         Ok(edited)
@@ -490,7 +497,7 @@ impl EditCommand for ReplaceInCaptions {
                             words,
                             ..caption.clone()
                         }),
-                        ..clip.clone()
+                        ..Clip::clone(clip)
                     });
                 }
             }
@@ -539,7 +546,7 @@ impl EditCommand for ImportCaptions {
                 l.clips
                     .iter()
                     .filter(|c| c.r#type == ClipType::Caption)
-                    .map(move |c| (l, c))
+                    .map(move |c| (l, &**c))
             })
             .collect();
         let look = existing
@@ -596,13 +603,13 @@ impl EditCommand for ImportCaptions {
         if fits {
             let home_id = home_id.expect("a home layer");
             Ok(edited.update_layer(&home_id, |mut layer| {
-                layer.clips.extend(clips.iter().cloned());
+                layer.clips.extend(clips.iter().cloned().map(Arc::new));
                 layer.clips.sort_by_key(|c| c.start_us);
                 layer
             }))
         } else {
             edited.layers.push(Layer {
-                clips,
+                clips: shared(clips),
                 ..Layer::new(self.new_id.next())
             });
             Ok(edited)

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use clipra_engine::cache;
@@ -227,7 +228,7 @@ fn create(ui: &Rc<Ui>, then: Then) {
         .map_or(0, |d| d.as_millis() as i64);
     if matches!(then, Then::TextCard) {
         let card = day_one(project.format.background);
-        project.layers[0].clips.push(card);
+        project.layers[0].clips.push(Arc::new(card));
     }
     // A full disk keeps Home open instead of ending the app.
     if let Err(e) = ui.ctx.library.save(&project) {

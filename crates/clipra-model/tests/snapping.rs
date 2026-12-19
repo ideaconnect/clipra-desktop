@@ -1,5 +1,7 @@
 //! The mobile `SnappingTest`: snapping while dragging.
 
+use std::sync::Arc;
+
 use clipra_model::*;
 
 const SEC: i64 = 1_000_000;
@@ -9,8 +11,8 @@ fn project() -> Project {
     Project {
         layers: vec![Layer {
             clips: vec![
-                Clip::new("a", ClipType::Photo, 0, 2 * SEC),
-                Clip::new("b", ClipType::Photo, 3 * SEC, 2 * SEC),
+                Arc::new(Clip::new("a", ClipType::Photo, 0, 2 * SEC)),
+                Arc::new(Clip::new("b", ClipType::Photo, 3 * SEC, 2 * SEC)),
             ],
             ..Layer::new("L1")
         }],

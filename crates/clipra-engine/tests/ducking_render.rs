@@ -15,7 +15,7 @@ use clipra_engine::render::{ClipGain, MediaResolver, Picture, ProjectRender, Ren
 use clipra_engine::render::{RenderClip, RenderTimeline};
 use clipra_model::{
     AudioSettings, Clip, ClipType, Ducking, Layer, MediaAsset, MediaKind, MediaRef, Project,
-    TextSpec,
+    TextSpec, shared,
 };
 
 const SEC: i64 = 1_000_000;
@@ -69,7 +69,7 @@ fn with_audio(clip: Clip, audio: AudioSettings) -> Clip {
 
 fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(id)
     }
 }

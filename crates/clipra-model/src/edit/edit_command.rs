@@ -245,7 +245,7 @@ impl Layer {
             return rejected(Reason::Overlap);
         }
         self.clips.retain(|c| c.id != clip.id);
-        self.clips.push(clip);
+        self.clips.push(Arc::new(clip));
         self.clips.sort_by_key(|c| c.start_us);
         Ok(self)
     }

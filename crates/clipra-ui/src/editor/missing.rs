@@ -286,6 +286,7 @@ pub(super) fn bind(state: &EditorState<'_>) {
 mod tests {
     use super::*;
     use clipra_model::{Clip, ClipType, Layer, MediaRef};
+    use std::sync::Arc;
 
     const SEC: i64 = 1_000_000;
 
@@ -329,8 +330,8 @@ mod tests {
         ];
         let mut l1 = Layer::new("L1");
         l1.clips = vec![
-            clip("t1", ClipType::Video, 0, 4 * SEC, "tram", 0, 4 * SEC),
-            clip(
+            Arc::new(clip("t1", ClipType::Video, 0, 4 * SEC, "tram", 0, 4 * SEC)),
+            Arc::new(clip(
                 "t2",
                 ClipType::Video,
                 4 * SEC,
@@ -338,8 +339,8 @@ mod tests {
                 "tram",
                 4 * SEC,
                 8 * SEC,
-            ),
-            clip(
+            )),
+            Arc::new(clip(
                 "t3",
                 ClipType::Video,
                 8 * SEC,
@@ -347,12 +348,20 @@ mod tests {
                 "tram",
                 8 * SEC,
                 12 * SEC,
-            ),
+            )),
         ];
         let mut l2 = Layer::new("L2");
-        l2.clips = vec![clip("s", ClipType::Photo, 0, 3 * SEC, "stamp", 0, 0)];
+        l2.clips = vec![Arc::new(clip(
+            "s",
+            ClipType::Photo,
+            0,
+            3 * SEC,
+            "stamp",
+            0,
+            0,
+        ))];
         let mut l3 = Layer::new("L3");
-        l3.clips = vec![clip(
+        l3.clips = vec![Arc::new(clip(
             "m",
             ClipType::Audio,
             0,
@@ -360,7 +369,7 @@ mod tests {
             "habitat",
             0,
             12 * SEC,
-        )];
+        ))];
         project.layers = vec![l1, l2, l3];
         project
     }

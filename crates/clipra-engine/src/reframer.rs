@@ -101,7 +101,7 @@ impl Reframer {
         let clips: Vec<&Clip> = project
             .layers
             .iter()
-            .flat_map(|l| &l.clips)
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
             .filter(|c| Reframe::follows(c, project.format.background))
             .collect();
         let count = clips.len().max(1) as f32;

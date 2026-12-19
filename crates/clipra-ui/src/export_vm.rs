@@ -2466,13 +2466,13 @@ mod tests {
         let mut clip = Clip::new("c1", ClipType::Video, 0, 9_000_000);
         clip.source = Some(MediaRef::new("m1", 0, 9_000_000));
         let mut layer = Layer::new("l1");
-        layer.clips.push(clip);
+        layer.clips.push(Arc::new(clip));
         if captions {
             let mut caption = Clip::new("c2", ClipType::Caption, 9_000_000, 2_000_000);
             caption.caption = Some(clipra_model::CaptionSpec::new(vec![
                 clipra_model::Word::new("Lisbon", 0, 500_000),
             ]));
-            layer.clips.push(caption);
+            layer.clips.push(Arc::new(caption));
         }
         project.layers.push(layer);
         project

@@ -1,6 +1,7 @@
 //! The mobile `EffectStackTest`: a clip's effect stack (#29).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use clipra_model::filters::Filters;
 use clipra_model::*;
@@ -24,20 +25,20 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    video(),
-                    Clip {
+                    Arc::new(video()),
+                    Arc::new(Clip {
                         text: Some(TextSpec::new("Hi")),
                         ..Clip::new("t", ClipType::Text, 1_000_000, 1_000_000)
-                    },
+                    }),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
                 locked: true,
-                clips: vec![Clip {
+                clips: vec![Arc::new(Clip {
                     id: "locked".into(),
                     ..video()
-                }],
+                })],
                 ..Layer::new("L2")
             },
         ],

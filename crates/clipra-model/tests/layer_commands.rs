@@ -9,7 +9,7 @@ fn clip(id: &str, start: i64, duration: i64) -> Clip {
 
 fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(id)
     }
 }

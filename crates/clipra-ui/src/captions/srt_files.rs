@@ -63,6 +63,7 @@ pub(crate) fn read(path: &Path, language: Language) -> Vec<Cue> {
 /// gets its own name, and reading a file decodes its bytes under the interface language.
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use clipra_model::{
@@ -89,19 +90,22 @@ mod tests {
         let mut project = Project::new("p", name);
         project.layers = vec![
             Layer {
-                clips: vec![source],
+                clips: vec![Arc::new(source)],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![caption("c1", 0, "Hello"), caption("c2", 2_000_000, "there")],
+                clips: vec![
+                    Arc::new(caption("c1", 0, "Hello")),
+                    Arc::new(caption("c2", 2_000_000, "there")),
+                ],
                 ..Layer::new("L2")
             },
         ];
-        project.links = vec![LinkGroup {
+        project.links = vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["src".into(), "c1".into(), "c2".into()],
-        }];
-        project.transcripts = vec![Transcript::new("src", language, Vec::new())];
+        })];
+        project.transcripts = vec![Arc::new(Transcript::new("src", language, Vec::new()))];
         project
     }
 

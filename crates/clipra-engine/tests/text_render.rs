@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use clipra_engine::cache::MediaCache;
 use clipra_engine::render::ProjectRender;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
@@ -34,7 +36,7 @@ fn a_text_card_draws_its_words_on_its_colour() {
     spec.background = Some(TextColors::BLACK);
     card.text = Some(spec);
     let mut project = Project::new("text", "Text");
-    project.layers[0].clips.push(card);
+    project.layers[0].clips.push(Arc::new(card));
 
     let scratch = std::env::temp_dir().join(format!("clipra-text-render-{}", std::process::id()));
     let resolver = DesktopResolver::new(

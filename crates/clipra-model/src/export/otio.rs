@@ -5,6 +5,8 @@
 //! adjustment clips have no file, so they keep what they are in their metadata. Transitions sit
 //! between the clips they join; speed is a LinearTimeWarp.
 
+use std::sync::Arc;
+
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
 use crate::clip::{Clip, ClipType};
@@ -73,6 +75,7 @@ impl Writer<'_> {
             .clips
             .iter()
             .filter(|c| c.r#type != ClipType::Audio)
+            .map(Arc::as_ref)
             .collect();
         if clips.is_empty() {
             return None;
@@ -93,6 +96,7 @@ impl Writer<'_> {
                 (clip.r#type == ClipType::Audio && asset.is_some())
                     || (clip.r#type == ClipType::Video && asset.is_some_and(|a| a.has_audio))
             })
+            .map(Arc::as_ref)
             .collect();
         if clips.is_empty() {
             return None;

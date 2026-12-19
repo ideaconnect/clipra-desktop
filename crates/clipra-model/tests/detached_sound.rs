@@ -2,7 +2,7 @@
 //! sync through moves, splits, deletes, trims, speed changes and freeze frames.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::*;
 
@@ -56,13 +56,16 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    video("intro", 0, MediaRef::new("i", 0, 2 * SEC)),
-                    video("street", 2 * SEC, MediaRef::new("s", SEC, 7 * SEC)),
+                    Arc::new(video("intro", 0, MediaRef::new("i", 0, 2 * SEC))),
+                    Arc::new(video("street", 2 * SEC, MediaRef::new("s", SEC, 7 * SEC))),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![music("song", 0), music("outro", 9 * SEC)],
+                clips: vec![
+                    Arc::new(music("song", 0)),
+                    Arc::new(music("outro", 9 * SEC)),
+                ],
                 ..Layer::new("L2")
             },
         ],
@@ -147,13 +150,13 @@ fn with_captions(
     let mut clip_ids = vec![source_id.to_string()];
     clip_ids.extend(clips.iter().map(|c| c.id.clone()));
     project.layers.push(Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(layer_id)
     });
-    project.links.push(LinkGroup {
+    project.links.push(Arc::new(LinkGroup {
         id: group_id.to_string(),
         clip_ids,
-    });
+    }));
     project
 }
 
@@ -173,9 +176,9 @@ fn worded_caption(id: &str, start: i64, end: i64, first: &str, second: &str) -> 
 fn caption_layer() -> Layer {
     Layer {
         clips: vec![
-            worded_caption("cap1", 2 * SEC, 4 * SEC, "a", "b"),
-            worded_caption("cap2", 4 * SEC, 6 * SEC, "c", "d"),
-            worded_caption("cap3", 6 * SEC, 8 * SEC, "e", "f"),
+            Arc::new(worded_caption("cap1", 2 * SEC, 4 * SEC, "a", "b")),
+            Arc::new(worded_caption("cap2", 4 * SEC, 6 * SEC, "c", "d")),
+            Arc::new(worded_caption("cap3", 6 * SEC, 8 * SEC, "e", "f")),
         ],
         ..Layer::new("L3")
     }
@@ -196,7 +199,7 @@ fn captions_group(source_id: &str) -> LinkGroup {
 fn sound_captions() -> Project {
     let mut project = detached();
     project.layers.push(caption_layer());
-    project.links.push(captions_group("sound"));
+    project.links.push(Arc::new(captions_group("sound")));
     project
 }
 
@@ -206,7 +209,7 @@ fn sound_captions() -> Project {
 fn mirror_captions() -> Project {
     let mut project = project();
     project.layers.push(caption_layer());
-    project.links.push(captions_group("street"));
+    project.links.push(Arc::new(captions_group("street")));
     ExtractAudio::new("street")
         .ids(ids(&["sound", "g"]))
         .apply(&project)

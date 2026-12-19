@@ -6,7 +6,7 @@
 //! desktop's own (several selected clips, and a locked layer).
 
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::*;
 
@@ -71,13 +71,16 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    video("intro", 0, MediaRef::new("i", 0, 2 * SEC)),
-                    video("street", 2 * SEC, MediaRef::new("s", SEC, 7 * SEC)),
+                    Arc::new(video("intro", 0, MediaRef::new("i", 0, 2 * SEC))),
+                    Arc::new(video("street", 2 * SEC, MediaRef::new("s", SEC, 7 * SEC))),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![music("song", 0), music("outro", 9 * SEC)],
+                clips: vec![
+                    Arc::new(music("song", 0)),
+                    Arc::new(music("outro", 9 * SEC)),
+                ],
                 ..Layer::new("L2")
             },
         ],
@@ -96,20 +99,20 @@ fn captioned_fixture(source_id: &str) -> Project {
         .unwrap();
     p.layers.push(Layer {
         clips: vec![
-            caption_clip("cap1", 2 * SEC, 5 * SEC),
-            caption_clip("cap2", 5 * SEC, 8 * SEC),
+            Arc::new(caption_clip("cap1", 2 * SEC, 5 * SEC)),
+            Arc::new(caption_clip("cap2", 5 * SEC, 8 * SEC)),
         ],
         ..Layer::new("L3")
     });
-    p.links.push(LinkGroup {
+    p.links.push(Arc::new(LinkGroup {
         id: "gcap".into(),
         clip_ids: vec![source_id.to_string(), "cap1".into(), "cap2".into()],
-    });
-    p.transcripts.push(Transcript::new(
+    }));
+    p.transcripts.push(Arc::new(Transcript::new(
         "street",
         "en",
         vec![Word::new("hi", 0, SEC), Word::new("there", SEC, 2 * SEC)],
-    ));
+    )));
     p
 }
 
@@ -148,16 +151,19 @@ fn rename(mut project: Project, map: &[(&str, &str)]) -> Project {
     };
     for layer in &mut project.layers {
         for clip in &mut layer.clips {
+            let clip = Arc::make_mut(clip);
             clip.id = renamed(&clip.id);
         }
     }
     for group in &mut project.links {
+        let group = Arc::make_mut(group);
         group.id = renamed(&group.id);
         for id in &mut group.clip_ids {
             *id = renamed(id);
         }
     }
     for transcript in &mut project.transcripts {
+        let transcript = Arc::make_mut(transcript);
         transcript.clip_id = renamed(&transcript.clip_id);
     }
     project
@@ -186,7 +192,7 @@ fn layers_project(blocked: &[&str]) -> Project {
     let mut layers = vec![
         Layer::new("L1"),
         Layer {
-            clips: vec![Clip::new("a", ClipType::Video, 0, 2 * SEC)],
+            clips: vec![Arc::new(Clip::new("a", ClipType::Video, 0, 2 * SEC))],
             ..Layer::new("L2")
         },
         Layer::new("L3"),
@@ -194,9 +200,12 @@ fn layers_project(blocked: &[&str]) -> Project {
     ];
     for layer in &mut layers {
         if blocked.contains(&layer.id.as_str()) {
-            layer
-                .clips
-                .push(Clip::new("blocker", ClipType::Video, 10 * SEC, 2 * SEC));
+            layer.clips.push(Arc::new(Clip::new(
+                "blocker",
+                ClipType::Video,
+                10 * SEC,
+                2 * SEC,
+            )));
         }
     }
     Project {
@@ -289,7 +298,7 @@ fn the_copy_has_the_originals_transcript() {
             .transcripts
             .iter()
             .filter(|t| t.clip_id == id)
-            .cloned()
+            .map(|t| Transcript::clone(t))
             .collect();
         assert_eq!(1, found.len(), "{id}'s transcripts");
         found.into_iter().next().unwrap()
@@ -344,18 +353,23 @@ fn the_copied_clip_lands_at_the_playhead_and_a_partner_before_zero_refuses() {
     let base = Project {
         layers: vec![
             Layer {
-                clips: vec![Clip::new("title", ClipType::Text, SEC, SEC)],
+                clips: vec![Arc::new(Clip::new("title", ClipType::Text, SEC, SEC))],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![Clip::new("clip", ClipType::Video, 2 * SEC, 3 * SEC)],
+                clips: vec![Arc::new(Clip::new(
+                    "clip",
+                    ClipType::Video,
+                    2 * SEC,
+                    3 * SEC,
+                ))],
                 ..Layer::new("L2")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["clip".into(), "title".into()],
-        }],
+        })],
         ..Project::new("p", "p")
     };
     let copied = CopiedClips::of(&base, &selection(&["clip"])).unwrap();
@@ -558,18 +572,18 @@ fn a_copy_pastes_again_as_it_was_copied() {
     let base = Project {
         layers: vec![
             Layer {
-                clips: vec![Clip::new("v", ClipType::Video, 0, 4 * SEC)],
+                clips: vec![Arc::new(Clip::new("v", ClipType::Video, 0, 4 * SEC))],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![Clip::new("s", ClipType::Audio, 0, 4 * SEC)],
+                clips: vec![Arc::new(Clip::new("s", ClipType::Audio, 0, 4 * SEC))],
                 ..Layer::new("L2")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["v".into(), "s".into()],
-        }],
+        })],
         ..Project::new("p", "p")
     };
     let copied = CopiedClips::of(&base, &selection(&["v"])).unwrap();

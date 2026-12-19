@@ -608,6 +608,7 @@ impl EditorVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn sliders_set_the_volume_and_the_cleanup_strength() {
@@ -683,7 +684,7 @@ mod tests {
             ..AudioSettings::default()
         };
         let mut layer = clipra_model::Layer::new("L1");
-        layer.clips = vec![clip.clone()];
+        layer.clips = vec![Arc::new(clip.clone())];
         let mut project = Project::new("p", "Talk");
         project.layers = vec![layer];
         let mut history = clipra_model::EditHistory::new(project.clone());

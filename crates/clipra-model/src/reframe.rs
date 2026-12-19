@@ -7,6 +7,7 @@
 //! follows and covers the frame too, the same as on a colour background.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType, Fit, Keyframe, Keyframed, Transform};
 use crate::face_tracking::FaceTracking;
@@ -328,28 +329,30 @@ impl Reframe {
                                         fit: Fit::Fill,
                                         ..clip.transform.value
                                     }),
-                                    ..clip.clone()
+                                    ..Clip::clone(clip)
                                 };
                                 let leash = Self::leash(&covering.transform.value, frame, source);
                                 let path = samples
                                     .get(&clip.id)
                                     .and_then(|s| Self::path(s, motion, Some(leash)))
                                     .unwrap_or_default();
-                                Clip {
+                                Arc::new(Clip {
                                     transform: Self::crop_path(
                                         &covering, frame, source, &path, aim,
                                     ),
-                                    ..clip.clone()
-                                }
+                                    ..Clip::clone(clip)
+                                })
                             }
-                            (_, Some(title)) if clip.transform.keyframes.is_empty() => Clip {
-                                transform: Keyframed::new(Self::inside(
-                                    &clip.transform.value,
-                                    title,
-                                )),
-                                ..clip.clone()
-                            },
-                            _ => clip.clone(),
+                            (_, Some(title)) if clip.transform.keyframes.is_empty() => {
+                                Arc::new(Clip {
+                                    transform: Keyframed::new(Self::inside(
+                                        &clip.transform.value,
+                                        title,
+                                    )),
+                                    ..Clip::clone(clip)
+                                })
+                            }
+                            _ => Arc::clone(clip),
                         }
                     })
                     .collect(),

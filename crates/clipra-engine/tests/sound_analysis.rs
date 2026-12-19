@@ -187,11 +187,11 @@ fn music_ducks_under_the_speech_it_asks_for() {
         media: vec![vo.clone(), song.clone()],
         layers: vec![
             Layer {
-                clips: vec![music],
+                clips: vec![Arc::new(music)],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![voice],
+                clips: vec![Arc::new(voice)],
                 ..Layer::new("L2")
             },
         ],
@@ -241,7 +241,7 @@ fn beats_are_found_for_the_clips_that_show_them() {
     let project = Project {
         media: vec![s.asset.clone()],
         layers: vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }],
         ..Project::new("beats", "Beats")

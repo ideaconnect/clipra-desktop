@@ -1,6 +1,8 @@
 //! The mobile `CutoutMathTest`: person cutout (#50) and chroma key (#51), how much of a pixel
 //! stays, how masks are steadied, the key's guess, and `SetCutout`.
 
+use std::sync::Arc;
+
 use clipra_model::cutout_math::CutoutMath;
 use clipra_model::{
     Behind, ChromaKey, Clip, ClipType, Cutout, EditCommand, EditHistory, Layer, MediaRef, Project,
@@ -206,11 +208,11 @@ fn set_cutout_on_picture_clips_only() {
     let project = Project {
         layers: vec![
             Layer {
-                clips: vec![video()],
+                clips: vec![Arc::new(video())],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![text],
+                clips: vec![Arc::new(text)],
                 ..Layer::new("L2")
             },
         ],
@@ -249,7 +251,7 @@ fn set_cutout_on_picture_clips_only() {
 fn set_cutout_keeps_the_key_in_range() {
     let project = Project {
         layers: vec![Layer {
-            clips: vec![video()],
+            clips: vec![Arc::new(video())],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "p")
