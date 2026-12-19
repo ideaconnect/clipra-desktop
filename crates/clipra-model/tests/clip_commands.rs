@@ -2,7 +2,7 @@
 //! and replace media (#15), through the undo history.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::*;
 
@@ -27,7 +27,7 @@ fn video(id: &str, start: i64, duration: i64, in_point: i64) -> Clip {
 
 fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(id)
     }
 }
@@ -68,10 +68,10 @@ fn project() -> Project {
             ),
             Layer::new("L3"),
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["sunset".into(), "cap".into()],
-        }],
+        })],
         ..Project::new("p", "Lisbon weekend")
     }
 }
@@ -150,10 +150,10 @@ fn captioned() -> Project {
                 ],
             ),
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["talk".into(), "c0".into(), "c1".into(), "c2".into()],
-        }],
+        })],
         ..Project::new("p", "Lisbon talk")
     }
 }
@@ -362,10 +362,10 @@ fn a_left_part_without_words_goes() {
                 )],
             ),
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["talk".into(), "lw".into()],
-        }],
+        })],
         ..Project::new("p", "LeftWordless")
     };
     let edited = apply_and_check_inverse_on(
@@ -401,10 +401,10 @@ fn a_group_left_with_one_clip_goes() {
                 )],
             ),
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["talk".into(), "c".into()],
-        }],
+        })],
         ..Project::new("p", "OneLeft")
     };
     let edited = apply_and_check_inverse_on(
@@ -554,9 +554,12 @@ fn a_word_right_on_the_new_edge_goes_with_one_side_only() {
 #[test]
 fn trim_leaves_a_wordless_caption_and_a_plain_clip_as_they_were() {
     let mut project = captioned();
-    project.layers[1]
-        .clips
-        .push(caption_with_words("w", 16 * SEC, 17 * SEC, vec![]));
+    project.layers[1].clips.push(Arc::new(caption_with_words(
+        "w",
+        16 * SEC,
+        17 * SEC,
+        vec![],
+    )));
     project.layers.push(layer(
         "L3",
         vec![Clip {
@@ -634,7 +637,7 @@ fn freeze_frame_cuts_the_captions_and_keeps_the_later_ones_on_their_words() {
 #[test]
 fn freeze_frame_keeps_the_right_parts_words_for_edit_by_text() {
     let mut project = captioned();
-    project.transcripts.push(Transcript::new(
+    project.transcripts.push(Arc::new(Transcript::new(
         "talk",
         "en",
         vec![
@@ -645,7 +648,7 @@ fn freeze_frame_keeps_the_right_parts_words_for_edit_by_text() {
             Word::new("Finally", 3_000_000, 3_900_000),
             Word::new("here", 3_900_000, 4_600_000),
         ],
-    ));
+    )));
     let edited = apply_and_check_inverse_on(freeze_talk(), project);
 
     let mut transcript_ids: Vec<&str> = edited
@@ -803,16 +806,16 @@ fn freeze_frame_is_refused_when_its_captions_are_locked() {
 #[test]
 fn freeze_frame_moves_a_later_clips_own_captions_with_it() {
     let mut project = captioned();
-    project.layers[1].clips.push(caption_with_words(
+    project.layers[1].clips.push(Arc::new(caption_with_words(
         "tc",
         20_500_000,
         21_500_000,
         vec![Word::new("x", 0, 1_000_000)],
-    ));
-    project.links.push(LinkGroup {
+    )));
+    project.links.push(Arc::new(LinkGroup {
         id: "g-tc".into(),
         clip_ids: vec!["tram".into(), "tc".into()],
-    });
+    }));
     let edited = apply_and_check_inverse_on(freeze_talk(), project);
     assert_eq!(21 * SEC, clip(&edited, "tram").start_us);
     assert_eq!(21_500_000, clip(&edited, "tc").start_us);
@@ -823,7 +826,7 @@ fn sunset_as(change: impl Fn(Clip) -> Clip) -> Project {
     let mut project = project();
     for c in project.layers.iter_mut().flat_map(|l| &mut l.clips) {
         if c.id == "sunset" {
-            *c = change(c.clone());
+            *c = Arc::new(change(Clip::clone(c)));
         }
     }
     project

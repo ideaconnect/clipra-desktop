@@ -97,6 +97,7 @@ pub(super) fn bind(ui: &Rc<Ui>) {
 mod tests {
     use super::*;
     use clipra_model::{EditHistory, Layer, MediaKind, MediaRef, Reason, SetLayerLocked};
+    use std::sync::Arc;
 
     const SEC: i64 = 1_000_000;
 
@@ -113,7 +114,7 @@ mod tests {
         clip.speed.rate = 2.0;
         clip.effects = vec![clipra_model::Effect::new("vivid", 0.8)];
         let mut layer = Layer::new("L1");
-        layer.clips = vec![clip];
+        layer.clips = vec![Arc::new(clip)];
         project.layers = vec![layer];
         let gulls = MediaAsset {
             duration_us: 4 * SEC,

@@ -1,5 +1,7 @@
 //! Mosaic commands (#17). Ported from the mobile `edit/MosaicCommands.kt`.
 
+use std::sync::Arc;
+
 use crate::clip::{Clip, ClipType};
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
@@ -91,7 +93,7 @@ impl EditCommand for AddToMosaic {
         let cells = project.format.layout.cells();
         let main = project.layers.first().expect("a project has a layer");
         if cells <= 1 {
-            let start = main.clips.iter().map(Clip::end_us).max().unwrap_or(0);
+            let start = main.clips.iter().map(|c| c.end_us()).max().unwrap_or(0);
             return AddClip::new(
                 Clip {
                     start_us: start,
@@ -104,7 +106,7 @@ impl EditCommand for AddToMosaic {
         let pictures: Vec<&Clip> = project
             .layers
             .iter()
-            .flat_map(|l| &l.clips)
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
             .filter(|c| is_picture(c.r#type))
             .collect();
         let free = (0..cells).find(|cell| !pictures.iter().any(|c| c.cell == Some(*cell)));

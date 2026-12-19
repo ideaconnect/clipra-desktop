@@ -8,7 +8,10 @@ use crate::project::Project;
 /// Undo and redo with unlimited steps per session. Projects are immutable, so each step keeps the
 /// project before and after a command: undoing restores the one before (the command's inverse)
 /// and redoing the one after. The projects are shared ([`Arc`]), so handing the current one to
-/// the player or the export copies nothing.
+/// the player or the export copies nothing. Inside them, every clip, transcript and link group is
+/// shared too, and a command puts a new one only in place of what it changes, so a step keeps
+/// what its command changed and a copy of the project's lists (8 bytes an item), not a copy of
+/// the whole project (#256).
 #[derive(Clone, Debug)]
 pub struct EditHistory {
     project: Arc<Project>,

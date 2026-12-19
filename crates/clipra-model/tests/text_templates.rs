@@ -1,6 +1,8 @@
 //! The mobile `TextTemplateTest`: text templates (#34), the board's six, saved looks kept and
 //! read back, and `ApplyTextTemplate`.
 
+use std::sync::Arc;
+
 use clipra_model::text_templates::{TextTemplate, TextTemplates};
 use clipra_model::{
     ApplyTextTemplate, Background, Clip, ClipType, EditCommand, Keyframe, Keyframed, Layer,
@@ -38,11 +40,11 @@ fn project() -> Project {
     Project {
         layers: vec![
             Layer {
-                clips: vec![video()],
+                clips: vec![Arc::new(video())],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![overlay(), card()],
+                clips: vec![Arc::new(overlay()), Arc::new(card())],
                 ..Layer::new("L2")
             },
         ],

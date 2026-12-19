@@ -2,6 +2,7 @@
 //! takes along exactly the clips that Delete removes with the selected ones.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::clip::Clip;
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
@@ -55,7 +56,7 @@ impl CopiedClips {
                     .clips
                     .iter()
                     .filter(|c| ids.contains(&c.id))
-                    .map(|c| (layer.id.clone(), c.clone()))
+                    .map(|c| (layer.id.clone(), Clip::clone(c)))
             })
             .collect();
         // A still's frozen_from names the same media as its source.
@@ -81,7 +82,7 @@ impl CopiedClips {
                 .transcripts
                 .iter()
                 .filter(|t| ids.contains(&t.clip_id))
-                .cloned()
+                .map(|t| Transcript::clone(t))
                 .collect(),
             media: project
                 .media
@@ -189,9 +190,11 @@ impl EditCommand for PasteClips {
         }
         edited
             .transcripts
-            .extend(copied.transcripts.iter().map(|t| Transcript {
-                clip_id: ids[t.clip_id.as_str()].clone(),
-                ..t.clone()
+            .extend(copied.transcripts.iter().map(|t| {
+                Arc::new(Transcript {
+                    clip_id: ids[t.clip_id.as_str()].clone(),
+                    ..t.clone()
+                })
             }));
         // Not `with_asset`: for media the project has, that would put the copy's link back.
         for media in &copied.media {

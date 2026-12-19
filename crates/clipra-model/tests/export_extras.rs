@@ -2,6 +2,7 @@
 //! project as OpenTimelineIO.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use clipra_model::export::otio::Otio;
 use clipra_model::export::*;
@@ -91,24 +92,24 @@ fn project() -> Project {
     project.layers = vec![
         Layer {
             clips: vec![
-                media_clip(
+                Arc::new(media_clip(
                     "a",
                     ClipType::Video,
                     0,
                     4 * SEC,
                     MediaRef::new("tram", 2 * SEC, 6 * SEC),
-                ),
-                b,
+                )),
+                Arc::new(b),
             ],
             ..Layer::new("base")
         },
         Layer {
-            clips: vec![title, caption],
+            clips: vec![Arc::new(title), Arc::new(caption)],
             ..Layer::new("words")
         },
         Layer {
             muted: true,
-            clips: vec![vo],
+            clips: vec![Arc::new(vo)],
             ..Layer::new("voice")
         },
     ];

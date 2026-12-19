@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use crate::caption_text::CaptionText;
 use crate::captions::CaptionSpec;
@@ -19,7 +20,7 @@ impl Project {
         let mut captions: Vec<&Clip> = self
             .layers
             .iter()
-            .flat_map(|l| &l.clips)
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
             .filter(|c| {
                 c.r#type == ClipType::Caption
                     && c.caption.as_ref().is_none_or(|s| s.language.is_empty())
@@ -69,7 +70,11 @@ impl Project {
     /// first.
     pub fn translated_caption_languages(&self) -> Vec<String> {
         let mut languages: Vec<String> = Vec::new();
-        for clip in self.layers.iter().flat_map(|l| &l.clips) {
+        for clip in self
+            .layers
+            .iter()
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
+        {
             if let Some(language) = clip.caption.as_ref().map(|c| &c.language)
                 && !language.is_empty()
                 && !languages.contains(language)
@@ -99,7 +104,7 @@ impl Project {
         let mut captions: Vec<&Clip> = self
             .layers
             .iter()
-            .flat_map(|l| &l.clips)
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
             .filter(|c| {
                 c.r#type == ClipType::Caption
                     && c.caption.as_ref().map_or("", |s| s.language.as_str()) == language
@@ -199,10 +204,15 @@ impl EditCommand for TranslateCaptions {
                 .iter()
                 .filter_map(|id| copy_of.get(id.as_str()).map(|c| c.to_string()))
                 .collect();
-            group.clip_ids.extend(added);
+            if !added.is_empty() {
+                Arc::make_mut(group).clip_ids.extend(added);
+            }
         }
         let layer = Layer {
-            clips: copies.iter().map(|(_, copy)| copy.clone()).collect(),
+            clips: copies
+                .iter()
+                .map(|(_, copy)| Arc::new(copy.clone()))
+                .collect(),
             ..Layer::new(self.new_id.next())
         };
         edited.layers.push(layer);
@@ -233,6 +243,7 @@ impl EditCommand for ShowCaptionLanguage {
                 .clips
                 .iter()
                 .filter(|c| c.r#type == ClipType::Caption)
+                .map(Arc::as_ref)
                 .collect();
             if captions.is_empty() || captions.len() != layer.clips.len() {
                 continue;

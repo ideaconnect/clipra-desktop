@@ -1,6 +1,8 @@
 //! The mobile `TransformCommandsTest`: where a clip sits (#19), how it blends (#20) and its sound
 //! (#36).
 
+use std::sync::Arc;
+
 use clipra_model::*;
 
 fn clip() -> Clip {
@@ -14,7 +16,7 @@ fn clip() -> Clip {
 fn project() -> Project {
     Project {
         layers: vec![Layer {
-            clips: vec![clip()],
+            clips: vec![Arc::new(clip())],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "p")

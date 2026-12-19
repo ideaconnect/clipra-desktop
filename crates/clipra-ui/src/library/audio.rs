@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use clipra_engine::import::inspect;
 use clipra_engine::jobs::Priority;
@@ -47,7 +48,7 @@ pub(crate) fn sounds(project: &Project) -> Vec<Sound> {
         .iter()
         .rev()
         .flat_map(|layer| {
-            let mut clips: Vec<&Clip> = layer.clips.iter().collect();
+            let mut clips: Vec<&Clip> = layer.clips.iter().map(Arc::as_ref).collect();
             clips.sort_by_key(|c| c.start_us);
             clips
         })
@@ -422,7 +423,7 @@ pub(super) fn bind(s: &LibraryState<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::{AudioSettings, Layer, MediaKind};
+    use clipra_model::{AudioSettings, Layer, MediaKind, shared};
 
     fn asset(id: &str, name: &str, kind: MediaKind, recorded: bool) -> MediaAsset {
         let mut asset = MediaAsset::new(id, format!("file:///{id}"), kind);
@@ -454,7 +455,7 @@ mod tests {
         ];
         let layer = |id: &str, clips: Vec<Clip>| {
             let mut layer = Layer::new(id);
-            layer.clips = clips;
+            layer.clips = shared(clips);
             layer
         };
         let mut voice = clip("voice", ClipType::Audio, 14_000_000, 9_000_000);

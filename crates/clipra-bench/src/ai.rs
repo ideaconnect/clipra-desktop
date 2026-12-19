@@ -3,6 +3,7 @@
 //! ONNX Runtime), each on its default device (ADR 0005).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ pub fn captions(models: &Path, media_dir: &Path, cache: &MediaCache) -> Result<(
     let mut project = Project::new("bench-captions", "Bench captions");
     project.media = vec![asset];
     project.layers = vec![Layer {
-        clips: vec![clip],
+        clips: vec![Arc::new(clip)],
         ..Layer::new("L1")
     }];
     let request = TranscribeRequest {

@@ -515,6 +515,7 @@ mod tests {
         MediaKind, MediaRef, MoveClip, Project, ReplaceMedia, SetLayerLocked, SetSpeed,
         SetStabilize, Speed, SplitClip, Stabilization, TrimClip,
     };
+    use std::sync::Arc;
 
     fn clip(effects: &[&str]) -> Clip {
         let mut clip = Clip::new("c", ClipType::Video, 0, 3_000_000);
@@ -724,7 +725,7 @@ mod tests {
         clip.source = Some(MediaRef::new("m", 0, 3_000_000));
         let mut project = Project::new("p", "Project");
         let mut layer = Layer::new("L1");
-        layer.clips = vec![clip.clone()];
+        layer.clips = vec![Arc::new(clip.clone())];
         project.layers = vec![layer];
 
         let panel = crate::masks::shown_effect(&clip, None, Some("blur"));
@@ -906,7 +907,7 @@ mod tests {
         let mut project = Project::new("lisbon", "lisbon");
         project.media = vec![video("talk"), video("walk")];
         let mut layer = Layer::new("L1");
-        layer.clips = vec![clip.clone()];
+        layer.clips = vec![Arc::new(clip.clone())];
         project.layers = vec![layer];
 
         let mut state = FollowState::default();

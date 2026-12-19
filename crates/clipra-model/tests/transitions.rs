@@ -3,8 +3,9 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use clipra_model::shared;
 use clipra_model::transitions::Transitions;
 use clipra_model::*;
 
@@ -18,7 +19,7 @@ fn clip(id: &str, start: i64, length: i64, r#type: ClipType) -> Clip {
 
 fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(id)
     }
 }
@@ -533,8 +534,8 @@ fn a_transition_follows_its_clips_and_is_fitted_to_them() {
     // a gets a second shorter and b moves up with it; b is now 0.3 s long.
     let mut after = before.clone();
     after.layers[0].clips = vec![
-        clip("a", 0, 3 * SEC, ClipType::Video),
-        clip("b", 3 * SEC, 300_000, ClipType::Photo),
+        Arc::new(clip("a", 0, 3 * SEC, ClipType::Video)),
+        Arc::new(clip("b", 3 * SEC, 300_000, ClipType::Photo)),
     ];
     let kept = after.keep_transitions_on_their_cuts(&before);
     assert_eq!(1, kept.transitions.len());

@@ -954,16 +954,16 @@ mod tests {
             layers: vec![
                 Layer {
                     clips: vec![
-                        clip("shaky", "shaky", ClipType::Video, true),
-                        clip("plain", "plain", ClipType::Video, false),
-                        clip("known", "known", ClipType::Video, true),
+                        Arc::new(clip("shaky", "shaky", ClipType::Video, true)),
+                        Arc::new(clip("plain", "plain", ClipType::Video, false)),
+                        Arc::new(clip("known", "known", ClipType::Video, true)),
                     ],
                     ..Layer::new("L1")
                 },
                 Layer {
                     clips: vec![
-                        clip("photo", "photo", ClipType::Photo, true),
-                        clip("shaky again", "shaky", ClipType::Video, true),
+                        Arc::new(clip("photo", "photo", ClipType::Photo, true)),
+                        Arc::new(clip("shaky again", "shaky", ClipType::Video, true)),
                     ],
                     ..Layer::new("L2")
                 },
@@ -1030,7 +1030,7 @@ mod tests {
         project.media.push(video("gone"));
         project.layers[1]
             .clips
-            .push(clip("gone", "gone", ClipType::Video, true));
+            .push(Arc::new(clip("gone", "gone", ClipType::Video, true)));
 
         // One worker, held, so what is asked for waits in the queue.
         let jobs = Jobs::new(1);

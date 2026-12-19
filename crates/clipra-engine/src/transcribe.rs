@@ -493,6 +493,7 @@ impl SampleSource for ClipSound {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn a_full_chunk_is_cut_in_its_quietest_half_second_near_the_end() {
@@ -561,14 +562,14 @@ mod tests {
         ];
         project.layers = vec![Layer {
             clips: vec![
-                clip("plain", "m", None, None),
-                clip("cleaned", "m", Some(half), None),
-                clip("default", "m", Some(VoiceCleanup::default()), None),
-                clip("waiting", "m", Some(waiting), None),
-                clip("gated", "m", Some(half), Some(0.4)),
-                clip("noise", "m", None, Some(0.6)),
-                clip("silent", "s", Some(half), None),
-                clip("gone", "g", Some(half), None),
+                Arc::new(clip("plain", "m", None, None)),
+                Arc::new(clip("cleaned", "m", Some(half), None)),
+                Arc::new(clip("default", "m", Some(VoiceCleanup::default()), None)),
+                Arc::new(clip("waiting", "m", Some(waiting), None)),
+                Arc::new(clip("gated", "m", Some(half), Some(0.4))),
+                Arc::new(clip("noise", "m", None, Some(0.6))),
+                Arc::new(clip("silent", "s", Some(half), None)),
+                Arc::new(clip("gone", "g", Some(half), None)),
             ],
             ..Layer::new("L1")
         }];

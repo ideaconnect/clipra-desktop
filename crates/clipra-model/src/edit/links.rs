@@ -4,6 +4,7 @@
 //! Ported from the mobile `edit/Links.kt`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
 use crate::edit::edit_command::{EditRejected, Reason, rejected};
@@ -110,7 +111,7 @@ impl Project {
                 if start < 0 {
                     return rejected(Reason::OutOfRange);
                 }
-                clip.start_us = start;
+                Arc::make_mut(clip).start_us = start;
             }
             layer.clips.sort_by_key(|c| c.start_us);
             if layer.clips.windows(2).any(|w| w[0].overlaps(&w[1])) {
@@ -168,7 +169,11 @@ impl Project {
             layer.clips.retain(|c| !clip_ids.contains(&c.id));
         }
         for group in &mut self.links {
-            group.clip_ids.retain(|id| !clip_ids.contains(id));
+            if group.clip_ids.iter().any(|id| clip_ids.contains(id)) {
+                Arc::make_mut(group)
+                    .clip_ids
+                    .retain(|id| !clip_ids.contains(id));
+            }
         }
         self.links.retain(|g| g.clip_ids.len() > 1);
         self.transcripts.retain(|t| !clip_ids.contains(&t.clip_id));
@@ -180,7 +185,7 @@ impl Project {
         for layer in &mut self.layers {
             for clip in &mut layer.clips {
                 if clip.id == updated.id {
-                    *clip = updated.clone();
+                    *clip = Arc::new(updated.clone());
                 }
             }
         }
@@ -188,10 +193,10 @@ impl Project {
     }
 
     pub(crate) fn add_link(mut self, group_id: String, clip_ids: Vec<String>) -> Project {
-        self.links.push(LinkGroup {
+        self.links.push(Arc::new(LinkGroup {
             id: group_id,
             clip_ids,
-        });
+        }));
         self
     }
 

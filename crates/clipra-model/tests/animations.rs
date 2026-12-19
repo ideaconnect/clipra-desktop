@@ -1,6 +1,8 @@
 //! The mobile `AnimationsTest`: animations (#33), what clips and text do at each moment, and
 //! `SetAnimation` and `SplitClip` on animated clips.
 
+use std::sync::Arc;
+
 use clipra_model::animations::{Animations, Motion, TextMotion};
 use clipra_model::{
     Animation, Clip, ClipType, EditCommand, Layer, MediaRef, Project, SetAnimation, SplitClip,
@@ -139,11 +141,11 @@ fn clips_are_animated_and_split_keeps_each_end() {
     let project = Project {
         layers: vec![
             Layer {
-                clips: vec![media_clip("v", ClipType::Video, 4 * SEC)],
+                clips: vec![Arc::new(media_clip("v", ClipType::Video, 4 * SEC))],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![media_clip("m", ClipType::Audio, SEC)],
+                clips: vec![Arc::new(media_clip("m", ClipType::Audio, SEC))],
                 ..Layer::new("L2")
             },
         ],
@@ -273,7 +275,7 @@ fn a_split_keeps_each_ends_length() {
     };
     let project = Project {
         layers: vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "Lengths")

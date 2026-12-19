@@ -88,7 +88,7 @@ fn project(background: Background, layout: Layout, cell: Option<i32>) -> Project
     project
         .media
         .push(MediaAsset::new("wide", "file://wide", MediaKind::Photo));
-    project.layers[0].clips.push(Clip {
+    project.layers[0].clips.push(Arc::new(Clip {
         source: Some(MediaRef::new("wide", 0, 0)),
         cell,
         transform: Keyframed::new(Transform {
@@ -96,7 +96,7 @@ fn project(background: Background, layout: Layout, cell: Option<i32>) -> Project
             ..Transform::default()
         }),
         ..Clip::new("photo", ClipType::Photo, 0, 1_000_000)
-    });
+    }));
     project
 }
 
@@ -241,7 +241,7 @@ fn the_fill_follows_the_clips_flip_and_turn() {
     let Some(gpu) = gpu() else { return };
     let turned = |rotation: f32, flip_horizontal: bool, flip_vertical: bool| {
         let mut project = project(Background::Blur, Layout::Single, None);
-        project.layers[0].clips[0].transform = Keyframed::new(Transform {
+        Arc::make_mut(&mut project.layers[0].clips[0]).transform = Keyframed::new(Transform {
             fit: Fit::Fit,
             rotation,
             flip_horizontal,
@@ -307,7 +307,8 @@ fn a_picture_that_covers_the_frame_draws_as_on_black() {
     let Some(gpu) = gpu() else { return };
     let filled = |background| {
         let mut project = project(background, Layout::Single, None);
-        project.layers[0].clips[0].transform = Keyframed::new(Transform::default());
+        Arc::make_mut(&mut project.layers[0].clips[0]).transform =
+            Keyframed::new(Transform::default());
         render_once(gpu, &drawn(&project, 270, 480), 500_000)
     };
     assert_similar(

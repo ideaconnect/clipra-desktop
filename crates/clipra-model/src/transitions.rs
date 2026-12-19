@@ -1,6 +1,7 @@
 //! Transition ids, easing, the cuts between clips and the keep-on-cut rule (#26, #218).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
 use crate::kotlin::coerce_in;
@@ -126,7 +127,12 @@ impl Project {
     pub fn cuts(&self) -> Vec<Cut<'_>> {
         let mut cuts = Vec::new();
         for layer in &self.layers {
-            let mut clips: Vec<&Clip> = layer.clips.iter().filter(|c| has_picture(c)).collect();
+            let mut clips: Vec<&Clip> = layer
+                .clips
+                .iter()
+                .filter(|c| has_picture(c))
+                .map(Arc::as_ref)
+                .collect();
             clips.sort_by_key(|c| c.start_us);
             for pair in clips.windows(2) {
                 let (a, b) = (pair[0], pair[1]);

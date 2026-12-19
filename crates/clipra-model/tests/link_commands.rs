@@ -1,6 +1,7 @@
 //! The mobile `LinkCommandsTest`: the Linked tool (#184) makes and breaks links.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use clipra_model::*;
 
@@ -15,7 +16,7 @@ fn clip(id: &str, start: i64, r#type: ClipType) -> Clip {
 
 fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(id)
     }
 }
@@ -35,7 +36,7 @@ fn project() -> Project {
             layer("L2", vec![clip("sound", 0, ClipType::Audio)]),
             layer("L3", vec![clip("music", 4 * SEC, ClipType::Audio)]),
         ],
-        links: vec![group("g", &["video", "sound"])],
+        links: vec![Arc::new(group("g", &["video", "sound"]))],
         ..Project::new("p", "p")
     }
 }
@@ -82,6 +83,6 @@ fn linking_joins_the_clips_either_is_linked_with() {
         .ids(|| "new".to_string())
         .apply(&alone)
         .unwrap();
-    assert_eq!(vec![group("new", &["music", "sound"])], paired.links);
+    assert_eq!(shared([group("new", &["music", "sound"])]), paired.links);
     assert!(LinkClips::new("video", "video").apply(&project()).is_err());
 }

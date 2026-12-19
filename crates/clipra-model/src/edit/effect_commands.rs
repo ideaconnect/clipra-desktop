@@ -4,6 +4,7 @@
 //! Ported from the mobile `edit/EffectCommands.kt`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType, Effect, Mask};
 use crate::edit::edit_command::{EditCommand, EditRejected, Reason, rejected};
@@ -65,7 +66,7 @@ impl EditCommand for ApplyFilterToAll {
         for layer in edited.layers.iter_mut().filter(|l| !l.locked) {
             for clip in &mut layer.clips {
                 if clip.takes_filters() {
-                    *clip = clip.with_filter(self.r#type.as_deref(), self.strength);
+                    *clip = Arc::new(clip.with_filter(self.r#type.as_deref(), self.strength));
                 }
             }
         }

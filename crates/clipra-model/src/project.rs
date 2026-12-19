@@ -4,6 +4,8 @@
 //!
 //! `layers` go from the bottom up: `layers[0]` is L1, and higher layers cover lower ones.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::clip::{Clip, ClipType, Fit, MediaRef};
@@ -31,10 +33,13 @@ pub struct Project {
     pub media: Vec<MediaAsset>,
     #[serde(default)]
     pub transitions: Vec<Transition>,
+    /// Shared between the projects of the undo history: a command that changes a group puts a
+    /// new one in its place ([`Arc::make_mut`]).
     #[serde(default)]
-    pub links: Vec<LinkGroup>,
+    pub links: Vec<Arc<LinkGroup>>,
+    /// Shared between the projects of the undo history, as [`Self::links`].
     #[serde(default)]
-    pub transcripts: Vec<Transcript>,
+    pub transcripts: Vec<Arc<Transcript>>,
     /// How Auto captions turns transcripts into captions (#44, #45).
     #[serde(default, rename = "captionOptions")]
     pub caption_options: CaptionOptions,
@@ -74,7 +79,7 @@ impl Project {
     pub fn duration_us(&self) -> i64 {
         self.layers
             .iter()
-            .map(|layer| layer.clips.iter().map(Clip::end_us).max().unwrap_or(0))
+            .map(|layer| layer.clips.iter().map(|c| c.end_us()).max().unwrap_or(0))
             .max()
             .unwrap_or(0)
     }
@@ -151,9 +156,15 @@ impl Project {
                 .clips
                 .iter()
                 .find(|c| c.id == clip_id)
-                .map(|c| (layer, c))
+                .map(|c| (layer, &**c))
         })
     }
+}
+
+/// `items`, each shared on its own: the shape of [`Layer::clips`], [`Project::transcripts`] and
+/// [`Project::links`].
+pub fn shared<T>(items: impl IntoIterator<Item = T>) -> Vec<Arc<T>> {
+    items.into_iter().map(Arc::new).collect()
 }
 
 /// A generic layer: any content can go on it, and every layer plays sound. Layers only have
@@ -167,8 +178,11 @@ pub struct Layer {
     pub muted: bool,
     #[serde(default)]
     pub locked: bool,
+    /// Shared between the projects of the undo history, so that a step keeps only the clips its
+    /// command changed: a command puts a new clip in place of the one it changes
+    /// ([`Arc::make_mut`]) and leaves the others as they are.
     #[serde(default)]
-    pub clips: Vec<Clip>,
+    pub clips: Vec<Arc<Clip>>,
 }
 
 impl Layer {

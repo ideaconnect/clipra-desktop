@@ -2,6 +2,7 @@
 //! and GPU state are its own and a crash costs only its rows).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -189,7 +190,7 @@ fn cutout_project(paths: &Paths, resolution: Resolution) -> Result<Project> {
         false,
         14_000_000,
     )?;
-    let person = &mut project.layers[1].clips[0];
+    let person = Arc::make_mut(&mut project.layers[1].clips[0]);
     person.transform.value = Default::default();
     person.cutout = Some(Cutout::default());
     Ok(project)

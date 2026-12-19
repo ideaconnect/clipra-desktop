@@ -3,7 +3,7 @@
 //! documents written here are the same JSON trees.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::*;
 use serde_json::Value;
@@ -62,10 +62,10 @@ fn lisbon() -> Project {
     asset.has_audio = true;
 
     let mut l1 = Layer::new("L1");
-    l1.clips.push(video);
+    l1.clips.push(Arc::new(video));
     let mut l2 = Layer::new("L2");
     l2.muted = true;
-    l2.clips.push(text);
+    l2.clips.push(Arc::new(text));
 
     Project {
         format: Format {
@@ -78,18 +78,18 @@ fn lisbon() -> Project {
         media: vec![asset],
         layers: vec![l1, l2],
         transitions: vec![Transition::new("tr1", "L1", 9_200_000, "dissolve")],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["c1".into(), "t1".into()],
-        }],
-        transcripts: vec![Transcript::new(
+        })],
+        transcripts: vec![Arc::new(Transcript::new(
             "c1",
             "en",
             vec![
                 Word::new("We", 0, 200_000),
                 Word::with("um", 200_000, 500_000, 0.6, WordKind::Filler),
             ],
-        )],
+        ))],
         ..Project::new("p1", "Lisbon weekend")
     }
 }

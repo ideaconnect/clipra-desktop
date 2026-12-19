@@ -1,6 +1,7 @@
 //! The export's time left follows the work, so photos and 4K video each count (#183). Ported
 //! from the mobile `ExportWorkTest`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clipra_model::export::work::{ExportClock, ExportWork, TimeLeft};
@@ -27,13 +28,18 @@ fn asset(id: &str, uri: &str, kind: MediaKind, width: i32, height: i32) -> Media
 fn project() -> Project {
     let mut layer = Layer::new("L1");
     layer.clips = vec![
-        clip("still", ClipType::Photo, 0, MediaRef::new("photo", 0, 0)),
-        clip(
+        Arc::new(clip(
+            "still",
+            ClipType::Photo,
+            0,
+            MediaRef::new("photo", 0, 0),
+        )),
+        Arc::new(clip(
             "talk",
             ClipType::Video,
             10 * SEC,
             MediaRef::new("uhd", 0, 10 * SEC),
-        ),
+        )),
     ];
     Project {
         media: vec![
@@ -154,12 +160,12 @@ fn nothing_is_shown_until_the_export_is_under_way() {
 /// as the issue's own check stood in for with `TimeLeft::new(|p| p)`.
 fn photo_project() -> Project {
     let mut layer = Layer::new("L1");
-    layer.clips = vec![clip(
+    layer.clips = vec![Arc::new(clip(
         "still",
         ClipType::Photo,
         0,
         MediaRef::new("photo", 0, 0),
-    )];
+    ))];
     Project {
         media: vec![asset("photo", "content://1", MediaKind::Photo, 4000, 3000)],
         layers: vec![layer],

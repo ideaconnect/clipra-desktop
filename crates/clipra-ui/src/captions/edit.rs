@@ -705,6 +705,7 @@ mod tests {
     };
 
     use super::*;
+    use std::sync::Arc;
 
     fn word(text: &str, start: i64, confidence: f32) -> Word {
         Word::with(text, start, start + 400_000, confidence, WordKind::Word)
@@ -723,30 +724,30 @@ mod tests {
         source.source = Some(clipra_model::MediaRef::new("m", 0, 10_000_000));
         project.layers = vec![
             Layer {
-                clips: vec![source],
+                clips: vec![Arc::new(source)],
                 ..Layer::new("L1")
             },
             Layer {
                 clips: vec![
-                    caption(
+                    Arc::new(caption(
                         "c1",
                         0,
                         vec![word("We", 0, 0.9), word("finally", 500_000, 0.3)],
-                    ),
-                    caption(
+                    )),
+                    Arc::new(caption(
                         "c2",
                         3_000_000,
                         vec![word("made", 0, 0.9), word("it", 500_000, 0.2)],
-                    ),
+                    )),
                 ],
                 ..Layer::new("L2")
             },
         ];
-        project.links = vec![LinkGroup {
+        project.links = vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["src".into(), "c1".into(), "c2".into()],
-        }];
-        project.transcripts = vec![Transcript::new("src", "en", Vec::new())];
+        })];
+        project.transcripts = vec![Arc::new(Transcript::new("src", "en", Vec::new()))];
         project
     }
 

@@ -3,7 +3,7 @@
 //! and `ImportCaptions`. Its .srt tests are in `srt.rs`.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::caption_text::CaptionText;
 use clipra_model::srt::{Cue, Srt};
@@ -117,24 +117,28 @@ fn project() -> Project {
     Project {
         layers: vec![
             Layer {
-                clips: vec![Clip {
+                clips: vec![Arc::new(Clip {
                     source: Some(MediaRef::new("m", 0, 20 * SEC)),
                     ..Clip::new("v", ClipType::Video, 0, 20 * SEC)
-                }],
+                })],
                 ..Layer::new("L1")
             },
             Layer {
                 clips: vec![
-                    caption("c1", 6 * SEC, "Tomorrow we take the tram up to Alfama"),
-                    caption("c2", 15 * SEC, "and then the train"),
+                    Arc::new(caption(
+                        "c1",
+                        6 * SEC,
+                        "Tomorrow we take the tram up to Alfama",
+                    )),
+                    Arc::new(caption("c2", 15 * SEC, "and then the train")),
                 ],
                 ..Layer::new("L2")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["v".into(), "c1".into(), "c2".into()],
-        }],
+        })],
         ..Project::new("p", "Lisbon")
     }
 }

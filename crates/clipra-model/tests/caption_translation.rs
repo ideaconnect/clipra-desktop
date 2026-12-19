@@ -34,25 +34,25 @@ fn project() -> Project {
     Project {
         layers: vec![
             Layer {
-                clips: vec![Clip {
+                clips: vec![Arc::new(Clip {
                     source: Some(MediaRef::new("m", 0, 10_000_000)),
                     ..Clip::new("src", ClipType::Video, 0, 10_000_000)
-                }],
+                })],
                 ..Layer::new("L1")
             },
             Layer {
                 clips: vec![
-                    caption("c1", 0, 2_000_000, &["We", "made", "it"]),
-                    caption("c2", 3_000_000, 1_000_000, &["Hello"]),
+                    Arc::new(caption("c1", 0, 2_000_000, &["We", "made", "it"])),
+                    Arc::new(caption("c2", 3_000_000, 1_000_000, &["Hello"])),
                 ],
                 ..Layer::new("L2")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["src".into(), "c1".into(), "c2".into()],
-        }],
-        transcripts: vec![Transcript::new("src", "en", Vec::new())],
+        })],
+        transcripts: vec![Arc::new(Transcript::new("src", "en", Vec::new()))],
         ..Project::new("p", "Lisbon")
     }
 }

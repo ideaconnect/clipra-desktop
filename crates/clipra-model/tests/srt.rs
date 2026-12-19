@@ -2,6 +2,8 @@
 //! reading, and decoding its bytes. The language Save .srt names (`CaptionTranslationTest`) is
 //! tested in `caption_translation.rs`.
 
+use std::sync::Arc;
+
 use clipra_model::srt::{Cue, LegacyEncoding, Srt};
 use clipra_model::*;
 
@@ -41,21 +43,25 @@ fn project() -> Project {
     let mut project = Project::new("p", "Lisbon");
     project.layers = vec![
         Layer {
-            clips: vec![video],
+            clips: vec![Arc::new(video)],
             ..Layer::new("L1")
         },
         Layer {
             clips: vec![
-                caption("c1", 6 * SEC, "Tomorrow we take the tram up to Alfama"),
-                caption("c2", 15 * SEC, "and then the train"),
+                Arc::new(caption(
+                    "c1",
+                    6 * SEC,
+                    "Tomorrow we take the tram up to Alfama",
+                )),
+                Arc::new(caption("c2", 15 * SEC, "and then the train")),
             ],
             ..Layer::new("L2")
         },
     ];
-    project.links = vec![LinkGroup {
+    project.links = vec![Arc::new(LinkGroup {
         id: "g".into(),
         clip_ids: vec!["v".into(), "c1".into(), "c2".into()],
-    }];
+    })];
     project
 }
 

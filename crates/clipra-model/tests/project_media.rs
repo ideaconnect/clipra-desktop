@@ -1,6 +1,8 @@
 //! The mobile `ProjectMediaTest`: imported media joining a project (#214), the same content
 //! again taking the new link.
 
+use std::sync::Arc;
+
 use clipra_model::*;
 
 const SEC: i64 = 1_000_000;
@@ -45,19 +47,19 @@ fn project() -> Project {
     project.media = vec![tram(), stamp()];
     project.layers = vec![
         Layer {
-            clips: vec![clip(
+            clips: vec![Arc::new(clip(
                 "tram-a",
                 ClipType::Video,
                 MediaRef::new("tram", 0, 6 * SEC),
-            )],
+            ))],
             ..Layer::new("L1")
         },
         Layer {
-            clips: vec![clip(
+            clips: vec![Arc::new(clip(
                 "stamp-a",
                 ClipType::Photo,
                 MediaRef::new("stamp", 0, 0),
-            )],
+            ))],
             ..Layer::new("L2")
         },
     ];

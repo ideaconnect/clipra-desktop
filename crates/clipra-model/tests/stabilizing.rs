@@ -1,6 +1,8 @@
 //! The mobile `StabilizingTest`: video stabilization's arithmetic (#54), steadier, pans kept and
 //! never an edge showing, and `SetStabilize`.
 
+use std::sync::Arc;
+
 use clipra_model::face_tracking::FaceBox;
 use clipra_model::stabilizing::{CameraStep, Correction, Stabilized, Stabilizing};
 
@@ -260,7 +262,7 @@ fn only_video_clips_are_steadied() {
     };
     let project = Project {
         layers: vec![Layer {
-            clips: vec![video, photo],
+            clips: vec![Arc::new(video), Arc::new(photo)],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "Shaky")

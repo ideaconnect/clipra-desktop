@@ -11,6 +11,7 @@ use std::sync::Arc;
 use clipra_engine::render::{MediaResolver, Picture, ProjectRender, RenderSource, RenderTimeline};
 use clipra_model::animations::TextMotion;
 use clipra_model::cube_lut::Luts;
+use clipra_model::shared;
 use clipra_model::{
     Animation, BlendMode, CaptionSpec, CaptionStyle, CellRect, ChromaKey, Clip, ClipType,
     ColorGrade, Cutout, Easing, Format, FrameRate, Keyframe, Keyframed, Layer, Layout, MediaAsset,
@@ -77,7 +78,7 @@ fn video_clip_of(id: &str, start: i64, media_id: &str) -> Clip {
 
 fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     Layer {
-        clips,
+        clips: shared(clips),
         ..Layer::new(id)
     }
 }
@@ -146,7 +147,7 @@ fn moved(project: &Project, clip_id: &str, start_us: i64, layer_id: &str) -> Pro
     let mut clip = None;
     for layer in &mut moved.layers {
         if let Some(i) = layer.clips.iter().position(|c| c.id == clip_id) {
-            clip = Some(layer.clips.remove(i));
+            clip = Some(Clip::clone(&layer.clips.remove(i)));
         }
     }
     let clip = Clip {
@@ -158,7 +159,7 @@ fn moved(project: &Project, clip_id: &str, start_us: i64, layer_id: &str) -> Pro
         .iter_mut()
         .find(|l| l.id == layer_id)
         .expect("the layer is in the project");
-    target.clips.push(clip);
+    target.clips.push(Arc::new(clip));
     target.clips.sort_by_key(|c| c.start_us);
     moved
 }

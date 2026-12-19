@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::captions::CaptionSpec;
@@ -196,10 +197,10 @@ impl SplitClip {
                 .with_clip_on(&piece_layer.id, &right)?;
             // The transcript is in media time, so the right part keeps the same one (#44).
             if let Some(transcript) = project.transcripts.iter().find(|t| t.clip_id == piece.id) {
-                edited.transcripts.push(Transcript {
+                edited.transcripts.push(Arc::new(Transcript {
                     clip_id: right.id.clone(),
-                    ..transcript.clone()
-                });
+                    ..Transcript::clone(transcript)
+                }));
             }
             for part in [&left, &right] {
                 if part.caption.as_ref().is_some_and(|c| c.words.is_empty()) {
@@ -223,8 +224,12 @@ impl SplitClip {
         }
         if !after.is_empty() {
             for group in &mut edited.links {
-                if pieces.iter().any(|p| group.clip_ids.contains(&p.id)) {
-                    group.clip_ids.retain(|id| !after.contains(id));
+                if pieces.iter().any(|p| group.clip_ids.contains(&p.id))
+                    && group.clip_ids.iter().any(|id| after.contains(id))
+                {
+                    Arc::make_mut(group)
+                        .clip_ids
+                        .retain(|id| !after.contains(id));
                 }
             }
             edited.links.retain(|g| g.clip_ids.len() > 1);
@@ -939,7 +944,7 @@ impl EditCommand for ApplyVoiceCleanupToAll {
                     .and_then(|s| project.asset(&s.media_id))
                     .is_some_and(|a| a.has_audio);
                 if clip.r#type == ClipType::Video && has_audio {
-                    clip.audio.voice_cleanup = fitted;
+                    Arc::make_mut(clip).audio.voice_cleanup = fitted;
                 }
             }
         }
@@ -1012,7 +1017,9 @@ impl EditCommand for SetTranscripts {
         edited
             .transcripts
             .retain(|t| !clips.contains(t.clip_id.as_str()));
-        edited.transcripts.extend(self.transcripts.iter().cloned());
+        edited
+            .transcripts
+            .extend(self.transcripts.iter().cloned().map(Arc::new));
         edited.caption_options = self.options;
         Ok(edited)
     }

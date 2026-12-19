@@ -20,7 +20,7 @@ use clipra_engine::voice_cleaner::VoiceCleaner;
 use clipra_ml::ModelStore;
 use clipra_model::{
     AudioSettings, Clip, ClipType, Layer, LoudnessTargets, MediaAsset, MediaKind, MediaRef,
-    Project, VoiceCleanup, VoiceEngine,
+    Project, VoiceCleanup, VoiceEngine, shared,
 };
 
 /// Long enough for a check that does not wait to have answered.
@@ -146,7 +146,7 @@ fn three_clips_project(tone: &Path, cleanup: Option<VoiceCleanup>) -> Project {
     Project {
         media,
         layers: vec![Layer {
-            clips,
+            clips: shared(clips),
             ..Layer::new("L1")
         }],
         ..Project::new("p", "p")

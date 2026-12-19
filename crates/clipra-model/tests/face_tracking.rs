@@ -1,6 +1,8 @@
 //! The mobile `FaceTrackingTest`: Follow face (#52), the face's path, the mask over the head,
 //! the keyframes it writes, and `FollowFace`.
 
+use std::sync::Arc;
+
 use clipra_model::face_tracking::{FaceBox, FaceSample, FaceTracking, Tile};
 use clipra_model::*;
 
@@ -200,10 +202,10 @@ fn small_faces_are_looked_for_in_tiles_of_the_picture() {
 fn follow_project() -> Project {
     Project {
         layers: vec![Layer {
-            clips: vec![Clip {
+            clips: vec![Arc::new(Clip {
                 source: Some(MediaRef::new("m", 0, 3_000_000)),
                 ..Clip::new("v", ClipType::Video, 1_000_000, 3_000_000)
-            }],
+            })],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "p")

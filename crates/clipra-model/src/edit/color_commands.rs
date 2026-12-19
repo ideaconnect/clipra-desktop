@@ -1,5 +1,7 @@
 //! Colour commands (#28). Ported from the mobile `edit/ColorCommands.kt`.
 
+use std::sync::Arc;
+
 use crate::clip::{Clip, ColorGrade};
 use crate::edit::edit_command::{EditCommand, EditRejected, Reason, rejected};
 use crate::project::Project;
@@ -72,7 +74,7 @@ impl EditCommand for PasteColor {
         for layer in edited.layers.iter_mut().filter(|l| !l.locked) {
             for clip in &mut layer.clips {
                 if clip.id != self.from_clip_id && clip.takes_filters() {
-                    clip.color = grade.clone();
+                    Arc::make_mut(clip).color = grade.clone();
                 }
             }
         }

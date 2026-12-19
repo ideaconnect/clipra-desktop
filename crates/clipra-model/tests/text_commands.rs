@@ -1,6 +1,7 @@
 //! The mobile `TextCommandsTest`: text clips and cards (#31).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use clipra_model::*;
 
@@ -24,11 +25,11 @@ fn project() -> Project {
     Project {
         layers: vec![
             Layer {
-                clips: vec![video()],
+                clips: vec![Arc::new(video())],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![text("title", 0)],
+                clips: vec![Arc::new(text("title", 0))],
                 ..Layer::new("L2")
             },
         ],
@@ -68,12 +69,12 @@ fn text_goes_above_the_pictures_it_shows_with() {
     let mosaic = Project {
         layers: vec![
             Layer {
-                clips: vec![photo("forest", 0)],
+                clips: vec![Arc::new(photo("forest", 0))],
                 ..Layer::new("L1")
             },
             Layer::new("L2"),
             Layer {
-                clips: vec![photo("mountain", 1)],
+                clips: vec![Arc::new(photo("mountain", 1))],
                 ..Layer::new("L3")
             },
             Layer::new("L4"),

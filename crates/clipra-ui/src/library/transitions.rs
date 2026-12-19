@@ -381,6 +381,7 @@ pub(super) fn bind(s: &LibraryState<'_>) {
 mod tests {
     use super::*;
     use clipra_model::{ClipType, Layer};
+    use std::sync::Arc;
 
     fn clip(id: &str, start_s: f64, end_s: f64) -> Clip {
         let start = (start_s * 1e6) as i64;
@@ -393,13 +394,23 @@ mod tests {
         let mut project = Project::new("lisbon", "Lisbon weekend");
         let mut l3 = Layer::new("L3");
         l3.clips = vec![
-            clip("sunset", 0.0, 9.2),
-            clip("tram", 9.2, 11.0),
-            Clip::new("day-two", ClipType::TextCard, 11_000_000, 3_000_000),
-            clip("sintra", 14.0, 21.5),
+            Arc::new(clip("sunset", 0.0, 9.2)),
+            Arc::new(clip("tram", 9.2, 11.0)),
+            Arc::new(Clip::new(
+                "day-two",
+                ClipType::TextCard,
+                11_000_000,
+                3_000_000,
+            )),
+            Arc::new(clip("sintra", 14.0, 21.5)),
         ];
         let mut l1 = Layer::new("L1");
-        l1.clips = vec![Clip::new("guitar", ClipType::Audio, 0, 42_000_000)];
+        l1.clips = vec![Arc::new(Clip::new(
+            "guitar",
+            ClipType::Audio,
+            0,
+            42_000_000,
+        ))];
         project.layers = vec![l1, Layer::new("L2"), l3];
         project
     }

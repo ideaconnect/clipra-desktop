@@ -2,7 +2,7 @@
 //! `SpeedCurve`, and `SplitClip`, `TrimClip` and `FreezeFrame` at a speed.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::speed_curve::SpeedCurve;
 use clipra_model::text_cuts::TokenKind;
@@ -39,30 +39,30 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    video("a", 0, MediaRef::new("v", SEC, 5 * SEC)),
-                    video("b", 4 * SEC, MediaRef::new("v", 0, 2 * SEC)),
+                    Arc::new(video("a", 0, MediaRef::new("v", SEC, 5 * SEC))),
+                    Arc::new(video("b", 4 * SEC, MediaRef::new("v", 0, 2 * SEC))),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![Clip {
+                clips: vec![Arc::new(Clip {
                     source: Some(MediaRef::new("m", 0, 2 * SEC)),
                     ..Clip::new("song", ClipType::Audio, 5 * SEC, 2 * SEC)
-                }],
+                })],
                 ..Layer::new("L2")
             },
             Layer {
-                clips: vec![Clip {
+                clips: vec![Arc::new(Clip {
                     text: Some(TextSpec::new("Lisbon")),
                     ..Clip::new("title", ClipType::Text, 0, 3 * SEC)
-                }],
+                })],
                 ..Layer::new("L3")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["b".into(), "song".into()],
-        }],
+        })],
         ..Project::new("p", "Speed")
     }
 }
@@ -398,15 +398,15 @@ fn captioned() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    video("talk", 10 * SEC, MediaRef::new("talk", 0, 10 * SEC)),
-                    video("tram", 20 * SEC, MediaRef::new("tram", 0, 2 * SEC)),
+                    Arc::new(video("talk", 10 * SEC, MediaRef::new("talk", 0, 10 * SEC))),
+                    Arc::new(video("tram", 20 * SEC, MediaRef::new("tram", 0, 2 * SEC))),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
                 clips: vec![
-                    caption("c0", 10.0, 11.5, &[word("Hi", 0.0, 0.5)]),
-                    caption(
+                    Arc::new(caption("c0", 10.0, 11.5, &[word("Hi", 0.0, 0.5)])),
+                    Arc::new(caption(
                         "c1",
                         11.5,
                         13.0,
@@ -415,22 +415,22 @@ fn captioned() -> Project {
                             word("made", 0.4, 0.8),
                             word("it", 1.2, 1.4),
                         ],
-                    ),
-                    caption(
+                    )),
+                    Arc::new(caption(
                         "c2",
                         13.0,
                         15.0,
                         &[word("Finally", 0.0, 0.9), word("here", 0.9, 1.6)],
-                    ),
+                    )),
                 ],
                 ..Layer::new("L2")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["talk".into(), "c0".into(), "c1".into(), "c2".into()],
-        }],
-        transcripts: vec![Transcript::new(
+        })],
+        transcripts: vec![Arc::new(Transcript::new(
             "talk",
             "en",
             vec![
@@ -441,7 +441,7 @@ fn captioned() -> Project {
                 word("Finally", 3.0, 3.9),
                 word("here", 3.9, 4.6),
             ],
-        )],
+        ))],
         ..Project::new("c", "Interview")
     }
 }
@@ -466,7 +466,13 @@ fn caption(id: &str, start_s: f64, end_s: f64, words: &[Word]) -> Clip {
 
 /// The clips of layer `layer_id`, so the tests can compare them without borrowing `project`.
 fn layer_clips(project: &Project, layer_id: &str) -> Vec<Clip> {
-    project.layer(layer_id).unwrap().clips.clone()
+    project
+        .layer(layer_id)
+        .unwrap()
+        .clips
+        .iter()
+        .map(|c| Clip::clone(c))
+        .collect()
 }
 
 /// Each caption word's text to its start and end on the timeline, in every layer.
@@ -678,10 +684,10 @@ fn the_linked_tool_shifts_another_clips_captions_instead() {
         let mut p = captioned()
             .try_update_layer("L2", |l| l.with_clip(d0.clone()))
             .unwrap();
-        p.links.push(LinkGroup {
+        p.links.push(Arc::new(LinkGroup {
             id: "gd".into(),
             clip_ids: vec!["tram".into(), "d0".into()],
-        });
+        }));
         p
     };
     let linked = LinkClips::new("talk", "tram").apply(&with_d0).unwrap();
@@ -737,7 +743,7 @@ fn auto_captions_on_a_reversed_clip_lists_words_in_play_order() {
         .iter()
         .flat_map(|l| l.clips.iter())
         .filter(|c| c.r#type == ClipType::Caption)
-        .cloned()
+        .map(|c| Clip::clone(c))
         .collect();
     assert!(!caption_clips.is_empty());
     for caption_clip in caption_clips {
@@ -785,18 +791,18 @@ fn a_slow_down_that_would_start_a_caption_before_zero_is_refused() {
         }],
         layers: vec![
             Layer {
-                clips: vec![video("talk", 0, MediaRef::new("v", 0, 10 * SEC))],
+                clips: vec![Arc::new(video("talk", 0, MediaRef::new("v", 0, 10 * SEC)))],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![caption("c0", 0.0, 1.5, &[])],
+                clips: vec![Arc::new(caption("c0", 0.0, 1.5, &[]))],
                 ..Layer::new("L2")
             },
         ],
-        links: vec![LinkGroup {
+        links: vec![Arc::new(LinkGroup {
             id: "g1".into(),
             clip_ids: vec!["talk".into(), "c0".into()],
-        }],
+        })],
         ..Project::new("p2", "Trim")
     };
     let trimmed = TrimClip::new("talk", Edge::Start, SEC)

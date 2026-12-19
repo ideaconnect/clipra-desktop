@@ -268,7 +268,7 @@ fn an_export_before_the_analysis_is_steadied() {
         },
         media: vec![shaken.clone()],
         layers: vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }],
         ..Project::new("stabilizer-export-test", "Stabilizer export test")

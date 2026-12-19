@@ -2,6 +2,7 @@
 //! kept inside.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use clipra_model::geometry::ClipGeometry;
 use clipra_model::reframe::{Follow, Reframe, TitleBox};
@@ -296,7 +297,7 @@ fn subject_x_across_the_copy(
     project.format.background = background;
     project.media = vec![video()];
     project.layers = vec![Layer {
-        clips: vec![clip],
+        clips: vec![Arc::new(clip)],
         ..Layer::new("L1")
     }];
     let samples_map = HashMap::from([("a".to_string(), samples.to_vec())]);
@@ -403,7 +404,7 @@ fn a_followed_blur_clip_keeps_its_crop_and_flip_in_the_copy() {
         project.format.background = background;
         project.media = vec![video()];
         project.layers = vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }];
         project
@@ -475,7 +476,7 @@ fn a_fill_clip_keeps_its_scale_and_crop_in_the_copy() {
     project.format.background = Background::Black;
     project.media = vec![video()];
     project.layers = vec![Layer {
-        clips: vec![clip],
+        clips: vec![Arc::new(clip)],
         ..Layer::new("L1")
     }];
     let moving: Vec<(i64, Option<Point>)> = (0..=40)
@@ -519,7 +520,7 @@ fn the_leash_holds_a_jumping_subject_on_blur_the_same_as_on_black() {
         project.format.background = background;
         project.media = vec![video()];
         project.layers = vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }];
         project
@@ -740,15 +741,15 @@ fn a_copy_in_the_new_format_follows_centres_and_keeps_titles_in() {
     project.media = vec![video()];
     project.layers = vec![
         Layer {
-            clips: vec![follow, other],
+            clips: vec![Arc::new(follow), Arc::new(other)],
             ..Layer::new("L1")
         },
         Layer {
-            clips: vec![pip.clone()],
+            clips: vec![Arc::new(pip.clone())],
             ..Layer::new("L2")
         },
         Layer {
-            clips: vec![title.clone()],
+            clips: vec![Arc::new(title.clone())],
             ..Layer::new("L3")
         },
     ];
@@ -814,7 +815,7 @@ fn project_on(background: Background) -> Project {
     project.format.background = background;
     project.media = vec![video(), photo()];
     project.layers = vec![Layer {
-        clips: vec![video_clip, photo_clip],
+        clips: vec![Arc::new(video_clip), Arc::new(photo_clip)],
         ..Layer::new("L1")
     }];
     project
@@ -975,7 +976,7 @@ fn fit_clips_the_user_placed_keep_their_place() {
     ];
     for clip in variants {
         let mut project = project_on(Background::Blur);
-        project.layers[0].clips[0] = clip.clone();
+        project.layers[0].clips[0] = Arc::new(clip.clone());
         let copy = Reframe::apply(
             &project,
             AspectRatio::Portrait9x16,
@@ -1004,7 +1005,7 @@ fn fit_clips_the_user_placed_keep_their_place() {
         },
     );
     let mut black_project = project_on(Background::Black);
-    black_project.layers[0].clips[0] = colour_fit_clip.clone();
+    black_project.layers[0].clips[0] = Arc::new(colour_fit_clip.clone());
     let black_copy = Reframe::apply(
         &black_project,
         AspectRatio::Portrait9x16,

@@ -66,7 +66,10 @@ fn lock_of(file: &Path) -> Arc<Mutex<()>> {
 }
 
 fn clips(project: &Project) -> impl Iterator<Item = &Clip> {
-    project.layers.iter().flat_map(|l| &l.clips)
+    project
+        .layers
+        .iter()
+        .flat_map(|l| l.clips.iter().map(Arc::as_ref))
 }
 
 /// Whether `clip` plays its media back to front: reversed, at a speed or on a ramp (a held

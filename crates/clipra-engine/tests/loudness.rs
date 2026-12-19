@@ -307,7 +307,7 @@ fn a_cleaned_up_voice_reaches_the_target_from_its_recordings_loudness() {
     let project = Project {
         media: vec![asset.clone()],
         layers: vec![Layer {
-            clips: vec![voice],
+            clips: vec![Arc::new(voice)],
             ..Layer::new("L1")
         }],
         ..Project::new("loudness-windy", "Windy voice")

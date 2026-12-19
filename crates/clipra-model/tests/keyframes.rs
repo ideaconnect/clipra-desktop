@@ -2,6 +2,8 @@
 //! `SetBlend`, `MoveKeyframe`, `SetKeyframeEasing`, `SetMask`, `SplitClip` and `TrimClip` on
 //! keyframed clips.
 
+use std::sync::Arc;
+
 use clipra_model::keyframes::Keyframes;
 use clipra_model::*;
 
@@ -155,10 +157,10 @@ fn project() -> Project {
             ..MediaAsset::new("v", "content://v", MediaKind::Video)
         }],
         layers: vec![Layer {
-            clips: vec![Clip {
+            clips: vec![Arc::new(Clip {
                 source: Some(MediaRef::new("v", 0, 4_000_000)),
                 ..Clip::new("c", ClipType::Video, 2_000_000, 4_000_000)
-            }],
+            })],
             ..Layer::new("L1")
         }],
         ..Project::new("p", "Keyframes")

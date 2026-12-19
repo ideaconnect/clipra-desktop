@@ -768,7 +768,7 @@ pub(crate) fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::{ClipType, Layer, MediaRef};
+    use clipra_model::{ClipType, Layer, MediaRef, shared};
 
     /// The issue's 12 s green-screen take (mobile `CutoutViewModelTest`).
     fn take(id: &str, start_us: i64, cutout: Option<Cutout>) -> Clip {
@@ -787,7 +787,7 @@ mod tests {
         studio.height = 1080;
         project.media = vec![studio];
         let mut layer = Layer::new("L1");
-        layer.clips = clips;
+        layer.clips = shared(clips);
         project.layers = vec![layer];
         project
     }

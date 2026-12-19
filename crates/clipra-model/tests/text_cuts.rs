@@ -1,6 +1,8 @@
 //! The mobile `TextCutsTest`: edit by text (#48), the design's numbers, and the stretches of
 //! the timeline that go (`CutTimeRanges`) with captions, music and overlays kept in sync.
 
+use std::sync::Arc;
+
 use clipra_model::kotlin::round_to_long;
 use clipra_model::text_cuts::{CutChoices, TextCuts, TokenKind};
 use clipra_model::{
@@ -27,7 +29,7 @@ fn clip(id: &str, r#type: ClipType, start: i64, duration: i64, source: Option<Me
 
 fn on(id: &str, clip: Clip) -> Layer {
     Layer {
-        clips: vec![clip],
+        clips: vec![Arc::new(clip)],
         ..Layer::new(id)
     }
 }
@@ -103,8 +105,8 @@ fn project() -> Project {
             on("L4", title),
         ],
         transcripts: vec![
-            Transcript::new("sunset", "en", first),
-            Transcript::new("voice", "en", second),
+            Arc::new(Transcript::new("sunset", "en", first)),
+            Arc::new(Transcript::new("voice", "en", second)),
         ],
         caption_options: CaptionOptions {
             new_layer: true,

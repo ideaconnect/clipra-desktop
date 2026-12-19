@@ -9,8 +9,8 @@
 //! tests skip with a message.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use clipra_engine::cache::MediaCache;
 use clipra_engine::import::file_uri;
@@ -77,7 +77,7 @@ fn project(has_audio: bool) -> Project {
     let mut project = Project::new("p", "Speech");
     project.media = vec![asset];
     project.layers = vec![Layer {
-        clips: vec![voice, rest],
+        clips: vec![Arc::new(voice), Arc::new(rest)],
         ..Layer::new("L1")
     }];
     project
@@ -210,7 +210,7 @@ fn a_cleaned_voice_is_what_gets_transcribed() {
             .expect("the cleaned voice")
             .is_some()
     );
-    let clip = &mut project.layers[0].clips[0];
+    let clip = Arc::make_mut(&mut project.layers[0].clips[0]);
     clip.source = Some(MediaRef::new("speech", 10_000_000, 20_000_000));
     clip.duration_us = 10_000_000;
     clip.audio.voice_cleanup = Some(cleanup);

@@ -1,7 +1,7 @@
 //! The mobile `RelinkMediaTest`: missing media pointed at a file picked to stand for it (#216).
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clipra_model::speed_curve::SpeedCurve;
 use clipra_model::*;
@@ -79,14 +79,14 @@ fn project() -> Project {
         layers: vec![
             Layer {
                 clips: vec![
-                    clip(
+                    Arc::new(clip(
                         "tram-a",
                         ClipType::Video,
                         0,
                         6_500_000,
                         MediaRef::new("tram", 0, 6_500_000),
-                    ),
-                    Clip {
+                    )),
+                    Arc::new(Clip {
                         speed: hero(),
                         effects: vec![Effect::new("vivid", 0.8)],
                         ..clip(
@@ -96,13 +96,13 @@ fn project() -> Project {
                             SpeedCurve::timeline_duration(&hero(), 3_500_000),
                             MediaRef::new("tram", 6_500_000, 10 * SEC),
                         )
-                    },
+                    }),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
                 clips: vec![
-                    Clip {
+                    Arc::new(Clip {
                         speed: Speed {
                             rate: 0.5,
                             reverse: true,
@@ -115,26 +115,26 @@ fn project() -> Project {
                             4 * SEC,
                             MediaRef::new("tram", SEC, 3 * SEC),
                         )
-                    },
-                    clip(
+                    }),
+                    Arc::new(clip(
                         "stamp",
                         ClipType::Photo,
                         5 * SEC,
                         3 * SEC,
                         MediaRef::new("stamp", 0, 0),
-                    ),
+                    )),
                 ],
                 ..Layer::new("L2")
             },
             Layer {
                 locked: true,
-                clips: vec![clip(
+                clips: vec![Arc::new(clip(
                     "music",
                     ClipType::Audio,
                     0,
                     20 * SEC,
                     MediaRef::new("habitat", 5 * SEC, 25 * SEC),
-                )],
+                ))],
                 ..Layer::new("L3")
             },
         ],

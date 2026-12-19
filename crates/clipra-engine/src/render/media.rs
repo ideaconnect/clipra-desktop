@@ -93,7 +93,7 @@ impl CameraMotion {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use clipra_model::stabilizing::Correction;
     use clipra_model::{
@@ -179,7 +179,7 @@ mod tests {
         walk.speed = speed;
         walk.stabilize = Some(Stabilization { strength: 50 });
         let mut layer = Layer::new("L1");
-        layer.clips.push(walk);
+        layer.clips.push(Arc::new(walk));
         Project {
             media: vec![media],
             layers: vec![layer],

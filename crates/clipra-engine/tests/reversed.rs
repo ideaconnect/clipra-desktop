@@ -48,6 +48,7 @@ use clipra_engine::voice_cleaner::VoiceCleaner;
 use clipra_engine::{FrameInput, GpuFrame, TimelineCompositor, read_rgba};
 use clipra_media::{AudioDecoder, Demuxer, MediaError, StreamKind, VideoDecoder, to_rgba};
 use clipra_model::export::VideoCodec;
+use clipra_model::shared;
 use clipra_model::{
     Clip, ClipType, Format, FrameRate, Layer, MediaAsset, MediaKind, MediaRef, Project, Speed,
 };
@@ -317,7 +318,7 @@ fn project_of(assets: Vec<MediaAsset>, layers: Vec<Vec<Clip>>) -> Project {
             .into_iter()
             .enumerate()
             .map(|(i, clips)| Layer {
-                clips,
+                clips: shared(clips),
                 ..Layer::new(format!("L{}", i + 1))
             })
             .collect(),

@@ -3,6 +3,7 @@
 //! generating again replaces. The editor and AI agents (`clipra --mcp`) pick the same clips.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
 use crate::project::Project;
@@ -26,18 +27,27 @@ pub fn sources(project: &Project, listen_to: ListenTo) -> Vec<&Clip> {
             .and_then(|s| project.asset(&s.media_id))
             .is_some_and(|a| a.has_audio)
     };
-    let video = |clip: &&Clip| clip.r#type == ClipType::Video && has_sound(clip);
-    let sound = |clip: &&Clip| clip.r#type == ClipType::Audio && has_sound(clip);
+    let video = |clip: &Clip| clip.r#type == ClipType::Video && has_sound(clip);
+    let sound = |clip: &Clip| clip.r#type == ClipType::Audio && has_sound(clip);
     let layers = project.layers.iter().filter(|l| !l.muted);
     match listen_to {
         ListenTo::MainClips => layers
             .into_iter()
-            .find(|l| l.clips.iter().any(|c| video(&c)))
-            .map(|l| l.clips.iter().filter(video).collect())
+            .find(|l| l.clips.iter().any(|c| video(c)))
+            .map(|l| {
+                l.clips
+                    .iter()
+                    .map(Arc::as_ref)
+                    .filter(|c| video(c))
+                    .collect()
+            })
             .unwrap_or_default(),
-        ListenTo::Voiceover => layers.flat_map(|l| &l.clips).filter(sound).collect(),
+        ListenTo::Voiceover => layers
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
+            .filter(|c| sound(c))
+            .collect(),
         ListenTo::AllTracks => layers
-            .flat_map(|l| &l.clips)
+            .flat_map(|l| l.clips.iter().map(Arc::as_ref))
             .filter(|c| video(c) || sound(c))
             .collect(),
     }
@@ -53,7 +63,7 @@ fn captioned(project: &Project) -> Vec<&Clip> {
     project
         .layers
         .iter()
-        .flat_map(|l| &l.clips)
+        .flat_map(|l| l.clips.iter().map(Arc::as_ref))
         .filter(|c| ids.contains(&c.id) && matches!(c.r#type, ClipType::Video | ClipType::Audio))
         .collect()
 }
@@ -116,17 +126,17 @@ mod tests {
         project.layers = vec![
             Layer {
                 clips: vec![
-                    clip("a", "talk", ClipType::Video),
-                    clip("b", "view", ClipType::Video),
+                    Arc::new(clip("a", "talk", ClipType::Video)),
+                    Arc::new(clip("b", "view", ClipType::Video)),
                 ],
                 ..Layer::new("L1")
             },
             Layer {
-                clips: vec![clip("c", "talk", ClipType::Video)],
+                clips: vec![Arc::new(clip("c", "talk", ClipType::Video))],
                 ..Layer::new("L2")
             },
             Layer {
-                clips: vec![clip("d", "voice", ClipType::Audio)],
+                clips: vec![Arc::new(clip("d", "voice", ClipType::Audio))],
                 ..Layer::new("L3")
             },
         ];
@@ -160,13 +170,13 @@ mod tests {
             ..Clip::new("cap", ClipType::Caption, 0, 2_000_000)
         };
         captioned.layers.push(Layer {
-            clips: vec![caption],
+            clips: vec![Arc::new(caption)],
             ..Layer::new("L4")
         });
-        captioned.links = vec![LinkGroup {
+        captioned.links = vec![Arc::new(LinkGroup {
             id: "g".into(),
             clip_ids: vec!["a".into(), "cap".into()],
-        }];
+        })];
         let main = sources(&captioned, ListenTo::MainClips);
         assert_eq!(1, replacing(&captioned, &main));
         // Listening to the voiceover leaves that caption be.

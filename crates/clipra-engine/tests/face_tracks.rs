@@ -146,7 +146,7 @@ fn exported(portrait: &Path, photo: &Clip, format: Format, name: &str) -> Option
         format,
         media: vec![asset],
         layers: vec![Layer {
-            clips: vec![photo.clone()],
+            clips: vec![Arc::new(photo.clone())],
             ..Layer::new("L1")
         }],
         ..Project::new(name, name)
@@ -402,7 +402,7 @@ fn check_reframe(follow: Follow) {
         format: wide,
         media: vec![asset],
         layers: vec![Layer {
-            clips: vec![clip],
+            clips: vec![Arc::new(clip)],
             ..Layer::new("L1")
         }],
         ..Project::new("reframer-test", "Reframer test")
