@@ -669,6 +669,7 @@ impl EditorVm {
         if cues.is_empty() {
             if from_setup {
                 self.captions.setup.import_failed = true;
+                self.captions.setup.import_locked = false;
                 self.refresh_setup(ui);
             } else {
                 self.say_captions(ui, tr("Couldn't read captions from that file"));
@@ -676,7 +677,21 @@ impl EditorVm {
             return;
         }
         let count = cues.len();
-        if self.edit(ui, ImportCaptions::new(cues)) {
+        let imported = if from_setup {
+            // A lock refuses the edit before the file's captions are thrown away; the setup
+            // says why instead of the editor's toast (#414).
+            match self.try_edit(ui, ImportCaptions::new(cues)) {
+                Ok(()) => true,
+                Err(refused) => {
+                    self.captions.setup.import_refused(refused.reason);
+                    self.refresh_setup(ui);
+                    false
+                }
+            }
+        } else {
+            self.edit(ui, ImportCaptions::new(cues))
+        };
+        if imported {
             if from_setup {
                 state.set_setup_open(false);
                 ui.window

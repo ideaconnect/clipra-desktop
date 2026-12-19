@@ -10,8 +10,12 @@ use std::time::{Duration, Instant};
 
 use clipra_engine::transcribe::{TranscribeError, TranscribeRequest, transcribe};
 use clipra_ml::{AiModel, ModelCatalog, ModelStore};
-pub(crate) use clipra_model::caption_sources::{ListenTo, heard, replacing, sources};
-use clipra_model::{AllOf, CaptionOptions, CreateCaptions, EditCommand, Project, SetTranscripts};
+pub(crate) use clipra_model::caption_sources::{
+    ListenTo, heard, replacing, replacing_locked, sources,
+};
+use clipra_model::{
+    AllOf, CaptionOptions, Clip, CreateCaptions, EditCommand, Project, Reason, SetTranscripts,
+};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::languages::{self, AUTO, LANGUAGES};
@@ -47,6 +51,8 @@ pub(crate) struct Setup {
     pub waiting_for_model: bool,
     /// The .srt picked to import held no captions.
     pub import_failed: bool,
+    /// The .srt picked to import was refused: a caption it would replace is locked (#414).
+    pub import_locked: bool,
     /// Stops the transcription under way.
     pub stop: Option<Arc<AtomicBool>>,
     /// Auto captions from Home: the dialog opens once the picked media is in the project.
@@ -70,6 +76,7 @@ impl Setup {
             transcription: Transcription::Idle,
             waiting_for_model: false,
             import_failed: false,
+            import_locked: false,
             stop: None,
             after_import: None,
         }
@@ -92,12 +99,62 @@ impl Setup {
     pub fn options(&self, project: &Project) -> CaptionOptions {
         self.options.unwrap_or(project.caption_options)
     }
+
+    /// The import from the setup was refused (#414): `LayerLocked` says so, instead of saying
+    /// the file was unreadable.
+    pub fn import_refused(&mut self, reason: Reason) {
+        self.import_locked = reason == Reason::LayerLocked;
+        self.import_failed = !self.import_locked;
+    }
 }
 
 /// The spike (mobile docs/spikes/whisper.md): Polish needs Small or larger.
 pub(crate) fn polish_hint(language: &str, model: &AiModel) -> bool {
     let catalog = ModelCatalog::get();
     language == "pl" && (model.id == catalog.whisper_tiny.id || model.id == catalog.whisper_base.id)
+}
+
+/// Generate's state and the line above it.
+pub(crate) struct GenerateLine {
+    pub enabled: bool,
+    pub note: String,
+    pub warning: bool,
+}
+
+/// Whether Generate can run, and what to say above it, for `clips` (mobile's `replacingLocked`
+/// and `GenerateNote`, #414): a lock on a layer the captions would replace, in the setup or in
+/// an import, refuses the edit before Whisper's result is thrown away or the file is lost.
+pub(crate) fn generate_line(setup: &Setup, project: &Project, clips: &[&Clip]) -> GenerateLine {
+    let running = setup.running();
+    let locked = replacing_locked(project, clips);
+    let enabled = !running && !clips.is_empty() && !locked;
+    let failed = setup.transcription == Transcription::Failed && !running;
+    let replaced = replacing(project, clips);
+    let (note, warning) = if setup.import_failed {
+        (tr("Couldn't read captions from that file"), true)
+    } else if setup.import_locked || (locked && !running) {
+        (tr("That layer is locked"), true)
+    } else if clips.is_empty() {
+        (tr("No clips with sound to listen to"), false)
+    } else if failed {
+        (tr("Transcription failed. Try again."), true)
+    } else if replaced > 0 && !running {
+        (
+            tr_n(
+                "Replaces the caption made from these clips, edits included",
+                "Replaces the {n} captions made from these clips, edits included",
+                replaced as i64,
+            ),
+            false,
+        )
+    } else {
+        (String::new(), false)
+    };
+    GenerateLine {
+        enabled,
+        note,
+        warning,
+    }
 }
 
 impl EditorVm {
@@ -207,29 +264,10 @@ impl EditorVm {
         };
         state.set_generate_text(generate.into());
         state.set_running(running);
-        state.set_generate_enabled(!running && !clips.is_empty());
-        let failed = setup.transcription == Transcription::Failed && !running;
-        let replaced = replacing(&project, &clips);
-        let (note, warning) = if setup.import_failed {
-            (tr("Couldn't read captions from that file"), true)
-        } else if clips.is_empty() {
-            (tr("No clips with sound to listen to"), false)
-        } else if failed {
-            (tr("Transcription failed. Try again."), true)
-        } else if replaced > 0 && !running {
-            (
-                tr_n(
-                    "Replaces the caption made from these clips, edits included",
-                    "Replaces the {n} captions made from these clips, edits included",
-                    replaced as i64,
-                ),
-                false,
-            )
-        } else {
-            (String::new(), false)
-        };
-        state.set_note(note.into());
-        state.set_note_warning(warning);
+        let line = generate_line(setup, &project, &clips);
+        state.set_generate_enabled(line.enabled);
+        state.set_note(line.note.into());
+        state.set_note_warning(line.warning);
     }
 
     pub(super) fn set_listen_to(&mut self, ui: &Rc<Ui>, listen_to: CaptionsListenTo) {
@@ -350,6 +388,7 @@ impl EditorVm {
         setup.stop = Some(stop.clone());
         setup.waiting_for_model = false;
         setup.import_failed = false;
+        setup.import_locked = false;
         setup.transcription = Transcription::Running(0.0);
         self.refresh_setup(ui);
         let spawned = std::thread::Builder::new()
@@ -455,6 +494,7 @@ impl EditorVm {
         }
         state.set_setup_open(true);
         self.captions.setup.import_failed = false;
+        self.captions.setup.import_locked = false;
         self.refresh_setup(ui);
     }
 
@@ -478,7 +518,55 @@ impl EditorVm {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use clipra_model::{
+        CaptionSpec, ClipType, Layer, LinkGroup, MediaAsset, MediaKind, MediaRef,
+        TranslateCaptions, Word,
+    };
+
     use super::*;
+
+    fn test_clip(id: &str, media: &str, r#type: ClipType) -> Clip {
+        let mut clip = Clip::new(id, r#type, 0, 5_000_000);
+        clip.source = Some(MediaRef::new(media, 0, 5_000_000));
+        clip
+    }
+
+    fn test_asset(id: &str, kind: MediaKind, has_audio: bool) -> MediaAsset {
+        let mut asset = MediaAsset::new(id, format!("file:///{id}"), kind);
+        asset.has_audio = has_audio;
+        asset
+    }
+
+    /// Mobile's `CaptionsSetupScreenTest` project: its own copy, since `caption_sources`'s
+    /// fixture is private to clipra-model.
+    fn test_project() -> Project {
+        let mut project = Project::new("lisbon", "Lisbon weekend");
+        project.media = vec![
+            test_asset("talk", MediaKind::Video, true),
+            test_asset("view", MediaKind::Video, false),
+            test_asset("voice", MediaKind::Audio, true),
+        ];
+        project.layers = vec![
+            Layer {
+                clips: vec![
+                    Arc::new(test_clip("a", "talk", ClipType::Video)),
+                    Arc::new(test_clip("b", "view", ClipType::Video)),
+                ],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![Arc::new(test_clip("c", "talk", ClipType::Video))],
+                ..Layer::new("L2")
+            },
+            Layer {
+                clips: vec![Arc::new(test_clip("d", "voice", ClipType::Audio))],
+                ..Layer::new("L3")
+            },
+        ];
+        project
+    }
 
     #[test]
     fn polish_suggests_a_larger_model() {
@@ -497,5 +585,169 @@ mod tests {
         );
         assert_eq!("whisper-base", Setup::new(None).model().id);
         assert_eq!("whisper-base", Setup::new(Some("gone")).model().id);
+    }
+
+    /// Generate is off and warns while the caption it would replace is on a locked layer
+    /// (#414). Unlocked, it runs and the note names the caption it replaces.
+    #[test]
+    fn generate_is_off_while_the_caption_it_would_replace_is_locked() {
+        let caption = Clip {
+            caption: Some(CaptionSpec::new(vec![Word::new("Hello", 0, 500_000)])),
+            ..Clip::new("cap", ClipType::Caption, 0, 2_000_000)
+        };
+        let mut locked = test_project();
+        locked.layers.push(Layer {
+            clips: vec![Arc::new(caption)],
+            locked: true,
+            ..Layer::new("L4")
+        });
+        locked.links = vec![Arc::new(LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["a".into(), "cap".into()],
+        })];
+        let setup = Setup::new(None);
+        let clips = heard(&locked, setup.listen_to, false);
+        let line = generate_line(&setup, &locked, &clips);
+        assert!(!line.enabled);
+        assert!(line.warning);
+        assert_eq!("That layer is locked", line.note);
+
+        let mut unlocked = locked.clone();
+        for layer in &mut unlocked.layers {
+            layer.locked = false;
+        }
+        let clips = heard(&unlocked, setup.listen_to, false);
+        let line = generate_line(&setup, &unlocked, &clips);
+        assert!(line.enabled);
+        assert!(!line.warning);
+        assert_eq!(
+            "Replaces the caption made from these clips, edits included",
+            line.note
+        );
+    }
+
+    /// Only the translation's layer locked warns and turns Generate off too (#414).
+    #[test]
+    fn generate_is_off_while_only_the_translations_layer_is_locked() {
+        let caption = Clip {
+            caption: Some(CaptionSpec::new(vec![Word::new("Hello", 0, 500_000)])),
+            ..Clip::new("cap", ClipType::Caption, 0, 2_000_000)
+        };
+        let mut project = test_project();
+        project.layers.push(Layer {
+            clips: vec![Arc::new(caption)],
+            ..Layer::new("L4")
+        });
+        project.links = vec![Arc::new(LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["a".into(), "cap".into()],
+        })];
+        let translated = TranslateCaptions::new(
+            "pl",
+            HashMap::from([("cap".to_string(), "Cześć".to_string())]),
+        )
+        .apply(&project)
+        .unwrap();
+        let translation_layer = translated.layers.last().unwrap().id.clone();
+        let mut locked = translated;
+        for layer in &mut locked.layers {
+            if layer.id == translation_layer {
+                layer.locked = true;
+            }
+        }
+        let setup = Setup::new(None);
+        let clips = heard(&locked, setup.listen_to, false);
+        let line = generate_line(&setup, &locked, &clips);
+        assert!(!line.enabled);
+        assert!(line.warning);
+        assert_eq!("That layer is locked", line.note);
+    }
+
+    /// Transcribe warns and turns Generate off while the captions it replaces are locked
+    /// (#414, from `CaptionsPanelsTest`); the dialog, which doesn't hear the clip again,
+    /// isn't affected.
+    #[test]
+    fn transcribe_is_off_while_the_captions_are_locked() {
+        let caption = Clip {
+            caption: Some(CaptionSpec::new(vec![Word::new("Hi", 0, 500_000)])),
+            ..Clip::new("cap-c", ClipType::Caption, 0, 2_000_000)
+        };
+        let mut project = test_project();
+        project.layers.push(Layer {
+            clips: vec![Arc::new(caption)],
+            locked: true,
+            ..Layer::new("L4")
+        });
+        project.links = vec![Arc::new(LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["c".into(), "cap-c".into()],
+        })];
+        let setup = Setup::new(None);
+
+        // The tab hears the captioned clip "c" again.
+        let tab_clips = heard(&project, setup.listen_to, true);
+        let tab_line = generate_line(&setup, &project, &tab_clips);
+        assert!(!tab_line.enabled);
+        assert!(tab_line.warning);
+        assert_eq!("That layer is locked", tab_line.note);
+
+        // The dialog doesn't hear "c" again, so the lock on its captions doesn't apply.
+        let dialog_clips = heard(&project, setup.listen_to, false);
+        let dialog_line = generate_line(&setup, &project, &dialog_clips);
+        assert!(dialog_line.enabled);
+        assert_ne!("That layer is locked", dialog_line.note);
+    }
+
+    /// `import_locked` says the layer is locked, not that the file was unreadable (#414).
+    #[test]
+    fn import_locked_shows_that_the_layer_is_locked_instead_of_unreadable() {
+        let project = test_project();
+        let mut setup = Setup::new(None);
+        let clips = heard(&project, setup.listen_to, false);
+
+        setup.import_refused(Reason::LayerLocked);
+        assert!(setup.import_locked);
+        assert!(!setup.import_failed);
+        let line = generate_line(&setup, &project, &clips);
+        assert_eq!("That layer is locked", line.note);
+
+        setup.import_refused(Reason::OutOfRange);
+        assert!(!setup.import_locked);
+        assert!(setup.import_failed);
+        let line = generate_line(&setup, &project, &clips);
+        assert_eq!("Couldn't read captions from that file", line.note);
+    }
+
+    /// The desktop's own: a running transcription and an unreadable file come before the lock.
+    /// While transcribing over a locked layer, no lock line shows; with `import_failed` set
+    /// too, the unreadable note wins over the lock.
+    #[test]
+    fn a_running_transcription_and_an_unreadable_file_come_before_the_lock() {
+        let caption = Clip {
+            caption: Some(CaptionSpec::new(vec![Word::new("Hello", 0, 500_000)])),
+            ..Clip::new("cap", ClipType::Caption, 0, 2_000_000)
+        };
+        let mut project = test_project();
+        project.layers.push(Layer {
+            clips: vec![Arc::new(caption)],
+            locked: true,
+            ..Layer::new("L4")
+        });
+        project.links = vec![Arc::new(LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["a".into(), "cap".into()],
+        })];
+        let mut setup = Setup::new(None);
+        let clips = heard(&project, setup.listen_to, false);
+
+        setup.transcription = Transcription::Running(0.3);
+        let line = generate_line(&setup, &project, &clips);
+        assert!(!line.enabled);
+        assert_ne!("That layer is locked", line.note);
+
+        setup.transcription = Transcription::Idle;
+        setup.import_failed = true;
+        let line = generate_line(&setup, &project, &clips);
+        assert_eq!("Couldn't read captions from that file", line.note);
     }
 }
