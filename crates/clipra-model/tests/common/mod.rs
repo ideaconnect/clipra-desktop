@@ -54,9 +54,13 @@ pub fn interview() -> Project {
     )
     .apply(&placed)
     .expect("the transcript is stored");
+    // Ids as long as the editor's random ones (`random_id`), so the link group is as big.
     let next = AtomicU64::new(0);
     CreateCaptions::new([VIDEO])
-        .ids(move || format!("c{}", next.fetch_add(1, Ordering::Relaxed)))
+        .ids(move || {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            format!("00000000-0000-4000-8000-{n:012x}")
+        })
         .apply(&heard)
         .expect("the captions are made")
 }
