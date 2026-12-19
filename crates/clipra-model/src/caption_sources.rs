@@ -97,6 +97,17 @@ pub fn replacing(project: &Project, clips: &[&Clip]) -> usize {
         .count()
 }
 
+/// Whether a locked layer holds a caption that generating again over `clips` would replace
+/// (#414): the lock refuses the edit before Whisper's result is thrown away.
+pub fn replacing_locked(project: &Project, clips: &[&Clip]) -> bool {
+    let ids: Vec<String> = clips.iter().map(|c| c.id.clone()).collect();
+    let made_from = project.captions_made_from(&ids);
+    project
+        .layers
+        .iter()
+        .any(|l| l.locked && l.clips.iter().any(|c| made_from.contains(&c.id)))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{CaptionSpec, Layer, LinkGroup, MediaAsset, MediaKind, MediaRef, Word};
@@ -187,5 +198,84 @@ mod tests {
             vec!["d", "a"],
             ids(&heard(&captioned, ListenTo::Voiceover, true))
         );
+    }
+
+    /// `replacing_locked` follows only the captions Generate would replace (#414): a lock on
+    /// another clip's captions, or on the source's own layer, does not block it.
+    #[test]
+    fn replacing_locked_follows_only_the_captions_generate_would_replace() {
+        fn captioned(id: &str) -> Clip {
+            Clip {
+                caption: Some(CaptionSpec::new(Vec::new())),
+                ..Clip::new(id, ClipType::Caption, 0, 1_000_000)
+            }
+        }
+
+        // R1: the clip's own captions on a locked layer.
+        let mut r1 = project();
+        r1.layers.push(Layer {
+            clips: vec![Arc::new(captioned("cap-a"))],
+            locked: true,
+            ..Layer::new("L4")
+        });
+        r1.links = vec![Arc::new(LinkGroup {
+            id: "g1".into(),
+            clip_ids: vec!["a".into(), "cap-a".into()],
+        })];
+        assert!(replacing_locked(&r1, &sources(&r1, ListenTo::MainClips)));
+
+        // R4: another clip's captions on their own locked layer; Main clips listens to "a".
+        let mut r4 = project();
+        r4.layers.push(Layer {
+            clips: vec![Arc::new(captioned("cap-c"))],
+            locked: true,
+            ..Layer::new("L4")
+        });
+        r4.links = vec![Arc::new(LinkGroup {
+            id: "g2".into(),
+            clip_ids: vec!["c".into(), "cap-c".into()],
+        })];
+        assert!(!replacing_locked(&r4, &sources(&r4, ListenTo::MainClips)));
+
+        // R5: the source's own layer locked, with no caption linked to it yet.
+        let mut r5 = project();
+        r5.layers[0].locked = true;
+        assert!(!replacing_locked(&r5, &sources(&r5, ListenTo::MainClips)));
+
+        // R8: a detached sound's locked captions, linked to the sound alone, not to its video.
+        let mut r8 = Project::new("p2", "p2");
+        r8.media = vec![
+            asset("talk2", MediaKind::Video, true),
+            asset("voice2", MediaKind::Audio, true),
+        ];
+        r8.layers = vec![
+            Layer {
+                clips: vec![Arc::new(clip("v", "talk2", ClipType::Video))],
+                ..Layer::new("L1")
+            },
+            Layer {
+                clips: vec![Arc::new(clip("snd", "voice2", ClipType::Audio))],
+                ..Layer::new("L3")
+            },
+            Layer {
+                clips: vec![Arc::new(captioned("cap-snd"))],
+                locked: true,
+                ..Layer::new("L4")
+            },
+        ];
+        r8.links = vec![
+            Arc::new(LinkGroup {
+                id: "g-video-sound".into(),
+                clip_ids: vec!["v".into(), "snd".into()],
+            }),
+            Arc::new(LinkGroup {
+                id: "g-sound-caption".into(),
+                clip_ids: vec!["snd".into(), "cap-snd".into()],
+            }),
+        ];
+        // Main clips listens to the video, which doesn't reach the caption in one hop.
+        assert!(!replacing_locked(&r8, &sources(&r8, ListenTo::MainClips)));
+        // Voiceover listens to the sound itself, which does.
+        assert!(replacing_locked(&r8, &sources(&r8, ListenTo::Voiceover)));
     }
 }

@@ -196,6 +196,7 @@ pub fn bind(ui: &Rc<Ui>) {
         with_editor(|e, ui| {
             ui.window.global::<CaptionsState>().set_setup_open(false);
             e.captions.setup.import_failed = false;
+            e.captions.setup.import_locked = false;
             e.refresh_captions(ui);
             ui.window.invoke_focus_shortcuts();
         })
