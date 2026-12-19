@@ -183,6 +183,7 @@ Screens: `TabletCaptions`, `TabletCaptions--transcribe-tab`, `CaptionsSetup`, `C
 - Listen to: Main clips, Voiceover, All layers. Spoken language: auto-detect or pick. Optional translate to English (Whisper translate task).
 - Options: highlight each word as it is spoken, remove filler words, put captions on a new top layer.
 - Captions are clips on a layer, linked to the source clip they came from.
+- Generate does not replace captions on a locked layer, translations included. Auto captions says "That layer is locked" and Generate is off. A run whose layer is locked while it transcribes changes nothing and says the same. Import .srt from Auto captions over captions on a locked layer says it too.
 - Styles: Clean, Bold pop, Boxed, Karaoke, Minimal. Position Top, Middle, Bottom; size; max 2 lines per caption.
 - Editing: click a word to edit, split, merge with next, words to check (low confidence, underlined), search and replace.
 - Export and import `.srt`.
