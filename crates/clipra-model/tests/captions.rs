@@ -1,7 +1,7 @@
 //! The mobile `CaptionCommandsTest`: how words become captions (`CaptionSegments`, #45), and
 //! `CreateCaptions`, `DeleteClip`, `MoveClip`, `SplitClip` and `SetCaptionLook` on captions.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -580,4 +580,52 @@ fn captions_stay_long_enough_to_read() {
             .iter()
             .all(|c| c.duration_us >= CaptionSegments::MIN_SHOWN_US)
     );
+}
+
+// #414 (ideaconnect/clipra#414): a run again over captions on a locked layer is refused and
+// changes nothing, instead of transcribing and throwing the result away.
+#[test]
+fn running_again_over_captions_on_a_locked_layer_is_refused_and_changes_nothing() {
+    let first = CreateCaptions::new(["src"])
+        .ids(new_id())
+        .apply(&project())
+        .unwrap();
+    let home = first.layers.last().unwrap().id.clone();
+    let locked = SetLayerLocked::new(home, true).apply(&first).unwrap();
+    let mut history = EditHistory::new(locked.clone());
+    let transcripts = vec![Transcript::new("src", "en", vec![w("Hi.", 1.0, 1.5)])];
+    let command = all_of![
+        SetTranscripts::new(transcripts, CaptionOptions::default()),
+        CreateCaptions::new(["src"]).ids(new_id()),
+    ];
+    let error = history.apply(command).unwrap_err();
+    assert_eq!(Reason::LayerLocked, error.reason);
+    assert_eq!(locked, **history.project());
+}
+
+#[test]
+fn running_again_over_a_translation_on_a_locked_layer_is_refused_and_changes_nothing() {
+    let first = CreateCaptions::new(["src"])
+        .ids(new_id())
+        .apply(&project())
+        .unwrap();
+    let texts: HashMap<String, String> = first
+        .original_captions()
+        .iter()
+        .map(|c| (c.id.clone(), "Cześć".to_string()))
+        .collect();
+    let translated = TranslateCaptions::new("pl", texts).apply(&first).unwrap();
+    let translation_layer = translated.layers.last().unwrap().id.clone();
+    let locked = SetLayerLocked::new(translation_layer, true)
+        .apply(&translated)
+        .unwrap();
+    let mut history = EditHistory::new(locked.clone());
+    let transcripts = vec![Transcript::new("src", "en", vec![w("Hi.", 1.0, 1.5)])];
+    let command = all_of![
+        SetTranscripts::new(transcripts, CaptionOptions::default()),
+        CreateCaptions::new(["src"]).ids(new_id()),
+    ];
+    let error = history.apply(command).unwrap_err();
+    assert_eq!(Reason::LayerLocked, error.reason);
+    assert_eq!(locked, **history.project());
 }

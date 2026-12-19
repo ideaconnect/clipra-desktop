@@ -32,6 +32,23 @@ pub struct CreateCaptions {
     pub new_id: NewId,
 }
 
+impl Project {
+    /// The captions made from `source_clip_ids` (#181, #414): the linked partners of each
+    /// source that are captions, translations included. What [`CreateCaptions`] replaces, and
+    /// what Auto captions warns about before a layer they are on is locked (mobile's
+    /// `captionsMadeFrom`, ideaconnect/clipra#414).
+    pub fn captions_made_from(&self, source_clip_ids: &[String]) -> HashSet<String> {
+        source_clip_ids
+            .iter()
+            .flat_map(|id| self.linked_partners(id))
+            .filter(|id| {
+                self.find_clip(id)
+                    .is_some_and(|(_, c)| c.r#type == ClipType::Caption)
+            })
+            .collect()
+    }
+}
+
 impl CreateCaptions {
     pub fn new<S: Into<String>>(source_clip_ids: impl IntoIterator<Item = S>) -> Self {
         Self {
@@ -107,16 +124,7 @@ impl EditCommand for CreateCaptions {
         let options = project.caption_options;
         let size = project.format.output_size();
         let max_chars = CaptionSegments::max_chars(size.width, size.height);
-        let old: HashSet<String> = self
-            .source_clip_ids
-            .iter()
-            .flat_map(|id| project.linked_partners(id))
-            .filter(|id| {
-                project
-                    .find_clip(id)
-                    .is_some_and(|(_, c)| c.r#type == ClipType::Caption)
-            })
-            .collect();
+        let old = project.captions_made_from(&self.source_clip_ids);
         // Every caption shares one look (SetCaptionLook), so new ones take it.
         let look = project
             .original_captions()
