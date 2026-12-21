@@ -1782,6 +1782,65 @@ fn dialogs_keep_the_keyboard() {
     assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
 }
 
+/// Rename project opened from the keyboard (#260): when it closes, either way, the keyboard goes
+/// to the shortcuts as the view model asks, not back to the name's button, so Space plays again
+/// instead of asking for a name once more.
+#[test]
+fn renaming_from_the_keyboard_gives_the_keyboard_to_the_shortcuts() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    let asked = Rc::new(RefCell::new(0));
+    let count = asked.clone();
+    let weak = app.as_weak();
+    e.on_rename_clicked(move || {
+        *count.borrow_mut() += 1;
+        let app = weak.unwrap();
+        let e = app.global::<EditorState>();
+        e.set_rename_name("Lisbon weekend".into());
+        e.set_rename_shown(true);
+    });
+    // As the view model answers: the dialog goes, and the shortcuts take the keyboard.
+    for confirmed in [false, true] {
+        let weak = app.as_weak();
+        let answered = move || {
+            let app = weak.unwrap();
+            app.global::<EditorState>().set_rename_shown(false);
+            app.invoke_focus_shortcuts();
+        };
+        if confirmed {
+            e.on_rename_confirmed(answered);
+        } else {
+            e.on_rename_cancelled(answered);
+        }
+    }
+    for (how, close) in [("Esc", Key::Escape), ("Enter", Key::Return)] {
+        app.invoke_focus_shortcuts();
+        while focused_label(&app) != "Rename project" {
+            press(&app, Key::Tab);
+        }
+        press(&app, Key::Return);
+        assert!(e.get_rename_shown(), "{how}");
+        assert_eq!(focused_label(&app), "Name", "{how}");
+        press(&app, close);
+        assert!(!e.get_rename_shown(), "{how}");
+        settle(&app);
+        assert!(
+            focus(&app).unwrap().is_shortcuts(),
+            "{how}: {:?}",
+            focus(&app)
+        );
+        let before = keys.borrow().len();
+        press(&app, " ");
+        assert_eq!(
+            keys.borrow().len(),
+            before + 1,
+            "{how}: Space should reach the shortcuts"
+        );
+    }
+    assert_eq!(*asked.borrow(), 2);
+}
+
 /// A text field keeps the keys it uses and the ones it refuses: typing in the inspector's
 /// numbers never plays, splits or deletes; Tab moves on; Esc gives the keyboard back.
 #[test]

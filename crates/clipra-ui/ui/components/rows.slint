@@ -333,7 +333,9 @@ export component ConfirmDialog inherits Rectangle {
 // A name to change (Rename project, on Home and in the editor's header): the name in a field,
 // Save and Cancel. It opens in a popup that keeps the keyboard (`DialogKeys`), with the name
 // focused and selected. Enter or Save calls `confirmed` with `name` as typed; Cancel, Esc or a
-// click outside calls `cancelled`.
+// click outside calls `cancelled`. Either way the popup closes first and gives the keyboard back
+// to where it was, so the answer's handler can still hand it on (the editor gives it to the
+// shortcuts, #260); the caller then takes the dialog away.
 export component RenameDialog inherits Rectangle {
     in property <string> title;
     in-out property <string> name;
@@ -342,6 +344,15 @@ export component RenameDialog inherits Rectangle {
 
     init => {
         popup.show();
+    }
+
+    function answer(confirmed: bool) {
+        popup.close();
+        if confirmed {
+            root.confirmed();
+        } else {
+            root.cancelled();
+        }
     }
 
     popup := PopupWindow {
@@ -353,7 +364,7 @@ export component RenameDialog inherits Rectangle {
 
         DialogKeys {
             dismissed => {
-                root.cancelled();
+                root.answer(false);
             }
 
             Rectangle {
@@ -400,7 +411,7 @@ export component RenameDialog inherits Rectangle {
                                     self.select-all();
                                 }
                                 accepted => {
-                                    root.confirmed();
+                                    root.answer(true);
                                 }
                             }
                         }
@@ -413,7 +424,7 @@ export component RenameDialog inherits Rectangle {
                             text: @tr("Cancel");
                             padding-x: Theme.space-8;
                             clicked => {
-                                root.cancelled();
+                                root.answer(false);
                             }
                         }
                         PrimaryButton {
@@ -421,7 +432,7 @@ export component RenameDialog inherits Rectangle {
                             height: Theme.size-secondary-button-height;
                             text: @tr("Save");
                             clicked => {
-                                root.confirmed();
+                                root.answer(true);
                             }
                         }
                     }
