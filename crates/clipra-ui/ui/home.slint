@@ -5,13 +5,13 @@
 // The Rust view model fills `HomeState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
-import { DialogKeys, Divider, Icons, Metrics, Pressable, TextKeys, Toast } from "components/base.slint";
+import { Divider, Icons, Metrics, Pressable, Toast } from "components/base.slint";
 import { IconButton, PrimaryButton, SecondaryButton } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
 import { SegmentedControl } from "components/segmented.slint";
 import { SearchField, SectionLabel } from "components/controls.slint";
 import { ChoiceCard } from "components/cards.slint";
-import { ConfirmDialog } from "components/rows.slint";
+import { ConfirmDialog, RenameDialog } from "components/rows.slint";
 import { SupportBar } from "components/support.slint";
 
 // The project formats (spec section 2), named by their use.
@@ -864,100 +864,6 @@ component NewProjectPanel inherits Rectangle {
     }
 }
 
-// Rename project: the name in a field, Save and Cancel. Enter saves, Esc cancels. It opens in a
-// popup that keeps the keyboard (`DialogKeys`), with the name selected.
-component RenameDialog inherits Rectangle {
-    init => {
-        popup.show();
-    }
-
-    popup := PopupWindow {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        close-policy: no-auto-close;
-
-        DialogKeys {
-            dismissed => {
-                HomeState.dialog-cancelled();
-            }
-
-            Rectangle {
-                background: #000000a0;
-            }
-            Rectangle {
-                width: min(440px, root.width - 48px);
-                height: box.preferred-height;
-                border-radius: Theme.radius-card-large;
-                background: Theme.surface-raised;
-                border-width: 1px;
-                border-color: Theme.border;
-                accessible-role: groupbox;
-                accessible-label: @tr("Rename project");
-                TouchArea { }
-                box := VerticalLayout {
-                    padding: Theme.space-9;
-                    spacing: Theme.space-5;
-                    Text {
-                        text: @tr("Rename project");
-                        color: Theme.text-primary;
-                        font-size: Theme.header-title-size + 3px;
-                        font-weight: Theme.button-weight;
-                    }
-                    Rectangle {
-                        height: Theme.size-touch-target - 4px;
-                        border-radius: Theme.radius-button;
-                        background: Theme.surface;
-                        border-width: name.has-focus ? 2px : 1px;
-                        border-color: name.has-focus ? Theme.accent : Theme.border;
-                        TextKeys {
-                            name := TextInput {
-                                x: Theme.space-5;
-                                width: parent.width - 2 * Theme.space-5;
-                                text <=> HomeState.dialog-name;
-                                color: Theme.text-primary;
-                                font-size: Theme.body-size;
-                                vertical-alignment: center;
-                                single-line: true;
-                                selection-background-color: Theme.accent-selected-border;
-                                accessible-label: @tr("Name");
-                                init => {
-                                    self.focus();
-                                    self.select-all();
-                                }
-                                accepted => {
-                                    HomeState.dialog-confirmed();
-                                }
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-top: Theme.space-3;
-                        spacing: Theme.space-3;
-                        alignment: end;
-                        SecondaryButton {
-                            text: @tr("Cancel");
-                            padding-x: Theme.space-8;
-                            clicked => {
-                                HomeState.dialog-cancelled();
-                            }
-                        }
-                        PrimaryButton {
-                            compact: true;
-                            height: Theme.size-secondary-button-height;
-                            text: @tr("Save");
-                            clicked => {
-                                HomeState.dialog-confirmed();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 export component HomeScreen inherits Rectangle {
     background: Theme.background;
 
@@ -977,7 +883,16 @@ export component HomeScreen inherits Rectangle {
         text: HomeState.message == HomeMessage.open-elsewhere ? @tr("This project is open in another Clipra window, or an AI agent is working on it. Close it there first.") : HomeState.message == HomeMessage.import-failed ? @tr("Couldn't read that file") : "";
     }
 
-    if HomeState.dialog == HomeDialog.rename: RenameDialog { }
+    if HomeState.dialog == HomeDialog.rename: RenameDialog {
+        title: @tr("Rename project");
+        name <=> HomeState.dialog-name;
+        confirmed => {
+            HomeState.dialog-confirmed();
+        }
+        cancelled => {
+            HomeState.dialog-cancelled();
+        }
+    }
     if HomeState.dialog == HomeDialog.delete: ConfirmDialog {
         title: HomeState.dialog-title;
         body: @tr("This can't be undone. Your photos and videos stay where they are.");

@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use clipra_engine::library::{LibraryError, new_id};
 use clipra_ml::{CaptionTranslator, ModelCatalog};
-use clipra_model::{EditCommand, EditRejected, Project};
+use clipra_model::{Project, RenameProject};
 use serde_json::{Value, json};
 
 use super::{
@@ -385,18 +385,8 @@ fn close_project(call: &Call<'_>, _: &Args<'_>) -> Outcome {
     })))
 }
 
-/// Renames the open project, as an edit.
-struct Rename(String);
-
-impl EditCommand for Rename {
-    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
-        Ok(Project {
-            name: self.0.clone(),
-            ..project.clone()
-        })
-    }
-}
-
+/// Renames a project: the open one as an edit (`RenameProject`, the editor's header makes the
+/// same edit), another one in the library.
 fn rename_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let name = args.str("name")?.trim().to_string();
     if name.is_empty() {
@@ -409,7 +399,7 @@ fn rename_project(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         (None, None) => return Err("No project is open: give project_id.".into()),
     };
     if open.as_ref().is_some_and(|p| p.id == id) {
-        call.apply(Rename(name.clone()))?;
+        call.apply(RenameProject::new(name.clone()))?;
     } else {
         call.host
             .engine()

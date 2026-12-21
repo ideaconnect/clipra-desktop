@@ -44,6 +44,7 @@ use crate::{
 mod clip_menu;
 mod missing;
 mod proxies;
+mod rename;
 mod replace;
 mod reversed;
 mod shuttle;
@@ -218,6 +219,8 @@ impl EditorVm {
         state.set_timeline_zoom(0.45);
         state.set_timeline_scroll(0.0);
         state.set_message(EditorMessage::None);
+        // No Rename project question left open by the project before.
+        state.set_rename_shown(false);
         Self {
             session,
             player,
@@ -1858,6 +1861,7 @@ pub fn with_editor(f: impl FnOnce(&mut EditorVm, &Rc<Ui>)) {
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
     missing::bind(&state);
+    rename::bind(&state);
     replace::bind(ui);
     stabilize::bind(ui);
     state.on_close(|| with_ui(crate::export_vm::close_project));
