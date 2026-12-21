@@ -783,6 +783,17 @@ fn every_control_has_a_role_and_a_name() {
     audit(&app, "Stabilize", &mut problems);
     stabilize.set_shown(false);
 
+    // Rename project from the header (#260): the dialog Home uses, over the editor.
+    e.set_rename_name("Lisbon weekend".into());
+    e.set_rename_shown(true);
+    audit(&app, "Rename project, editor", &mut problems);
+    assert!(
+        ElementHandle::find_by_accessible_label(&app, "Rename project")
+            .any(|el| el.accessible_role() == Some(AccessibleRole::Groupbox)),
+        "the dialog shows over the editor"
+    );
+    e.set_rename_shown(false);
+
     let c = app.global::<CaptionsState>();
     e.set_tool(EditorTool::Captions);
     c.set_edit_by_text(true);
@@ -1346,6 +1357,11 @@ fn tab_goes_through_the_editor_in_order() {
     let (app, keys) = window();
     editor_sample(&app);
     app.global::<EditorState>().set_compare_available(true);
+    // The name is still read out inside the button that renames the project (#260).
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Lisbon weekend").count(),
+        1
+    );
     let mut problems = Vec::new();
     let stops = check_tab_stops(&app, "Editor", &mut problems);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -1357,6 +1373,7 @@ fn tab_goes_through_the_editor_in_order() {
     };
     let order = [
         "Close project",
+        "Rename project",
         "Undo",
         "Redo",
         "Format 16:9 · 4K",
@@ -1388,6 +1405,27 @@ fn tab_goes_through_the_editor_in_order() {
         positions.windows(2).all(|w| w[0] < w[1]),
         "out of order: {stops:#?}"
     );
+    // Rename project comes right after Close project, right before Undo (#260).
+    let close = at("Close project");
+    assert_eq!(
+        stops[close + 1..close + 3],
+        ["Rename project", "Undo"],
+        "{stops:#?}"
+    );
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+
+    // Enter or Space on the name asks for a new one (#260), and neither reaches the shortcuts.
+    let asked = Rc::new(RefCell::new(0));
+    let count = asked.clone();
+    app.global::<EditorState>()
+        .on_rename_clicked(move || *count.borrow_mut() += 1);
+    app.invoke_focus_shortcuts();
+    while focused_label(&app) != "Rename project" {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    press(&app, " ");
+    assert_eq!(*asked.borrow(), 2);
     assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
 
     // Enter on a clip selects it; the Menu key on it is taken (it opens the clip menu).
@@ -1676,6 +1714,131 @@ fn dialogs_keep_the_keyboard() {
     assert!(!e.get_missing_shown());
     settle(&app);
     assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+
+    // Rename project over the editor (#260), as on Home: the name takes the focus with its text
+    // selected, typing stays in the field, Tab goes round the dialog, Esc cancels and Space
+    // plays again; Enter saves.
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    for (answer, confirmed) in [("cancelled", false), ("confirmed", true)] {
+        let log = answers.clone();
+        let weak = app.as_weak();
+        let close = move || {
+            log.borrow_mut().push(answer);
+            weak.unwrap()
+                .global::<EditorState>()
+                .set_rename_shown(false);
+        };
+        if confirmed {
+            e.on_rename_confirmed(close);
+        } else {
+            e.on_rename_cancelled(close);
+        }
+    }
+    app.invoke_focus_shortcuts();
+    e.set_rename_name("Lisbon weekend".into());
+    e.set_rename_shown(true);
+    settle(&app);
+    assert_eq!(focus(&app).unwrap().role, AccessibleRole::TextInput);
+    assert_eq!(focused_label(&app), "Name");
+    let before = keys.borrow().len();
+    press(&app, "x");
+    assert_eq!(e.get_rename_name(), "x", "the name was selected");
+    press_with(&app, Key::Control, "b");
+    press(&app, Key::Backspace);
+    press(&app, " ");
+    assert_eq!(e.get_rename_name(), " ");
+    assert_eq!(
+        keys.borrow().len(),
+        before,
+        "keys reached the shortcuts: {:?}",
+        keys.borrow()
+    );
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Cancel");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Save");
+    press(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Name");
+    press(&app, Key::Escape);
+    assert_eq!(*answers.borrow(), ["cancelled"]);
+    assert!(!e.get_rename_shown());
+    settle(&app);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+    press(&app, " ");
+    assert_eq!(
+        keys.borrow().len(),
+        before + 1,
+        "Space should reach the shortcuts"
+    );
+
+    e.set_rename_name("Lisbon weekend".into());
+    e.set_rename_shown(true);
+    settle(&app);
+    press(&app, "L");
+    press(&app, Key::Return);
+    assert_eq!(*answers.borrow(), ["cancelled", "confirmed"]);
+    assert_eq!(e.get_rename_name(), "L");
+    settle(&app);
+    assert!(focus(&app).unwrap().is_shortcuts(), "{:?}", focus(&app));
+}
+
+/// Rename project opened from the keyboard (#260): when it closes, either way, the keyboard goes
+/// to the shortcuts as the view model asks, not back to the name's button, so Space plays again
+/// instead of asking for a name once more.
+#[test]
+fn renaming_from_the_keyboard_gives_the_keyboard_to_the_shortcuts() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let e = app.global::<EditorState>();
+    let asked = Rc::new(RefCell::new(0));
+    let count = asked.clone();
+    let weak = app.as_weak();
+    e.on_rename_clicked(move || {
+        *count.borrow_mut() += 1;
+        let app = weak.unwrap();
+        let e = app.global::<EditorState>();
+        e.set_rename_name("Lisbon weekend".into());
+        e.set_rename_shown(true);
+    });
+    // As the view model answers: the dialog goes, and the shortcuts take the keyboard.
+    for confirmed in [false, true] {
+        let weak = app.as_weak();
+        let answered = move || {
+            let app = weak.unwrap();
+            app.global::<EditorState>().set_rename_shown(false);
+            app.invoke_focus_shortcuts();
+        };
+        if confirmed {
+            e.on_rename_confirmed(answered);
+        } else {
+            e.on_rename_cancelled(answered);
+        }
+    }
+    for (how, close) in [("Esc", Key::Escape), ("Enter", Key::Return)] {
+        app.invoke_focus_shortcuts();
+        while focused_label(&app) != "Rename project" {
+            press(&app, Key::Tab);
+        }
+        press(&app, Key::Return);
+        assert!(e.get_rename_shown(), "{how}");
+        assert_eq!(focused_label(&app), "Name", "{how}");
+        press(&app, close);
+        assert!(!e.get_rename_shown(), "{how}");
+        settle(&app);
+        assert!(
+            focus(&app).unwrap().is_shortcuts(),
+            "{how}: {:?}",
+            focus(&app)
+        );
+        let before = keys.borrow().len();
+        press(&app, " ");
+        assert_eq!(
+            keys.borrow().len(),
+            before + 1,
+            "{how}: Space should reach the shortcuts"
+        );
+    }
+    assert_eq!(*asked.borrow(), 2);
 }
 
 /// A text field keeps the keys it uses and the ones it refuses: typing in the inspector's

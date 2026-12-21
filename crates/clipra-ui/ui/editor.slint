@@ -9,6 +9,7 @@ import { DialogKeys, Divider, EditorPanes, FocusFallback, Icons, Metrics, Pressa
 import { Splitter } from "components/splitter.slint";
 import { GhostButton, IconButton, PrimaryButton, SecondaryButton, TogglePill } from "components/buttons.slint";
 import { MonoBadge } from "components/chips.slint";
+import { RenameDialog } from "components/rows.slint";
 import { TabStrip } from "components/segmented.slint";
 import { Slider } from "components/controls.slint";
 import { ToolRailItem } from "components/cards.slint";
@@ -98,6 +99,13 @@ export global EditorState {
     callback redo();
     callback format-clicked();
     callback export();
+    // Rename project (#260): the name and its pencil ask for a new name in a dialog. The dialog
+    // shows while `rename-shown`, with `rename-name` as typed.
+    in property <bool> rename-shown;
+    in-out property <string> rename-name;
+    callback rename-clicked();
+    callback rename-confirmed();
+    callback rename-cancelled();
 
     // Tool rail and library panel.
     in-out property <EditorTool> tool: EditorTool.media;
@@ -211,6 +219,47 @@ export global EditorState {
     in property <EditorMessage> message: EditorMessage.none;
 }
 
+// The project's name and a pencil after it, one button that opens Rename project (#260), with
+// the hover background of the header's other buttons. A long name is cut short before the pencil
+// is. The name keeps its text role, so a screen reader reads it beside the button's name.
+component ProjectNameButton inherits Pressable {
+    private property <string> label: @tr("Rename project");
+
+    height: Metrics.pointer-target;
+    border-radius: Theme.radius-segment;
+    background: root.hovered ? Theme.surface-raised : transparent;
+    accessible-label: root.label;
+    clicked => {
+        EditorState.rename-clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-1;
+        padding-right: Theme.space-2;
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        Text {
+            text: EditorState.project-name;
+            color: Theme.text-primary;
+            font-size: Theme.header-title-size;
+            font-weight: Theme.header-title-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Image {
+            source: Icons.edit;
+            width: 16px;
+            height: 16px;
+            colorize: root.hovered || root.has-focus ? Theme.text-primary : Theme.text-secondary;
+            accessible-role: none;
+        }
+    }
+
+    Tooltip {
+        text: @markdown("\{root.label}");
+    }
+}
+
 component EditorHeader inherits Rectangle {
     height: Metrics.editor-header-height;
 
@@ -235,22 +284,23 @@ component EditorHeader inherits Rectangle {
             accessible-role: none;
         }
         VerticalLayout {
-            padding-left: Theme.space-1;
             spacing: 1px;
             alignment: center;
-            Text {
-                text: EditorState.project-name;
-                color: Theme.text-primary;
-                font-size: Theme.header-title-size;
-                font-weight: Theme.header-title-weight;
-                overflow: elide;
+            // The name and the format line stay where they were: the button's left padding and
+            // the format line's take the place of the layout's own.
+            HorizontalLayout {
+                alignment: start;
+                ProjectNameButton { }
             }
-            Text {
-                text: EditorState.format-line;
-                color: Theme.text-secondary;
-                font-family: Theme.meta-family;
-                font-size: Theme.meta-size;
-                overflow: elide;
+            HorizontalLayout {
+                padding-left: Theme.space-1;
+                Text {
+                    text: EditorState.format-line;
+                    color: Theme.text-secondary;
+                    font-family: Theme.meta-family;
+                    font-size: Theme.meta-size;
+                    overflow: elide;
+                }
             }
         }
         Rectangle {
@@ -1444,6 +1494,16 @@ export component EditorScreen inherits Rectangle {
 
     if EditorState.missing-shown: MissingMediaSheet { }
     if EditorState.relink-shown: RelinkDialog { }
+    if EditorState.rename-shown: RenameDialog {
+        title: @tr("Rename project");
+        name <=> EditorState.rename-name;
+        confirmed => {
+            EditorState.rename-confirmed();
+        }
+        cancelled => {
+            EditorState.rename-cancelled();
+        }
+    }
 
     if EditorState.message != EditorMessage.none: EditorToast {
         x: (root.width - self.width) / 2;
