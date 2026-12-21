@@ -5,6 +5,12 @@
 //! Each change is one undo step. Gestures (a slider dragged, a handle dragged, the mouse wheel
 //! on a slider) show on the preview through the player's live edits while they go, and become
 //! one edit when they end.
+//!
+//! With several clips selected (#261) the inspector shows the first, and a change goes to every
+//! selected clip with the tab shown (`inspector_targets`, `edit_each`), each from its own values:
+//! a volume dragged sets every clip's volume, and leaves their fades as they are. The preview's
+//! handles, Crop, the keyframes, the mosaic cell, Auto, Paste to other clips, the before and
+//! after split and an imported LUT change the clip shown only.
 
 mod animate_tab;
 mod audio_compare;
@@ -24,7 +30,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clipra_engine::render::live_edits::LiveEdits;
-use clipra_model::{BlendMode, Clip, ClipType, Effect, HueRange, Point, Project};
+use clipra_model::{
+    AllOf, BlendMode, Clip, ClipType, EditCommand, Effect, HueRange, Point, Project,
+};
 use slint::{ComponentHandle, SharedString, VecModel};
 
 use super::{EditorVm, with_editor};
@@ -306,7 +314,73 @@ pub(super) fn without_filter(clip: &Clip) -> Vec<Effect> {
     }
 }
 
+/// `command`, boxed for [`EditorVm::edit_each`].
+pub(super) fn command(command: impl EditCommand + 'static) -> Option<Box<dyn EditCommand>> {
+    Some(Box::new(command))
+}
+
+/// `shown`, then each clip of `selection` after it that has `tab` (#261): the clips a change in
+/// the inspector's `tab` goes to.
+pub(super) fn targets_of(
+    project: &Project,
+    shown: Clip,
+    selection: &[String],
+    tab: InspectorTab,
+) -> Vec<Clip> {
+    let mut targets = vec![shown];
+    for id in selection {
+        if targets.iter().any(|c| c.id == *id) {
+            continue;
+        }
+        if let Some((_, clip)) = project.find_clip(id)
+            && tabs_for(project, clip).contains(&tab)
+        {
+            targets.push(clip.clone());
+        }
+    }
+    targets
+}
+
 impl EditorVm {
+    /// The clips a change in the inspector goes to (#261): the one shown, then every other
+    /// selected clip with the tab shown, in the selection's order. Empty without a selection.
+    pub(super) fn inspector_targets(&self) -> Vec<Clip> {
+        let Some((_, shown)) = self.selected_clip() else {
+            return Vec::new();
+        };
+        let project = self.project();
+        let tab = shown_tab(&tabs_for(&project, &shown), self.inspector.chosen);
+        targets_of(&project, shown, &self.selection, tab)
+    }
+
+    /// Applies `commands` as one undo step, refused whole when one of them is (a clip on a
+    /// locked layer); nothing for none. Whether the project changed.
+    pub(super) fn edit_all(&mut self, ui: &Rc<Ui>, commands: Vec<Box<dyn EditCommand>>) -> bool {
+        let mut commands = commands;
+        match commands.len() {
+            0 => false,
+            1 => self.edit(ui, commands.remove(0)),
+            _ => self.edit(ui, AllOf::new(commands)),
+        }
+    }
+
+    /// Edits each clip a change goes to (`inspector_targets`) with the command `edit` makes of
+    /// it, as one undo step (#261). A clip it makes none for (`None`: it has the value already,
+    /// or not the setting) stays as it is. Whether the project changed.
+    pub(super) fn edit_each(
+        &mut self,
+        ui: &Rc<Ui>,
+        mut edit: impl FnMut(&Project, &Clip) -> Option<Box<dyn EditCommand>>,
+    ) -> bool {
+        let project = self.project();
+        let commands = self
+            .inspector_targets()
+            .iter()
+            .filter_map(|clip| edit(&project, clip))
+            .collect();
+        self.edit_all(ui, commands)
+    }
+
     /// The selected clip, with its layer's place (0 = L1).
     pub(super) fn selected_clip(&self) -> Option<(usize, Clip)> {
         let id = self.selected()?;
@@ -337,6 +411,7 @@ impl EditorVm {
         self.inspector.filled_at = Some((self.playhead(), self.player.is_playing()));
         state.set_revision(self.inspector.revision);
         state.set_has_selection(current.is_some());
+        state.set_selected_count(self.selection.len() as i32);
         ui.window
             .global::<EditorState>()
             .set_compare_available(current.as_ref().is_some_and(|(_, c)| c.filter().is_some()));
@@ -717,6 +792,36 @@ mod tests {
         let project = lisbon();
         let (_, clip) = project.find_clip(id).unwrap();
         tabs_for(&project, clip)
+    }
+
+    /// #261: a change in a tab goes to the clip shown, then to each other selected clip that has
+    /// the tab, in the selection's order: Audio reaches the guitar and the sunset's sound, not
+    /// the silent video or the photo; Speed leaves out the photo and the text.
+    #[test]
+    fn a_change_goes_to_each_selected_clip_with_the_tab() {
+        let project = lisbon();
+        let targets = |shown: &str, selection: &[&str], tab| {
+            let shown = project.find_clip(shown).unwrap().1.clone();
+            let selection: Vec<String> = selection.iter().map(|s| s.to_string()).collect();
+            targets_of(&project, shown, &selection, tab)
+                .into_iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>()
+        };
+        let all = ["sunset", "stamp", "guitar", "silent", "day-one"];
+        assert_eq!(
+            targets("guitar", &all, InspectorTab::Audio),
+            ["guitar", "sunset"]
+        );
+        assert_eq!(
+            targets("sunset", &all, InspectorTab::Speed),
+            ["sunset", "guitar", "silent"]
+        );
+        assert_eq!(
+            targets("stamp", &all, InspectorTab::Clip),
+            ["stamp", "sunset", "silent", "day-one"]
+        );
+        assert_eq!(targets("sunset", &[], InspectorTab::Color), ["sunset"]);
     }
 
     #[test]

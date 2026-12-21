@@ -12,9 +12,9 @@ use clipra_engine::import::inspect;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, AllOf, Clip, ClipType, CutChoices, CutTimeRanges,
     DeleteClips, DeleteLayer, DuplicateClip, Edge, EditCommand, ExtractAudio, FreezeFrame,
-    LayerTarget, LinkClips, MediaAsset, MediaKind, MoveClip, MoveLayer, Project, ReplaceMedia,
-    SetCell, SetLayerHidden, SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed, Speed, SpeedCurve,
-    SplitClip, SplitClips, TextCuts, TrimClip, UnlinkClip, random_id,
+    LayerTarget, LinkClips, MediaAsset, MediaKind, MoveClip, MoveClips, MoveLayer, Project,
+    ReplaceMedia, SetCell, SetLayerHidden, SetLayerLocked, SetLayerMuted, SetLayout, SetSpeed,
+    Speed, SpeedCurve, SplitClip, SplitClips, TextCuts, TrimClip, UnlinkClip, random_id,
 };
 use serde_json::{Value, json};
 
@@ -92,6 +92,34 @@ pub fn tools() -> Vec<Tool> {
                 &["clip_id", "start_us"],
             ),
             run: move_clip,
+        },
+        Tool {
+            name: "move_clips",
+            title: "Move clips",
+            description: "Moves several clips together, as a selection dragged in the editor \
+                moves: each by the same offset along the timeline and the same number of layers \
+                up or down, as one undo step. They all leave their places before any lands, so \
+                clips next to each other can move along together. Everything linked to them, as \
+                far as the links reach, follows in time on its own layer. Refused when a clip \
+                would start before 0, go below L1, land on a clip that stays, or leave or land \
+                on a locked layer; past the top layer, new layers are made.",
+            effect: Effect::Edits,
+            network: false,
+            schema: schema(
+                vec![
+                    ("clip_ids", strings("The clips")),
+                    (
+                        "offset_us",
+                        integer("How far along they move, in microseconds (negative: earlier)"),
+                    ),
+                    (
+                        "layers",
+                        integer("How many layers up they move (negative: down; default 0)"),
+                    ),
+                ],
+                &["clip_ids", "offset_us"],
+            ),
+            run: move_clips,
         },
         Tool {
             name: "trim_clip",
@@ -568,6 +596,16 @@ fn move_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         command = command.to(target);
     }
     call.edit(command)
+}
+
+fn move_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {
+    let clip_ids = args.strs("clip_ids")?;
+    if clip_ids.is_empty() {
+        return Err("clip_ids is empty.".into());
+    }
+    let layers = i32::try_from(args.opt_i64("layers").unwrap_or(0))
+        .map_err(|_| ToolError::from("layers is out of range."))?;
+    call.edit(MoveClips::new(clip_ids, args.i64("offset_us")?).layers(layers))
 }
 
 fn trim_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {

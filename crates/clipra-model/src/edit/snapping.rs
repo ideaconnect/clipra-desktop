@@ -15,14 +15,25 @@ impl Snapping {
         exclude_clip_id: Option<&str>,
         beats_us: &[i64],
     ) -> Vec<i64> {
-        let excluded: Vec<String> = match exclude_clip_id {
-            Some(id) => {
-                let mut ids = project.linked_chain(id);
-                ids.push(id.to_string());
-                ids
+        let dragged: Vec<String> = exclude_clip_id.map(String::from).into_iter().collect();
+        Self::targets_without(project, playhead_us, &dragged, beats_us)
+    }
+
+    /// [`Self::targets`] for several clips dragged together (a selection, #261): leaves out each
+    /// of them and everything linked to them, as far as the links reach.
+    pub fn targets_without(
+        project: &Project,
+        playhead_us: i64,
+        dragged: &[String],
+        beats_us: &[i64],
+    ) -> Vec<i64> {
+        // A clip already reached has the same chain as the one that reached it.
+        let mut excluded: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for id in dragged {
+            if excluded.insert(id.clone()) {
+                excluded.extend(project.linked_chain(id));
             }
-            None => Vec::new(),
-        };
+        }
         let mut targets = vec![0, playhead_us];
         for layer in &project.layers {
             for clip in layer.clips.iter().filter(|c| !excluded.contains(&c.id)) {

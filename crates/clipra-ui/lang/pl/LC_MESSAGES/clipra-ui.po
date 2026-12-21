@@ -965,6 +965,13 @@ msgstr "Przeciągnij narożniki, aby wykadrować"
 msgid "Grade this clip"
 msgstr "Kolor tego klipu"
 
+# Several clips selected (#261): the line under the inspector's header.
+msgid "{n} clip selected. A change here goes to each of them that has the setting."
+msgid_plural "{n} clips selected. A change here goes to each of them that has the setting."
+msgstr[0] "{n} zaznaczony klip. Zmiana tutaj obejmie każdy z nich, który ma to ustawienie."
+msgstr[1] "{n} zaznaczone klipy. Zmiana tutaj obejmie każdy z nich, który ma to ustawienie."
+msgstr[2] "{n} zaznaczonych klipów. Zmiana tutaj obejmie każdy z nich, który ma to ustawienie."
+
 # The Clip tab's mosaic cell picker (mobile editor_transform_cell and _whole_frame); a cell's
 # number is its screen reader name.
 msgid "Cell"

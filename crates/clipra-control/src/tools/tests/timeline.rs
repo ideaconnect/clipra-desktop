@@ -1,6 +1,6 @@
 //! The timeline and layer tools no other test calls: add_layer, move_layer, delete_layer,
-//! set_layout, set_cell, move_clip, trim_clip, duplicate_clip, freeze_frame, set_speed,
-//! link_clips, unlink_clip, cut_ranges, get_transcript, edit_by_text.
+//! set_layout, set_cell, move_clip, move_clips, trim_clip, duplicate_clip, freeze_frame,
+//! set_speed, link_clips, unlink_clip, cut_ranges, get_transcript, edit_by_text.
 
 use super::*;
 
@@ -126,6 +126,53 @@ fn move_clip_moves_a_clip_in_time_and_to_a_new_layer() {
                 json!({"clip_id": clip, "start_us": 0, "layer_id": "nope", "new_layer": true})
             )
             .contains("Give layer_id or new_layer, not both.")
+    );
+}
+
+/// #261: a selection moved together, as a drag of one selected clip moves it in the editor.
+#[test]
+fn move_clips_moves_several_clips_together() {
+    let agent = Agent::new("move-clips");
+    let (first, _media) = opened_clip(&agent);
+    let second = agent.ok("duplicate_clip", json!({"clip_id": first}))["added_clips"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let start = |id: &str| {
+        let project = agent.project();
+        let (layer, clip) = project.find_clip(id).unwrap();
+        (project.layer_index_of(&layer.id), clip.start_us)
+    };
+    let (_, second_start) = start(&second);
+    assert!(second_start > 0, "the copy goes right after the clip");
+
+    // Both 1 s on, side by side, and up onto a new layer.
+    agent.ok(
+        "move_clips",
+        json!({"clip_ids": [first, second], "offset_us": 1_000_000}),
+    );
+    assert_eq!(start(&first), (0, 1_000_000));
+    assert_eq!(start(&second), (0, second_start + 1_000_000));
+    let up = agent.ok(
+        "move_clips",
+        json!({"clip_ids": [first, second], "offset_us": 0, "layers": 1}),
+    );
+    assert!(!up["added_layers"].as_array().unwrap().is_empty());
+    assert_eq!(start(&first).0, 1);
+    assert_eq!(start(&second).0, 1);
+
+    assert!(
+        agent
+            .refused(
+                "move_clips",
+                json!({"clip_ids": [first], "offset_us": -5_000_000})
+            )
+            .contains("unchanged")
+    );
+    assert!(
+        agent
+            .refused("move_clips", json!({"clip_ids": [], "offset_us": 0}))
+            .contains("clip_ids is empty")
     );
 }
 

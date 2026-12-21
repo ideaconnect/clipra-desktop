@@ -3,7 +3,9 @@
 //! takes in the spec's order, then Cut, Copy and Paste, then Delete (#7). Each entry calls what
 //! the tool calls where else it is: the timeline toolbar, the inspector's tabs, the Effects
 //! panel, the Mask, Cutout and Stabilize panels, Replace (#6). The one-clip entries act on the
-//! clip that was right-clicked; Cut, Copy, Paste and Delete on the selection that holds it (#45).
+//! clip that was right-clicked; Cut, Copy, Paste and Delete on the selection that holds it (#45),
+//! and Speed, Audio, Layer and Color open the inspector on it, whose changes go to that selection
+//! (#261).
 
 use std::rc::Rc;
 
@@ -56,23 +58,26 @@ pub(super) fn clip_tools(project: &Project, clip: &Clip) -> Vec<ClipMenu> {
 
 /// Whether an entry of the clip menu, picked on clip `clicked`, leaves the selection as it is
 /// (#45). Cut, Copy, Paste and Delete work on the whole selection, so a selection that holds
-/// the clip stays. The other entries work on one clip, the first selected: they select the clip
-/// that was right-clicked alone, so that they act on it and the timeline and the inspector show
-/// the clip they act on. Without the clip in the selection, every entry selects it alone, as a
-/// click does. Mobile keeps one selected clip; only desktop selects several (Ctrl+A, an agent's
-/// `select_clips`).
+/// the clip stays, and so do Speed, Audio, Layer and Color, which open the inspector, whose
+/// changes go to every selected clip that has them (#261; `opens_inspector`). The other entries
+/// work on one clip, the first selected: they select the clip that was right-clicked alone, so
+/// that they act on it and the timeline and the inspector show the clip they act on. Without the
+/// clip in the selection, every entry selects it alone, as a click does. Mobile keeps one
+/// selected clip; only desktop selects several (Ctrl or Shift with a click, a rectangle dragged
+/// over the lanes, Ctrl+A, an agent's `select_clips`).
 fn menu_keeps_selection(selection: &[String], clicked: &str, action: ClipMenu) -> bool {
     match action {
-        ClipMenu::Cut | ClipMenu::Copy | ClipMenu::Paste | ClipMenu::Delete => {
-            selection.iter().any(|id| id == clicked)
-        }
-        ClipMenu::Split
+        ClipMenu::Cut
+        | ClipMenu::Copy
+        | ClipMenu::Paste
+        | ClipMenu::Delete
         | ClipMenu::Speed
         | ClipMenu::Audio
+        | ClipMenu::Layer
+        | ClipMenu::Color => selection.iter().any(|id| id == clicked),
+        ClipMenu::Split
         | ClipMenu::Filters
         | ClipMenu::Mask
-        | ClipMenu::Layer
-        | ClipMenu::Color
         | ClipMenu::Cutout
         | ClipMenu::Stabilize
         | ClipMenu::Linked
@@ -85,6 +90,15 @@ fn menu_keeps_selection(selection: &[String], clicked: &str, action: ClipMenu) -
     }
 }
 
+/// The entries that open one of the inspector's tabs on the clip (#261): kept in the selection,
+/// it goes first, so the inspector shows it.
+fn opens_inspector(action: ClipMenu) -> bool {
+    matches!(
+        action,
+        ClipMenu::Speed | ClipMenu::Audio | ClipMenu::Layer | ClipMenu::Color
+    )
+}
+
 impl EditorVm {
     /// An entry of a clip's menu: on that clip, or on the selection that holds it
     /// (`menu_keeps_selection`).
@@ -94,6 +108,10 @@ impl EditorVm {
         };
         if !menu_keeps_selection(&self.selection, &id, action) {
             self.select(ui, id);
+        } else if opens_inspector(action) && self.selection.first() != Some(&id) {
+            self.selection.retain(|s| *s != id);
+            self.selection.insert(0, id);
+            self.refresh(ui);
         }
         match action {
             ClipMenu::Split => self.tool(ui, TimelineTool::Split),
@@ -152,14 +170,10 @@ mod tests {
 
     use super::*;
 
-    const ONE_CLIP_ENTRIES: [ClipMenu; 16] = [
+    const ONE_CLIP_ENTRIES: [ClipMenu; 12] = [
         ClipMenu::Split,
-        ClipMenu::Speed,
-        ClipMenu::Audio,
         ClipMenu::Filters,
         ClipMenu::Mask,
-        ClipMenu::Layer,
-        ClipMenu::Color,
         ClipMenu::Cutout,
         ClipMenu::Stabilize,
         ClipMenu::Linked,
@@ -170,11 +184,15 @@ mod tests {
         ClipMenu::DetachAudio,
         ClipMenu::Replace,
     ];
-    const SELECTION_ENTRIES: [ClipMenu; 4] = [
+    const SELECTION_ENTRIES: [ClipMenu; 8] = [
         ClipMenu::Cut,
         ClipMenu::Copy,
         ClipMenu::Paste,
         ClipMenu::Delete,
+        ClipMenu::Speed,
+        ClipMenu::Audio,
+        ClipMenu::Layer,
+        ClipMenu::Color,
     ];
 
     fn ids(ids: &[&str]) -> Vec<String> {
@@ -195,8 +213,10 @@ mod tests {
         }
     }
 
+    /// Cut, Copy, Paste and Delete act on the selection (#45); Speed, Audio, Layer and Color
+    /// open the inspector, whose changes go to the whole selection (#261).
     #[test]
-    fn cut_copy_paste_and_delete_keep_the_selection_that_holds_the_clip() {
+    fn the_selection_entries_keep_the_selection_that_holds_the_clip() {
         let (all, ab, c) = (ids(&["a", "b", "c"]), ids(&["a", "b"]), ids(&["c"]));
         for action in SELECTION_ENTRIES {
             assert!(menu_keeps_selection(&all, "c", action), "{action:?}");
@@ -266,7 +286,10 @@ mod tests {
         );
         let silent = tools(ClipType::Video, Some("silent"));
         assert!(!silent.contains(&Audio), "{silent:?}");
-        assert_eq!(silent.len(), ONE_CLIP_ENTRIES.len() - 1);
+        assert_eq!(
+            silent.len(),
+            tools(ClipType::Video, Some("sound")).len() - 1
+        );
     }
 
     /// A still has no speed, sound or motion: no Speed, Audio, Stabilize, Freeze, Reverse or

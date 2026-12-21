@@ -316,6 +316,15 @@ pub(super) struct CompareVm {
     jobs: u64,
 }
 
+impl CompareVm {
+    /// The key of a new job measuring clip `clip_id`, its own (the jobs pool runs one job per
+    /// key).
+    pub(super) fn job_key(&mut self, clip_id: &str) -> String {
+        self.jobs += 1;
+        format!("loudness {clip_id} #{}", self.jobs)
+    }
+}
+
 impl EditorVm {
     /// Before the Audio tab shows `clip`: asks in the background for what its compare card
     /// needs and does not have: the media's waveform, the played voice's waveform, and the
@@ -376,8 +385,7 @@ impl EditorVm {
         if !self.inspector.measuring.insert(clip_id.to_string()) {
             return false;
         }
-        self.inspector.audio_compare.jobs += 1;
-        let key = format!("loudness {clip_id} #{}", self.inspector.audio_compare.jobs);
+        let key = self.inspector.audio_compare.job_key(clip_id);
         let clip_id = clip_id.to_string();
         ui.ctx.jobs.add(key, Priority::Visible, move || {
             let results: Vec<(Stretch, Option<Measurement>)> = stretches

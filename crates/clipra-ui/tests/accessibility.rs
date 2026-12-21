@@ -1401,6 +1401,16 @@ fn tab_goes_through_the_editor_in_order() {
     }
     press(&app, Key::Return);
     assert_eq!(*clicked.borrow(), [2]);
+
+    // With Ctrl or Shift, Enter or Space adds it to the selection or takes it out (#261).
+    let toggled = Rc::new(RefCell::new(Vec::new()));
+    let log = toggled.clone();
+    app.global::<EditorState>()
+        .on_clip_toggled(move |i| log.borrow_mut().push(i));
+    press_with(&app, Key::Control, Key::Space);
+    press_with(&app, Key::Shift, Key::Return);
+    assert_eq!(*toggled.borrow(), [2, 2]);
+    assert_eq!(*clicked.borrow(), [2], "a toggle is no plain click");
 }
 
 /// The before and after divider's handle is a slider the keyboard moves (#15): Left and Right

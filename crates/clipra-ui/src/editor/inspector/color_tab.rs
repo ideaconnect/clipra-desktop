@@ -17,7 +17,7 @@ use clipra_model::{Clip, ColorGrade, HueRange, PasteColor, Project, SetColor};
 use clipra_platform::{FileKind, pick_files};
 use slint::{ComponentHandle, VecModel};
 
-use super::{EditorVm, format, imported_luts, overlay, shown_tab, tabs_for};
+use super::{EditorVm, command, format, imported_luts, overlay, shown_tab, tabs_for};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
 use crate::lists::keep;
@@ -152,6 +152,14 @@ pub(super) fn with_auto(current: &ColorGrade, stats: &ColorStats) -> ColorGrade 
         tint: auto.tint,
         ..current.clone()
     }
+}
+
+/// The [`SetColor`] giving `clip` `grade`, or none when it has it already (a clip without a
+/// grade has the neutral one).
+fn grade_command(clip: &Clip, grade: ColorGrade) -> Option<Box<dyn clipra_model::EditCommand>> {
+    (grade != clip.color.clone().unwrap_or_default())
+        .then(|| command(SetColor::new(clip.id.clone(), Some(grade))))
+        .flatten()
 }
 
 /// The LUT ids the tab offers after None: the built-in looks, then the imported files.
@@ -339,30 +347,39 @@ impl EditorVm {
         true
     }
 
-    /// A grade slider moved (`inspector.slider`): the preview shows the grade, the tab its
-    /// value.
+    /// A grade slider moved (`inspector.slider`): the preview shows the grade of every clip a
+    /// change goes to (#261), each with the slider's value over its own, the tab the value.
     pub(super) fn grade_moved(&mut self, ui: &Rc<Ui>) {
-        let Some((_, clip)) = self.selected_clip() else {
+        let targets = self.inspector_targets();
+        let Some(shown) = targets.first().cloned() else {
             return;
         };
-        let grade = self.shown_grade(&clip);
-        let lut = grade.lut.as_deref().and_then(|id| self.resolver.lut(id));
-        let id = clip.id.clone();
-        self.set_live(|live| live.set_color(&id, Some(LiveColor { grade, lut })));
+        let colors: Vec<(String, LiveColor)> = targets
+            .iter()
+            .map(|clip| {
+                let grade = self.shown_grade(clip);
+                let lut = grade.lut.as_deref().and_then(|id| self.resolver.lut(id));
+                (clip.id.clone(), LiveColor { grade, lut })
+            })
+            .collect();
+        self.set_live(|live| {
+            for (id, color) in colors {
+                live.set_color(&id, Some(color));
+            }
+        });
         ui.window
             .global::<InspectorState>()
-            .set_color(self.color_view(&self.project(), &clip));
+            .set_color(self.color_view(&self.project(), &shown));
     }
 
+    /// A grade slider let go or typed: every clip a change goes to takes the value, over its
+    /// own grade.
     pub(super) fn commit_grade(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let current = clip.color.clone().unwrap_or_default();
-        let grade = with_slider(&current, self.inspector.hue_range, slider, value);
-        if grade != current {
-            self.set_grade(ui, &clip.id, grade);
-        }
+        let range = self.inspector.hue_range;
+        self.edit_each(ui, |_, clip| {
+            let current = clip.color.clone().unwrap_or_default();
+            grade_command(clip, with_slider(&current, range, slider, value))
+        });
     }
 
     /// Commits `grade`; a neutral one takes the grade away.
@@ -381,12 +398,13 @@ impl EditorVm {
         }
     }
 
+    /// Reset: every clip a change goes to loses its grade.
     pub(super) fn reset_color(&mut self, ui: &Rc<Ui>) {
-        if let Some((_, clip)) = self.selected_clip()
-            && clip.color.is_some()
-        {
-            self.edit(ui, SetColor::new(clip.id.clone(), None));
-        }
+        self.edit_each(ui, |_, clip| {
+            clip.color
+                .as_ref()
+                .and_then(|_| command(SetColor::new(clip.id.clone(), None)))
+        });
     }
 
     pub(super) fn paste_color(&mut self, ui: &Rc<Ui>) {
@@ -397,27 +415,29 @@ impl EditorVm {
         }
     }
 
-    /// None (0), a built-in look, or an imported file, at full strength (mobile).
+    /// None (0), a built-in look, or an imported file, at full strength (mobile), for every
+    /// clip a change goes to.
     pub(super) fn lut_picked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let grade = clip.color.clone().unwrap_or_default();
-        let picked = match usize::try_from(index) {
-            Ok(0) => ColorGrade { lut: None, ..grade },
+        let lut = match usize::try_from(index) {
+            Ok(0) => None,
             Ok(i) => match lut_ids(&self.inspector.luts).get(i - 1) {
+                Some(id) => Some(id.clone()),
+                None => return,
+            },
+            Err(_) => return,
+        };
+        self.edit_each(ui, |_, clip| {
+            let grade = clip.color.clone().unwrap_or_default();
+            let picked = match &lut {
+                None => ColorGrade { lut: None, ..grade },
                 Some(id) => ColorGrade {
                     lut: Some(id.clone()),
                     lut_strength: 1.0,
                     ..grade
                 },
-                None => return,
-            },
-            Err(_) => return,
-        };
-        if Some(&picked) != clip.color.as_ref() {
-            self.set_grade(ui, &clip.id, picked);
-        }
+            };
+            grade_command(clip, picked)
+        });
     }
 
     /// Imports a `.cube` file into the LUT library and grades the clip with it.

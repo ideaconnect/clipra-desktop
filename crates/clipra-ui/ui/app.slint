@@ -262,7 +262,11 @@ export component TimelineTestWindow inherits Window {
     in property <[TimelineClipView]> clips;
     in property <[LayerView]> layers;
     in property <length> scroll;
+    in property <int> selected-count;
+    in property <int> lowest-selected-lane;
     callback clicked(index: int);
+    callback toggled(index: int);
+    callback marquee-selected(from-x: length, to-x: length, low-lane: int, high-lane: int, add: bool);
     callback clip-moved(index: int, dx: length, lane: int);
     callback clip-trimmed(index: int, start: bool, dx: length);
     callback scrolled(dx: length);
@@ -285,10 +289,14 @@ export component TimelineTestWindow inherits Window {
         clips: root.clips;
         layers: root.layers;
         scroll: root.scroll;
+        selected-count: root.selected-count;
+        lowest-selected-lane: root.lowest-selected-lane;
         probe: root.probe;
         probe-x: root.probe-x;
         probe-y: root.probe-y;
         clicked(i) => { root.clicked(i); }
+        toggled(i) => { root.toggled(i); }
+        marquee-selected(from, to, low, high, add) => { root.marquee-selected(from, to, low, high, add); }
         clip-moved(i, dx, lane) => { root.clip-moved(i, dx, lane); }
         clip-trimmed(i, start, dx) => { root.clip-trimmed(i, start, dx); }
         scrolled(dx) => { root.scrolled(dx); }

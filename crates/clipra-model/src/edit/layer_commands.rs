@@ -4,6 +4,9 @@
 //!
 //! Ported from the mobile `edit/LayerCommands.kt`.
 
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
 use crate::clip::Clip;
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::links::id_set;
@@ -284,5 +287,124 @@ impl EditCommand for MoveClip {
             &id_set(&project.linked_chain(&self.clip_id)),
             self.start_us - clip.start_us,
         )
+    }
+}
+
+/// Moves several clips together as one undo step (#261): each `delta_us` along the timeline and
+/// `layers` layers up, or down when negative. A drag of one clip of a selection moves the whole
+/// selection this way, and so does the agent's `move_clips`.
+///
+/// 1. An id the project does not hold refuses the whole edit with [`Reason::ClipNotFound`]; an
+///    id given twice counts once.
+/// 2. Everything linked to the clips, as far as the links reach, follows in time and keeps its
+///    layer, as with [`MoveClip`]. A linked clip that is one of `clip_ids` changes layers too.
+/// 3. A clip that would go below L1 refuses the edit with [`Reason::OutOfRange`]. Past the top
+///    layer, new layers are made on top, one for each layer past it, with ids from `new_id`.
+/// 4. Every clip leaves its place before any of them lands, so clips moved together never land
+///    on each other's old places. A clip that lands on one that stays refuses the edit with
+///    [`Reason::Overlap`], a start before 0 with [`Reason::OutOfRange`], and a locked layer, left
+///    or landed on, with [`Reason::LayerLocked`].
+#[derive(Clone, Debug)]
+pub struct MoveClips {
+    pub clip_ids: Vec<String>,
+    pub delta_us: i64,
+    pub layers: i32,
+    pub new_id: NewId,
+}
+
+impl MoveClips {
+    /// `clip_ids` moved `delta_us` along on their own layers.
+    pub fn new(clip_ids: Vec<String>, delta_us: i64) -> Self {
+        Self {
+            clip_ids,
+            delta_us,
+            layers: 0,
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The move, `layers` layers up (down when negative).
+    pub fn layers(self, layers: i32) -> Self {
+        Self { layers, ..self }
+    }
+
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+}
+
+impl EditCommand for MoveClips {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        // The clips given, each with the place of the layer it goes to.
+        let mut moving = HashSet::new();
+        let mut landing: Vec<(usize, &Clip)> = Vec::new();
+        for id in &self.clip_ids {
+            let (layer, clip) = project.clip_with_layer(id)?;
+            if !moving.insert(id.as_str()) {
+                continue;
+            }
+            let to = i64::from(project.layer_index_of(&layer.id)) + i64::from(self.layers);
+            let Ok(to) = usize::try_from(to) else {
+                return rejected(Reason::OutOfRange);
+            };
+            landing.push((to, clip));
+        }
+        // What is linked to them follows in time on its own layer. A clip already reached has
+        // the same chain as the one that reached it.
+        let mut reached: HashSet<String> = HashSet::new();
+        for id in &self.clip_ids {
+            if !reached.insert(id.clone()) {
+                continue;
+            }
+            for partner in project.linked_chain(id) {
+                if let Some((layer, clip)) = project.find_clip(&partner)
+                    && !moving.contains(partner.as_str())
+                {
+                    moving.insert(clip.id.as_str());
+                    landing.push((project.layer_index_of(&layer.id) as usize, clip));
+                }
+                reached.insert(partner);
+            }
+        }
+        if self.delta_us == 0 && self.layers == 0 {
+            return Ok(project.clone());
+        }
+        let mut edited = project.clone();
+        let top = landing.iter().map(|(to, _)| *to).max().unwrap_or(0);
+        while edited.layers.len() <= top {
+            edited.layers.push(Layer::new(self.new_id.next()));
+        }
+        for layer in &mut edited.layers {
+            if layer.clips.iter().any(|c| moving.contains(c.id.as_str())) {
+                layer.require_unlocked()?;
+                layer.clips.retain(|c| !moving.contains(c.id.as_str()));
+            }
+        }
+        let mut by_layer: BTreeMap<usize, Vec<Arc<Clip>>> = BTreeMap::new();
+        for (to, clip) in landing {
+            let start_us = clip.start_us + self.delta_us;
+            if start_us < 0 {
+                return rejected(Reason::OutOfRange);
+            }
+            by_layer.entry(to).or_default().push(Arc::new(Clip {
+                start_us,
+                ..clip.clone()
+            }));
+        }
+        // Clips on a layer never overlap ([`Layer::with_clip`]): once sorted, any overlap shows
+        // between neighbours.
+        for (to, clips) in by_layer {
+            let layer = &mut edited.layers[to];
+            layer.require_unlocked()?;
+            layer.clips.extend(clips);
+            layer.clips.sort_by_key(|c| c.start_us);
+            if layer.clips.windows(2).any(|w| w[0].overlaps(&w[1])) {
+                return rejected(Reason::Overlap);
+            }
+        }
+        Ok(edited)
     }
 }

@@ -57,8 +57,8 @@ pub use effect_commands::{
 pub use follow_face::{FollowFace, FollowFaceIfItFits};
 pub use keyframe_commands::{KeyframeTarget, MoveKeyframe, SetKeyframeEasing, ToggleKeyframe};
 pub use layer_commands::{
-    AddClip, AddLayer, AddSound, DeleteLayer, MoveClip, MoveLayer, SetLayerHidden, SetLayerLocked,
-    SetLayerMuted,
+    AddClip, AddLayer, AddSound, DeleteLayer, MoveClip, MoveClips, MoveLayer, SetLayerHidden,
+    SetLayerLocked, SetLayerMuted,
 };
 pub use link_commands::{LinkClips, UnlinkClip};
 pub use mosaic_commands::{AddToMosaic, SetCell, SetLayout};

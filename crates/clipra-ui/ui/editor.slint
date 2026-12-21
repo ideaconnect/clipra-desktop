@@ -170,10 +170,17 @@ export global EditorState {
     in property <[TransitionView]> transitions;
     // The layer of the selected clip (-1: none).
     in property <int> current-layer: -1;
+    // How many clips are selected, and the lowest layer they are on (0 = L1).
+    in property <int> selected-count;
+    in property <int> lowest-selected-lane;
     in property <length> timeline-scroll;
     in property <length> playhead;
     in property <float> pixels-per-second: Theme.timeline-pixels-per-second;
     callback clip-clicked(index: int);
+    // Ctrl or Shift with a click on a clip: it joins the selection or leaves it (#261).
+    callback clip-toggled(index: int);
+    // A rectangle dragged over the lanes (see `Timeline`).
+    callback marquee-selected(from-x: length, to-x: length, low-lane: int, high-lane: int, add: bool);
     // Move the playhead to a timeline pixel.
     callback seek(x: length);
     callback transition-clicked(index: int);
@@ -1286,11 +1293,19 @@ export component EditorScreen inherits Rectangle {
                     layers: EditorState.layers;
                     transitions: EditorState.transitions;
                     current-layer: EditorState.current-layer;
+                    selected-count: EditorState.selected-count;
+                    lowest-selected-lane: EditorState.lowest-selected-lane;
                     scroll: EditorState.timeline-scroll;
                     playhead: EditorState.playhead;
                     pixels-per-second: EditorState.pixels-per-second;
                     clicked(i) => {
                         EditorState.clip-clicked(i);
+                    }
+                    toggled(i) => {
+                        EditorState.clip-toggled(i);
+                    }
+                    marquee-selected(from, to, low, high, add) => {
+                        EditorState.marquee-selected(from, to, low, high, add);
                     }
                     seek(x) => {
                         EditorState.seek(x);

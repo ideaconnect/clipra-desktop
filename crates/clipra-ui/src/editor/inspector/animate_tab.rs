@@ -6,9 +6,9 @@
 use std::rc::Rc;
 
 use clipra_model::animations::Animations;
-use clipra_model::{Animation, Clip, ClipType, SetAnimation};
+use clipra_model::{Animation, Clip, ClipType, EditCommand, SetAnimation};
 
-use super::{EditorVm, format};
+use super::{EditorVm, command, format};
 use crate::app::Ui;
 use crate::lists::keep;
 use crate::tr::tr;
@@ -68,6 +68,21 @@ pub(super) fn picked(clip: &Clip, row: i32, index: usize) -> Option<Animation> {
         _ => return None,
     }
     Some(animation)
+}
+
+/// The clip's animation with animation `id` (`None`: None) picked in `row`, when the row offers
+/// it for the clip: a pick on one selected clip goes to the others by its name (#261), as text
+/// and other clips offer different ones.
+fn with_choice(clip: &Clip, row: i32, id: Option<&str>) -> Option<Animation> {
+    let index = choices(clip, row).iter().position(|c| *c == id)?;
+    picked(clip, row, index)
+}
+
+/// The [`SetAnimation`] giving `clip` `animation`, or none when it has it already.
+fn animation_command(clip: &Clip, animation: Animation) -> Option<Box<dyn EditCommand>> {
+    (Some(&animation) != clip.animation.as_ref())
+        .then(|| command(SetAnimation::new(clip.id.clone(), Some(animation))))
+        .flatten()
 }
 
 /// How long In and Out last on `clip`, in seconds ("0.6"), each empty when it has no animation
@@ -141,32 +156,32 @@ impl EditorVm {
         }
     }
 
-    /// A length typed for In (row 0) or Out (1); a typo puts the length back.
+    /// A length typed for In (row 0) or Out (1), for every clip a change goes to (#261) that
+    /// comes in (goes out); a typo puts the length back.
     pub(super) fn animation_length_edited(&mut self, ui: &Rc<Ui>, row: i32, text: &str) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        match with_length(&clip, row == 1, text) {
-            Some(animation) if Some(&animation) != clip.animation.as_ref() => {
-                self.edit(ui, SetAnimation::new(clip.id.clone(), Some(animation)));
-            }
-            _ => self.refresh_inspector(ui),
+        let changed = self.edit_each(ui, |_, clip| {
+            animation_command(clip, with_length(clip, row == 1, text)?)
+        });
+        if !changed {
+            self.refresh_inspector(ui);
         }
     }
 
+    /// An animation picked in `row` on the clip shown: every clip a change goes to that offers
+    /// it takes it.
     pub(super) fn animation_picked(&mut self, ui: &Rc<Ui>, row: i32, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
+        let Some((_, shown)) = self.selected_clip() else {
             return;
         };
-        let Some(animation) = usize::try_from(index)
+        let Some(id) = usize::try_from(index)
             .ok()
-            .and_then(|i| picked(&clip, row, i))
+            .and_then(|i| choices(&shown, row).get(i).copied())
         else {
             return;
         };
-        if Some(&animation) != clip.animation.as_ref() {
-            self.edit(ui, SetAnimation::new(clip.id.clone(), Some(animation)));
-        }
+        self.edit_each(ui, |_, clip| {
+            animation_command(clip, with_choice(clip, row, id)?)
+        });
     }
 }
 

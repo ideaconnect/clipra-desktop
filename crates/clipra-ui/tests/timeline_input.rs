@@ -1,7 +1,9 @@
-//! The timeline's gestures with real pointer events (spec section 3.1): a click selects, a drag
-//! moves a clip along and onto another layer, the selected clip's handles trim, a layer header
-//! dragged up or down reorders the layers, and the wheel scrolls or, with Ctrl, zooms. Rendered
-//! with Slint's software renderer, no window system.
+//! The timeline's gestures with real pointer events (spec section 3.1): a click selects, with Ctrl
+//! or Shift it adds the clip to the selection or takes it out, a drag on an empty place draws a
+//! rectangle that selects, a drag moves a clip (and the rest of the selection) along and onto
+//! another layer, the selected clip's handles trim, a layer header dragged up or down reorders the
+//! layers, and the wheel scrolls or, with Ctrl, zooms. Rendered with Slint's software renderer,
+//! no window system.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +39,10 @@ const HIDE_TOGGLE_X: f32 = 54.0;
 #[derive(Debug, PartialEq)]
 enum Event {
     Clicked(i32),
+    Toggled(i32),
+    /// A rectangle dragged over the lanes: from x, to x (timeline pixels), the lowest and the
+    /// highest lane it touches, and whether it adds to the selection.
+    Marquee(f32, f32, i32, i32, bool),
     Moved(i32, f32, i32),
     Trimmed(i32, bool, f32),
     Scrolled(f32),
@@ -88,6 +94,13 @@ impl Harness {
         let events = Rc::new(RefCell::new(Vec::new()));
         let e = events.clone();
         ui.on_clicked(move |i| e.borrow_mut().push(Event::Clicked(i)));
+        let e = events.clone();
+        ui.on_toggled(move |i| e.borrow_mut().push(Event::Toggled(i)));
+        let e = events.clone();
+        ui.on_marquee_selected(move |from, to, low, high, add| {
+            e.borrow_mut()
+                .push(Event::Marquee(from, to, low, high, add))
+        });
         let e = events.clone();
         ui.on_clip_moved(move |i, dx, lane| e.borrow_mut().push(Event::Moved(i, dx, lane)));
         let e = events.clone();
@@ -201,6 +214,17 @@ impl Harness {
     fn key(&self, key: Key) {
         self.send(WindowEvent::KeyPressed { text: key.into() });
         self.send(WindowEvent::KeyReleased { text: key.into() });
+    }
+
+    /// Runs `gesture` with `modifier` (`Key::Control`, `Key::Shift`) held.
+    fn holding(&self, modifier: Key, gesture: impl FnOnce()) {
+        self.send(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        gesture();
+        self.send(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
     }
 
     /// The middle of the line showing where a dragged layer would land (window coordinates), if
@@ -1674,5 +1698,170 @@ fn keyframe_markers_hide_while_the_clip_is_dragged_by_its_body() {
     h.release(LANES_X + 180.0, L1_MIDDLE);
     h.events();
     assert_eq!(marker_rects(&h).len(), 4, "after the release");
+    drop(h.ui);
+}
+
+/// Every clip's rect (window coordinates), in the order of `clips`.
+fn clip_rects(h: &Harness) -> Vec<(f32, f32, f32, f32)> {
+    i_slint_backend_testing::ElementHandle::find_by_element_id(&h.ui, "Timeline::clip")
+        .map(|e| {
+            let p = e.absolute_position();
+            let s = e.size();
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect()
+}
+
+/// Ctrl or Shift with a click adds the clip to the selection or takes it out (#261), selected or
+/// not, and a drag that starts that way moves nothing.
+#[test]
+fn ctrl_or_shift_with_a_click_toggles_a_clip() {
+    let h = Harness::new();
+    h.holding(Key::Control, || h.drag((370.0, L1_MIDDLE), &[]));
+    assert_eq!(h.events(), [Event::Toggled(1)]);
+    // The selected first clip, clear of its handles and its keyframe.
+    h.holding(Key::Shift, || h.drag((150.0, L1_MIDDLE), &[]));
+    assert_eq!(h.events(), [Event::Toggled(0)]);
+    h.holding(Key::Control, || {
+        h.drag(
+            (370.0, L1_MIDDLE),
+            &[(380.0, L1_MIDDLE), (430.0, L2_MIDDLE)],
+        )
+    });
+    assert_eq!(h.events(), [Event::Toggled(1)], "a drag with Ctrl held");
+    // Without them a click still selects the clip alone.
+    h.drag((370.0, L1_MIDDLE), &[]);
+    assert_eq!(h.events(), [Event::Clicked(1)]);
+    drop(h.ui);
+}
+
+/// A drag from an empty place draws a rectangle (#261): at the release it asks for the clips it
+/// touches, from and to a timeline pixel (scroll included), from the lowest lane to the highest;
+/// with Ctrl or Shift held at the press they join the selection. A lane counts from its top to
+/// its bottom, so a rectangle inside the gap between two lanes touches none. A click there
+/// selects nothing.
+#[test]
+fn a_rectangle_dragged_over_the_lanes_selects_what_it_touches() {
+    let h = Harness::new();
+    h.set_layers(2);
+
+    // From before the first clip, on L2, down to the second clip on L1.
+    h.press(LANES_X + 50.0, L2_MIDDLE);
+    h.move_to(LANES_X + 60.0, 230.0);
+    h.move_to(LANES_X + 350.0, L1_MIDDLE);
+    assert_eq!(
+        rect_of(&h, "Timeline::marquee"),
+        Some((LANES_X + 50.0, L2_MIDDLE, 300.0, L1_MIDDLE - L2_MIDDLE)),
+        "drawn while dragged"
+    );
+    h.release(LANES_X + 350.0, L1_MIDDLE);
+    assert_eq!(h.events(), [Event::Marquee(50.0, 350.0, 0, 1, false)]);
+    assert_eq!(
+        rect_of(&h, "Timeline::marquee"),
+        None,
+        "gone at the release"
+    );
+
+    // Scrolled 40 px, right to left on L2, with Ctrl held at the press only.
+    h.ui.set_scroll(40.0);
+    h.holding(Key::Control, || h.press(LANES_X + 300.0, L2_MIDDLE));
+    h.move_to(LANES_X + 200.0, L2_MIDDLE + 10.0);
+    h.release(LANES_X + 200.0, L2_MIDDLE + 10.0);
+    assert_eq!(h.events(), [Event::Marquee(240.0, 340.0, 1, 1, true)]);
+    h.ui.set_scroll(0.0);
+
+    // Inside the gap between L2 (192 to 224 px) and L1 (230 to 262 px).
+    h.press(LANES_X + 450.0, 225.0);
+    h.move_to(LANES_X + 470.0, 228.0);
+    h.release(LANES_X + 470.0, 228.0);
+    assert_eq!(h.events(), [Event::Marquee(450.0, 470.0, 1, 0, false)]);
+
+    h.drag((450.0, L1_MIDDLE), &[]);
+    assert!(h.events().is_empty(), "a click on an empty place");
+    drop(h.ui);
+}
+
+/// With several clips selected (#261), a press on one of them waits for the release: a click
+/// selects it alone, a drag moves every selected clip by as much, along and across layers, and
+/// leaves the others. The selection never goes below L1: here the second clip is on L2 and the
+/// first on L1, so dragging the second down moves neither down.
+#[test]
+fn a_drag_of_one_of_several_selected_clips_moves_them_all() {
+    let h = Harness::new();
+    h.set_layers(3);
+    clips_at(&h, &[100.0, 320.0, 500.0], 100.0, &[0, 1]);
+    h.ui.set_selected_count(2);
+    h.settle();
+    // Where each clip is drawn (1 px in from its place), x and y.
+    let at = |h: &Harness| -> Vec<(f32, f32)> {
+        clip_rects(h).iter().map(|&(x, y, _, _)| (x, y)).collect()
+    };
+    let before = at(&h);
+
+    h.press(LANES_X + 370.0, L1_MIDDLE);
+    assert!(h.events().is_empty(), "nothing at the press");
+    h.release(LANES_X + 370.0, L1_MIDDLE);
+    assert_eq!(h.events(), [Event::Clicked(1)]);
+
+    // The second clip 30 px right and up onto L2: the first follows while it is dragged.
+    h.press(LANES_X + 370.0, L1_MIDDLE);
+    h.move_to(LANES_X + 380.0, L1_MIDDLE);
+    h.move_to(LANES_X + 400.0, L2_MIDDLE);
+    assert_eq!(
+        at(&h),
+        [
+            (before[0].0 + 30.0, 192.0),
+            (before[1].0 + 30.0, 192.0),
+            before[2]
+        ]
+    );
+    h.release(LANES_X + 400.0, L2_MIDDLE);
+    let events = h.events();
+    assert!(
+        matches!(events[..], [Event::Moved(1, dx, 1)] if (dx - 30.0).abs() < 1.0),
+        "{events:?}"
+    );
+    assert_eq!(at(&h), before, "back until the model moves them");
+
+    // A clip not selected is clicked at the press and moves alone.
+    h.press(LANES_X + 550.0, L1_MIDDLE);
+    assert_eq!(h.events(), [Event::Clicked(2)]);
+    h.move_to(LANES_X + 560.0, L1_MIDDLE);
+    h.move_to(LANES_X + 570.0, L1_MIDDLE);
+    assert_eq!(at(&h), [before[0], before[1], (before[2].0 + 20.0, 230.0)]);
+    h.release(LANES_X + 570.0, L1_MIDDLE);
+    h.events();
+
+    // The second clip on L2, the first on L1 (the lowest): dragged down, both keep their lanes.
+    h.ui.set_clips(ModelRc::new(VecModel::from(vec![
+        TimelineClipView {
+            x: 100.0,
+            width: 100.0,
+            kind: ClipKind::Video,
+            label: "clip.mp4".into(),
+            selected: true,
+            ..Default::default()
+        },
+        TimelineClipView {
+            x: 320.0,
+            width: 100.0,
+            lane: 1,
+            kind: ClipKind::Video,
+            label: "clip.mp4".into(),
+            selected: true,
+            ..Default::default()
+        },
+    ])));
+    h.settle();
+    let before = at(&h);
+    h.press(LANES_X + 370.0, L2_MIDDLE);
+    h.move_to(LANES_X + 380.0, L2_MIDDLE);
+    h.move_to(LANES_X + 390.0, L1_MIDDLE);
+    assert_eq!(
+        at(&h),
+        [(before[0].0 + 20.0, 230.0), (before[1].0 + 20.0, 192.0)]
+    );
+    h.release(LANES_X + 390.0, L1_MIDDLE);
+    h.events();
     drop(h.ui);
 }

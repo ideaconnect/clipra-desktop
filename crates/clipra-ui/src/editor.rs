@@ -25,9 +25,9 @@ use clipra_gpu::wgpu;
 use clipra_model::{
     AddClip, AddLayer, AddSound, AddToMosaic, Background, Clip, ClipType, CopiedClips, DeleteClips,
     DuplicateClip, Edge, EditCommand, EditRejected, ExtractAudio, FreezeFrame, LayerTarget,
-    LinkClips, MediaAsset, MediaKind, MoveClip, MoveKeyframe, MoveLayer, PasteClips, Project,
-    Reason, SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip, SplitClips,
-    TrimClip, UnlinkClip, random_id,
+    LinkClips, MediaAsset, MediaKind, MoveClip, MoveClips, MoveKeyframe, MoveLayer, PasteClips,
+    Project, Reason, SetLayerHidden, SetLayerLocked, SetLayerMuted, Snapping, SplitClip,
+    SplitClips, TrimClip, UnlinkClip, random_id,
 };
 use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
@@ -120,7 +120,8 @@ pub struct EditorVm {
     compositor: TimelineCompositor,
     resolver: DesktopResolver,
     preview: Preview,
-    /// The selected clips; the inspector shows the first.
+    /// The selected clips; the inspector shows the first, and its changes go to all of them
+    /// that have them (#261).
     selection: Vec<String>,
     /// The timeline's clips in model order, and the library's media.
     clip_ids: Vec<String>,
@@ -698,6 +699,41 @@ impl EditorVm {
         self.select(ui, id);
     }
 
+    /// Ctrl or Shift with a click on a clip, or with Enter or Space on it (#261): it joins the
+    /// selection, first, so the inspector shows it, or leaves it.
+    fn clip_toggled(&mut self, ui: &Rc<Ui>, index: i32) {
+        let Some(id) = self.clip_at(index) else {
+            return;
+        };
+        self.selection = toggled(&self.selection, &id);
+        self.refresh(ui);
+    }
+
+    /// A rectangle dragged over the lanes (#261), from timeline pixel `from_x` to `to_x` over
+    /// lanes `low` to `high`: the clips it touches on unlocked layers become the selection, or
+    /// join it (`add`).
+    fn marquee_selected(
+        &mut self,
+        ui: &Rc<Ui>,
+        (from_x, to_x): (f32, f32),
+        (low, high): (i32, i32),
+        add: bool,
+    ) {
+        let pps = pixels_per_second(self.zoom);
+        let us = |x: f32| (x.max(0.0) / pps * 1e6) as i64;
+        let touched = clips_in(&self.project(), us(from_x), us(to_x), low, high);
+        if add {
+            for id in touched {
+                if !self.selection.contains(&id) {
+                    self.selection.push(id);
+                }
+            }
+        } else {
+            self.selection = touched;
+        }
+        self.refresh(ui);
+    }
+
     fn layer_toggled(&mut self, ui: &Rc<Ui>, lane: i32, what: LayerToggle) {
         let project = self.project();
         let Some(layer) = usize::try_from(lane)
@@ -1050,11 +1086,16 @@ impl EditorVm {
     }
 
     /// A clip dragged `dx` pixels along onto `lane` (mobile `Timeline` drag end): snapped, and
-    /// past the last layer onto a new one on top.
+    /// past the last layer onto a new one on top. One of several selected clips takes the rest
+    /// along (`selection_moved`).
     fn clip_moved(&mut self, ui: &Rc<Ui>, index: i32, dx: f32, lane: i32) {
         let Some(id) = self.clip_at(index) else {
             return;
         };
+        if self.selection.len() > 1 && self.selection.contains(&id) {
+            self.selection_moved(ui, &id, dx, lane);
+            return;
+        }
         let project = self.project();
         let Some((layer, clip)) = project.find_clip(&id) else {
             return;
@@ -1073,6 +1114,36 @@ impl EditorVm {
             _ => LayerTarget::existing(layer.id.clone()),
         };
         self.edit(ui, MoveClip::new(id, start).to(target));
+    }
+
+    /// Clip `id`, one of several selected, dragged `dx` pixels along onto `lane` (#261): every
+    /// selected clip moves as far as the dragged one, which snaps, and as many layers up or down,
+    /// as one edit. What is linked to them follows in time; nothing starts before 0 and nothing
+    /// goes below L1.
+    fn selection_moved(&mut self, ui: &Rc<Ui>, id: &str, dx: f32, lane: i32) {
+        let project = self.project();
+        let Some((layer, clip)) = project.find_clip(id) else {
+            return;
+        };
+        let wanted = clip.start_us + (dx / pixels_per_second(self.zoom) * 1e6) as i64;
+        let beats = self.beat_times(ui);
+        let targets = Snapping::targets_without(&project, self.playhead(), &self.selection, &beats);
+        let start =
+            Snapping::snap_move(wanted, clip.duration_us, &targets, self.snap_threshold(ui));
+        let (earliest, lowest) = selection_reach(&project, &self.selection);
+        let delta_us = (start - clip.start_us).max(-earliest);
+        let from = project.layer_index_of(&layer.id);
+        let layers = if lane < 0 {
+            0
+        } else {
+            (lane - from).max(-lowest)
+        };
+        if delta_us != 0 || layers != 0 {
+            self.edit(
+                ui,
+                MoveClips::new(self.selection.clone(), delta_us).layers(layers),
+            );
+        }
     }
 
     /// A trim handle dragged `dx` pixels: that edge moves to the snapped time.
@@ -1331,6 +1402,8 @@ impl EditorVm {
             .map(String::as_str)
             .collect();
         let partners = partners_of(&project, &selection);
+        state.set_selected_count(selection.len() as i32);
+        let mut lowest_selected = None;
         let mut clips = Vec::new();
         self.clip_ids.clear();
         for (lane, layer) in project.layers.iter().enumerate() {
@@ -1377,8 +1450,13 @@ impl EditorVm {
                     tools: ModelRc::new(VecModel::from(clip_menu::clip_tools(&project, clip))),
                 });
                 self.clip_ids.push(clip.id.clone());
+                if selected.contains(clip.id.as_str()) {
+                    lowest_selected.get_or_insert(lane as i32);
+                }
             }
         }
+        // Lanes go up from L1, so the first selected clip met is on the lowest.
+        state.set_lowest_selected_lane(lowest_selected.unwrap_or(0));
         update_rows(&self.models.clips, clips);
         self.strip_scroll = self.scroll;
         let layers: Vec<LayerView> = project
@@ -1834,6 +1912,10 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_zoom_in(|| with_editor(|e, ui| e.set_zoom(ui, e.zoom + 0.1)));
     state.on_zoom_out(|| with_editor(|e, ui| e.set_zoom(ui, e.zoom - 0.1)));
     state.on_clip_clicked(|index| with_editor(|e, ui| e.clip_clicked(ui, index)));
+    state.on_clip_toggled(|index| with_editor(|e, ui| e.clip_toggled(ui, index)));
+    state.on_marquee_selected(|from, to, low, high, add| {
+        with_editor(|e, ui| e.marquee_selected(ui, (from, to), (low, high), add));
+    });
     state.on_seek(|x| {
         with_editor(|e, _| e.seek((x / pixels_per_second(e.zoom) * 1e6) as i64));
     });
@@ -1928,6 +2010,55 @@ fn right_part(project: &Project, id: &str, at_us: i64) -> Option<String> {
 fn frame_step(project: &Project, t: i64, forward: bool) -> i64 {
     let frame_us = project.format.frame_rate.frame_us();
     if forward { t + frame_us } else { t - frame_us }
+}
+
+/// The selection with `id` in it, first, or without it when it was in it (Ctrl or Shift with a
+/// click, #261).
+fn toggled(selection: &[String], id: &str) -> Vec<String> {
+    if selection.iter().any(|s| s == id) {
+        selection.iter().filter(|s| *s != id).cloned().collect()
+    } else {
+        std::iter::once(id.to_string())
+            .chain(selection.iter().cloned())
+            .collect()
+    }
+}
+
+/// The clips on the unlocked layers with places `low` to `high` (0 = L1) that play any time
+/// between `from_us` and `to_us`, layer by layer: what a rectangle dragged over the lanes
+/// selects (#261). A rectangle with no width takes the clips under its line.
+fn clips_in(project: &Project, from_us: i64, to_us: i64, low: i32, high: i32) -> Vec<String> {
+    let to_us = to_us.max(from_us + 1);
+    project
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| (low..=high).contains(&(*i as i32)) && !l.locked)
+        .flat_map(|(_, l)| &l.clips)
+        .filter(|c| c.start_us < to_us && from_us < c.end_us())
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// How far the selection can go as one (#261): the earliest start of its clips and of what is
+/// linked to them, which a move keeps at 0 or after, and the lowest layer it is on (0 = L1),
+/// which a move keeps on L1 or above. 0 and 0 without a selection.
+fn selection_reach(project: &Project, selection: &[String]) -> (i64, i32) {
+    let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+    let partners = partners_of(project, selection);
+    let (mut earliest, mut lowest): (Option<i64>, Option<i32>) = (None, None);
+    for (lane, layer) in project.layers.iter().enumerate() {
+        for clip in &layer.clips {
+            let is_selected = selected.contains(clip.id.as_str());
+            if is_selected || partners.contains(&clip.id) {
+                earliest = Some(earliest.map_or(clip.start_us, |e| e.min(clip.start_us)));
+            }
+            if is_selected {
+                lowest = Some(lowest.map_or(lane as i32, |l| l.min(lane as i32)));
+            }
+        }
+    }
+    (earliest.unwrap_or(0), lowest.unwrap_or(0))
 }
 
 /// Every clip id on the unlocked layers, layer by layer (Ctrl+A).
@@ -2376,5 +2507,81 @@ mod tests {
         let x_right = right_part(&split, "x", 6_000_000).expect("x's right part");
         let after = selection_after_split(&split, &selected, &cut, 6_000_000);
         assert_eq!(vec![x_right, "early".to_string()], after);
+    }
+
+    /// Three layers, L3 locked: "a" 0 to 2 s, "b" 3 to 5 s and "v" 6 to 8 s on L1; "s" 0.5 to
+    /// 1.5 s, linked to "v", and "c" 1.6 to 4 s on L2.
+    fn three_clips() -> Project {
+        let clip = |id: &str, start_us: i64, end_us: i64| {
+            Arc::new(Clip::new(id, ClipType::Video, start_us, end_us - start_us))
+        };
+        let mut l1 = clipra_model::Layer::new("l1");
+        l1.clips = vec![
+            clip("a", 0, 2_000_000),
+            clip("b", 3_000_000, 5_000_000),
+            clip("v", 6_000_000, 8_000_000),
+        ];
+        let mut l2 = clipra_model::Layer::new("l2");
+        l2.clips = vec![
+            clip("s", 500_000, 1_500_000),
+            clip("c", 1_600_000, 4_000_000),
+        ];
+        let mut l3 = clipra_model::Layer::new("l3");
+        l3.locked = true;
+        l3.clips = vec![clip("locked", 0, 9_000_000)];
+        let mut project = Project::new("p", "Selection");
+        project.layers = vec![l1, l2, l3];
+        project.links = vec![Arc::new(clipra_model::LinkGroup {
+            id: "g".into(),
+            clip_ids: vec!["v".into(), "s".into()],
+        })];
+        project
+    }
+
+    /// #261: Ctrl or Shift with a click puts a clip first in the selection, so the inspector
+    /// shows it, or takes it out.
+    #[test]
+    fn a_toggle_puts_the_clip_first_or_takes_it_out() {
+        let ids = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&["b", "a"]), toggled(&ids(&["a"]), "b"));
+        assert_eq!(ids(&["a", "c"]), toggled(&ids(&["a", "b", "c"]), "b"));
+        assert!(toggled(&ids(&["a"]), "a").is_empty());
+        assert_eq!(ids(&["a"]), toggled(&[], "a"));
+    }
+
+    /// #261: a rectangle takes the clips it touches on the layers it spans, layer by layer, and
+    /// never those on a locked layer; one with no width takes what is under its line.
+    #[test]
+    fn a_rectangle_takes_the_clips_it_touches() {
+        let project = three_clips();
+        assert_eq!(
+            vec!["b", "c"],
+            clips_in(&project, 2_500_000, 3_500_000, 0, 2)
+        );
+        assert_eq!(
+            vec!["a", "b", "s", "c"],
+            clips_in(&project, 1_000_000, 3_000_001, 0, 1)
+        );
+        // An edge that only meets a clip's end does not touch it.
+        assert_eq!(vec!["b"], clips_in(&project, 2_000_000, 3_500_000, 0, 0));
+        assert_eq!(vec!["c"], clips_in(&project, 2_000_000, 2_000_000, 1, 1));
+        assert!(clips_in(&project, 0, 9_000_000, 2, 2).is_empty(), "locked");
+        assert!(
+            clips_in(&project, 0, 9_000_000, 1, 0).is_empty(),
+            "no layer"
+        );
+    }
+
+    /// #261: a selection moves as one, so it stops where its earliest clip, or what is linked to
+    /// it, would start before 0, and where its lowest clip would go below L1.
+    #[test]
+    fn a_selection_reaches_as_far_as_its_earliest_and_lowest_clip() {
+        let project = three_clips();
+        let ids = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!((1_600_000, 0), selection_reach(&project, &ids(&["c", "b"])));
+        assert_eq!((1_600_000, 1), selection_reach(&project, &ids(&["c"])));
+        // "v" takes "s" along, which starts at 0.5 s.
+        assert_eq!((500_000, 0), selection_reach(&project, &ids(&["v", "c"])));
+        assert_eq!((0, 0), selection_reach(&project, &[]));
     }
 }

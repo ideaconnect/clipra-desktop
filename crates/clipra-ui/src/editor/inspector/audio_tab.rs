@@ -11,13 +11,13 @@ use clipra_engine::jobs::Priority;
 use clipra_engine::{sound_analysis, sound_prep};
 use clipra_ml::ModelCatalog;
 use clipra_model::{
-    ApplyVoiceCleanupToAll, AudioSettings, Clip, ClipType, Ducking, ExtractAudio, LoudnessTargets,
-    NoiseReduction, Project, SetAudio, VoiceCleanup, VoiceEngine,
+    ApplyVoiceCleanupToAll, AudioSettings, Clip, ClipType, Ducking, EditCommand, ExtractAudio,
+    LoudnessTargets, NoiseReduction, Project, SetAudio, VoiceCleanup, VoiceEngine,
 };
 use slint::ComponentHandle;
 
 use super::audio_compare::{Measurement, Stretch};
-use super::{EditorVm, format};
+use super::{EditorVm, command, format};
 use crate::app::{Ui, post};
 use crate::editor::with_editor;
 use crate::lists::keep;
@@ -159,6 +159,13 @@ pub(super) fn with_ducking(audio: &AudioSettings, on: bool, music: bool) -> Audi
     audio
 }
 
+/// A [`SetAudio`] giving `clip` `audio`; none when it has it already.
+fn audio_command(clip: &Clip, audio: AudioSettings) -> Option<Box<dyn EditCommand>> {
+    (audio != clip.audio)
+        .then(|| command(SetAudio::new(clip.id.clone(), audio)))
+        .flatten()
+}
+
 /// "42": a share of 0 to 1 in whole percent.
 fn percent(share: f32) -> i32 {
     (share * 100.0).round() as i32
@@ -280,13 +287,13 @@ impl EditorVm {
         }
     }
 
+    /// A slider let go or typed in: every clip a change goes to takes the value (#261), a clip
+    /// without the setting (cleanup strength with no cleanup) none.
     pub(super) fn commit_audio_slider(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let music = is_music(&self.project(), &clip);
-        let audio = with_slider(&clip.audio, slider, value, music);
-        self.set_audio_of(ui, &clip, audio);
+        self.edit_each(ui, |project, clip| {
+            let music = is_music(project, clip);
+            audio_command(clip, with_slider(&clip.audio, slider, value, music))
+        });
     }
 
     fn set_audio_of(&mut self, ui: &Rc<Ui>, clip: &Clip, audio: AudioSettings) {
@@ -295,44 +302,59 @@ impl EditorVm {
         }
     }
 
-    /// Mute sets the volume to nothing; pressed again, back to the volume before it.
+    /// Mute sets the volume to nothing; pressed again, back to the volume before it. With
+    /// several clips (#261), the clip shown decides which: each clip then comes back to its own
+    /// volume.
     pub(super) fn mute_toggled(&mut self, ui: &Rc<Ui>) {
-        let Some((_, clip)) = self.selected_clip() else {
+        let Some((_, shown)) = self.selected_clip() else {
             return;
         };
-        let volume = if clip.audio.volume > 0.001 {
-            self.inspector
-                .unmuted
-                .insert(clip.id.clone(), clip.audio.volume);
-            0.0
-        } else {
-            self.inspector.unmuted.remove(&clip.id).unwrap_or(UNMUTED)
-        };
-        let audio = AudioSettings {
-            volume,
-            ..clip.audio.clone()
-        };
-        self.set_audio_of(ui, &clip, audio);
-    }
-
-    pub(super) fn fade_edited(&mut self, ui: &Rc<Ui>, out: bool, text: &str) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        match with_fade(&clip.audio, out, text, clip.duration_us) {
-            Some(audio) => self.set_audio_of(ui, &clip, audio),
-            None => self.refresh_inspector(ui),
+        let mute = shown.audio.volume > 0.001;
+        let mut commands = Vec::new();
+        for clip in self.inspector_targets() {
+            let audible = clip.audio.volume > 0.001;
+            let volume = match (mute, audible) {
+                (true, true) => {
+                    self.inspector
+                        .unmuted
+                        .insert(clip.id.clone(), clip.audio.volume);
+                    0.0
+                }
+                (false, false) => self.inspector.unmuted.remove(&clip.id).unwrap_or(UNMUTED),
+                _ => continue,
+            };
+            let audio = AudioSettings {
+                volume,
+                ..clip.audio.clone()
+            };
+            commands.extend(audio_command(&clip, audio));
         }
+        self.edit_all(ui, commands);
     }
 
-    /// Normalize (mobile `setNormalize`): on, the clip is measured and goes to the target it had
-    /// when Normalize was last turned off, else -14 LUFS (`normalize_to`); off leaves the level
-    /// alone and remembers the target.
-    pub(super) fn normalize_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
-        let Some((_, clip)) = self.selected_clip() else {
+    /// A fade typed in seconds: each clip takes it, within its own length; a typo puts the
+    /// fade back.
+    pub(super) fn fade_edited(&mut self, ui: &Rc<Ui>, out: bool, text: &str) {
+        if format::parse_number(text).is_none() {
+            self.refresh_inspector(ui);
             return;
-        };
-        if !on {
+        }
+        self.edit_each(ui, |_, clip| {
+            audio_command(clip, with_fade(&clip.audio, out, text, clip.duration_us)?)
+        });
+    }
+
+    /// Normalize (mobile `setNormalize`): on, the clips are measured and go to the target each
+    /// had when Normalize was last turned off, else -14 LUFS (`normalize_each`); off leaves
+    /// their levels alone and remembers their targets.
+    pub(super) fn normalize_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
+        let clips = self.inspector_targets();
+        if on {
+            self.normalize_each(ui, clips, None);
+            return;
+        }
+        let mut commands = Vec::new();
+        for clip in clips {
             if let Some(target) = clip.audio.loudness_target {
                 self.inspector.targets.insert(clip.id.clone(), target);
             }
@@ -340,112 +362,162 @@ impl EditorVm {
                 loudness_target: None,
                 ..clip.audio.clone()
             };
-            self.set_audio_of(ui, &clip, audio);
-            return;
+            commands.extend(audio_command(&clip, audio));
         }
-        self.normalize_to(ui, &clip, None);
+        self.edit_all(ui, commands);
     }
 
-    /// Measures the clip's loudness on a job thread, on what it plays (its cleaned voice once
-    /// that is ready), and normalizes it in one step: to `picked`, else to the target the tab
-    /// shows (`target_of`), so measuring never resets a target.
-    fn normalize_to(&mut self, ui: &Rc<Ui>, clip: &Clip, picked: Option<i32>) {
+    /// Measures the loudness of `clips` on a job thread, each on what it plays (its cleaned
+    /// voice once that is ready), and normalizes them in one step: to `picked`, else each to
+    /// the target the tab shows for it (`target_of`), so measuring never resets a target. With
+    /// `picked`, a clip already measured and normalized goes to it with the measurement it has.
+    /// A clip being measured already is left out (one job per clip at a time).
+    fn normalize_each(&mut self, ui: &Rc<Ui>, clips: Vec<Clip>, picked: Option<i32>) {
         let project = self.project();
-        let Some((path, from_us, to_us)) = sound_prep::what_plays(&project, clip, &ui.ctx.cache)
-        else {
-            self.say(ui, EditorMessage::NeedsSound);
-            return;
-        };
-        if !self.inspector.measuring.insert(clip.id.clone()) {
-            return;
-        }
-        self.refresh_inspector(ui);
-        let clip_id = clip.id.clone();
-        ui.ctx
-            .jobs
-            .add(format!("loudness {clip_id}"), Priority::Now, move || {
-                let measured = sound_analysis::loudness(&path, from_us, to_us)
-                    .map_err(|e| log::warn!("can't measure {}: {e}", path.display()))
-                    .ok()
-                    .flatten();
-                post(move |_| {
-                    with_editor(|e, ui| {
-                        e.inspector.measuring.remove(&clip_id);
-                        let now = e.project().find_clip(&clip_id).map(|(_, c)| c.clone());
-                        match (measured, now) {
-                            (Some((lufs, peak)), Some(clip)) => {
-                                let last = e.inspector.targets.get(&clip_id).copied();
-                                let target = picked.unwrap_or_else(|| target_of(&clip.audio, last));
-                                let audio = with_measurement(&clip.audio, lufs, peak, target);
-                                e.set_audio_of(ui, &clip, audio);
-                            }
-                            (None, Some(_)) => e.say(ui, EditorMessage::NeedsSound),
-                            _ => {}
-                        }
-                        // The compare card shows it too, rather than measuring it again.
+        let mut measure = Vec::new();
+        let mut ready = Vec::new();
+        let mut silent = false;
+        for clip in &clips {
+            if picked.is_some()
+                && clip.audio.loudness_target.is_some()
+                && clip.audio.measured_lufs.is_some()
+            {
+                ready.push(clip.id.clone());
+                continue;
+            }
+            match sound_prep::what_plays(&project, clip, &ui.ctx.cache) {
+                Some((path, from_us, to_us)) => {
+                    if self.inspector.measuring.insert(clip.id.clone()) {
                         let stretch = Stretch {
                             path,
                             from_us,
                             to_us,
                         };
-                        let measurement =
-                            measured.map(|(lufs, true_peak_db)| Measurement { lufs, true_peak_db });
-                        e.keep_measured(ui, &clip_id, vec![(stretch, measurement)]);
-                        e.refresh_inspector(ui);
-                    })
-                });
-            });
+                        measure.push((clip.id.clone(), stretch));
+                    }
+                }
+                None => silent = true,
+            }
+        }
+        if silent {
+            self.say(ui, EditorMessage::NeedsSound);
+        }
+        if measure.is_empty() {
+            self.normalized(ui, Vec::new(), &ready, picked);
+            return;
+        }
+        self.refresh_inspector(ui);
+        let key = self.inspector.audio_compare.job_key(&measure[0].0);
+        ui.ctx.jobs.add(key, Priority::Now, move || {
+            let measured: Vec<_> = measure
+                .into_iter()
+                .map(|(clip_id, stretch)| {
+                    let measured =
+                        sound_analysis::loudness(&stretch.path, stretch.from_us, stretch.to_us)
+                            .map_err(|e| {
+                                log::warn!("can't measure {}: {e}", stretch.path.display())
+                            })
+                            .ok()
+                            .flatten()
+                            .map(|(lufs, true_peak_db)| Measurement { lufs, true_peak_db });
+                    (clip_id, stretch, measured)
+                })
+                .collect();
+            post(move |_| with_editor(|e, ui| e.normalized(ui, measured, &ready, picked)));
+        });
+    }
+
+    /// `normalize_each`'s measurements are in (`measured`: each clip with what it measured, or
+    /// `None` for a clip without sound to measure): the measured clips go to their targets, and
+    /// the `ready` ones to `picked`, in one undo step. The compare card shows the measurements
+    /// too, rather than measuring them again.
+    fn normalized(
+        &mut self,
+        ui: &Rc<Ui>,
+        measured: Vec<(String, Stretch, Option<Measurement>)>,
+        ready: &[String],
+        picked: Option<i32>,
+    ) {
+        let project = self.project();
+        let mut commands = Vec::new();
+        let mut silent = false;
+        for (clip_id, _, measurement) in &measured {
+            self.inspector.measuring.remove(clip_id);
+            let Some((_, clip)) = project.find_clip(clip_id) else {
+                continue;
+            };
+            let Some(m) = measurement else {
+                silent = true;
+                continue;
+            };
+            let last = self.inspector.targets.get(clip_id).copied();
+            let target = picked.unwrap_or_else(|| target_of(&clip.audio, last));
+            let audio = with_measurement(&clip.audio, m.lufs, m.true_peak_db, target);
+            commands.extend(audio_command(clip, audio));
+        }
+        if let Some(lufs) = picked {
+            for clip_id in ready {
+                if let Some((_, clip)) = project.find_clip(clip_id) {
+                    commands.extend(audio_command(clip, with_target(&clip.audio, lufs)));
+                }
+            }
+        }
+        self.edit_all(ui, commands);
+        if silent {
+            self.say(ui, EditorMessage::NeedsSound);
+        }
+        for (clip_id, stretch, measurement) in measured {
+            self.keep_measured(ui, &clip_id, vec![(stretch, measurement)]);
+        }
+        self.refresh_inspector(ui);
     }
 
     /// A loudness target picked (0: Social, 1: Podcast, 2: Broadcast; mobile `onTarget`): a
     /// measured, normalized clip goes to it in one step with the measurement it has. One without
-    /// a measurement (its target set by another app, or Normalize off) is measured first and
-    /// goes to it in the same step.
+    /// a measurement (its target set by another app, or Normalize off) is measured first, and
+    /// every clip goes to it in the same step.
     pub(super) fn target_picked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
         let Some(&lufs) = usize::try_from(index).ok().and_then(|i| TARGETS.get(i)) else {
             return;
         };
-        if clip.audio.loudness_target.is_some() && clip.audio.measured_lufs.is_some() {
-            self.set_audio_of(ui, &clip, with_target(&clip.audio, lufs));
-        } else {
-            self.normalize_to(ui, &clip, Some(lufs));
-        }
+        let clips = self.inspector_targets();
+        self.normalize_each(ui, clips, Some(lufs));
     }
 
     /// AI voice cleanup on at 70% (DeepFilterNet 3 when it is downloaded, else RNNoise; mobile
-    /// `setVoiceOn`) or off. The cleanup runs in the background; the clip plays as recorded until
-    /// it is ready.
+    /// `setVoiceOn`) or off. A clip that has it on already keeps its engine and strength. The
+    /// cleanup runs in the background; the clip plays as recorded until it is ready.
     pub(super) fn cleanup_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
         let engine = if ui.ctx.voices.is_available(VoiceEngine::DeepFilterNet) {
             VoiceEngine::DeepFilterNet
         } else {
             VoiceEngine::RnNoise
         };
-        let audio = AudioSettings {
-            voice_cleanup: on.then(|| VoiceCleanup {
+        self.edit_each(ui, |_, clip| {
+            let cleanup = clip.audio.voice_cleanup.or(Some(VoiceCleanup {
                 engine,
                 ..VoiceCleanup::default()
-            }),
-            ..clip.audio.clone()
-        };
-        self.set_audio_of(ui, &clip, audio);
+            }));
+            let audio = AudioSettings {
+                voice_cleanup: cleanup.filter(|_| on),
+                ..clip.audio.clone()
+            };
+            audio_command(clip, audio)
+        });
     }
 
-    /// 0: DeepFilterNet 3, 1: RNNoise; the strength stays. DeepFilterNet 3 is downloaded first
-    /// and picked once it is in (mobile `chooseEngine`).
+    /// 0: DeepFilterNet 3, 1: RNNoise, for each clip with cleanup on; the strengths stay.
+    /// DeepFilterNet 3 is downloaded first and picked once it is in (mobile `chooseEngine`).
     pub(super) fn engine_picked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
+        let cleaned: Vec<String> = self
+            .inspector_targets()
+            .into_iter()
+            .filter(|c| c.audio.voice_cleanup.is_some())
+            .map(|c| c.id)
+            .collect();
+        if cleaned.is_empty() {
             return;
-        };
-        let Some(cleanup) = clip.audio.voice_cleanup else {
-            return;
-        };
+        }
         let engine = if index == 1 {
             VoiceEngine::RnNoise
         } else {
@@ -456,79 +528,90 @@ impl EditorVm {
             let installed = clipra_ml::ModelStore::new(ui.ctx.dirs.models()).is_installed(model);
             if engine == VoiceEngine::DeepFilterNet && !installed {
                 ui.models.borrow().manager().download(model);
-                self.sound.pending_engine = Some(clip.id.clone());
+                self.sound.pending_engine = cleaned;
             } else {
                 self.say(ui, EditorMessage::NotAvailable);
             }
             self.refresh_inspector(ui);
             return;
         }
-        self.sound.pending_engine = None;
-        let audio = AudioSettings {
-            voice_cleanup: Some(VoiceCleanup { engine, ..cleanup }),
-            ..clip.audio.clone()
-        };
-        self.set_audio_of(ui, &clip, audio);
+        self.sound.pending_engine.clear();
+        self.set_engine_of(ui, &cleaned, engine);
     }
 
-    /// Picks DeepFilterNet 3 for the clip that asked for it once its download is in.
+    /// `engine` for the cleanup of each of `clip_ids` that has one, in one undo step.
+    fn set_engine_of(&mut self, ui: &Rc<Ui>, clip_ids: &[String], engine: VoiceEngine) {
+        let project = self.project();
+        let commands = clip_ids
+            .iter()
+            .filter_map(|id| project.find_clip(id))
+            .filter_map(|(_, clip)| {
+                let cleanup = clip.audio.voice_cleanup?;
+                let audio = AudioSettings {
+                    voice_cleanup: Some(VoiceCleanup { engine, ..cleanup }),
+                    ..clip.audio.clone()
+                };
+                audio_command(clip, audio)
+            })
+            .collect();
+        self.edit_all(ui, commands);
+    }
+
+    /// Picks DeepFilterNet 3 for the clips that asked for it once its download is in.
     pub(in crate::editor) fn check_pending_engine(&mut self, ui: &Rc<Ui>) {
-        let Some(id) = self.sound.pending_engine.clone() else {
-            return;
-        };
-        if !ui.ctx.voices.is_available(VoiceEngine::DeepFilterNet) {
+        if self.sound.pending_engine.is_empty()
+            || !ui.ctx.voices.is_available(VoiceEngine::DeepFilterNet)
+        {
             return;
         }
-        self.sound.pending_engine = None;
-        let clip = self.project().find_clip(&id).map(|(_, c)| c.clone());
-        if let Some(clip) = clip
-            && let Some(cleanup) = clip.audio.voice_cleanup
-        {
+        let ids = std::mem::take(&mut self.sound.pending_engine);
+        self.set_engine_of(ui, &ids, VoiceEngine::DeepFilterNet);
+    }
+
+    /// Noise reduction (#38) on at the design's 40%, or off (mobile `setNoiseOn`). A clip that
+    /// has it on already keeps its strength.
+    pub(super) fn noise_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
+        self.edit_each(ui, |_, clip| {
+            let noise = clip
+                .audio
+                .noise_reduction
+                .or(Some(NoiseReduction::DEFAULT_STRENGTH));
             let audio = AudioSettings {
-                voice_cleanup: Some(VoiceCleanup {
-                    engine: VoiceEngine::DeepFilterNet,
-                    ..cleanup
-                }),
+                noise_reduction: noise.filter(|_| on),
                 ..clip.audio.clone()
             };
-            self.set_audio_of(ui, &clip, audio);
-        }
-    }
-
-    /// Noise reduction (#38) on at the design's 40%, or off (mobile `setNoiseOn`).
-    pub(super) fn noise_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let audio = AudioSettings {
-            noise_reduction: on.then_some(NoiseReduction::DEFAULT_STRENGTH),
-            ..clip.audio.clone()
-        };
-        self.set_audio_of(ui, &clip, audio);
+            audio_command(clip, audio)
+        });
     }
 
     /// Ducking (#40) on at 12 dB, or off: a voice ducks the other clips, and music ducks under
-    /// all speech; the speech is found in the background (mobile `setDucking`).
+    /// all speech; the speech is found in the background (mobile `setDucking`). A clip that
+    /// ducks already keeps its depth.
     pub(super) fn ducking_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let music = is_music(&self.project(), &clip);
-        let audio = with_ducking(&clip.audio, on, music);
-        self.set_audio_of(ui, &clip, audio);
+        self.edit_each(ui, |project, clip| {
+            let music = is_music(project, clip);
+            let ducks = if music {
+                clip.audio.duck_under_speech.is_some()
+            } else {
+                clip.audio.ducking.is_some()
+            };
+            if on && ducks {
+                return None;
+            }
+            audio_command(clip, with_ducking(&clip.audio, on, music))
+        });
     }
 
-    /// Beat markers (#40) on or off; on, the clip's beats are found in the background (mobile
+    /// Beat markers (#40) on or off; on, the clips' beats are found in the background (mobile
     /// `setBeats`).
     pub(super) fn beats_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let audio = AudioSettings {
-            beats: on,
-            ..clip.audio.clone()
-        };
-        self.set_audio_of(ui, &clip, audio);
+        self.edit_each(ui, |_, clip| {
+            let audio = AudioSettings {
+                beats: on,
+                ..clip.audio.clone()
+            };
+            audio_command(clip, audio)
+        });
     }
 
     /// A cleaned voice or a new analysis is ready: a normalized selected clip is measured again
@@ -598,10 +681,13 @@ impl EditorVm {
         }
     }
 
+    /// Detach audio: each video's sound goes to a free layer, in one undo step.
     pub(super) fn detach_audio(&mut self, ui: &Rc<Ui>) {
-        if let Some(id) = self.selected() {
-            self.edit(ui, ExtractAudio::new(id));
-        }
+        self.edit_each(ui, |_, clip| {
+            (clip.r#type == ClipType::Video)
+                .then(|| command(ExtractAudio::new(clip.id.clone())))
+                .flatten()
+        });
     }
 }
 
