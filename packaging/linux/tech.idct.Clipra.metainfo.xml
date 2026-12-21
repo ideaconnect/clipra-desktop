@@ -58,27 +58,27 @@
     <screenshot type="default">
       <caption>The editor with its layered timeline</caption>
       <caption xml:lang="pl">Edytor z osią czasu i warstwami</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/editor.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.1.0/crates/clipra-ui/tests/snapshots/editor.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit by text</caption>
       <caption xml:lang="pl">Edycja przez tekst</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.1.0/crates/clipra-ui/tests/snapshots/edit-by-text.png</image>
     </screenshot>
     <screenshot>
       <caption>Auto captions</caption>
       <caption xml:lang="pl">Automatyczne napisy</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/captions.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.1.0/crates/clipra-ui/tests/snapshots/captions.png</image>
     </screenshot>
     <screenshot>
       <caption>Cutout</caption>
       <caption xml:lang="pl">Wycinanie tła</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.1.0/crates/clipra-ui/tests/snapshots/cutout-person.png</image>
     </screenshot>
     <screenshot>
       <caption>Effects</caption>
       <caption xml:lang="pl">Efekty</caption>
-      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.0.1/crates/clipra-ui/tests/snapshots/library-effects.png</image>
+      <image>https://raw.githubusercontent.com/ideaconnect/clipra-desktop/v1.1.0/crates/clipra-ui/tests/snapshots/library-effects.png</image>
     </screenshot>
   </screenshots>
 
@@ -119,6 +119,60 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.1.0" date="2026-12-21" type="stable">
+      <description>
+        <p>
+          Select several clips and edit them together, and rename a project right from the
+          editor.
+        </p>
+        <p xml:lang="pl">
+          Zaznacz kilka klipów i edytuj je razem, a nazwę projektu zmień prosto z edytora.
+        </p>
+        <ul>
+          <li>
+            Ctrl+click or Shift+click adds a clip to the selection, and a rectangle dragged
+            over the timeline selects the clips it touches. Drag one of them to move them all.
+            A change in the inspector goes to every selected clip that has the setting, as one
+            undo step.
+          </li>
+          <li xml:lang="pl">
+            Ctrl+kliknięcie lub Shift+kliknięcie dodaje klip do zaznaczenia, a prostokąt
+            przeciągnięty po osi czasu zaznacza klipy, których dotyka. Przeciągnij jeden z nich,
+            aby przesunąć wszystkie. Zmiana w inspektorze trafia do każdego zaznaczonego klipu,
+            który ma to ustawienie, jako jeden krok cofania.
+          </li>
+          <li>Click the project's name in the editor's header to rename it.</li>
+          <li xml:lang="pl">Kliknij nazwę projektu w nagłówku edytora, aby ją zmienić.</li>
+          <li>
+            Trimming a caption keeps its words on the speech, so the highlight no longer drifts
+            away from it.
+          </li>
+          <li xml:lang="pl">
+            Przycięcie napisu zostawia jego słowa na mowie, więc podświetlenie już się od niej
+            nie rozjeżdża.
+          </li>
+          <li>
+            Undo takes far less memory: on a one-hour captioned interview, a step keeps about
+            12 KB instead of 2.3 MB.
+          </li>
+          <li xml:lang="pl">
+            Cofanie zajmuje dużo mniej pamięci: w godzinnym wywiadzie z napisami jeden krok
+            zajmuje około 12 KB zamiast 2,3 MB.
+          </li>
+          <li>
+            When the captions to replace are on a locked layer, Auto captions says so before
+            it transcribes, not after, and Import .srt no longer says it could not read the
+            file.
+          </li>
+          <li xml:lang="pl">
+            Gdy napisy do zastąpienia leżą na zablokowanej warstwie, Automatyczne napisy mówią
+            o tym przed transkrypcją, a nie po niej, a Importuj .srt nie twierdzi już, że nie
+            może odczytać pliku.
+          </li>
+        </ul>
+      </description>
+      <url type="details">https://github.com/ideaconnect/clipra-desktop/releases/tag/v1.1.0</url>
+    </release>
     <release version="1.0.1" date="2026-12-17" type="stable">
       <description>
         <p>

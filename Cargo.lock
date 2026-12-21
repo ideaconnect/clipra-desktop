@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "clipra"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clipra-control",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-audio"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "log",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-bench"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clipra-audio",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-control"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "clipra-engine",
  "clipra-gpu",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-engine"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ash",
  "clipra-audio",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-gpu"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ash",
  "clipra-media",
@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-media"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ash",
  "clipra-gpu",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-media-sys"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bindgen 0.72.1",
  "pkg-config",
@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-ml"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bzip2-rs",
  "clipra-audio",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-model"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-platform"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "log",
  "open",
@@ -998,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-text"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "clipra-gpu",
  "clipra-model",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "clipra-ui"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "clipra-control",
  "clipra-engine",
@@ -6725,7 +6725,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "serde_json",
