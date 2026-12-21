@@ -35,7 +35,7 @@ Screens: `TabletHome`, `NewProject`, `Main`.
 
 Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip-selected`, `Editor--after-split`.
 
-- Header: close, project name, format line (`16:9 · 3840×2160 · 30 fps · auto-saved`, with `making proxies` before `auto-saved` while proxies are being made, and `proxies` while some play in the preview), undo, redo, Export.
+- Header: close, project name, format line (`16:9 · 3840×2160 · 30 fps · auto-saved`, with `making proxies` before `auto-saved` while proxies are being made, and `proxies` while some play in the preview), undo, redo, Export. Desktop: the project name and the pencil after it are one button that opens Rename project (the dialog Home uses), and Undo takes the rename back.
 - Tool rail: Media, Audio, Text, Effects, Transitions, Captions. The media library column next to it, then the preview, then the inspector.
 - Preview with selection handles on the selected clip (move, scale, rotate with the mouse). Transport: timecode, previous frame, play, next frame, hold to compare (while the selected clip has a filter), preview zoom, full screen. Previous frame and next frame (Left and Right) move the playhead by one frame of the project's frame rate, rounded up to a whole microsecond (33,334 µs at 30 fps), so one step from a clip's edge lands where Split works. Add keyframe (Delete keyframe on a keyframe) is in the Clip tab's Transform row.
 - Inspector tabs for a clip: Clip, Color, Audio, Speed, Animate.
