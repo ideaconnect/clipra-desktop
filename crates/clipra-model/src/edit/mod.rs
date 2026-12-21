@@ -26,6 +26,7 @@ mod link_commands;
 mod links;
 mod mosaic_commands;
 mod relink_media;
+mod rename_project;
 mod set_cutout;
 mod set_export_settings;
 mod set_stabilize;
@@ -63,6 +64,7 @@ pub use layer_commands::{
 pub use link_commands::{LinkClips, UnlinkClip};
 pub use mosaic_commands::{AddToMosaic, SetCell, SetLayout};
 pub use relink_media::RelinkMedia;
+pub use rename_project::RenameProject;
 pub use set_cutout::SetCutout;
 pub use set_export_settings::SetExportSettings;
 pub use set_stabilize::SetStabilize;
