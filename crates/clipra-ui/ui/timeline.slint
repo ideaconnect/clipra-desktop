@@ -30,7 +30,7 @@ export struct TimelineClipView {
     duration: string,
     // In a link group: a link mark at the top right.
     linked: bool,
-    // Linked to the selected clip, as far as the links reach (it moves with it): dashed accent
+    // Linked to a selected clip, as far as the links reach (it moves with it): dashed accent
     // outline.
     partner: bool,
     // One video frame, repeated along the clip (a filmstrip), until `frames` are made. Sized to
@@ -133,13 +133,25 @@ export component Timeline inherits Rectangle {
     in property <int> layer-count: max(6, root.layers.length);
     // The layer of the selected clip, highlighted in the header column (-1: none).
     in property <int> current-layer: -1;
+    // How many clips are selected, and the lowest layer they are on (0 = L1): a drag of one of
+    // several selected clips moves them all, never below L1 (#261).
+    in property <int> selected-count;
+    in property <int> lowest-selected-lane;
     // Timeline pixels scrolled off the left edge.
     in property <length> scroll;
     // The playhead, in timeline pixels.
     in property <length> playhead;
     in property <float> pixels-per-second: Theme.timeline-pixels-per-second;
-    // A clip was clicked (its index in `clips`).
+    // A clip was clicked (its index in `clips`): it alone is selected.
     callback clicked(index: int);
+    // A clip was clicked with Ctrl or Shift held, or Ctrl or Shift with Enter or Space pressed on
+    // it: it joins the selection, or leaves it when it was in it (#261).
+    callback toggled(index: int);
+    // A rectangle was dragged over the lanes, from an empty place (#261): the clips it touches,
+    // from timeline pixel `from-x` to `to-x` on lanes `low-lane` to `high-lane` (none when
+    // `high-lane` is below `low-lane`), become the selection, or join it with Ctrl or Shift held
+    // at the press (`add`).
+    callback marquee-selected(from-x: length, to-x: length, low-lane: int, high-lane: int, add: bool);
     // The ruler was clicked or dragged: move the playhead there (timeline pixels).
     callback seek(x: length);
     callback transition-clicked(index: int);
@@ -147,7 +159,8 @@ export component Timeline inherits Rectangle {
     callback layer-mute-toggled(layer: int);
     callback layer-lock-toggled(layer: int);
     // A clip was dragged `dx` timeline pixels along and onto lane `lane` (its own when not moved
-    // up or down; past the last layer, a new layer on top).
+    // up or down; past the last layer, a new layer on top). A selected clip takes the rest of the
+    // selection along by as much (#261).
     callback clip-moved(index: int, dx: length, lane: int);
     // A trim handle of the selected clip was dragged by `dx` (`start`: the left one).
     callback clip-trimmed(index: int, start: bool, dx: length);
@@ -202,11 +215,25 @@ export component Timeline inherits Rectangle {
     private property <length> trim-start;
     private property <length> trim-end;
 
-    // The clip whose body is being dragged (-1: none; #164). The keyframe markers live in a
-    // loop of their own, after the trim handles' reach, which cannot read a clip's `drag-dx`
-    // and `drag-lane` from inside the clips loop, so while a clip is dragged its markers are
-    // hidden instead of following it (mobile does the same, Timeline.kt:778).
+    // The clip whose body is being dragged (-1: none; #164), how far along, and the lane under
+    // the pointer. The keyframe markers live in a loop of their own, after the trim handles'
+    // reach, so while a clip is dragged its markers are hidden instead of following it (mobile
+    // does the same, Timeline.kt:778).
     private property <int> moving-clip: -1;
+    private property <length> drag-dx;
+    private property <int> drag-lane: -1;
+    // A selected clip is dragged: every selected clip follows, by as much along and as many
+    // layers up or down, never below L1 (#261).
+    private property <bool> group-drag: root.moving-clip >= 0 && root.clips[root.moving-clip].selected;
+    private property <int> drag-lanes: root.group-drag ? max(-root.lowest-selected-lane, root.drag-lane - root.clips[root.moving-clip].lane) : 0;
+
+    // A rectangle dragged over the lanes from an empty place (#261): its corners, x in timeline
+    // pixels and y in lanes coordinates, while it is shown.
+    private property <bool> marquee-shown;
+    private property <length> marquee-x0;
+    private property <length> marquee-y0;
+    private property <length> marquee-x1;
+    private property <length> marquee-y1;
 
     background: Theme.timeline-background;
     clip: true;
@@ -231,6 +258,22 @@ export component Timeline inherits Rectangle {
         if y >= root.lane-top(4) - 3px { return 4; }
         if y >= root.lane-top(5) - 3px { return 5; }
         5 + ceil((root.lane-top(5) - 3px - y) / (Theme.lane-l6-height + Theme.space-2))
+    }
+    // Whether clip `i` (`selected` or not) is being dragged: by its body, or along with the
+    // selected clip dragged (#261).
+    pure function dragged(i: int, selected: bool) -> bool {
+        root.moving-clip == i || (root.group-drag && selected)
+    }
+    // The lowest lane a rectangle whose bottom edge is at `y` touches (lanes coordinates), and
+    // the highest one a rectangle whose top edge is at `y` touches: a lane counts from its top
+    // to its bottom, not the gaps around it.
+    pure function lowest-lane-touched(y: length) -> int {
+        let lane = root.lane-at(y);
+        y < root.lane-top(lane) ? lane + 1 : lane
+    }
+    pure function highest-lane-touched(y: length) -> int {
+        let lane = root.lane-at(y);
+        y > root.lane-top(lane) + root.lane-height(lane) ? lane - 1 : lane
     }
     // The gap between layers a dragged layer header points at, at `y`: over the upper half of
     // a lane the gap above it, over the lower half the gap below it (0: below L1). Past the top
@@ -539,10 +582,47 @@ export component Timeline inherits Rectangle {
         clip: true;
 
         // The wheel scrolls the timeline; with Ctrl it zooms around the pointer. A click gives
-        // the keyboard back to the shortcuts (spec 3.1).
+        // the keyboard back to the shortcuts (spec 3.1). A drag from an empty place draws a
+        // rectangle: the clips it touches are selected at the release, or join the selection
+        // with Ctrl or Shift held at the press (#261).
         TouchArea {
+            property <bool> adding;
             clicked => {
                 KeyboardFocus.to-shortcuts();
+            }
+            pointer-event(event) => {
+                if event.button != PointerEventButton.left {
+                    return;
+                }
+                if event.kind == PointerEventKind.down {
+                    self.adding = event.modifiers.control || event.modifiers.shift;
+                }
+                if event.kind == PointerEventKind.up && root.marquee-shown {
+                    root.marquee-selected(
+                        min(root.marquee-x0, root.marquee-x1),
+                        max(root.marquee-x0, root.marquee-x1),
+                        root.lowest-lane-touched(max(root.marquee-y0, root.marquee-y1)),
+                        root.highest-lane-touched(min(root.marquee-y0, root.marquee-y1)),
+                        self.adding);
+                }
+                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.marquee-shown = false;
+                }
+            }
+            moved => {
+                if !self.pressed {
+                    return;
+                }
+                if !root.marquee-shown && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
+                    root.marquee-shown = true;
+                    root.marquee-x0 = self.pressed-x + root.scroll;
+                    root.marquee-y0 = self.pressed-y;
+                    KeyboardFocus.to-shortcuts();
+                }
+                if root.marquee-shown {
+                    root.marquee-x1 = max(0px, self.mouse-x + root.scroll);
+                    root.marquee-y1 = self.mouse-y;
+                }
             }
             scroll-event(event) => {
                 if event.modifiers.control {
@@ -592,14 +672,14 @@ export component Timeline inherits Rectangle {
         }
 
         for c[i] in root.clips: clip := Rectangle {
-            // A drag in progress: how far along, onto which lane (-1: none), and the trim
-            // handles' offsets (set by the handles' areas, which come after the clips).
-            property <length> drag-dx;
-            property <int> drag-lane: -1;
+            // A drag in progress: whether this clip moves (by its body, or with the selected one
+            // dragged, #261), onto which lane, and the trim handles' offsets (set by the handles'
+            // areas, which come after the clips).
+            property <bool> dragged: root.dragged(i, c.selected);
             property <length> trim-start: root.trim-clip == i ? root.trim-start : 0px;
             property <length> trim-end: root.trim-clip == i ? root.trim-end : 0px;
-            property <int> lane: self.drag-lane >= 0 ? self.drag-lane : c.lane;
-            property <length> left: root.trimmed-left(i, c.x) + self.drag-dx;
+            property <int> lane: !self.dragged ? c.lane : root.group-drag ? c.lane + root.drag-lanes : root.drag-lane;
+            property <length> left: root.trimmed-left(i, c.x) + (self.dragged ? root.drag-dx : 0px);
             property <bool> on-screen: self.left + self.width > 0 && self.left < root.lanes-width;
             // The part of the clip inside the view, in clip coordinates.
             property <length> view-start: max(0px, -self.left);
@@ -732,7 +812,7 @@ export component Timeline inherits Rectangle {
             view := Rectangle {
                 x: max(0px, clip.view-start - 16px);
                 width: max(0px, min(clip.width, clip.view-end + 16px) - self.x);
-                opacity: clip.drag-lane >= 0 ? 0.85 : 1;
+                opacity: clip.dragged ? 0.85 : 1;
                 border-radius: Theme.radius-clip;
                 background: root.clip-color(c.kind);
                 clip: true;
@@ -918,9 +998,12 @@ export component Timeline inherits Rectangle {
                         border-color: c.selected ? Theme.accent : c.kind == ClipKind.adjustment ? Theme.clip-adjustment-border : Theme.clip-text-card-border;
                     }
 
-                    // Click selects; a drag moves the clip along and between layers; right click
-                    // opens the clip menu. From the keyboard: Tab reaches the clip, Enter or Space
-                    // selects it, the Menu key or Shift+F10 opens the menu.
+                    // Click selects; Ctrl or Shift with a click adds the clip to the selection or
+                    // takes it out (#261); a drag moves the clip along and between layers, with
+                    // the rest of the selection when it is selected; right click opens the clip
+                    // menu. From the keyboard: Tab reaches the clip, Enter or Space selects it,
+                    // with Ctrl or Shift adds it or takes it out, and the Menu key or Shift+F10
+                    // opens the menu.
                     clip-menu := ContextMenuArea {
                         Menu {
                             // The clip tools its kind takes (#7).
@@ -954,6 +1037,10 @@ export component Timeline inherits Rectangle {
                             width: 0;
                             height: 0;
                             key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == Key.Space) && (event.modifiers.control || event.modifiers.shift) && !event.modifiers.alt {
+                                    root.toggled(i);
+                                    return accept;
+                                }
                                 if (event.text == Key.Return || event.text == Key.Space) && !event.modifiers.control && !event.modifiers.alt {
                                     root.clicked(i);
                                     return accept;
@@ -968,6 +1055,12 @@ export component Timeline inherits Rectangle {
 
                         body := TouchArea {
                             property <bool> moving;
+                            // A press on one of several selected clips: the release decides, a
+                            // drag moves them all and a click selects this one alone (#261).
+                            property <bool> waiting;
+                            // A press with Ctrl or Shift: it added the clip or took it out, and
+                            // drags nothing.
+                            property <bool> toggling;
                             mouse-cursor: self.moving ? MouseCursor.grabbing : MouseCursor.default;
                             pointer-event(event) => {
                                 if event.button != PointerEventButton.left {
@@ -975,31 +1068,42 @@ export component Timeline inherits Rectangle {
                                 }
                                 if event.kind == PointerEventKind.down {
                                     KeyboardFocus.to-shortcuts();
-                                    root.clicked(i);
+                                    if event.modifiers.control || event.modifiers.shift {
+                                        self.toggling = true;
+                                        root.toggled(i);
+                                    } else if c.selected && root.selected-count > 1 {
+                                        self.waiting = true;
+                                    } else {
+                                        root.clicked(i);
+                                    }
                                 }
                                 if event.kind == PointerEventKind.up && self.moving {
-                                    root.clip-moved(i, clip.drag-dx, clip.drag-lane);
+                                    root.clip-moved(i, root.drag-dx, root.drag-lane);
+                                } else if event.kind == PointerEventKind.up && self.waiting {
+                                    root.clicked(i);
                                 }
                                 if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                                     self.moving = false;
-                                    clip.drag-dx = 0;
-                                    clip.drag-lane = -1;
+                                    self.waiting = false;
+                                    self.toggling = false;
+                                    root.drag-dx = 0;
+                                    root.drag-lane = -1;
                                     root.moving-clip = -1;
                                 }
                             }
                             moved => {
-                                if !self.pressed {
+                                if !self.pressed || self.toggling {
                                     return;
                                 }
                                 if !self.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
                                     self.moving = true;
-                                    clip.drag-lane = c.lane;
+                                    root.drag-lane = c.lane;
                                     root.moving-clip = i;
                                 }
                                 if self.moving {
                                     // The clip follows the pointer, so the step is measured from the press.
-                                    clip.drag-dx += self.mouse-x - self.pressed-x;
-                                    clip.drag-lane = root.lane-at(clip.y + self.mouse-y);
+                                    root.drag-dx += self.mouse-x - self.pressed-x;
+                                    root.drag-lane = root.lane-at(clip.y + self.mouse-y);
                                 }
                             }
                         }
@@ -1192,7 +1296,7 @@ export component Timeline inherits Rectangle {
             // item (#188): a button per marker, at the marker's place. It takes no pointer: the
             // markers are drawn, and take the pointer, in their own loop after the trim handles'
             // reach (#164), where they are outside the clip.
-            if c.selected && root.moving-clip != i: Rectangle {
+            if c.selected && !clip.dragged: Rectangle {
                 for k[j] in c.keyframes: keyframe-button := Rectangle {
                     x: k - 12px;
                     y: 0;
@@ -1255,9 +1359,8 @@ export component Timeline inherits Rectangle {
         // loop of its own, after the trim handles' reach above and outside the clip's clipped
         // `view`, so a marker at the clip's start or end is neither clipped away nor covered,
         // and a press on its diamond wins over the handle underneath it (#164). Hidden while the
-        // clip is dragged by its body (`root.moving-clip`): this loop cannot read `drag-dx` and
-        // `drag-lane`, which live on the clip inside the clips loop above, so it cannot follow a
-        // moving clip (mobile hides them there too, Timeline.kt:778).
+        // clip is dragged, by its body or with the selected clip dragged (`root.dragged`), rather
+        // than following it (mobile hides them there too, Timeline.kt:778).
         // The diamond is 10 px; each marker's own area stops halfway to its neighbour, so two
         // keyframes close together do not take each other's press (`keyframe-touch` below), and
         // is 24 x 24 around a keyframe alone at either end (WCAG 2.5.8).
@@ -1268,7 +1371,7 @@ export component Timeline inherits Rectangle {
             y: root.lane-top(c.lane);
             width: root.trimmed-width(i, c.width);
             height: root.lane-height(c.lane);
-            if c.selected && root.moving-clip != i: Rectangle {
+            if c.selected && !root.dragged(i, c.selected): Rectangle {
                 for k[j] in c.keyframes: marker := Rectangle {
                     property <length> drag-dx;
                     x: k + self.drag-dx - 12px;
@@ -1351,6 +1454,17 @@ export component Timeline inherits Rectangle {
                 colorize: Theme.on-accent;
                 accessible-role: none;
             }
+        }
+
+        // The rectangle being dragged over the lanes (#261), above the clips it selects.
+        if root.marquee-shown: marquee := Rectangle {
+            x: min(root.marquee-x0, root.marquee-x1) - root.scroll;
+            y: min(root.marquee-y0, root.marquee-y1);
+            width: abs(root.marquee-x1 - root.marquee-x0);
+            height: abs(root.marquee-y1 - root.marquee-y0);
+            background: Theme.accent.with-alpha(0.12);
+            border-width: 1px;
+            border-color: Theme.accent;
         }
 
         // Where a dragged item would land.

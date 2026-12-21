@@ -28,9 +28,9 @@ pub(super) struct SoundWork {
     running: HashMap<String, f32>,
     /// Beats by media id, read from the cache once per voice version (`None`: not found yet).
     beats: HashMap<String, Option<Arc<Beats>>>,
-    /// The clip whose cleanup switches to DeepFilterNet 3 once its download is in (mobile
-    /// `pendingEngine`).
-    pub(super) pending_engine: Option<String>,
+    /// The clips whose cleanup switches to DeepFilterNet 3 once its download is in (mobile
+    /// `pendingEngine`; several with several selected, #261).
+    pub(super) pending_engine: Vec<String>,
     /// Whether the project's sound work was asked for since the editor opened.
     requested: bool,
 }
@@ -42,7 +42,7 @@ impl SoundWork {
             checked: Instant::now(),
             running: HashMap::new(),
             beats: HashMap::new(),
-            pending_engine: None,
+            pending_engine: Vec::new(),
             requested: false,
         }
     }

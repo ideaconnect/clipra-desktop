@@ -58,3 +58,27 @@ fn a_moved_clip_snaps_by_whichever_edge_is_nearer() {
         Snapping::snap_move(3 * SEC + 500_000, 2 * SEC, &targets, THRESHOLD)
     );
 }
+
+#[test]
+fn a_selection_dragged_leaves_out_each_clip_and_what_is_linked_to_it() {
+    // c on L2, linked to a: a dragged with b leaves out all three.
+    let mut linked = project();
+    linked.layers.push(Layer {
+        clips: vec![Arc::new(Clip::new("c", ClipType::Photo, 6 * SEC, SEC))],
+        ..Layer::new("L2")
+    });
+    linked.links = vec![Arc::new(LinkGroup {
+        id: "g".into(),
+        clip_ids: vec!["a".into(), "c".into()],
+    })];
+    let dragged = ["a", "b"].map(String::from);
+    assert_eq!(
+        vec![0, 8 * SEC],
+        Snapping::targets_without(&linked, 8 * SEC, &dragged, &[])
+    );
+    // One clip dragged: as `targets`.
+    assert_eq!(
+        Snapping::targets(&linked, 8 * SEC, Some("b"), &[]),
+        Snapping::targets_without(&linked, 8 * SEC, &dragged[1..], &[])
+    );
+}

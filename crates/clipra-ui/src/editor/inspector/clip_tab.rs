@@ -5,12 +5,12 @@
 use std::rc::Rc;
 
 use clipra_model::{
-    BlendMode, Clip, Easing, Fit, KeyframeTarget, Keyframes, Layout, MoveKeyframe, Project,
-    SetBlend, SetCell, SetKeyframeEasing, ToggleKeyframe, Transform,
+    BlendMode, Clip, Easing, EditCommand, Fit, KeyframeTarget, Keyframes, Layout, MoveKeyframe,
+    Project, SetBlend, SetCell, SetKeyframeEasing, SetTransform, ToggleKeyframe, Transform,
 };
 use slint::ComponentHandle;
 
-use super::{EditorVm, blend_name, effect_name, format, normalize_degrees};
+use super::{EditorVm, blend_name, command, effect_name, format, normalize_degrees};
 use crate::app::Ui;
 use crate::lists::keep;
 use crate::{ClipInspectorView, InspectorSlider, InspectorState, KeyframeMarkView, TransformField};
@@ -93,17 +93,57 @@ pub(super) fn cell_command(layout: Layout, clip: &Clip, index: i32) -> Option<Se
 
 /// Fit or Fill swapped, the clip back in the middle at its full size (mobile).
 pub(super) fn fit_swapped(t: Transform) -> Transform {
+    let fit = if t.fit == Fit::Fit {
+        Fit::Fill
+    } else {
+        Fit::Fit
+    };
+    with_fit(t, fit)
+}
+
+/// `t` on `fit`, back in the middle at its full size: Fit to frame on each selected clip
+/// (#261), which all go the way the clip shown goes.
+fn with_fit(t: Transform, fit: Fit) -> Transform {
     Transform {
-        fit: if t.fit == Fit::Fit {
-            Fit::Fill
-        } else {
-            Fit::Fit
-        },
+        fit,
         x: 0.0,
         y: 0.0,
         scale: 1.0,
         ..t
     }
+}
+
+/// The [`SetTransform`] giving `clip` what `change` makes of its transform at `playhead` (in
+/// its keyframe there when it is animated), or none when it is unchanged or `change` makes
+/// nothing of it.
+fn transform_command(
+    playhead: i64,
+    clip: &Clip,
+    change: impl FnOnce(Transform) -> Option<Transform>,
+) -> Option<Box<dyn EditCommand>> {
+    let now = clip.transform_at((playhead - clip.start_us).clamp(0, clip.duration_us));
+    let changed = change(now).filter(|t| *t != now)?;
+    let at = playhead.clamp(clip.start_us, clip.end_us());
+    command(SetTransform::new(clip.id.clone(), changed).at(at))
+}
+
+/// The [`SetBlend`] giving `clip` `blend` and `opacity` (`None`: its own at `playhead`), in its
+/// keyframe at `playhead` when it is animated (mobile `setBlend`); none when it has them
+/// already.
+fn blend_command(
+    playhead: i64,
+    clip: &Clip,
+    blend: Option<BlendMode>,
+    opacity: Option<f32>,
+) -> Option<Box<dyn EditCommand>> {
+    let own = clip.opacity_at((playhead - clip.start_us).clamp(0, clip.duration_us));
+    let blend = blend.unwrap_or(clip.blend);
+    let opacity = opacity.unwrap_or(own);
+    if blend == clip.blend && opacity == own {
+        return None;
+    }
+    let at = playhead.clamp(clip.start_us, clip.end_us());
+    command(SetBlend::new(clip.id.clone(), blend, opacity).at(at))
 }
 
 impl EditorVm {
@@ -210,40 +250,56 @@ impl EditorVm {
         Some((clip.id.clone(), clip.transform_at(self.clip_time(&clip))))
     }
 
+    /// A transform field typed: each clip a change goes to takes that field (#261), the others
+    /// staying its own; a typo, or the value it has, puts the field back.
     pub(super) fn transform_edited(&mut self, ui: &Rc<Ui>, field: TransformField, text: &str) {
-        let Some((id, t)) = self.transform_now() else {
+        let frame = self.project().format.output_size();
+        let playhead = self.playhead();
+        let changed = self.edit_each(ui, |_, clip| {
+            transform_command(playhead, clip, |t| with_field(t, field, text, frame))
+        });
+        if !changed {
+            self.refresh_inspector(ui);
+        }
+    }
+
+    /// Flip: the clip shown flips, and every other clip a change goes to ends up flipped the
+    /// same way.
+    pub(super) fn flip(&mut self, ui: &Rc<Ui>) {
+        let Some((_, t)) = self.transform_now() else {
             return;
         };
-        let frame = self.project().format.output_size();
-        match with_field(t, field, text, frame) {
-            Some(changed) if changed != t => self.set_transform_of(ui, &id, changed),
-            _ => self.refresh_inspector(ui),
-        }
+        let flip_horizontal = !t.flip_horizontal;
+        let playhead = self.playhead();
+        self.edit_each(ui, |_, clip| {
+            transform_command(playhead, clip, |t| {
+                Some(Transform {
+                    flip_horizontal,
+                    ..t
+                })
+            })
+        });
     }
 
-    pub(super) fn flip(&mut self, ui: &Rc<Ui>) {
-        if let Some((id, t)) = self.transform_now() {
-            let flipped = Transform {
-                flip_horizontal: !t.flip_horizontal,
-                ..t
-            };
-            self.set_transform_of(ui, &id, flipped);
-        }
-    }
-
+    /// Fit or Fill swapped on the clip shown, and the same on every other clip a change goes
+    /// to.
     pub(super) fn fit_to_frame(&mut self, ui: &Rc<Ui>) {
-        if let Some((id, t)) = self.transform_now() {
-            self.set_transform_of(ui, &id, fit_swapped(t));
-        }
+        let Some((_, t)) = self.transform_now() else {
+            return;
+        };
+        let fit = fit_swapped(t).fit;
+        let playhead = self.playhead();
+        self.edit_each(ui, |_, clip| {
+            transform_command(playhead, clip, |t| Some(with_fit(t, fit)))
+        });
     }
 
     /// Reset (mobile Layers board): the transform as a new clip has it.
     pub(super) fn reset_transform(&mut self, ui: &Rc<Ui>) {
-        if let Some((id, t)) = self.transform_now()
-            && t != Transform::default()
-        {
-            self.set_transform_of(ui, &id, Transform::default());
-        }
+        let playhead = self.playhead();
+        self.edit_each(ui, |_, clip| {
+            transform_command(playhead, clip, |_| Some(Transform::default()))
+        });
     }
 
     /// Crop: the preview's corners crop the picture until it is pressed again.
@@ -286,8 +342,15 @@ impl EditorVm {
     // Opacity and blend (#20).
 
     pub(super) fn opacity_moved(&mut self, ui: &Rc<Ui>, opacity: f32) {
-        let Some(id) = self.selected() else { return };
-        self.set_live(|live| live.set_opacity(&id, opacity));
+        let ids: Vec<String> = self.inspector_targets().into_iter().map(|c| c.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.set_live(|live| {
+            for id in &ids {
+                live.set_opacity(id, opacity);
+            }
+        });
         let state = ui.window.global::<InspectorState>();
         let mut view = state.get_clip();
         view.opacity = opacity;
@@ -295,37 +358,27 @@ impl EditorVm {
         state.set_clip(view);
     }
 
+    /// Opacity let go or typed: every clip a change goes to takes it, each keeping its blend.
     pub(super) fn commit_opacity(&mut self, ui: &Rc<Ui>, opacity: f32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
         let opacity = opacity.clamp(0.0, 1.0);
-        if opacity != clip.opacity_at(self.clip_time(&clip)) {
-            self.set_blend_of(ui, &clip, clip.blend, opacity);
-        }
+        let playhead = self.playhead();
+        self.edit_each(ui, |_, clip| {
+            blend_command(playhead, clip, None, Some(opacity))
+        });
     }
 
+    /// A blend mode picked: every clip a change goes to takes it, each keeping its opacity.
     pub(super) fn blend_picked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
         let Some(&blend) = usize::try_from(index)
             .ok()
             .and_then(|i| BlendMode::ALL.get(i))
         else {
             return;
         };
-        if blend != clip.blend {
-            let opacity = clip.opacity_at(self.clip_time(&clip));
-            self.set_blend_of(ui, &clip, blend, opacity);
-        }
-    }
-
-    /// At the playhead: an animated clip gets the opacity in its keyframe there (mobile
-    /// `setBlend`).
-    fn set_blend_of(&mut self, ui: &Rc<Ui>, clip: &Clip, blend: BlendMode, opacity: f32) {
-        let at = self.playhead().clamp(clip.start_us, clip.end_us());
-        self.edit(ui, SetBlend::new(clip.id.clone(), blend, opacity).at(at));
+        let playhead = self.playhead();
+        self.edit_each(ui, |_, clip| {
+            blend_command(playhead, clip, Some(blend), None)
+        });
     }
 
     // Keyframes (#21).

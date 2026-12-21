@@ -4,10 +4,10 @@
 
 use std::rc::Rc;
 
-use clipra_model::{Clip, SetSpeed, Speed, SpeedCurve};
+use clipra_model::{Clip, EditCommand, SetSpeed, Speed, SpeedCurve};
 use slint::{ComponentHandle, SharedString};
 
-use super::{EditorVm, format};
+use super::{EditorVm, command, format};
 use crate::app::Ui;
 use crate::lists::keep;
 use crate::tr::tr;
@@ -76,6 +76,13 @@ pub(super) fn with_custom(speed: &Speed, slider: InspectorSlider, value: f32) ->
     }
 }
 
+/// The [`SetSpeed`] giving `clip` `speed`, or none when it has it already.
+fn speed_command(clip: &Clip, speed: Speed) -> Option<Box<dyn EditCommand>> {
+    (speed != clip.speed)
+        .then(|| command(SetSpeed::new(clip.id.clone(), speed)))
+        .flatten()
+}
+
 impl EditorVm {
     fn shown_speed(&self, clip: &Clip) -> Speed {
         match self.inspector.slider {
@@ -127,47 +134,35 @@ impl EditorVm {
         }
     }
 
-    fn set_speed_of(&mut self, ui: &Rc<Ui>, clip: &Clip, speed: Speed) {
-        if speed != clip.speed {
-            self.edit(ui, SetSpeed::new(clip.id.clone(), speed));
-        } else {
+    /// Every clip a change goes to (#261) gets the speed `speed` makes of its own, in one undo
+    /// step; a clip it makes none for keeps its own. When nothing changes the tab shows the
+    /// clip's speed again.
+    fn set_speed_each(&mut self, ui: &Rc<Ui>, speed: impl Fn(&Clip) -> Option<Speed>) {
+        let changed = self.edit_each(ui, |_, clip| speed_command(clip, speed(clip)?));
+        if !changed {
             self.refresh_inspector(ui);
         }
     }
 
     pub(super) fn constant_picked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        if let Some(speed) = usize::try_from(index)
-            .ok()
-            .and_then(|i| constant(&clip.speed, i))
-        {
-            self.set_speed_of(ui, &clip, speed);
+        if let Ok(index) = usize::try_from(index) {
+            self.set_speed_each(ui, |clip| constant(&clip.speed, index));
         }
     }
 
     pub(super) fn ramp_picked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        if let Some(speed) = usize::try_from(index)
-            .ok()
-            .and_then(|i| ramp(&clip.speed, i))
-        {
-            self.set_speed_of(ui, &clip, speed);
+        if let Ok(index) = usize::try_from(index) {
+            self.set_speed_each(ui, |clip| ramp(&clip.speed, index));
         }
     }
 
     pub(super) fn reverse_toggled(&mut self, ui: &Rc<Ui>, on: bool) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let speed = Speed {
-            reverse: on,
-            ..clip.speed.clone()
-        };
-        self.set_speed_of(ui, &clip, speed);
+        self.set_speed_each(ui, |clip| {
+            Some(Speed {
+                reverse: on,
+                ..clip.speed.clone()
+            })
+        });
     }
 
     /// The clip menu's Reverse (#7): the Speed tab's switch, turned the other way.
@@ -186,12 +181,16 @@ impl EditorVm {
         }
     }
 
+    /// A Custom speed let go or typed: the clip shown takes it, and so does every other clip a
+    /// change goes to that is on the Custom ramp too.
     pub(super) fn commit_ramp(&mut self, ui: &Rc<Ui>, slider: InspectorSlider, value: f32) {
-        let Some((_, clip)) = self.selected_clip() else {
+        let Some(shown) = self.selected() else {
             return;
         };
-        let speed = with_custom(&clip.speed, slider, value);
-        self.set_speed_of(ui, &clip, speed);
+        self.set_speed_each(ui, |clip| {
+            let custom = clip.speed.ramp.as_deref() == Some(SpeedCurve::CUSTOM);
+            (custom || clip.id == shown).then(|| with_custom(&clip.speed, slider, value))
+        });
     }
 }
 

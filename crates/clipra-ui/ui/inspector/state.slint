@@ -293,6 +293,9 @@ export enum OverlayCursor { none, move, resize-nwse, resize-nesw, rotate, crop, 
 
 export global InspectorState {
     in property <bool> has-selection;
+    // How many clips are selected: with more than one, the changes go to each of them that has
+    // them (#261).
+    in property <int> selected-count;
     in property <ClipInspectorView> clip;
     // The tabs the clip has (mobile `tabsFor`), the one shown and its place among them.
     in property <[SegmentItem]> tabs: [{ label: @tr("Clip") }, { label: @tr("Color") }, { label: @tr("Audio") }, { label: @tr("Speed") }, { label: @tr("Animate") }];
