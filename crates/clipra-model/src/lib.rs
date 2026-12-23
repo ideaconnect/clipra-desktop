@@ -32,6 +32,7 @@ pub mod stabilizing;
 pub mod text_cuts;
 pub mod text_templates;
 pub mod time;
+pub mod tone_mapping;
 pub mod transitions;
 
 pub use caption_text::CaptionText;
@@ -55,4 +56,5 @@ pub use srt::{Cue, LegacyEncoding, Srt};
 pub use text_cuts::{CutChoices, TextCuts};
 pub use text_templates::{TextTemplate, TextTemplates};
 pub use time::Microseconds;
+pub use tone_mapping::{HdrSignal, HdrTransfer, ToneMapping};
 pub use transitions::{Cut, Transitions};

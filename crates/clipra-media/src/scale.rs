@@ -15,6 +15,15 @@ pub struct RgbaImage {
     pub pixels: Vec<u8>,
 }
 
+/// An RGBA picture in memory with 16 bits a channel, 0 to 65535.
+#[derive(Clone, Debug)]
+pub struct Rgba64Image {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` values, rows top to bottom.
+    pub pixels: Vec<u16>,
+}
+
 /// Room after a picture swscale writes, for its SIMD overrun.
 const SWS_SLACK: usize = 256;
 
@@ -43,24 +52,96 @@ impl RgbaImage {
     }
 }
 
+/// How a conversion reads YUV: one of swscale's `SWS_CS_*` matrices, and full or limited range.
+struct YuvReading {
+    matrix: u32,
+    full: bool,
+}
+
 /// Scales a frame in memory (not a GPU frame) to `width` x `height` RGBA.
 pub fn to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
-    convert(frame, width, height, false)
+    rgba(frame, width, height, None)
 }
 
 /// A frame in memory as RGBA at its own size, its YUV read as it is tagged: full or limited
 /// range, and the BT.709, BT.2020 or BT.601 matrix (BT.601 when untagged, as for JPEG). A phone's
 /// HEIC is full range; [`to_rgba`] reads every YUV frame as limited range BT.601.
 pub(crate) fn to_rgba_as_tagged(frame: &Frame) -> Result<RgbaImage, MediaError> {
-    convert(
+    use sys::AVColorSpace as S;
+    // SAFETY: the frame is alive and only read.
+    let matrix = match unsafe { (*frame.raw()).colorspace } {
+        S::AVCOL_SPC_BT709 => sys::SWS_CS_ITU709,
+        S::AVCOL_SPC_BT2020_NCL | S::AVCOL_SPC_BT2020_CL => sys::SWS_CS_BT2020,
+        S::AVCOL_SPC_SMPTE240M => sys::SWS_CS_SMPTE240M,
+        S::AVCOL_SPC_FCC => sys::SWS_CS_FCC,
+        _ => sys::SWS_CS_ITU601,
+    };
+    let full = frame.color().is_full_range();
+    rgba(
         frame,
         frame.width().max(0) as u32,
         frame.height().max(0) as u32,
-        true,
+        Some(YuvReading { matrix, full }),
     )
 }
 
-fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaImage, MediaError> {
+/// Scales an HDR (PQ or HLG) frame in memory to `width` x `height`, its signal kept as it is
+/// (not tone-mapped) at 16 bits, for the tone mapping to come. The range is read as tagged, and
+/// the matrix as the compositor reads HDR's: BT.709 or BT.601 where tagged so, otherwise BT.2020.
+pub fn hdr_to_rgba64(frame: &Frame, width: u32, height: u32) -> Result<Rgba64Image, MediaError> {
+    use sys::AVColorSpace as S;
+    // SAFETY: the frame is alive and only read.
+    let matrix = match unsafe { (*frame.raw()).colorspace } {
+        S::AVCOL_SPC_BT709 => sys::SWS_CS_ITU709,
+        S::AVCOL_SPC_BT470BG | S::AVCOL_SPC_SMPTE170M => sys::SWS_CS_ITU601,
+        _ => sys::SWS_CS_BT2020,
+    };
+    let full = frame.color().is_full_range();
+    let bytes = convert(
+        frame,
+        width,
+        height,
+        sys::AVPixelFormat::AV_PIX_FMT_RGBA64LE,
+        8,
+        Some(YuvReading { matrix, full }),
+    )?;
+    Ok(Rgba64Image {
+        width,
+        height,
+        pixels: bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect(),
+    })
+}
+
+fn rgba(
+    frame: &Frame,
+    width: u32,
+    height: u32,
+    reading: Option<YuvReading>,
+) -> Result<RgbaImage, MediaError> {
+    let rgba = sys::AVPixelFormat::AV_PIX_FMT_RGBA;
+    Ok(RgbaImage {
+        width,
+        height,
+        pixels: convert(frame, width, height, rgba, 4, reading)?,
+    })
+}
+
+/// The bytes of `frame` scaled to `width` x `height` in `target`, a packed format of
+/// `pixel_bytes` a pixel, rows top to bottom without gaps. YUV is read as `reading` says, or
+/// without one as swscale reads it by itself: limited range BT.601.
+fn convert(
+    frame: &Frame,
+    width: u32,
+    height: u32,
+    target: sys::AVPixelFormat,
+    pixel_bytes: usize,
+    reading: Option<YuvReading>,
+) -> Result<Vec<u8>, MediaError> {
     if frame.is_hardware() {
         return Err(MediaError::Unsupported(
             "scale a frame on the GPU with the compositor".into(),
@@ -74,7 +155,7 @@ fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaI
             sys::AVPixelFormat((*src).format),
             width as i32,
             height as i32,
-            sys::AVPixelFormat::AV_PIX_FMT_RGBA,
+            target,
             sys::SwsFlags::SWS_BICUBIC.0 as i32,
             ptr::null_mut(),
             ptr::null_mut(),
@@ -87,16 +168,10 @@ fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaI
         }
         let desc = sys::av_pix_fmt_desc_get(sys::AVPixelFormat((*src).format));
         let rgb = (sys::AV_PIX_FMT_FLAG_RGB | sys::AV_PIX_FMT_FLAG_PAL) as u64;
-        if tagged && !desc.is_null() && (*desc).flags & rgb == 0 {
-            use sys::AVColorSpace as S;
-            let matrix = match (*src).colorspace {
-                S::AVCOL_SPC_BT709 => sys::SWS_CS_ITU709,
-                S::AVCOL_SPC_BT2020_NCL | S::AVCOL_SPC_BT2020_CL => sys::SWS_CS_BT2020,
-                S::AVCOL_SPC_SMPTE240M => sys::SWS_CS_SMPTE240M,
-                S::AVCOL_SPC_FCC => sys::SWS_CS_FCC,
-                _ => sys::SWS_CS_ITU601,
-            };
-            let full = (*src).color_range == sys::AVColorRange::AVCOL_RANGE_JPEG;
+        if let Some(YuvReading { matrix, full }) = reading
+            && !desc.is_null()
+            && (*desc).flags & rgb == 0
+        {
             // Fails only for a conversion it has no tables for; the defaults stay then.
             sys::sws_setColorspaceDetails(
                 ctx,
@@ -111,7 +186,8 @@ fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaI
         }
         // swscale's SIMD paths write a little past the last row (32 bytes for an unscaled
         // 1080 x 1920 yuv420p frame), so the buffer has room for that and is cut after.
-        let len = width as usize * height as usize * 4;
+        let row = width as usize * pixel_bytes;
+        let len = row * height as usize;
         let mut pixels = vec![0u8; len + SWS_SLACK];
         let dst = [
             pixels.as_mut_ptr(),
@@ -119,7 +195,7 @@ fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaI
             ptr::null_mut(),
             ptr::null_mut(),
         ];
-        let stride = [width as i32 * 4, 0, 0, 0];
+        let stride = [row as i32, 0, 0, 0];
         let r = sys::sws_scale(
             ctx,
             (*src).data.as_ptr() as *const *const u8,
@@ -132,11 +208,7 @@ fn convert(frame: &Frame, width: u32, height: u32, tagged: bool) -> Result<RgbaI
         sys::sws_freeContext(ctx);
         check("scale", r)?;
         pixels.truncate(len);
-        Ok(RgbaImage {
-            width,
-            height,
-            pixels,
-        })
+        Ok(pixels)
     }
 }
 
@@ -275,6 +347,59 @@ mod tests {
         let frame = yuv422(16, 8, [200, 128, 128]);
         let untagged = to_rgba_as_tagged(&frame).unwrap();
         assert!((untagged.pixels[0] as i32 - 214).abs() <= 1);
+    }
+
+    #[test]
+    fn an_hdr_frame_keeps_its_signal_read_as_tagged() {
+        use sys::AVColorSpace as S;
+        let (bt601, bt709, bt2020) = ((0.299, 0.114), (0.2126, 0.0722), (0.2627, 0.0593));
+        let [y, u, v] = [120u8, 90, 200];
+        for (tag, (kr, kb)) in [
+            (S::AVCOL_SPC_BT709, bt709),
+            (S::AVCOL_SPC_BT470BG, bt601),
+            (S::AVCOL_SPC_SMPTE170M, bt601),
+            (S::AVCOL_SPC_BT2020_NCL, bt2020),
+            (S::AVCOL_SPC_BT2020_CL, bt2020),
+            // Untagged HDR is BT.2020, as the compositor reads it.
+            (S::AVCOL_SPC_UNSPECIFIED, bt2020),
+        ] {
+            for full in [false, true] {
+                let frame = yuv422(32, 16, [y, u, v]);
+                // SAFETY: the frame is this test's own.
+                unsafe {
+                    (*frame.raw()).colorspace = tag;
+                    if full {
+                        (*frame.raw()).color_range = sys::AVColorRange::AVCOL_RANGE_JPEG;
+                    }
+                }
+                let (black, luma, chroma) = if full {
+                    (0.0, 255.0, 255.0)
+                } else {
+                    (16.0, 219.0, 224.0)
+                };
+                let luma = (f64::from(y) - black) / luma;
+                let cb = (f64::from(u) - 128.0) / chroma;
+                let cr = (f64::from(v) - 128.0) / chroma;
+                let r = luma + 2.0 * (1.0 - kr) * cr;
+                let b = luma + 2.0 * (1.0 - kb) * cb;
+                let g = (luma - kr * r - kb * b) / (1.0 - kr - kb);
+                // Scaled too: the picture is flat, so its colour stays.
+                let picture = hdr_to_rgba64(&frame, 16, 8).unwrap();
+                assert_eq!((picture.width, picture.height), (16, 8));
+                assert_eq!(picture.pixels.len(), 16 * 8 * 4);
+                for pixel in picture.pixels.as_chunks::<4>().0 {
+                    let got = pixel.map(|c| f64::from(c) / 65535.0);
+                    assert!(
+                        got.iter()
+                            .zip([r, g, b, 1.0])
+                            .all(|(got, want)| (got - want).abs() <= 1.0 / 255.0),
+                        "matrix {}, full range {full}: {got:?} for {:?}",
+                        tag.0,
+                        [r, g, b]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

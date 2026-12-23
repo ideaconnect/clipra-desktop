@@ -1,15 +1,21 @@
 //! The media cache (docs/architecture.md, section 6): proxies, thumbnails, filmstrips, waveforms
-//! and analysis, keyed by media id, always rebuildable. The layout is the mobile `MediaCache`.
+//! and analysis, keyed by media id, always rebuildable. The layout is the mobile `MediaCache`,
+//! but for the `-2` in the names of thumbnails, filmstrip frames and the pickers' stills: 1.1.0
+//! and older wrote them without it and read HDR videos without tone mapping (#270), so theirs
+//! are made again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use clipra_gpu::nv12::{Primaries, Transfer};
 use clipra_media::{
-    AudioDecoder, CHANNELS, Demuxer, MediaError, RgbaImage, SAMPLE_RATE, StreamKind, VideoDecoder,
-    fit, read_photo, to_rgba,
+    AudioDecoder, CHANNELS, Demuxer, Frame, MediaError, RgbaImage, SAMPLE_RATE, StreamKind,
+    VideoDecoder, fit, hdr_to_rgba64, read_photo, to_rgba,
 };
-use clipra_model::{MediaKind, VoiceCleanup, VoiceEngine};
+use clipra_model::{HdrSignal, HdrTransfer, MediaKind, ToneMapping, VoiceCleanup, VoiceEngine};
+
+use crate::video_import::yuv_color;
 
 /// Thumbnails fit a 320 px box (mobile `THUMBNAIL_SIZE`).
 pub const THUMBNAIL_SIZE: u32 = 320;
@@ -114,6 +120,14 @@ impl MediaCache {
     }
 
     pub fn thumbnail(&self, media_id: &str) -> PathBuf {
+        self.root
+            .join("thumbnails")
+            .join(format!("{media_id}-2.jpg"))
+    }
+
+    /// Where 1.1.0 and older kept [`thumbnail`](Self::thumbnail): what to show until that one is
+    /// made, which deletes this.
+    pub fn old_thumbnail(&self, media_id: &str) -> PathBuf {
         self.root.join("thumbnails").join(format!("{media_id}.jpg"))
     }
 
@@ -124,6 +138,15 @@ impl MediaCache {
     }
 
     pub fn filmstrip_frame(&self, media_id: &str, index: u32) -> PathBuf {
+        self.root
+            .join("filmstrips")
+            .join(media_id)
+            .join(format!("{index}-2.jpg"))
+    }
+
+    /// Where 1.1.0 and older kept [`filmstrip_frame`](Self::filmstrip_frame): what to show until
+    /// that one is made, which deletes this.
+    pub fn old_filmstrip_frame(&self, media_id: &str, index: u32) -> PathBuf {
         self.root
             .join("filmstrips")
             .join(media_id)
@@ -199,7 +222,7 @@ pub fn engine_name(engine: VoiceEngine) -> &'static str {
 }
 
 /// Writes `pixels` as a JPEG at `path`, through a temporary file.
-pub(crate) fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaError> {
+fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaError> {
     std::fs::create_dir_all(path.parent().expect("a cache folder"))?;
     let rgb: Vec<u8> = image
         .pixels
@@ -223,6 +246,48 @@ pub(crate) fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result
     drop(encoder);
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Writes `image` at `path` and then deletes `old`, the picture an older Clipra kept under
+/// another name, if it is there.
+pub(crate) fn replace_jpeg(path: &Path, old: &Path, image: &RgbaImage) -> Result<(), MediaError> {
+    write_jpeg(path, image)?;
+    match std::fs::remove_file(old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!("{} stays in the cache: {e}", old.display());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A video's frame scaled to `width` x `height`, RGBA. PQ and HLG frames are tone-mapped to SDR,
+/// as the compositor draws them, after the scaling.
+fn frame_to_rgba(frame: &Frame, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
+    // What the compositor reads from the frame's tags; the depth changes nothing here.
+    let color = yuv_color(&frame.color(), frame.height().max(0) as u32, true);
+    let transfer = match color.transfer {
+        Transfer::Sdr => return to_rgba(frame, width, height),
+        Transfer::Pq => HdrTransfer::Pq,
+        Transfer::Hlg => HdrTransfer::Hlg,
+    };
+    let hdr = HdrSignal {
+        transfer,
+        bt2020: color.primaries == Primaries::Bt2020,
+    };
+    let signal = hdr_to_rgba64(frame, width, height)?;
+    let share = |value: u16| f32::from(value) / f32::from(u16::MAX);
+    let level = |share: f32| (share * 255.0).round() as u8;
+    let mut pixels = Vec::with_capacity(signal.pixels.len());
+    for &[r, g, b, a] in signal.pixels.as_chunks::<4>().0 {
+        let [r, g, b] = ToneMapping::to_sdr([r, g, b].map(share), hdr);
+        pixels.extend([r, g, b, share(a)].map(level));
+    }
+    Ok(RgbaImage {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// The frame of `path` at `time_us` (or the first after it), decoded in software.
@@ -285,10 +350,10 @@ impl Decoded {
         }
     }
 
-    /// The picture scaled to `width` x `height`, RGBA.
+    /// The picture scaled to `width` x `height`, RGBA; an HDR video's frame tone-mapped to SDR.
     pub(crate) fn to_rgba(&self, width: u32, height: u32) -> Result<RgbaImage, MediaError> {
         match self {
-            Self::Frame(frame) => to_rgba(frame, width, height),
+            Self::Frame(frame) => frame_to_rgba(frame, width, height),
             Self::Photo(photo) => photo.scaled(width, height),
         }
     }
@@ -345,7 +410,7 @@ pub fn thumbnail(cache: &MediaCache, media_id: &str, path: &Path) -> Result<Path
         }
     }
     let picture = first_lit(tries).ok_or_else(|| MediaError::Unsupported("no frame".into()))?;
-    write_jpeg(&out, &picture)?;
+    replace_jpeg(&out, &cache.old_thumbnail(media_id), &picture)?;
     Ok(out)
 }
 
@@ -389,7 +454,8 @@ pub fn filmstrip_frame(
     let frame = frame_at(path, index as i64 * FILMSTRIP_STEP_US)?;
     let h = FILMSTRIP_HEIGHT;
     let w = ((frame.width() as u32 * h / frame.height().max(1) as u32) / 2 * 2).max(2);
-    write_jpeg(&out, &to_rgba(&frame, w, h)?)?;
+    let picture = frame_to_rgba(&frame, w, h)?;
+    replace_jpeg(&out, &cache.old_filmstrip_frame(media_id, index), &picture)?;
     Ok(out)
 }
 
@@ -511,6 +577,96 @@ mod tests {
         };
         assert!(mean_level(&picture(0)) < DARK_LEVEL);
         assert!((mean_level(&picture(255)) - 1.0).abs() < 1e-6);
+    }
+
+    /// The first frame of the HLG test card (`tests/hdr_golden.rs`): 160 x 96, in patches of 16.
+    fn hlg_card() -> Frame {
+        frame_at(&media("../golden/hdr/hlg.mp4"), 0).unwrap()
+    }
+
+    #[test]
+    fn an_sdr_frame_is_read_as_before() {
+        use clipra_media::sys;
+        let frame = frame_at(&media("small-h264.mp4"), 0).unwrap();
+        let tagged = frame.clone();
+        // SAFETY: the clone's own description; the picture it shares is only read.
+        unsafe {
+            let f = tagged.raw();
+            (*f).colorspace = sys::AVColorSpace::AVCOL_SPC_BT709;
+            (*f).color_primaries = sys::AVColorPrimaries::AVCOL_PRI_BT709;
+            (*f).color_trc = sys::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+        }
+        for (what, frame) in [("as decoded", frame), ("tagged BT.709", tagged)] {
+            let got = frame_to_rgba(&frame, 160, 120).unwrap();
+            let want = to_rgba(&frame, 160, 120).unwrap();
+            assert_eq!((got.width, got.height), (160, 120), "{what}");
+            assert!(got.pixels == want.pixels, "{what}: not the same picture");
+        }
+    }
+
+    #[test]
+    fn an_hdr_frame_is_read_as_its_tags_say() {
+        use clipra_media::sys;
+        let card = hlg_card();
+        let drawn = |frame: &Frame| frame_to_rgba(frame, 160, 96).unwrap();
+        // The middle of a patch of the card.
+        let patch = |picture: &RgbaImage, column: usize, row: usize| {
+            let at = ((row * 16 + 8) * 160 + column * 16 + 8) * 4;
+            [0, 1, 2].map(|i| f32::from(picture.pixels[at + i]))
+        };
+        let off = |got: [f32; 3], want: [f32; 3]| {
+            (0..3).map(|i| (got[i] - want[i]).abs()).fold(0.0, f32::max)
+        };
+
+        // An HDR frame whose matrix and primaries are not tagged is BT.2020's.
+        let untagged = card.clone();
+        // SAFETY: here and below, the clone's own description; the picture it shares is only read.
+        unsafe {
+            (*untagged.raw()).colorspace = sys::AVColorSpace::AVCOL_SPC_UNSPECIFIED;
+            (*untagged.raw()).color_primaries = sys::AVColorPrimaries::AVCOL_PRI_UNSPECIFIED;
+        }
+        assert!(
+            drawn(&untagged).pixels == drawn(&card).pixels,
+            "untagged, the card is another picture"
+        );
+
+        // Tagged BT.709, its primaries are not converted: the last columns of the table that
+        // `clipra-model` checks `ToneMapping` with, whose patches are in the card's order.
+        let bt709 = card.clone();
+        unsafe { (*bt709.raw()).color_primaries = sys::AVColorPrimaries::AVCOL_PRI_BT709 };
+        let picture = drawn(&bt709);
+        let table = include_str!("../../clipra-model/tests/fixtures/hdr-to-sdr.tsv");
+        let patches = table.lines().filter(|l| l.starts_with("hlg\tpatch\t"));
+        let mut worst = Vec::new();
+        for (i, line) in patches.enumerate() {
+            let cells: Vec<&str> = line.split('\t').collect();
+            let want = [8, 9, 10].map(|c| cells[c].parse().unwrap());
+            let (column, row) = (i % 10, [0, 1, 4, 5][i / 10]);
+            let got = patch(&picture, column, row);
+            let d = off(got, want);
+            assert!(
+                d <= 12.0,
+                "row {row}, patch {column}: {got:?} for {want:?} in BT.709"
+            );
+            worst.push(d);
+        }
+        assert_eq!(worst.len(), 40);
+        let mean = worst.iter().sum::<f32>() / 40.0;
+        println!("BT.709 primaries: {mean} levels off on average, {worst:?}");
+        assert!(mean <= 2.0, "{mean} levels off on average in BT.709");
+
+        // Limited range's black (64 of 1023) is a dark grey in full range.
+        let full = card.clone();
+        unsafe { (*full.raw()).color_range = sys::AVColorRange::AVCOL_RANGE_JPEG };
+        let hlg = HdrSignal {
+            transfer: HdrTransfer::Hlg,
+            bt2020: true,
+        };
+        let grey = ToneMapping::to_sdr([64.0 / 1023.0; 3], hlg).map(|c| c * 255.0);
+        assert!(grey[0] > 15.0, "{grey:?}");
+        assert_eq!(patch(&drawn(&card), 0, 0), [0.0; 3]);
+        let black = patch(&drawn(&full), 0, 0);
+        assert!(off(black, grey) <= 2.0, "{black:?} for {grey:?}");
     }
 
     #[test]

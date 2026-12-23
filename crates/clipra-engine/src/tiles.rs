@@ -14,7 +14,7 @@ use clipra_media::{MediaError, RgbaImage};
 use clipra_model::{Easing, Effect, Filters, Fit, TextSpec, Transform, Transitions};
 use clipra_text::TextRenderer;
 
-use crate::cache::{MediaCache, decoded_at, write_jpeg};
+use crate::cache::{MediaCache, decoded_at, replace_jpeg};
 use crate::render::timeline::{
     Picture, Region, RenderClip, RenderLayer, RenderSource, RenderTimeline, RenderTransition,
 };
@@ -43,10 +43,10 @@ pub fn still(
     width: u32,
     height: u32,
 ) -> Result<PathBuf, MediaError> {
-    let out = cache
-        .root()
-        .join("stills")
-        .join(format!("{media_id}-{time_us}-{width}x{height}.jpg"));
+    let stills = cache.root().join("stills");
+    let name = format!("{media_id}-{time_us}-{width}x{height}");
+    // `-2` as in [`MediaCache::thumbnail`]: 1.1.0 and older wrote these without it.
+    let out = stills.join(format!("{name}-2.jpg"));
     if out.exists() {
         return Ok(out);
     }
@@ -60,7 +60,8 @@ pub fn still(
         ((fh as f64 * scale).ceil() as u32).max(height),
     );
     let scaled = picture.to_rgba(sw, sh)?;
-    write_jpeg(&out, &centre_crop(&scaled, width, height))?;
+    let old = stills.join(format!("{name}.jpg"));
+    replace_jpeg(&out, &old, &centre_crop(&scaled, width, height))?;
     Ok(out)
 }
 
