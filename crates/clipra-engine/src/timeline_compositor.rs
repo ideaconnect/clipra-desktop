@@ -18,8 +18,8 @@
 //! HDR (HLG, PQ) frames are tone-mapped to SDR BT.709 as they are converted to RGB (ADR 0004,
 //! point 7; `clipra_gpu::nv12`), so the preview and the export draw the same SDR picture.
 //!
-//! Text and captions ([`Picture::Text`], [`Picture::Caption`]) are laid out and drawn in M5;
-//! until then `GpuState::drawn_picture` has no picture for them and they draw nothing.
+//! Text and captions ([`Picture::Text`], [`Picture::Caption`]) are laid out and drawn by
+//! [`TextRenderer`], which keeps the recent pictures itself.
 //!
 //! Where the port differs from mobile, on purpose:
 //!
