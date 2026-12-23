@@ -15,6 +15,10 @@
 //!    perceptual scale.
 //! 4. SDR white stands for HDR's reference white ([`HDR_REFERENCE_WHITE`], BT.2408), and BT.1886
 //!    (gamma 2.4) encodes the result as the SDR video the rest of the pipeline draws.
+//!
+//! Mobile does the same maths with the same constants (`ToneMapping` in its `core:model`), so
+//! both apps draw an HDR video alike. A change to the maths or the constants here has to reach
+//! mobile too.
 
 use wgpu::util::DeviceExt;
 
