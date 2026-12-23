@@ -282,11 +282,14 @@ impl EditCommand for MoveClip {
             layer
         });
         // The linked chain (a caption, detached sound, and anything linked to them) keeps its
-        // layers and follows in time.
-        removed.with_clip_on(&to_layer_id, &moved)?.shift_clips(
-            &id_set(&project.linked_chain(&self.clip_id)),
-            self.start_us - clip.start_us,
-        )
+        // layers and follows in time. It moves first, so the clip is checked against where the
+        // linked clips end up, not against the places they leave (#265).
+        removed
+            .shift_clips(
+                &id_set(&project.linked_chain(&self.clip_id)),
+                self.start_us - clip.start_us,
+            )?
+            .with_clip_on(&to_layer_id, &moved)
     }
 }
 

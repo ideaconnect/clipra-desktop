@@ -426,6 +426,62 @@ fn moving_a_clip_moves_its_linked_caption() {
     assert_eq!("L2", layer_of(&edited, "cap"));
 }
 
+/// [`captioned`] without tram, so nothing follows talk.
+fn captioned_without_tram() -> Project {
+    let mut project = captioned();
+    project.layers[0].clips.retain(|c| c.id != "tram");
+    project
+}
+
+/// A caption can move into the places its linked clips leave (#265).
+#[test]
+fn moving_a_caption_by_less_than_its_length_moves_its_video_and_the_other_captions() {
+    for (project, to_us, talk_us, captions_us) in [
+        (
+            captioned(),
+            10_500_000,
+            9 * SEC,
+            [9 * SEC, 10_500_000, 12 * SEC],
+        ),
+        (
+            captioned_without_tram(),
+            12 * SEC,
+            10_500_000,
+            [10_500_000, 12 * SEC, 13_500_000],
+        ),
+    ] {
+        let edited = apply_and_check_inverse_on(MoveClip::new("c1", to_us), project);
+        assert_eq!(talk_us, clip(&edited, "talk").start_us);
+        assert_eq!(
+            captions_us,
+            ["c0", "c1", "c2"].map(|id| clip(&edited, id).start_us)
+        );
+    }
+}
+
+#[test]
+fn moving_a_caption_is_refused_when_it_or_a_linked_clip_has_no_room() {
+    // L3 holds a clip where c1 would land, while its linked clips have room.
+    let mut taken = captioned_without_tram();
+    taken.layers.push(layer(
+        "L3",
+        vec![Clip::new("title", ClipType::Text, 13 * SEC, SEC)],
+    ));
+    for (project, command) in [
+        // tram follows talk.
+        (captioned(), MoveClip::new("c1", 12 * SEC)),
+        // c1 has room at 16.5 s, but talk would run into tram.
+        (captioned(), MoveClip::new("c1", 16_500_000)),
+        (
+            taken,
+            MoveClip::new("c1", 12 * SEC).to(LayerTarget::existing("L3")),
+        ),
+    ] {
+        let error = command.apply(&project).unwrap_err();
+        assert_eq!(Reason::Overlap, error.reason);
+    }
+}
+
 #[test]
 fn ripple_delete_closes_the_gap_and_takes_the_linked_caption() {
     let edited = apply_and_check_inverse(DeleteClip::new("sunset"));
