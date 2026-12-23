@@ -15,6 +15,9 @@
 //! The frame ends in the compositor's `Rgba16Float` canvas ([`TimelineCompositor::output`]);
 //! [`TimelineCompositor::render`] copies it to a target (`Rgba8Unorm` for the preview).
 //!
+//! HDR (HLG, PQ) frames are tone-mapped to SDR BT.709 as they are converted to RGB (ADR 0004,
+//! point 7; `clipra_gpu::nv12`), so the preview and the export draw the same SDR picture.
+//!
 //! Text and captions ([`Picture::Text`], [`Picture::Caption`]) are laid out and drawn in M5;
 //! until then `GpuState::drawn_picture` has no picture for them and they draw nothing.
 //!
@@ -25,9 +28,6 @@
 //!   again each time it comes on screen would stall scrubbing.
 //! - Untagged video is read as BT.601 below 720 lines and BT.709 from 720, as players read it;
 //!   on Android the decoder's surface decides ([`crate::video_import::yuv_color`]).
-//! - HDR (HLG, PQ) frames are tone-mapped to SDR BT.709 as they are converted to RGB (ADR 0004,
-//!   point 7; `clipra_gpu::nv12`), so the preview and the export draw the same SDR picture.
-//!   Mobile has no HDR handling.
 
 use clipra_text::TextRenderer;
 use std::collections::{HashMap, HashSet};

@@ -1,12 +1,13 @@
 //! HDR sources (#16): PQ and HLG video is tone-mapped to SDR BT.709 as it is drawn (ADR 0004,
-//! point 7; `clipra_gpu::nv12`), in the preview and in the export. Desktop only: mobile has no
-//! HDR handling, so these goldens are the desktop's own.
+//! point 7; `clipra_gpu::nv12`), in the preview and in the export. These goldens are the
+//! desktop's own.
 //!
 //! `golden/hdr/pq.mp4` and `hlg.mp4` hold one test card, 160x96, 10-bit BT.2020 HEVC encoded
 //! losslessly and tagged PQ or HLG: grey steps from 0 to 1000 cd/m², colours inside BT.709 and
 //! outside it, dim and bright, and a ramp of the signal. `pq.png` and `hlg.png` are the SDR
 //! pictures to draw from them, computed from the clips' code values apart from the shader by
-//! `scripts/goldens/hdr_tone_map.py`, which makes all four.
+//! `scripts/goldens/hdr_tone_map.py`, which makes all four. Mobile's `ToneMappingTest` checks its
+//! port of the maths against numbers from the same script.
 
 mod common;
 
