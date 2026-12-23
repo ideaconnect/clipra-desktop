@@ -243,8 +243,7 @@ fn the_leash_keeps_a_jumping_subject_in_frame() {
         ..Transform::default()
     };
     assert!(near(0.1266, Reframe::leash(&cropped, TALL, HD).x, 0.001));
-    // Desktop: the same holds with all four sides cropped, across and down (today 0.1582
-    // and 0.5).
+    // The same with all four sides cropped, across and down.
     let cropped_all_sides = Transform {
         crop_left: 0.1,
         crop_right: 0.1,
@@ -465,7 +464,6 @@ fn a_fill_clip_keeps_its_scale_and_crop_in_the_copy() {
             fit: Fit::Fill,
             scale: 1.5,
             crop_top: 0.05,
-            // Desktop: the phone's fixture leaves crop_bottom unguarded.
             crop_bottom: 0.02,
             flip_vertical: true,
             ..Transform::default()
@@ -573,6 +571,16 @@ fn the_window_stays_on_the_drawn_part_of_a_cropped_clip() {
     let corners = ClipGeometry::corners(&centred, TALL, HD);
     let right = corners.iter().map(|p| p.x).fold(f32::MIN, f32::max);
     assert!(near(1080.0, right, 1.0));
+    // The same down, with a portrait clip in a landscape frame.
+    let cropped = Transform {
+        crop_top: 0.1,
+        crop_bottom: 0.1,
+        ..Transform::default()
+    };
+    let centred = Reframe::centre_on(&cropped, HD, TALL, Point::new(0.5, 1.0), MIDDLE);
+    let corners = ClipGeometry::corners(&centred, HD, TALL);
+    let bottom = corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    assert!(near(1080.0, bottom, 1.0), "{bottom}");
 }
 
 #[test]
