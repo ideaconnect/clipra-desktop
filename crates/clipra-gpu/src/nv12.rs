@@ -17,8 +17,9 @@
 //!    (gamma 2.4) encodes the result as the SDR video the rest of the pipeline draws.
 //!
 //! Mobile does the same maths with the same constants (`ToneMapping` in its `core:model`), so
-//! both apps draw an HDR video alike. A change to the maths or the constants here has to reach
-//! mobile too.
+//! both apps draw an HDR video alike. `ToneMapping` in `clipra-model` is mobile's, ported: it does
+//! the maths on the CPU for thumbnails, filmstrips and stills. A change to the maths or the
+//! constants here has to reach both.
 
 use wgpu::util::DeviceExt;
 
