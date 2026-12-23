@@ -296,6 +296,16 @@ impl Ui {
         None
     }
 
+    /// The picture in `path`, or until that is made and decoded the one in `old`, where an older
+    /// Clipra kept it (see [`clipra_engine::cache::MediaCache::old_thumbnail`]).
+    pub fn image_or_old(self: &Rc<Self>, path: &Path, old: &Path) -> Option<slint::Image> {
+        let Some(image) = self.image(path) else {
+            return self.image(old);
+        };
+        self.forget_image(old);
+        Some(image)
+    }
+
     /// Forgets a decoded picture (its file changed).
     pub fn forget_image(&self, path: &Path) {
         self.images.borrow_mut().remove(path);

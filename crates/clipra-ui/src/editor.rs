@@ -1516,10 +1516,15 @@ impl EditorVm {
                 let in_point = clip.source.as_ref().map_or(0, |s| s.in_point_us);
                 let index = (in_point / 1_000_000) as u32;
                 let file = ui.ctx.cache.filmstrip_frame(&asset.id, index);
+                // As a thumbnail (`home::thumbnail`): an older Clipra's until it is made.
+                let old = ui.ctx.cache.old_filmstrip_frame(&asset.id, index);
+                let shown = ui.image_or_old(&file, &old);
                 if file.exists() {
-                    return ui.image(&file);
+                    return shown;
                 }
-                let path = uri_path(&asset.uri).filter(|p| p.is_file())?;
+                let Some(path) = uri_path(&asset.uri).filter(|p| p.is_file()) else {
+                    return shown;
+                };
                 let (cache, id) = (ui.ctx.cache.clone(), asset.id.clone());
                 ui.ctx.jobs.add(
                     format!("filmstrip {id} {index}"),
@@ -1529,16 +1534,16 @@ impl EditorVm {
                         Err(e) => log::warn!("no filmstrip for {}: {e}", path.display()),
                     },
                 );
-                None
+                shown
             }
             MediaKind::Audio => None,
         }
     }
 
     /// The frames along a video clip at `x`, `width` timeline pixels long (mobile: one a second of
-    /// its media), one per `FILMSTRIP_TILE_PX`: the ones made, and the nearest made one in place
-    /// of the others, which are made in the background while they are within a view of the one
-    /// shown. Empty while none is made.
+    /// its media), one per `FILMSTRIP_TILE_PX`: the ones made, and an older Clipra's or the
+    /// nearest made one in place of the others, which are made in the background while they are
+    /// within a view of the one shown. Empty while there is none.
     fn filmstrip_frames(
         &self,
         ui: &Rc<Ui>,
@@ -1570,12 +1575,9 @@ impl EditorVm {
                 .unwrap_or(0);
             let index = (media_us.max(0) / cache::FILMSTRIP_STEP_US) as u32;
             let file = ui.ctx.cache.filmstrip_frame(&asset.id, index);
-            if file.exists() {
-                frames.push(ui.image(&file));
-                continue;
-            }
-            frames.push(None);
-            if left + FILMSTRIP_TILE_PX < near_from || left > near_to {
+            let old = ui.ctx.cache.old_filmstrip_frame(&asset.id, index);
+            frames.push(ui.image_or_old(&file, &old));
+            if file.exists() || left + FILMSTRIP_TILE_PX < near_from || left > near_to {
                 continue;
             }
             let (cache, id, path) = (ui.ctx.cache.clone(), asset.id.clone(), path.clone());

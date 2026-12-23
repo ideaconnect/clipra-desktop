@@ -122,12 +122,17 @@ fn cover(ui: &Rc<Ui>, project: &Project) -> Option<slint::Image> {
 }
 
 /// The thumbnail of media `id` at `uri`: decoded when cached, otherwise made in the background.
+/// Until it is made, and for good when the original is gone, the one an older Clipra made.
 pub fn thumbnail(ui: &Rc<Ui>, id: &str, uri: &str) -> Option<slint::Image> {
     let file = ui.ctx.cache.thumbnail(id);
+    // Asked for before the job below, which deletes the old file.
+    let shown = ui.image_or_old(&file, &ui.ctx.cache.old_thumbnail(id));
     if file.exists() {
-        return ui.image(&file);
+        return shown;
     }
-    let path = uri_path(uri).filter(|p| p.is_file())?;
+    let Some(path) = uri_path(uri).filter(|p| p.is_file()) else {
+        return shown;
+    };
     let (cache, id) = (ui.ctx.cache.clone(), id.to_string());
     ui.ctx
         .jobs
@@ -138,7 +143,7 @@ pub fn thumbnail(ui: &Rc<Ui>, id: &str, uri: &str) -> Option<slint::Image> {
             }
             post(|ui| ui.refresh());
         });
-    None
+    shown
 }
 
 /// The project format the New project panel shows.
