@@ -5,6 +5,7 @@
 //! strength, ducking with its depth, beat markers, and detach to a free layer. Cleanups, speech and beats are made in the background
 //! (`editor::sound`); the tab says how far a cleanup is while it runs (mobile `AudioViewModel`).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use clipra_engine::jobs::Priority;
@@ -159,6 +160,67 @@ pub(super) fn with_ducking(audio: &AudioSettings, on: bool, music: bool) -> Audi
     audio
 }
 
+/// What Mute remembers of a clip, for Unmute to go back to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BeforeMute {
+    /// The volume Mute last took from it, [`UNMUTED`] when it took none.
+    volume: f32,
+    /// It was silent already when Mute was last pressed: Unmute leaves it so.
+    silent: bool,
+}
+
+/// Whether one of `volumes` can be heard. Then the button reads Mute, else Unmute.
+fn heard(volumes: impl IntoIterator<Item = f32>) -> bool {
+    volumes.into_iter().any(|volume| volume > 0.001)
+}
+
+/// The volumes a press of the Mute button gives `clips`, in their order. While one of them can be
+/// heard, it mutes them all, and `before` keeps what each had. Pressed again, each goes back to
+/// that: a clip that was silent before stays silent. When that would change nothing (every one
+/// was silent before), each goes to the volume Mute last took from it instead, so a press always
+/// does something. A clip Mute never took goes to [`UNMUTED`].
+fn mute_pressed(clips: &[Clip], before: &mut HashMap<String, BeforeMute>) -> Vec<f32> {
+    if heard(clips.iter().map(|c| c.audio.volume)) {
+        return clips
+            .iter()
+            .map(|clip| {
+                let volume = clip.audio.volume;
+                let kept = before.entry(clip.id.clone()).or_insert(BeforeMute {
+                    volume: UNMUTED,
+                    silent: true,
+                });
+                kept.silent = !heard([volume]);
+                if kept.silent {
+                    return volume;
+                }
+                kept.volume = volume;
+                0.0
+            })
+            .collect();
+    }
+    let kept: Vec<BeforeMute> = clips
+        .iter()
+        .map(|clip| {
+            before.get(&clip.id).copied().unwrap_or(BeforeMute {
+                volume: UNMUTED,
+                silent: false,
+            })
+        })
+        .collect();
+    let all_silent = kept.iter().all(|k| k.silent);
+    clips
+        .iter()
+        .zip(kept)
+        .map(|(clip, kept)| {
+            if kept.silent && !all_silent {
+                clip.audio.volume
+            } else {
+                kept.volume
+            }
+        })
+        .collect()
+}
+
 /// A [`SetAudio`] giving `clip` `audio`; none when it has it already.
 fn audio_command(clip: &Clip, audio: AudioSettings) -> Option<Box<dyn EditCommand>> {
     (audio != clip.audio)
@@ -249,7 +311,14 @@ impl EditorVm {
             after,
             volume: audio.volume,
             volume_text: format::decibels(audio.volume).into(),
-            muted: audio.volume <= 0.001,
+            muted: !heard(
+                std::iter::once(audio.volume).chain(
+                    self.inspector_targets()
+                        .iter()
+                        .skip(1)
+                        .map(|c| c.audio.volume),
+                ),
+            ),
             fade_in: format::seconds(audio.fade_in_us).into(),
             fade_out: format::seconds(audio.fade_out_us).into(),
             normalize: audio.loudness_target.is_some(),
@@ -302,33 +371,24 @@ impl EditorVm {
         }
     }
 
-    /// Mute sets the volume to nothing; pressed again, back to the volume before it. With
-    /// several clips (#261), the clip shown decides which: each clip then comes back to its own
-    /// volume.
+    /// The Mute button, on every clip a change goes to (#261), as one undo step. While any of
+    /// them can be heard, not only the one shown, it mutes them all; pressed again, each clip
+    /// comes back to its own volume, and one that was silent before stays silent
+    /// (`mute_pressed`).
     pub(super) fn mute_toggled(&mut self, ui: &Rc<Ui>) {
-        let Some((_, shown)) = self.selected_clip() else {
-            return;
-        };
-        let mute = shown.audio.volume > 0.001;
-        let mut commands = Vec::new();
-        for clip in self.inspector_targets() {
-            let audible = clip.audio.volume > 0.001;
-            let volume = match (mute, audible) {
-                (true, true) => {
-                    self.inspector
-                        .unmuted
-                        .insert(clip.id.clone(), clip.audio.volume);
-                    0.0
-                }
-                (false, false) => self.inspector.unmuted.remove(&clip.id).unwrap_or(UNMUTED),
-                _ => continue,
-            };
-            let audio = AudioSettings {
-                volume,
-                ..clip.audio.clone()
-            };
-            commands.extend(audio_command(&clip, audio));
-        }
+        let clips = self.inspector_targets();
+        let volumes = mute_pressed(&clips, &mut self.inspector.unmuted);
+        let commands = clips
+            .iter()
+            .zip(volumes)
+            .filter_map(|(clip, volume)| {
+                let audio = AudioSettings {
+                    volume,
+                    ..clip.audio.clone()
+                };
+                audio_command(clip, audio)
+            })
+            .collect();
         self.edit_all(ui, commands);
     }
 
@@ -830,5 +890,113 @@ mod tests {
             0
         );
         assert_eq!(with_fade(&audio, true, "slow", 9_200_000), None);
+    }
+
+    /// Sound clips at `volumes`, "c0" on.
+    fn clips_at(volumes: &[f32]) -> Vec<Clip> {
+        volumes
+            .iter()
+            .enumerate()
+            .map(|(i, &volume)| {
+                let mut clip = Clip::new(format!("c{i}"), ClipType::Audio, 0, 4_000_000);
+                clip.audio.volume = volume;
+                clip
+            })
+            .collect()
+    }
+
+    /// A press of Mute with `clips` selected, their volumes written back; what they are then.
+    fn press(clips: &mut [Clip], before: &mut HashMap<String, BeforeMute>) -> Vec<f32> {
+        let volumes = mute_pressed(clips, before);
+        for (clip, &volume) in clips.iter_mut().zip(&volumes) {
+            clip.audio.volume = volume;
+        }
+        volumes
+    }
+
+    #[test]
+    fn unmute_leaves_a_clip_that_was_silent_before_silent() {
+        let (mut clips, mut before) = (clips_at(&[0.5, 0.0]), HashMap::new());
+        assert_eq!(press(&mut clips, &mut before), [0.0, 0.0]);
+        assert_eq!(press(&mut clips, &mut before), [0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_volume_from_an_earlier_mute_does_not_raise_a_clip_silenced_since() {
+        let (mut clips, mut before) = (clips_at(&[0.5, 0.7]), HashMap::new());
+        press(&mut clips[1..], &mut before);
+        clips[1].audio.volume = 0.9;
+        clips[1].audio.volume = 0.0;
+        press(&mut clips, &mut before);
+        assert_eq!(press(&mut clips, &mut before), [0.5, 0.0]);
+    }
+
+    #[test]
+    fn unmute_raises_silent_clips_mute_never_took() {
+        let mut before = HashMap::new();
+        assert_eq!(press(&mut clips_at(&[0.0]), &mut before), [1.0]);
+        let mut before = HashMap::new();
+        assert_eq!(press(&mut clips_at(&[0.0, 0.0]), &mut before), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn unmute_gives_each_clip_its_own_volume() {
+        let (mut clips, mut before) = (clips_at(&[0.5, 1.5]), HashMap::new());
+        assert_eq!(press(&mut clips, &mut before), [0.0, 0.0]);
+        assert_eq!(press(&mut clips, &mut before), [0.5, 1.5]);
+    }
+
+    #[test]
+    fn any_clip_that_can_be_heard_decides_not_the_first() {
+        // Detach audio and a rectangle: the silent video is first, its sound second.
+        let (mut clips, mut before) = (clips_at(&[0.0, 0.5]), HashMap::new());
+        assert_eq!(press(&mut clips, &mut before), [0.0, 0.0]);
+        assert_eq!(press(&mut clips, &mut before), [0.0, 0.5]);
+    }
+
+    #[test]
+    fn a_clip_muted_on_its_own_keeps_its_volume_for_its_own_unmute() {
+        // A voice and music.
+        let (mut clips, mut before) = (clips_at(&[1.0, 0.3]), HashMap::new());
+        press(&mut clips[1..], &mut before);
+        press(&mut clips, &mut before);
+        assert_eq!(press(&mut clips, &mut before), [1.0, 0.0]);
+        press(&mut clips[1..], &mut before);
+        assert_eq!([clips[0].audio.volume, clips[1].audio.volume], [1.0, 0.3]);
+    }
+
+    #[test]
+    fn a_clip_silent_before_the_last_mute_can_still_be_unmuted_alone() {
+        let (mut clips, mut before) = (clips_at(&[0.5, 0.0]), HashMap::new());
+        press(&mut clips, &mut before);
+        press(&mut clips[1..], &mut before);
+        assert_eq!([clips[0].audio.volume, clips[1].audio.volume], [0.0, 1.0]);
+    }
+
+    #[test]
+    fn an_unmute_undone_or_refused_gives_the_same_again() {
+        let (mut clips, mut before) = (clips_at(&[0.5, 0.0]), HashMap::new());
+        press(&mut clips, &mut before);
+        press(&mut clips, &mut before);
+        // The undo of the Unmute.
+        clips[0].audio.volume = 0.0;
+        clips[1].audio.volume = 0.0;
+        assert_eq!(press(&mut clips, &mut before), [0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_silent_clip_mute_never_took_goes_to_full_volume() {
+        // To the button this is the second part of a clip split while muted, which has to
+        // come back.
+        let (mut clips, mut before) = (clips_at(&[0.5, 0.0]), HashMap::new());
+        press(&mut clips[..1], &mut before);
+        assert_eq!(press(&mut clips, &mut before), [0.5, 1.0]);
+    }
+
+    #[test]
+    fn one_clip_that_can_be_heard_makes_the_button_mute() {
+        assert!(heard([0.0, 0.5]));
+        assert!(!heard([0.0, 0.001]));
+        assert!(!heard([]));
     }
 }
