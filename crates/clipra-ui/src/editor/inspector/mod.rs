@@ -81,8 +81,8 @@ pub(super) struct InspectorVm {
     viewport: Option<Viewport>,
     /// A drag of the handles under way.
     gesture: Option<overlay::Gesture>,
-    /// Volumes before Mute, by clip, to come back to.
-    unmuted: HashMap<String, f32>,
+    /// What Mute remembers of each clip it was pressed on, for Unmute to go back to.
+    unmuted: HashMap<String, audio_tab::BeforeMute>,
     /// Clips whose loudness is being measured, for Normalize or the compare card (one job per
     /// clip at a time; mobile has one flag for both).
     measuring: HashSet<String>,
