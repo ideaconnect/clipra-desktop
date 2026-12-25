@@ -92,12 +92,43 @@ impl Clip {
         clip.speed = SpeedCurve::window(&self.speed, span, from, to);
         clip
     }
+
+    /// Shares a clip's two ends out between the `left` and `right` part of a cut inside it, both
+    /// still holding the whole clip's fades and animation (#33, #275): the fade in and the
+    /// animation in stay at the start, the fade out and the animation out at the end, and a loop
+    /// stays on both. A fade longer than its part lasts the whole part, as [`SetAudio`] fits it.
+    pub(crate) fn share_ends(left: &mut Clip, right: &mut Clip) {
+        left.audio.fade_in_us = left.audio.fade_in_us.min(left.duration_us);
+        left.audio.fade_out_us = 0;
+        right.audio.fade_in_us = 0;
+        right.audio.fade_out_us = right.audio.fade_out_us.min(right.duration_us);
+        left.animation = left
+            .animation
+            .take()
+            .map(|a| Animation {
+                exit: None,
+                exit_us: None,
+                ..a
+            })
+            .filter(|a| !a.is_empty());
+        right.animation = right
+            .animation
+            .take()
+            .map(|a| Animation {
+                enter: None,
+                enter_us: None,
+                ..a
+            })
+            .filter(|a| !a.is_empty());
+    }
 }
 
 /// Splits a clip at `at_us` into two, and its linked partners with it. The right parts get new
 /// ids and a new link group of their own. Partners across the cut are cut too; one the cut
 /// misses goes with the part it mostly plays in, so a caption after the cut moves and goes with
-/// the right part (#147). A caption part left without words goes.
+/// the right part (#147). A caption part left without words goes. Of each clip cut, the left
+/// part keeps the fade in and the animation in, and the right one the fade out and the animation
+/// out (#275).
 #[derive(Clone, Debug)]
 pub struct SplitClip {
     pub clip_id: String,
@@ -125,35 +156,17 @@ impl SplitClip {
     fn split_at(clip: &Clip, at_us: i64, right_id: String) -> (Clip, Clip) {
         // A caption's words are timed from its start: each part keeps its own (#45).
         let cut = at_us - clip.start_us;
-        // The animation in stays at the start, and the one out at the end (#33).
         let mut left = clip.played(0, cut);
         if let Some(c) = &mut left.caption {
             c.words.retain(|w| w.start_us < cut);
         }
-        left.animation = clip
-            .animation
-            .as_ref()
-            .map(|a| Animation {
-                exit: None,
-                exit_us: None,
-                ..a.clone()
-            })
-            .filter(|a| !a.is_empty());
         // Both parts keep every keyframe (#21), so the animation goes on where it was.
         let mut right = clip
             .played(cut, clip.duration_us)
             .with_keyframes_shifted(-cut);
         right.id = right_id;
         right.start_us = at_us;
-        right.animation = clip
-            .animation
-            .as_ref()
-            .map(|a| Animation {
-                enter: None,
-                enter_us: None,
-                ..a.clone()
-            })
-            .filter(|a| !a.is_empty());
+        Clip::share_ends(&mut left, &mut right);
         if let Some(c) = &mut right.caption {
             c.words.retain(|w| w.start_us >= cut);
             for w in &mut c.words {
@@ -635,8 +648,9 @@ impl EditCommand for FreezeFrame {
         {
             layer_ids.insert(project.clip_with_layer(&sound.id)?.0.id.clone());
         }
-        // Cut as Split cuts: linked clips across the time, the transcript, the way in on the left
-        // part and the way out on the right; a detached sound's own captions too (#149).
+        // Cut as Split cuts: linked clips across the time, the transcript, the way in and the fade
+        // in on the left part, the way out and the fade out on the right; a detached sound's own
+        // captions too (#149).
         let split = SplitClips {
             clip_ids: vec![self.clip_id.clone()],
             at_us,
@@ -661,7 +675,7 @@ impl EditCommand for FreezeFrame {
         // The still holds the clip as it looks at the cut, and its steadied look: it is stabilized
         // over what the left part plays (#143), or over the first part when the clip is a still
         // already, since its own part is a single moment. It keeps a loop, as both parts do, but
-        // neither comes in nor goes out.
+        // neither comes in nor goes out, and has no fade (#275).
         let still = Clip {
             id: self.new_id.next(),
             start_us: at_us,
@@ -679,6 +693,11 @@ impl EditCommand for FreezeFrame {
             opacity: Keyframed::new(clip.opacity_at(cut)),
             mask: clip.mask_at(cut),
             mask_keyframes: Vec::new(),
+            audio: AudioSettings {
+                fade_in_us: 0,
+                fade_out_us: 0,
+                ..clip.audio.clone()
+            },
             animation: clip
                 .animation
                 .as_ref()

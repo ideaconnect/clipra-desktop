@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use crate::clip::Clip;
 use crate::edit::edit_command::{EditCommand, EditRejected, NewId};
-use crate::project::{Project, Transcript};
+use crate::project::{LinkGroup, Project, Transcript};
 
 /// Edit by text (#48): removes `ranges` of the timeline from every unlocked layer and closes the
 /// gaps, so everything after a cut (captions, music, overlays) moves up with it and stays in
 /// sync. A clip across a cut is split around it; one partly inside loses that part. Caption words
-/// follow their clip, and split parts keep their links and transcripts. One undo step.
+/// follow their clip, and split parts keep their transcripts. Of a clip split, the left part keeps
+/// the fade in and the animation in, the right one the fade out and the animation out, and the
+/// link groups that held it are divided at the cut (#275). One undo step.
 #[derive(Clone, Debug)]
 pub struct CutTimeRanges {
     pub ranges: Vec<RangeInclusive<i64>>,
@@ -53,12 +55,14 @@ impl CutTimeRanges {
                 } else if clip.start_us >= from && clip.end_us() <= to {
                     gone.insert(clip.id.clone());
                 } else if clip.start_us < from && clip.end_us() > to {
-                    let right = Clip {
+                    let mut left = before(&clip, from);
+                    let mut right = Clip {
                         start_us: from,
                         ..after(&clip, to, self.new_id.next())
                     };
+                    Clip::share_ends(&mut left, &mut right);
                     parts.push((clip.id.clone(), right.id.clone()));
-                    clips.push(Arc::new(before(&clip, from)));
+                    clips.push(Arc::new(left));
                     clips.push(Arc::new(right));
                 } else if clip.start_us < from {
                     clips.push(Arc::new(before(&clip, from)));
@@ -71,6 +75,8 @@ impl CutTimeRanges {
             }
             layer.clips = clips;
         }
+        // Before any clip is removed, so that no group is left naming one that went.
+        self.divide_links(&mut edited, &parts, from);
         // A caption whose words were all cut has nothing left to show.
         gone.extend(
             edited
@@ -83,13 +89,8 @@ impl CutTimeRanges {
         if !gone.is_empty() {
             edited = edited.remove_clips(&gone)?;
         }
-        // A split part goes with its partners and keeps its transcript (media time).
+        // A split part keeps its transcript (media time).
         for (left, right) in &parts {
-            for group in &mut edited.links {
-                if group.clip_ids.contains(left) {
-                    Arc::make_mut(group).clip_ids.push(right.clone());
-                }
-            }
             let kept: Vec<Arc<Transcript>> = edited
                 .transcripts
                 .iter()
@@ -104,6 +105,48 @@ impl CutTimeRanges {
             edited.transcripts.extend(kept);
         }
         Ok(edited)
+    }
+
+    /// Divides each link group that holds a clip cut in two (`parts`: left id, right id). The
+    /// left parts and what plays before the cut stay in it; the right parts and what plays after
+    /// it get a new group. After the cut is a clip with its middle at or after `at_us`, where the
+    /// parts meet: a clip on a locked layer was not cut or moved, so it goes with the side it
+    /// mostly plays on. A group left with one clip goes.
+    fn divide_links(&self, edited: &mut Project, parts: &[(String, String)], at_us: i64) {
+        let after: HashSet<&str> = edited
+            .layers
+            .iter()
+            .flat_map(|l| &l.clips)
+            .filter(|c| c.start_us + c.end_us() >= 2 * at_us)
+            .map(|c| c.id.as_str())
+            .collect();
+        let right_of = |id: &String| parts.iter().find(|(l, _)| l == id).map(|(_, right)| right);
+        let mut links = Vec::with_capacity(edited.links.len());
+        for group in std::mem::take(&mut edited.links) {
+            if !group.clip_ids.iter().any(|id| right_of(id).is_some()) {
+                links.push(group);
+                continue;
+            }
+            let (later, earlier): (Vec<String>, Vec<String>) = group
+                .clip_ids
+                .iter()
+                .flat_map(|id| std::iter::once(id).chain(right_of(id)))
+                .cloned()
+                .partition(|id| after.contains(id.as_str()));
+            if earlier.len() > 1 {
+                links.push(Arc::new(LinkGroup {
+                    id: group.id.clone(),
+                    clip_ids: earlier,
+                }));
+            }
+            if later.len() > 1 {
+                links.push(Arc::new(LinkGroup {
+                    id: self.new_id.next(),
+                    clip_ids: later,
+                }));
+            }
+        }
+        edited.links = links;
     }
 }
 
