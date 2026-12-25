@@ -3,8 +3,8 @@
 //!
 //! Ported from the mobile `edit/ClipCommands.kt`.
 
-use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1028,7 +1028,7 @@ impl EditCommand for SetTranscripts {
 /// Plays a clip at `speed` (#22): a constant speed or a ramp, forwards or reversed, with its
 /// pitch kept. The clip's length follows from its media, and the clips after it on its layer
 /// (with everything linked to them, as far as the links reach, #208) move to keep their places
-/// after it.
+/// after it. It is [`SetSpeeds`] with one clip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetSpeed {
     pub clip_id: String,
@@ -1046,111 +1046,166 @@ impl SetSpeed {
 
 impl EditCommand for SetSpeed {
     fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
-        let speed = &self.speed;
-        let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
-        layer.require_unlocked()?;
-        // Only moving pictures and sound have a speed.
-        let Some(media) = clip
-            .source
-            .as_ref()
-            .filter(|_| clip.r#type == ClipType::Video || clip.r#type == ClipType::Audio)
-        else {
-            return rejected(Reason::OutOfRange);
-        };
-        let span = media.out_point_us - media.in_point_us;
-        if span <= 0 {
-            return rejected(Reason::OutOfRange);
-        }
-        // A new ramp runs over the whole clip, in steps for its length.
-        let fresh = if speed.ramp.is_none() {
-            speed.clone()
-        } else if speed.ramp != clip.speed.ramp {
-            Speed {
-                ramp_from: 0.0,
-                ramp_to: 1.0,
-                ramp_steps: SpeedCurve::steps_for(span),
-                ..speed.clone()
+        SetSpeeds::new(vec![(self.clip_id.clone(), self.speed.clone())]).apply(project)
+    }
+}
+
+/// Plays several clips, each at its own speed, as one undo step (#277): a speed picked with
+/// several clips selected.
+///
+/// 1. An id the project does not hold refuses the whole edit with [`Reason::ClipNotFound`], and a
+///    clip without moving pictures or sound with [`Reason::OutOfRange`]. A clip in step with one
+///    given (its detached sound, or the video it came from) changes with it; when it is given too,
+///    or an id is given twice, the first speed counts.
+/// 2. Every clip gets its new speed and length before anything moves. Then the clips behind them
+///    move once, with everything linked to them (`Project::ripple`). One [`SetSpeed`] after the
+///    other is not enough: when the clips are on two layers, a linked pair behind them moves once
+///    for each, or is pulled onto a clip that has not got shorter yet.
+/// 3. The captions said in the clips go where their words play now (`captions_said_in`).
+/// 4. A clip that changes or moves on a locked layer refuses the whole edit with
+///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
+///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetSpeeds {
+    /// The clips' ids with their new speeds.
+    pub speeds: Vec<(String, Speed)>,
+}
+
+impl SetSpeeds {
+    pub fn new(speeds: Vec<(String, Speed)>) -> Self {
+        Self { speeds }
+    }
+}
+
+impl EditCommand for SetSpeeds {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let by_id = project.clips_by_id();
+        let mut changed: HashMap<&str, Clip> = HashMap::new();
+        for (id, speed) in &self.speeds {
+            let (layer, clip) = project.clip_with_layer(id)?;
+            layer.require_unlocked()?;
+            if changed.contains_key(id.as_str()) {
+                continue;
             }
-        } else if speed.ramp_from == 0.0 && speed.ramp_to == 1.0 {
-            Speed {
-                ramp_steps: SpeedCurve::steps_for(span),
-                ..speed.clone()
+            let (speed, duration_us) = fresh_speed(clip, speed)?;
+            // A detached sound (#41), or the video it came from, keeps in step at the same speed.
+            for piece in std::iter::once(clip).chain(project.in_step(clip)) {
+                project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
+                changed.entry(&piece.id).or_insert_with(|| Clip {
+                    speed: speed.clone(),
+                    duration_us,
+                    ..piece.clone()
+                });
             }
-        } else {
-            speed.clone()
-        };
-        let duration = SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US);
-        let delta = duration - clip.duration_us;
-        // A detached sound (#41), or the video it came from, keeps in step at the same speed.
-        let mut together = vec![clip.clone()];
-        together.extend(project.in_step(clip));
-        let ids: HashSet<&str> = together.iter().map(|c| c.id.as_str()).collect();
-        let mut later: Vec<String> = Vec::new();
-        for piece in &together {
-            let piece_layer = project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
-            later.extend(
-                piece_layer
-                    .clips
-                    .iter()
-                    .filter(|c| c.start_us >= piece.end_us())
-                    .map(|c| c.id.clone()),
-            );
         }
-        let changed: Vec<Clip> = together
+        let grown = changed
             .iter()
-            .map(|c| Clip {
-                speed: fresh.clone(),
-                duration_us: duration,
-                ..c.clone()
+            .map(|(id, c)| (*id, c.duration_us - by_id[id].duration_us))
+            .collect();
+        let moves = project.ripple(&grown)?;
+        let new_start = |c: &Clip| c.start_us + moves.get(c.id.as_str()).copied().unwrap_or(0);
+        for clip in changed.values_mut() {
+            clip.start_us = new_start(clip);
+        }
+        let said_in = captions_said_in(project, &by_id, &changed);
+        let placed: Vec<Clip> = project
+            .layers
+            .iter()
+            .flat_map(|l| &l.clips)
+            .filter_map(|clip| {
+                let id = clip.id.as_str();
+                if let Some(changed) = changed.get(id) {
+                    Some(changed.clone())
+                } else if let Some(source) = said_in.get(id) {
+                    Some(retimed(clip, by_id[source], &changed[source]))
+                } else {
+                    let start_us = new_start(clip);
+                    (start_us != clip.start_us).then(|| Clip {
+                        start_us,
+                        ..Clip::clone(clip)
+                    })
+                }
             })
             .collect();
-        // The captions said in the clip (#148) go where their words play now. After a J or L
-        // cut they stay with the detached sound, which keeps its speed.
-        let mut partners: Vec<&Clip> = Vec::new();
-        for piece in &together {
-            for id in project.linked_partners(&piece.id) {
-                if ids.contains(id.as_str()) || partners.iter().any(|c| c.id == id) {
-                    continue;
-                }
-                if let Some((_, c)) = project.find_clip(&id) {
-                    partners.push(c);
-                }
-            }
+        project.clone().place_clips(&placed)
+    }
+}
+
+/// The speed `clip` gets when it is set to `speed`, and the clip's length at it.
+fn fresh_speed(clip: &Clip, speed: &Speed) -> Result<(Speed, i64), EditRejected> {
+    // Only moving pictures and sound have a speed.
+    let Some(media) = clip
+        .source
+        .as_ref()
+        .filter(|_| clip.r#type == ClipType::Video || clip.r#type == ClipType::Audio)
+    else {
+        return rejected(Reason::OutOfRange);
+    };
+    let span = media.out_point_us - media.in_point_us;
+    if span <= 0 {
+        return rejected(Reason::OutOfRange);
+    }
+    // A new ramp runs over the whole clip, in steps for its length.
+    let fresh = if speed.ramp.is_none() {
+        speed.clone()
+    } else if speed.ramp != clip.speed.ramp {
+        Speed {
+            ramp_from: 0.0,
+            ramp_to: 1.0,
+            ramp_steps: SpeedCurve::steps_for(span),
+            ..speed.clone()
         }
-        let apart = partners.iter().any(|c| {
-            c.r#type == ClipType::Audio
-                && c.source
-                    .as_ref()
-                    .is_some_and(|s| s.media_id == media.media_id)
-        });
-        let captions: Vec<Clip> = partners
+    } else if speed.ramp_from == 0.0 && speed.ramp_to == 1.0 {
+        Speed {
+            ramp_steps: SpeedCurve::steps_for(span),
+            ..speed.clone()
+        }
+    } else {
+        speed.clone()
+    };
+    let duration_us = SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US);
+    Ok((fresh, duration_us))
+}
+
+/// The clip of `changed` that each caption linked to one of them is said in, by the caption's id
+/// (#148): the clip's detached sound that the caption plays over, when that changes too, else the
+/// clip itself. When the clip has a detached sound that keeps its speed (after a J or L cut), a
+/// caption that plays over no changed sound is left out: it stays with that sound. A caption over
+/// two changed clips goes with the first of them, by layer and time.
+fn captions_said_in<'a>(
+    project: &'a Project,
+    by_id: &HashMap<&'a str, &'a Clip>,
+    changed: &HashMap<&'a str, Clip>,
+) -> HashMap<&'a str, &'a str> {
+    let mut said_in: HashMap<&str, &str> = HashMap::new();
+    for clip in project.layers.iter().flat_map(|l| &l.clips) {
+        if !changed.contains_key(clip.id.as_str()) {
+            continue;
+        }
+        let linked = project.linked_partners(&clip.id);
+        let partners: Vec<&Clip> = linked
             .iter()
-            .filter(|c| !apart && c.r#type == ClipType::Caption && c.overlaps(clip))
-            .map(|c| retimed(c, clip, &changed[0]))
+            .filter_map(|id| by_id.get(id.as_str()).copied())
             .collect();
-        let mut with_partners = id_set(&later);
-        for id in &later {
-            with_partners.extend(project.linked_chain(id));
-        }
-        with_partners
-            .retain(|id| !ids.contains(id.as_str()) && !captions.iter().any(|c| c.id == *id));
-        // Make room first when the clip gets longer; close up after when it gets shorter.
-        if delta > 0 {
-            let mut edited = project.clone().shift_clips(&with_partners, delta)?;
-            for c in &changed {
-                edited = edited.replace_clip(c);
+        let media = clip.source.as_ref().map(|s| &s.media_id);
+        let (changing, kept): (Vec<&Clip>, Vec<&Clip>) = partners
+            .iter()
+            .copied()
+            .filter(|c| c.r#type == ClipType::Audio)
+            .filter(|c| c.source.as_ref().map(|s| &s.media_id) == media)
+            .partition(|c| changed.contains_key(c.id.as_str()));
+        for caption in partners.iter().filter(|c| c.r#type == ClipType::Caption) {
+            if said_in.contains_key(caption.id.as_str()) {
+                continue;
             }
-            edited.place_clips(&captions)
-        } else {
-            let mut edited = project.clone();
-            for c in &changed {
-                edited = edited.replace_clip(c);
+            let own = Some(&**clip).filter(|c| kept.is_empty() && c.overlaps(caption));
+            let sound = changing.iter().copied().find(|c| c.overlaps(caption));
+            if let Some(source) = sound.or(own) {
+                said_in.insert(&caption.id, &source.id);
             }
-            edited
-                .place_clips(&captions)?
-                .shift_clips(&with_partners, delta)
         }
     }
+    said_in
 }
 
 /// `caption` with every word where `after` plays the media `before` played under it (#148).

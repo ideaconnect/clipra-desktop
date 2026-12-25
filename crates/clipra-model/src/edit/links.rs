@@ -3,7 +3,7 @@
 //!
 //! Ported from the mobile `edit/Links.kt`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
@@ -13,6 +13,7 @@ use crate::project::{Layer, LinkGroup, Project};
 impl Project {
     /// The other clips in `clip_id`'s link groups: a set, in the order the groups list them.
     pub fn linked_partners(&self, clip_id: &str) -> Vec<String> {
+        let mut seen: HashSet<&str> = HashSet::from([clip_id]);
         let mut partners: Vec<String> = Vec::new();
         for group in self
             .links
@@ -20,7 +21,7 @@ impl Project {
             .filter(|g| g.clip_ids.iter().any(|id| id == clip_id))
         {
             for id in &group.clip_ids {
-                if id != clip_id && !partners.contains(id) {
+                if seen.insert(id) {
                     partners.push(id.clone());
                 }
             }
@@ -73,10 +74,12 @@ impl Project {
     /// of the same media that play in step with it (same start, length, media span and speed). A
     /// speed change keeps them in step. Trims don't change what plays when, so a partner trimmed
     /// apart (a J or L cut) stays in sync but no longer counts as in step.
-    pub(crate) fn in_step(&self, clip: &Clip) -> Vec<Clip> {
-        self.linked_partners(&clip.id)
+    pub(crate) fn in_step(&self, clip: &Clip) -> Vec<&Clip> {
+        let linked = id_set(&self.linked_partners(&clip.id));
+        self.layers
             .iter()
-            .filter_map(|id| self.find_clip(id).map(|(_, c)| c))
+            .flat_map(|l| &l.clips)
+            .map(|c| &**c)
             .filter(|it| {
                 (it.r#type == ClipType::Audio || it.r#type == ClipType::Video)
                     && it.source.is_some()
@@ -84,9 +87,127 @@ impl Project {
                     && it.start_us == clip.start_us
                     && it.duration_us == clip.duration_us
                     && it.speed == clip.speed
+                    && linked.contains(&it.id)
             })
-            .cloned()
             .collect()
+    }
+
+    /// Every clip by its id.
+    pub(crate) fn clips_by_id(&self) -> HashMap<&str, &Clip> {
+        self.layers
+            .iter()
+            .flat_map(|l| &l.clips)
+            .map(|c| (c.id.as_str(), &**c))
+            .collect()
+    }
+
+    /// How far each clip moves when the clips of `grown` get longer by so much, or shorter when
+    /// it is negative (#277). A clip that is not in the result stays. Each move is the smallest
+    /// one that keeps these rules:
+    ///
+    /// 1. On a layer, from its first changed clip on, a clip moves at least as far as the clip in
+    ///    front of it, plus what that one grows: the gap between them never gets smaller.
+    /// 2. Linked clips, as far as the links reach, move together, by the largest of their moves.
+    ///    A changed clip among them parts them: what it grows goes between the clips behind it
+    ///    ([`plays_after`]) and the others.
+    /// 3. A clip that neither rule moves goes with the clips linked to it when it is unchanged,
+    ///    and keeps its start when it is changed.
+    pub(crate) fn ripple<'a>(
+        &'a self,
+        grown: &HashMap<&'a str, i64>,
+    ) -> Result<HashMap<&'a str, i64>, EditRejected> {
+        // Rule 1. `behind` are the clips it moves, in their layers' order.
+        let mut pushes: Vec<Push> = Vec::new();
+        let mut behind: Vec<&str> = Vec::new();
+        for layer in &self.layers {
+            let ids = layer.clips.iter().map(|c| c.id.as_str());
+            let row: Vec<&str> = ids.skip_while(|id| !grown.contains_key(id)).collect();
+            for pair in row.windows(2) {
+                pushes.push(Push {
+                    leaders: vec![pair[0]],
+                    followers: vec![pair[1]],
+                    more_us: grown.get(pair[0]).copied().unwrap_or(0),
+                });
+                behind.push(pair[1]);
+            }
+        }
+        // Rules 2 and 3, for every chain of links with a clip that rule 1 moves.
+        let by_id = self.clips_by_id();
+        let pushed: HashSet<&str> = behind.iter().copied().collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for id in behind {
+            if seen.contains(id) {
+                continue;
+            }
+            let mut chain: Vec<&Clip> = vec![by_id[id]];
+            let linked = self.linked_chain(id);
+            chain.extend(linked.iter().filter_map(|id| by_id.get(id.as_str())));
+            seen.extend(chain.iter().map(|c| c.id.as_str()));
+            let changed: Vec<&Clip> = chain
+                .iter()
+                .copied()
+                .filter(|c| grown.contains_key(c.id.as_str()))
+                .collect();
+            // The parts of the chain: the clips behind the same changed ones.
+            let mut parts: BTreeMap<Vec<bool>, Vec<&str>> = BTreeMap::new();
+            for clip in &chain {
+                let place = changed.iter().map(|c| plays_after(clip, c)).collect();
+                parts.entry(place).or_default().push(&clip.id);
+            }
+            let mut leading: Vec<&str> = Vec::new();
+            let mut left: Vec<&str> = Vec::new();
+            for part in parts.into_values() {
+                let leaders: Vec<&str> = part
+                    .iter()
+                    .copied()
+                    .filter(|id| pushed.contains(id))
+                    .collect();
+                if leaders.is_empty() {
+                    left.extend(part.iter().filter(|id| !grown.contains_key(*id)));
+                } else {
+                    leading.extend(&leaders);
+                    pushes.push(Push {
+                        leaders,
+                        followers: part,
+                        more_us: 0,
+                    });
+                }
+            }
+            pushes.push(Push {
+                leaders: leading,
+                followers: left,
+                more_us: 0,
+            });
+        }
+        // The changed clips that follow nothing keep their start, and the other moves come from
+        // theirs: each round takes them at least one push further.
+        let followers: HashSet<&str> = pushes.iter().flat_map(|p| &p.followers).copied().collect();
+        let mut moves: HashMap<&str, i64> = grown
+            .keys()
+            .filter(|id| !followers.contains(*id))
+            .map(|id| (*id, 0))
+            .collect();
+        for _ in 0..=by_id.len() {
+            let mut settled = true;
+            for push in &pushes {
+                let furthest = push.leaders.iter().filter_map(|id| moves.get(id)).max();
+                let Some(by) = furthest.map(|us| us + push.more_us) else {
+                    continue;
+                };
+                for id in &push.followers {
+                    if moves.get(id).is_none_or(|us| *us < by) {
+                        moves.insert(id, by);
+                        settled = false;
+                    }
+                }
+            }
+            if settled {
+                return Ok(moves);
+            }
+        }
+        // Links that cross around a clip that gets longer push each other on without end: no
+        // places keep the rules.
+        rejected(Reason::Overlap)
     }
 
     /// Shifts `clip_ids` by `delta_us` on their own layers, refusing overlaps and locked layers.
@@ -204,6 +325,20 @@ impl Project {
     pub(crate) fn with_clip_on(self, layer_id: &str, clip: &Clip) -> Result<Project, EditRejected> {
         self.try_update_layer(layer_id, |layer| layer.with_clip(clip.clone()))
     }
+}
+
+/// One step of [`Project::ripple`]: every one of `followers` moves at least as far as the
+/// furthest of `leaders`, and `more_us` further.
+struct Push<'a> {
+    leaders: Vec<&'a str>,
+    followers: Vec<&'a str>,
+    more_us: i64,
+}
+
+/// Whether `clip` is behind `other`: it starts after `other` does and plays mostly after its end
+/// (its middle is there, the rule a split goes by, #147).
+fn plays_after(clip: &Clip, other: &Clip) -> bool {
+    clip.start_us > other.start_us && clip.start_us + clip.end_us() >= 2 * other.end_us()
 }
 
 /// A set of ids, as the Kotlin `Set<String>` the link helpers take.

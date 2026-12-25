@@ -989,3 +989,408 @@ fn the_linked_chain_takes_the_direct_partners_first() {
     );
     assert!(project().linked_chain("street").is_empty());
 }
+
+// Speeds picked for several clips at once (#277): `SetSpeeds` moves what comes after them once.
+
+/// A clip of media `media_id` on the timeline from `start_s` to `end_s` seconds at 1x, playing
+/// the media from `from_s` on.
+fn playing(
+    id: &str,
+    r#type: ClipType,
+    media_id: &str,
+    start_s: f64,
+    end_s: f64,
+    from_s: f64,
+) -> Clip {
+    let us = |s: f64| (s * SEC as f64).round() as i64;
+    Clip {
+        source: Some(MediaRef::new(
+            media_id,
+            us(from_s),
+            us(from_s + end_s - start_s),
+        )),
+        ..Clip::new(id, r#type, us(start_s), us(end_s) - us(start_s))
+    }
+}
+
+fn picture(id: &str, media_id: &str, start_s: f64, end_s: f64) -> Clip {
+    playing(id, ClipType::Video, media_id, start_s, end_s, 0.0)
+}
+
+fn sound(id: &str, media_id: &str, start_s: f64, end_s: f64) -> Clip {
+    playing(id, ClipType::Audio, media_id, start_s, end_s, 0.0)
+}
+
+/// `layers` from L1 up, with one link group for each of `links`.
+fn timeline(layers: Vec<Vec<Clip>>, links: &[&[&str]]) -> Project {
+    let layer = |(i, clips)| Layer {
+        clips: shared(clips),
+        ..Layer::new(format!("L{}", i + 1))
+    };
+    let group = |(i, clip_ids): (usize, &&[&str])| LinkGroup {
+        id: format!("g{i}"),
+        clip_ids: clip_ids.iter().map(|id| id.to_string()).collect(),
+    };
+    Project {
+        media: ["m1", "m2", "m3"]
+            .map(|id| asset(id, MediaKind::Video, 100 * SEC, true))
+            .to_vec(),
+        layers: layers.into_iter().enumerate().map(layer).collect(),
+        links: shared(links.iter().enumerate().map(group)),
+        ..Project::new("p", "Speeds")
+    }
+}
+
+/// Every clip with its start and end in seconds, layer by layer.
+fn spans(project: &Project) -> Vec<(&str, f64, f64)> {
+    let s = |us: i64| us as f64 / SEC as f64;
+    project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .map(|c| (c.id.as_str(), s(c.start_us), s(c.end_us())))
+        .collect()
+}
+
+fn all_at(clip_ids: &[String], speed: &Speed) -> SetSpeeds {
+    let speeds = clip_ids.iter().map(|id| (id.clone(), speed.clone()));
+    SetSpeeds::new(speeds.collect())
+}
+
+/// `clip_ids` at `speed`, checked with undo and redo and in every order of the ids.
+fn at_speed(project: &Project, clip_ids: &[&str], speed: Speed) -> Project {
+    let mut orders = permutations(clip_ids).into_iter();
+    let first = orders.next().unwrap();
+    let edited = apply_and_check_inverse(all_at(&first, &speed), project);
+    for order in orders {
+        let other = all_at(&order, &speed).apply(project).unwrap();
+        assert_eq!(edited, other, "{order:?}");
+    }
+    edited
+}
+
+/// Why `clip_ids` at `speed` is refused, whatever the order of the ids.
+fn refusal(project: &Project, clip_ids: &[&str], speed: Speed) -> Reason {
+    let mut reasons: Vec<Reason> = permutations(clip_ids)
+        .iter()
+        .map(|order| all_at(order, &speed).apply(project).unwrap_err().reason)
+        .collect();
+    reasons.dedup();
+    assert_eq!(1, reasons.len(), "{reasons:?}");
+    reasons[0]
+}
+
+/// L1: the video "a" (0-4.5 s), then "a2" and "a3" (its sound still in it), 5 s each. L2: the
+/// detached sounds "b" (0-5 s, an L cut) and "s2".
+fn l_cut() -> Project {
+    timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 4.5),
+                picture("a2", "m2", 5.0, 10.0),
+                picture("a3", "m3", 10.0, 15.0),
+            ],
+            vec![sound("b", "m1", 0.0, 5.0), sound("s2", "m2", 5.0, 10.0)],
+        ],
+        &[&["a", "b"], &["a2", "s2"]],
+    )
+}
+
+/// #277: one `SetSpeed` after the other moved "a2" and "s2" once for "a" and once for "b" at
+/// 0.5x, and at 2x pulled "s2" onto "b" before that had got shorter.
+#[test]
+fn an_l_cut_at_a_new_speed_moves_what_follows_it_once() {
+    assert_eq!(
+        vec![
+            ("a", 0.0, 9.0),
+            ("a2", 10.0, 15.0),
+            ("a3", 15.0, 20.0),
+            ("b", 0.0, 10.0),
+            ("s2", 10.0, 15.0),
+        ],
+        spans(&at_speed(&l_cut(), &["a", "b"], rate(0.5)))
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.25),
+            ("a2", 2.75, 7.75),
+            ("a3", 7.75, 12.75),
+            ("b", 0.0, 2.5),
+            ("s2", 2.75, 7.75),
+        ],
+        spans(&at_speed(&l_cut(), &["a", "b"], rate(2.0)))
+    );
+}
+
+/// Nothing that changes is in front of the sound "d" on its own layer: it goes with "c".
+#[test]
+fn a_changed_sound_goes_with_its_picture_when_that_is_moved() {
+    let scenes = |d: Clip| {
+        timeline(
+            vec![
+                vec![
+                    picture("x", "m1", 0.0, 5.0),
+                    playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+                    picture("e", "m3", 10.0, 15.0),
+                ],
+                vec![d, sound("f", "m3", 10.0, 15.0)],
+            ],
+            &[&["c", "d"], &["e", "f"]],
+        )
+    };
+    // In step with "c", so it changes with it.
+    let in_step = scenes(playing("d", ClipType::Audio, "m2", 5.0, 10.0, 1.0));
+    assert_eq!(
+        vec![
+            ("x", 0.0, 2.5),
+            ("c", 2.5, 5.0),
+            ("e", 5.0, 10.0),
+            ("d", 2.5, 5.0),
+            ("f", 5.0, 10.0),
+        ],
+        spans(&at_speed(&in_step, &["x", "c"], rate(2.0)))
+    );
+    // A J cut: it starts half a second before "c", before and after the change (#278).
+    let j_cut = scenes(playing("d", ClipType::Audio, "m2", 4.5, 10.0, 0.5));
+    assert_eq!(
+        vec![
+            ("x", 0.0, 10.0),
+            ("c", 10.0, 20.0),
+            ("e", 20.5, 25.5),
+            ("d", 9.5, 20.5),
+            ("f", 20.5, 25.5),
+        ],
+        spans(&at_speed(&j_cut, &["x", "c", "d"], rate(0.5)))
+    );
+}
+
+#[test]
+fn two_changed_clips_on_a_layer_keep_the_gap_behind_them() {
+    let clips = vec![
+        picture("a", "m1", 0.0, 4.0),
+        picture("b", "m2", 4.0, 8.0),
+        picture("c", "m3", 9.0, 13.0),
+    ];
+    let project = timeline(vec![clips], &[]);
+    assert_eq!(
+        vec![("a", 0.0, 8.0), ("b", 8.0, 16.0), ("c", 17.0, 21.0)],
+        spans(&at_speed(&project, &["a", "b"], rate(0.5)))
+    );
+    assert_eq!(
+        vec![("a", 0.0, 2.0), ("b", 2.0, 4.0), ("c", 5.0, 9.0)],
+        spans(&at_speed(&project, &["a", "b"], rate(2.0)))
+    );
+}
+
+#[test]
+fn a_video_and_its_sound_in_step_change_as_the_video_alone() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("a2", "m2", 5.0, 10.0)],
+            vec![sound("b", "m1", 0.0, 5.0), sound("s2", "m2", 5.0, 10.0)],
+        ],
+        &[&["a", "b"], &["a2", "s2"]],
+    );
+    let hero = Speed {
+        ramp: Some("hero".into()),
+        ..Speed::default()
+    };
+    for speed in [rate(2.0), rate(0.5), hero] {
+        let alone = SetSpeed::new("a", speed.clone()).apply(&project).unwrap();
+        assert_ne!(project, alone);
+        assert_eq!(alone, at_speed(&project, &["a", "b"], speed));
+    }
+    let fast = at_speed(&project, &["a", "b"], rate(2.0));
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("a2", 2.5, 7.5),
+            ("b", 0.0, 2.5),
+            ("s2", 2.5, 7.5),
+        ],
+        spans(&fast)
+    );
+    // Given different speeds, or given twice, the first one counts.
+    for second in ["a", "b"] {
+        let speeds = vec![("a".into(), rate(2.0)), (second.into(), rate(0.5))];
+        assert_eq!(fast, SetSpeeds::new(speeds).apply(&project).unwrap());
+    }
+}
+
+/// "x" in front moves the L cut of "a" and "b" as well. The captions are linked to the video in
+/// one case and to its sound in the other; both ways they are said in the sound.
+#[test]
+fn captions_stay_on_their_words_when_an_l_cut_changes_speed() {
+    for source in ["a", "b"] {
+        let project = timeline(
+            vec![
+                vec![picture("x", "m2", 0.0, 2.0), picture("a", "m1", 2.0, 6.5)],
+                vec![sound("b", "m1", 2.0, 7.0)],
+                vec![
+                    worded_caption("k1", 3 * SEC, 5 * SEC, "one", "two"),
+                    worded_caption("k2", 5 * SEC, 7 * SEC, "three", "four"),
+                ],
+            ],
+            &[&[source, "k1", "k2"], &["a", "b"]],
+        );
+        let fast = at_speed(&project, &["x", "a", "b"], rate(2.0));
+        assert_eq!(
+            vec![
+                ("x", 0.0, 1.0),
+                ("a", 1.0, 3.25),
+                ("b", 1.0, 3.5),
+                ("k1", 1.5, 2.5),
+                ("k2", 2.5, 3.5),
+            ],
+            spans(&fast),
+            "linked to {source}"
+        );
+        assert_eq!(
+            starts(&[
+                ("one", 1_500_000),
+                ("two", 2 * SEC),
+                ("three", 2_500_000),
+                ("four", 3 * SEC),
+            ]),
+            word_starts(&fast),
+            "linked to {source}"
+        );
+    }
+}
+
+#[test]
+fn a_locked_layer_refuses_the_speed_of_every_clip() {
+    let locked =
+        |project: Project, id: &str| project.update_layer(id, |l| Layer { locked: true, ..l });
+    // The layer of "b", which changes.
+    let changed = locked(l_cut(), "L2");
+    assert_eq!(
+        Reason::LayerLocked,
+        refusal(&changed, &["a", "b"], rate(2.0))
+    );
+    // The layer of a title that only moves with "a2".
+    let mut titled = l_cut();
+    titled.layers.push(Layer {
+        clips: shared([Clip {
+            text: Some(TextSpec::new("Title")),
+            ..Clip::new("title", ClipType::Text, 6 * SEC, 2 * SEC)
+        }]),
+        ..Layer::new("L3")
+    });
+    titled.links.push(Arc::new(LinkGroup {
+        id: "gt".into(),
+        clip_ids: vec!["a2".into(), "title".into()],
+    }));
+    let fast = at_speed(&titled, &["a", "b"], rate(2.0));
+    assert_eq!(3_750_000, clip(&fast, "title").start_us);
+    assert_eq!(
+        Reason::LayerLocked,
+        refusal(&locked(titled.clone(), "L3"), &["a", "b"], rate(2.0))
+    );
+    // An unknown clip refuses them all too, and so does one that can't have a speed.
+    assert_eq!(
+        Reason::ClipNotFound,
+        refusal(&titled, &["a", "nope"], rate(2.0))
+    );
+    assert_eq!(
+        Reason::OutOfRange,
+        refusal(&titled, &["a", "title"], rate(2.0))
+    );
+}
+
+/// Three parts of one talk ("p1" to "p3", 3 s each), as Edit by text leaves them: everything is
+/// in one link group. `sounds` gives each part its detached sound, `captions` a caption.
+fn talk(sounds: bool, captions: bool) -> Project {
+    let parts = |prefix: &str, r#type: ClipType| -> Vec<Clip> {
+        [(1, 0.0, 0.0), (2, 3.0, 4.0), (3, 6.0, 8.0)]
+            .map(|(n, start, from)| {
+                playing(
+                    &format!("{prefix}{n}"),
+                    r#type,
+                    "m1",
+                    start,
+                    start + 3.0,
+                    from,
+                )
+            })
+            .to_vec()
+    };
+    let mut layers = vec![parts("p", ClipType::Video)];
+    if sounds {
+        layers.push(parts("s", ClipType::Audio));
+    }
+    if captions {
+        let caption = |n: i64| {
+            let start = 3 * SEC * (n - 1) + SEC / 2;
+            caption_clip(&format!("k{n}"), start, start + 2 * SEC)
+        };
+        layers.push([1, 2, 3].map(caption).to_vec());
+    }
+    let linked: Vec<String> = layers.iter().flatten().map(|c| c.id.clone()).collect();
+    let linked: Vec<&str> = linked.iter().map(String::as_str).collect();
+    timeline(layers, &[&linked])
+}
+
+/// Clips linked to each other stay end to end: what a changed one grows goes between it and the
+/// linked clips behind it.
+#[test]
+fn linked_parts_of_a_talk_change_speed_and_stay_end_to_end() {
+    assert_eq!(
+        vec![
+            ("p1", 0.0, 1.5),
+            ("p2", 1.5, 3.0),
+            ("p3", 3.0, 4.5),
+            ("k1", 0.25, 1.25),
+            ("k2", 1.75, 2.75),
+            ("k3", 3.25, 4.25),
+        ],
+        spans(&at_speed(
+            &talk(false, true),
+            &["p1", "p2", "p3"],
+            rate(2.0)
+        ))
+    );
+    // "p3" keeps its speed, and moves by both changes with its caption.
+    assert_eq!(
+        vec![
+            ("p1", 0.0, 6.0),
+            ("p2", 6.0, 12.0),
+            ("p3", 12.0, 15.0),
+            ("k1", 1.0, 5.0),
+            ("k2", 7.0, 11.0),
+            ("k3", 12.5, 14.5),
+        ],
+        spans(&at_speed(&talk(false, true), &["p1", "p2"], rate(0.5)))
+    );
+}
+
+/// The sounds of the other parts keep their speed, but the caption is not said in them: it goes
+/// with the sound it plays over.
+#[test]
+fn a_caption_goes_with_the_sound_of_its_own_part_of_a_talk() {
+    let slow = apply_and_check_inverse(SetSpeed::new("p1", rate(0.5)), &talk(true, true));
+    assert_eq!(
+        vec![
+            ("p1", 0.0, 6.0),
+            ("p2", 6.0, 9.0),
+            ("p3", 9.0, 12.0),
+            ("s1", 0.0, 6.0),
+            ("s2", 6.0, 9.0),
+            ("s3", 9.0, 12.0),
+            ("k1", 1.0, 5.0),
+            ("k2", 6.5, 8.5),
+            ("k3", 9.5, 11.5),
+        ],
+        spans(&slow)
+    );
+}
+
+/// Slower, "p2" pushes "p3" away, and "p1" with it, as they are linked: onto "p2". The talk has
+/// no captions, so nothing but the end check refuses this.
+#[test]
+fn a_slower_clip_never_ends_up_on_top_of_a_linked_one() {
+    let refused = SetSpeed::new("p2", rate(0.25))
+        .apply(&talk(false, false))
+        .unwrap_err();
+    assert_eq!(Reason::Overlap, refused.reason);
+}
