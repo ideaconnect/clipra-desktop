@@ -1,14 +1,18 @@
 //! The mobile `TextCutsTest`: edit by text (#48), the design's numbers, and the stretches of
 //! the timeline that go (`CutTimeRanges`) with captions, music and overlays kept in sync.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clipra_model::kotlin::round_to_long;
 use clipra_model::text_cuts::{CutChoices, TextCuts, TokenKind};
 use clipra_model::{
-    CaptionOptions, Clip, ClipType, CreateCaptions, CutTimeRanges, EditCommand, Layer, MediaRef,
+    Animation, AudioSettings, CaptionOptions, CaptionSpec, Clip, ClipType, CreateCaptions,
+    CutTimeRanges, DeleteClips, EditCommand, EditHistory, Layer, LinkGroup, MediaRef, MoveClip,
     Project, TextSpec, Transcript, Word, WordKind,
 };
+
+const SEC: i64 = 1_000_000;
 
 fn w(text: &str, at: f64, d: f64) -> Word {
     Word::new(text, round_to_long(at * 1e6), round_to_long((at + d) * 1e6))
@@ -278,4 +282,340 @@ fn played_at(project: &Project, text: &str, near: i64) -> i64 {
         })
         .min_by_key(|t| (t - near).abs())
         .unwrap()
+}
+
+// A cut inside a clip (#275): each end of the clip keeps what belongs to it, and the link
+// groups divide at the cut.
+
+/// The animation of a part that keeps the way in, the way out, both or neither; all loop.
+fn animation(enter: bool, exit: bool) -> Option<Animation> {
+    Some(Animation {
+        enter: enter.then(|| "fade".into()),
+        enter_us: enter.then_some(400_000),
+        exit: exit.then(|| "zoom_out".into()),
+        exit_us: exit.then_some(300_000),
+        r#loop: Some("pulse".into()),
+    })
+}
+
+/// A 10 s clip with fades of 0.5 and 0.7 s, both animations and a loop.
+fn with_ends(id: &str, r#type: ClipType) -> Clip {
+    let mut clip = clip(
+        id,
+        r#type,
+        0,
+        10 * SEC,
+        Some(MediaRef::new(id, 0, 10 * SEC)),
+    );
+    clip.audio = AudioSettings {
+        volume: 0.8,
+        fade_in_us: 500_000,
+        fade_out_us: 700_000,
+        ..AudioSettings::default()
+    };
+    clip.animation = animation(true, true);
+    clip
+}
+
+/// Volume, fade in, fade out and animation.
+fn ends(clip: &Clip) -> (f32, i64, i64, Option<Animation>) {
+    (
+        clip.audio.volume,
+        clip.audio.fade_in_us,
+        clip.audio.fade_out_us,
+        clip.animation.clone(),
+    )
+}
+
+/// A caption up from `start` to `end`, its one word said from `from` to `to` (timeline times).
+fn caption(id: &str, (start, end): (i64, i64), (from, to): (i64, i64)) -> Clip {
+    let mut caption = clip(id, ClipType::Caption, start, end - start, None);
+    let word = Word::new(id, from - start, to - start);
+    caption.caption = Some(CaptionSpec::new(vec![word]));
+    caption
+}
+
+fn title(id: &str, start: i64, end: i64) -> Clip {
+    let mut title = clip(id, ClipType::Text, start, end - start, None);
+    title.text = Some(TextSpec::new(id));
+    title
+}
+
+fn locked(layer: Layer) -> Layer {
+    Layer {
+        locked: true,
+        ..layer
+    }
+}
+
+fn link(id: &str, clips: &[&str]) -> Arc<LinkGroup> {
+    Arc::new(LinkGroup {
+        id: id.into(),
+        clip_ids: clips.iter().map(|c| c.to_string()).collect(),
+    })
+}
+
+fn linked(layers: Vec<Layer>, links: Vec<Arc<LinkGroup>>) -> Project {
+    Project {
+        layers,
+        links,
+        ..Project::new("p", "p")
+    }
+}
+
+/// Applies through the history and checks that undo and redo give back both projects.
+fn apply(command: impl EditCommand, project: &Project) -> Project {
+    let mut history = EditHistory::new(project.clone());
+    let edited = history.apply(command).unwrap();
+    assert_eq!(*project, *history.undo());
+    assert_eq!(edited, history.redo());
+    (*edited).clone()
+}
+
+/// Cuts the (from, to) stretches.
+fn cut(project: &Project, ranges: &[(i64, i64)]) -> Project {
+    let ranges = ranges.iter().map(|&(from, to)| from..=to).collect();
+    apply(CutTimeRanges::new(ranges), project)
+}
+
+fn clips_of<'a>(project: &'a Project, layer: &str) -> Vec<&'a Clip> {
+    let layer = project.layers.iter().find(|l| l.id == layer).unwrap();
+    layer.clips.iter().map(|c| c.as_ref()).collect()
+}
+
+/// The id of the clip that starts at `start_us` on `layer`.
+fn id_at(project: &Project, layer: &str, start_us: i64) -> String {
+    let clips = clips_of(project, layer);
+    let found = clips.iter().find(|c| c.start_us == start_us);
+    found.unwrap().id.clone()
+}
+
+fn set<S: AsRef<str>>(ids: &[S]) -> BTreeSet<String> {
+    ids.iter().map(|id| id.as_ref().to_string()).collect()
+}
+
+/// The link groups as sets, in no order.
+fn groups(project: &Project) -> Vec<BTreeSet<String>> {
+    let mut groups: Vec<_> = project.links.iter().map(|g| set(&g.clip_ids)).collect();
+    groups.sort();
+    groups
+}
+
+fn sorted(mut groups: Vec<BTreeSet<String>>) -> Vec<BTreeSet<String>> {
+    groups.sort();
+    groups
+}
+
+#[test]
+fn a_word_cut_from_a_clip_leaves_each_end_where_it_was() {
+    // The music is linked to nothing: the rule is for every clip across the cut.
+    let project = linked(
+        vec![
+            on("music", with_ends("music", ClipType::Audio)),
+            on("talk", with_ends("talk", ClipType::Video)),
+        ],
+        Vec::new(),
+    );
+    let cut = cut(&project, &[(5 * SEC, 5_500_000)]);
+    for layer in ["music", "talk"] {
+        let parts = clips_of(&cut, layer);
+        assert_eq!(2, parts.len());
+        assert_eq!((0.8, 500_000, 0, animation(true, false)), ends(parts[0]));
+        assert_eq!((0.8, 0, 700_000, animation(false, true)), ends(parts[1]));
+    }
+    assert!(cut.links.is_empty());
+}
+
+#[test]
+fn a_part_between_two_cuts_has_neither_end() {
+    let project = linked(
+        vec![on("talk", with_ends("talk", ClipType::Video))],
+        Vec::new(),
+    );
+    let cut = cut(&project, &[(3 * SEC, 4 * SEC), (7 * SEC, 8 * SEC)]);
+    let parts: Vec<_> = clips_of(&cut, "talk").into_iter().map(ends).collect();
+    assert_eq!(
+        vec![
+            (0.8, 500_000, 0, animation(true, false)),
+            (0.8, 0, 0, animation(false, false)),
+            (0.8, 0, 700_000, animation(false, true)),
+        ],
+        parts
+    );
+}
+
+#[test]
+fn a_cut_at_a_clips_edge_keeps_both_ends() {
+    let project = linked(
+        vec![on("talk", with_ends("talk", ClipType::Video))],
+        Vec::new(),
+    );
+    let whole = ends(clips_of(&project, "talk")[0]);
+    for range in [(0, SEC), (9 * SEC, 10 * SEC)] {
+        let cut = cut(&project, &[range]);
+        let parts = clips_of(&cut, "talk");
+        assert_eq!(1, parts.len());
+        assert_eq!("talk", parts[0].id);
+        assert_eq!((0, 9 * SEC), (parts[0].start_us, parts[0].duration_us));
+        assert_eq!(whole, ends(parts[0]));
+    }
+}
+
+#[test]
+fn a_fade_longer_than_its_part_lasts_the_whole_part() {
+    let mut talk = with_ends("talk", ClipType::Video);
+    talk.audio.fade_in_us = 3 * SEC;
+    talk.audio.fade_out_us = 4 * SEC;
+    let project = linked(vec![on("talk", talk)], Vec::new());
+    let cut = cut(&project, &[(SEC, 8 * SEC)]);
+    let fades: Vec<_> = clips_of(&cut, "talk")
+        .iter()
+        .map(|c| (c.audio.fade_in_us, c.audio.fade_out_us))
+        .collect();
+    assert_eq!(vec![(SEC, 0), (0, 2 * SEC)], fades);
+}
+
+/// A talk with its detached sound, captions at 1-2 and 7-8 s linked to `captioned`, and a
+/// voice-over at 2-9 s with a caption of its own at 7-9 s.
+fn talk_with_captions(captioned: &str) -> Project {
+    let captions = Layer {
+        clips: vec![
+            Arc::new(caption("c1", (SEC, 2 * SEC), (SEC, 2 * SEC))),
+            Arc::new(caption("c2", (7 * SEC, 8 * SEC), (7 * SEC, 8 * SEC))),
+        ],
+        ..Layer::new("captions")
+    };
+    let voice = clip(
+        "voice",
+        ClipType::Audio,
+        2 * SEC,
+        7 * SEC,
+        Some(MediaRef::new("voice", 0, 7 * SEC)),
+    );
+    let voice_caption = caption("vc", (7 * SEC, 9 * SEC), (7 * SEC, 9 * SEC));
+    linked(
+        vec![
+            on("talk", with_ends("talk", ClipType::Video)),
+            on("sound", with_ends("sound", ClipType::Audio)),
+            captions,
+            on("voice", voice),
+            on("voice captions", voice_caption),
+        ],
+        vec![
+            link("g1", &["talk", "sound"]),
+            link("g2", &[captioned, "c1", "c2"]),
+            link("g3", &["voice", "vc"]),
+        ],
+    )
+}
+
+#[test]
+fn each_link_group_divides_at_the_cut_on_its_own() {
+    for captioned in ["talk", "sound"] {
+        let cut = cut(&talk_with_captions(captioned), &[(5 * SEC, 6 * SEC)]);
+        let talk = id_at(&cut, "talk", 5 * SEC);
+        let sound = id_at(&cut, "sound", 5 * SEC);
+        let voice = id_at(&cut, "voice", 5 * SEC);
+        let source = if captioned == "talk" { &talk } else { &sound };
+        // Nothing before the cut is linked to the voice-over, so its left part is linked to
+        // nothing.
+        assert_eq!(
+            sorted(vec![
+                set(&["talk", "sound"]),
+                set(&[&talk, &sound]),
+                set(&[captioned, "c1"]),
+                set(&[source.as_str(), "c2"]),
+                set(&[voice.as_str(), "vc"]),
+            ]),
+            groups(&cut)
+        );
+        let group_ids: BTreeSet<&str> = cut.links.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(5, group_ids.len());
+
+        let deleted = apply(
+            DeleteClips {
+                clip_ids: vec!["talk".into()],
+                ripple: false,
+            },
+            &cut,
+        );
+        let left: Vec<&str> = deleted
+            .layers
+            .iter()
+            .flat_map(|l| &l.clips)
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(
+            set(&[&talk, &sound, "c2", "voice", &voice, "vc"]),
+            set(&left)
+        );
+
+        let moved = apply(MoveClip::new(talk.clone(), 20 * SEC), &cut);
+        let start = |id: &str| moved.find_clip(id).unwrap().1.start_us;
+        assert_eq!(
+            (20 * SEC, 20 * SEC, 21 * SEC),
+            (start(&talk), start(&sound), start("c2"))
+        );
+        assert_eq!((0, 0, SEC), (start("talk"), start("sound"), start("c1")));
+    }
+}
+
+#[test]
+fn a_group_with_no_clip_cut_in_two_stays_whole() {
+    let mut project = talk_with_captions("talk");
+    project.layers.push(on("title", title("title", 0, SEC)));
+    project
+        .layers
+        .push(on("logo", title("logo", 8 * SEC, 9 * SEC)));
+    project.links.push(link("by hand", &["title", "logo"]));
+    let cut = cut(&project, &[(5 * SEC, 6 * SEC)]);
+    assert!(groups(&cut).contains(&set(&["title", "logo"])));
+}
+
+#[test]
+fn a_linked_clip_on_a_locked_layer_goes_with_the_part_it_mostly_plays_on() {
+    let project = linked(
+        vec![
+            on("talk", with_ends("talk", ClipType::Video)),
+            locked(on("early", title("early", 2 * SEC, 5_500_000))),
+            locked(on("late", title("late", 4_800_000, 6_800_000))),
+        ],
+        vec![link("g1", &["talk", "early", "late"])],
+    );
+    let cut = cut(&project, &[(5 * SEC, 6 * SEC)]);
+    assert_eq!(project.layers[1..], cut.layers[1..]);
+    let talk = id_at(&cut, "talk", 5 * SEC);
+    assert_eq!(
+        sorted(vec![set(&["talk", "early"]), set(&[talk.as_str(), "late"])]),
+        groups(&cut)
+    );
+}
+
+#[test]
+fn a_caption_part_left_without_words_is_in_no_link_group() {
+    // c1 stays up after its word, and c2 is up before its word, as Auto captions leaves them.
+    let captions = Layer {
+        clips: vec![
+            Arc::new(caption("c1", (SEC, 3 * SEC), (SEC, 2 * SEC))),
+            Arc::new(caption("c2", (6 * SEC, 9 * SEC), (7 * SEC, 8 * SEC))),
+        ],
+        ..Layer::new("captions")
+    };
+    let project = linked(
+        vec![on("talk", with_ends("talk", ClipType::Video)), captions],
+        vec![link("g1", &["talk", "c1", "c2"])],
+    );
+    for (from, to) in [(2_200_000, 2_500_000), (6_200_000, 6_500_000)] {
+        let cut = cut(&project, &[(from, to)]);
+        let talk = id_at(&cut, "talk", from);
+        let captions = clips_of(&cut, "captions");
+        assert_eq!(2, captions.len());
+        assert_eq!(
+            sorted(vec![
+                set(&["talk", captions[0].id.as_str()]),
+                set(&[talk.as_str(), captions[1].id.as_str()]),
+            ]),
+            groups(&cut)
+        );
+    }
 }

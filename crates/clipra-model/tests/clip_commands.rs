@@ -840,6 +840,91 @@ fn freeze_frame_keeps_the_way_in_on_the_left_and_the_way_out_on_the_right() {
     );
 }
 
+/// talk (0-10 s) alone, with these fades, both animations and a loop.
+fn talk_with_ends(fade_in_us: i64, fade_out_us: i64) -> Project {
+    let talk = Clip {
+        audio: AudioSettings {
+            volume: 0.8,
+            fade_in_us,
+            fade_out_us,
+            ..AudioSettings::default()
+        },
+        animation: Some(Animation {
+            enter: Some("fade".into()),
+            enter_us: Some(400_000),
+            exit: Some("zoom_out".into()),
+            exit_us: Some(300_000),
+            r#loop: Some("pulse".into()),
+        }),
+        ..talk_clip(0, 0, 10 * SEC)
+    };
+    Project {
+        layers: vec![layer("L1", vec![talk])],
+        ..Project::new("p", "p")
+    }
+}
+
+fn fades(project: &Project, id: &str) -> (f32, i64, i64) {
+    let audio = &clip(project, id).audio;
+    (audio.volume, audio.fade_in_us, audio.fade_out_us)
+}
+
+#[test]
+fn split_and_freeze_frame_leave_each_fade_at_its_own_end() {
+    let both = || talk_with_ends(500_000, 700_000);
+    let split = apply_and_check_inverse_on(
+        SplitClip::new("talk", 5 * SEC).ids(ids(&["talk-2"])),
+        both(),
+    );
+    let split_several = apply_and_check_inverse_on(
+        SplitClips::new(vec!["talk".into()], 5 * SEC).ids(ids(&["talk-2"])),
+        both(),
+    );
+    let frozen = apply_and_check_inverse_on(
+        FreezeFrame::new("talk", 5 * SEC).ids(ids(&["talk-2", "still"])),
+        both(),
+    );
+    let looped = Animation {
+        r#loop: Some("pulse".into()),
+        ..Animation::default()
+    };
+    for edited in [&split, &split_several, &frozen] {
+        assert_eq!((0.8, 500_000, 0), fades(edited, "talk"));
+        assert_eq!((0.8, 0, 700_000), fades(edited, "talk-2"));
+        assert_eq!(
+            Some(Animation {
+                enter: Some("fade".into()),
+                enter_us: Some(400_000),
+                ..looped.clone()
+            }),
+            clip(edited, "talk").animation
+        );
+        assert_eq!(
+            Some(Animation {
+                exit: Some("zoom_out".into()),
+                exit_us: Some(300_000),
+                ..looped.clone()
+            }),
+            clip(edited, "talk-2").animation
+        );
+    }
+    assert_eq!((0.8, 0, 0), fades(&frozen, "still"));
+    assert_eq!(Some(looped), clip(&frozen, "still").animation);
+
+    // A fade longer than its part lasts the whole part.
+    for (at_us, left, right) in [
+        (2 * SEC, (2 * SEC, 0), (0, 4 * SEC)),
+        (9 * SEC, (3 * SEC, 0), (0, SEC)),
+    ] {
+        let edited = apply_and_check_inverse_on(
+            SplitClip::new("talk", at_us).ids(ids(&["talk-2"])),
+            talk_with_ends(3 * SEC, 4 * SEC),
+        );
+        assert_eq!((0.8, left.0, left.1), fades(&edited, "talk"));
+        assert_eq!((0.8, right.0, right.1), fades(&edited, "talk-2"));
+    }
+}
+
 #[test]
 fn freeze_frame_is_refused_where_split_is() {
     for at_us in [0, 10_000, 4 * SEC - 10_000] {
