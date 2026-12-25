@@ -1437,3 +1437,70 @@ fn a_part_on_top_that_changes_too_refuses_the_speed_of_every_clip() {
         refusal(&talk_saved_on_top(), &["p1", "p2", "p3"], rate(2.0))
     );
 }
+
+/// Reversed, the picture of an L cut and its longer sound play a word at different times: the
+/// caption goes with the sound.
+#[test]
+fn a_caption_goes_with_the_sound_where_the_picture_plays_its_words_elsewhere() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 4.5)],
+            vec![sound("b", "m1", 0.0, 5.0)],
+            vec![worded_caption("k", SEC, 3 * SEC, "one", "two")],
+        ],
+        &[&["a", "k"], &["a", "b"]],
+    );
+    let back = Speed {
+        reverse: true,
+        ..Speed::default()
+    };
+    assert_eq!(
+        vec![("a", 0.0, 4.5), ("b", 0.0, 5.0), ("k", 2.0, 4.0)],
+        spans(&at_speed(&project, &["a", "b"], back))
+    );
+}
+
+/// The sound "b" runs on long after its picture "a", so its middle is behind "a". It starts with
+/// "a", so it moves with it.
+#[test]
+fn a_sound_that_runs_on_moves_with_its_picture() {
+    let project = timeline(
+        vec![
+            vec![picture("x", "m2", 0.0, 2.0), picture("a", "m1", 2.0, 4.0)],
+            vec![sound("y", "m3", 0.0, 1.0), sound("b", "m1", 2.0, 7.0)],
+        ],
+        &[&["a", "b"]],
+    );
+    assert_eq!(
+        vec![
+            ("x", 0.0, 4.0),
+            ("a", 4.0, 8.0),
+            ("y", 0.0, 2.0),
+            ("b", 4.0, 9.0),
+        ],
+        spans(&at_speed(&project, &["x", "a", "y"], rate(0.5)))
+    );
+}
+
+/// "k" plays over all three, and all three change: it goes with "p1", the first on the lowest
+/// layer, though "y" starts before it.
+#[test]
+fn a_caption_over_several_changed_clips_goes_with_the_first() {
+    let project = timeline(
+        vec![
+            vec![picture("p1", "m1", 1.0, 3.0), picture("p2", "m2", 3.5, 6.0)],
+            vec![picture("y", "m3", 0.0, 4.0)],
+            vec![worded_caption("k", 2 * SEC, 4 * SEC, "one", "two")],
+        ],
+        &[&["y", "p2", "p1", "k"]],
+    );
+    assert_eq!(
+        vec![
+            ("p1", 1.0, 5.0),
+            ("p2", 5.5, 10.5),
+            ("y", 0.0, 8.0),
+            ("k", 3.0, 7.0),
+        ],
+        spans(&at_speed(&project, &["p1", "p2", "y"], rate(0.5)))
+    );
+}
