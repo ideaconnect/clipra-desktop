@@ -1394,3 +1394,46 @@ fn a_slower_clip_never_ends_up_on_top_of_a_linked_one() {
         .unwrap_err();
     assert_eq!(Reason::Overlap, refused.reason);
 }
+
+/// [`talk`] as v1.1.0 could save it, with "p2" at 0.25x: "p3" was pushed away, and "p1" with it, as
+/// they are linked, onto "p2".
+fn talk_saved_on_top() -> Project {
+    let mut saved = talk(false, false);
+    let [p1, p2, p3] = ["p1", "p2", "p3"].map(|id| clip(&saved, id).clone());
+    saved.layers[0].clips = shared([
+        Clip {
+            duration_us: 12 * SEC,
+            speed: rate(0.25),
+            ..p2
+        },
+        Clip {
+            start_us: 9 * SEC,
+            ..p1
+        },
+        Clip {
+            start_us: 15 * SEC,
+            ..p3
+        },
+    ]);
+    assert_eq!(
+        vec![("p2", 3.0, 15.0), ("p1", 9.0, 12.0), ("p3", 15.0, 18.0)],
+        spans(&saved)
+    );
+    saved
+}
+
+#[test]
+fn a_talk_saved_with_a_part_on_top_goes_back_in_order() {
+    let back = apply_and_check_inverse(SetSpeed::new("p2", rate(1.0)), &talk_saved_on_top());
+    assert_eq!(spans(&talk(false, false)), spans(&back));
+}
+
+/// "p1" lies on "p2" and changes with it: nothing says any more that it belongs in front. Without
+/// the refusal it would end up behind "p3", and 1x could not put the talk right again.
+#[test]
+fn a_part_on_top_that_changes_too_refuses_the_speed_of_every_clip() {
+    assert_eq!(
+        Reason::Overlap,
+        refusal(&talk_saved_on_top(), &["p1", "p2", "p3"], rate(2.0))
+    );
+}

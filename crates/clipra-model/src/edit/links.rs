@@ -106,7 +106,9 @@ impl Project {
     /// one that keeps these rules:
     ///
     /// 1. On a layer, from its first changed clip on, a clip moves at least as far as the clip in
-    ///    front of it, plus what that one grows: the gap between them never gets smaller.
+    ///    front of it, plus what that one grows: the gap between them never gets smaller. A clip
+    ///    that lies on top of the one in front is not behind it: only its links move it. When it
+    ///    changes too, nothing says where it belongs, and the edit is refused.
     /// 2. Linked clips, as far as the links reach, move together, by the largest of their moves.
     ///    A changed clip among them parts them: what it grows goes between the clips behind it
     ///    ([`plays_after`]) and the others.
@@ -120,15 +122,26 @@ impl Project {
         let mut pushes: Vec<Push> = Vec::new();
         let mut behind: Vec<&str> = Vec::new();
         for layer in &self.layers {
-            let ids = layer.clips.iter().map(|c| c.id.as_str());
-            let row: Vec<&str> = ids.skip_while(|id| !grown.contains_key(id)).collect();
-            for pair in row.windows(2) {
-                pushes.push(Push {
-                    leaders: vec![pair[0]],
-                    followers: vec![pair[1]],
-                    more_us: grown.get(pair[0]).copied().unwrap_or(0),
-                });
-                behind.push(pair[1]);
+            let unchanged = |c: &&Arc<Clip>| !grown.contains_key(c.id.as_str());
+            let mut in_front: Option<&Clip> = None;
+            for clip in layer.clips.iter().skip_while(unchanged) {
+                if let Some(front) = in_front {
+                    // On top of it, as v1.1.0 could leave a clip linked to those behind a slowed
+                    // one. If each pushed the other, neither would have a start to move from.
+                    if clip.start_us < front.end_us() {
+                        if grown.contains_key(clip.id.as_str()) {
+                            return rejected(Reason::Overlap);
+                        }
+                        continue;
+                    }
+                    pushes.push(Push {
+                        leaders: vec![&front.id],
+                        followers: vec![&clip.id],
+                        more_us: grown.get(front.id.as_str()).copied().unwrap_or(0),
+                    });
+                    behind.push(&clip.id);
+                }
+                in_front = Some(clip);
             }
         }
         // Rules 2 and 3, for every chain of links with a clip that rule 1 moves.
