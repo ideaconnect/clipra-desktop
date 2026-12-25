@@ -411,6 +411,34 @@ fn a_transition_follows_its_clips_when_their_cut_moves() {
     assert_eq!(1, project.transitions.len());
 }
 
+/// #277: both sides of a cut change speed in one edit, and the cuts behind them move by the sum.
+#[test]
+fn transitions_follow_their_cuts_when_several_clips_change_speed() {
+    let start = with_l1(vec![
+        video("x", 0, 4 * SEC),
+        video("a", 4 * SEC, 4 * SEC),
+        video("b", 8 * SEC, 4 * SEC),
+    ]);
+    let mut history = EditHistory::new(start);
+    history
+        .apply(set("L1", 4 * SEC, "spin").ids(ids(&["t1"])))
+        .unwrap();
+    history
+        .apply(set("L1", 8 * SEC, "flash").ids(ids(&["t2"])))
+        .unwrap();
+    let fast = Speed {
+        rate: 2.0,
+        ..Speed::default()
+    };
+    let speeds = vec![("a".to_string(), fast.clone()), ("x".to_string(), fast)];
+    history.apply(SetSpeeds::new(speeds)).unwrap();
+    let project = history.project();
+    assert_eq!(Some("t1".to_string()), id_after(project, "x"));
+    assert_eq!(Some("t2".to_string()), id_after(project, "a"));
+    let cuts: Vec<i64> = project.transitions.iter().map(|t| t.cut_time_us).collect();
+    assert_eq!(vec![2 * SEC, 4 * SEC], cuts);
+}
+
 #[test]
 fn splitting_either_clip_keeps_the_transition() {
     let mut history = EditHistory::new(project());

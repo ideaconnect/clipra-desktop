@@ -43,7 +43,7 @@ pub use caption_commands::{
 pub use caption_translation::{CaptionSentences, ShowCaptionLanguage, TranslateCaptions};
 pub use clip_commands::{
     ApplyVoiceCleanupToAll, DeleteClip, DeleteClips, DuplicateClip, Edge, ExtractAudio,
-    FreezeFrame, MIN_CLIP_US, ReplaceMedia, SetAnimation, SetAudio, SetBlend, SetSpeed,
+    FreezeFrame, MIN_CLIP_US, ReplaceMedia, SetAnimation, SetAudio, SetBlend, SetSpeed, SetSpeeds,
     SetTranscripts, SetTransform, SplitClip, SplitClips, TrimClip, random_id,
 };
 pub use color_commands::{PasteColor, SetColor};
