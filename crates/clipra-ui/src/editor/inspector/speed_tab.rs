@@ -4,10 +4,10 @@
 
 use std::rc::Rc;
 
-use clipra_model::{Clip, EditCommand, SetSpeed, Speed, SpeedCurve};
+use clipra_model::{Clip, SetSpeeds, Speed, SpeedCurve};
 use slint::{ComponentHandle, SharedString};
 
-use super::{EditorVm, command, format};
+use super::{EditorVm, format};
 use crate::app::Ui;
 use crate::lists::keep;
 use crate::tr::tr;
@@ -76,11 +76,16 @@ pub(super) fn with_custom(speed: &Speed, slider: InspectorSlider, value: f32) ->
     }
 }
 
-/// The [`SetSpeed`] giving `clip` `speed`, or none when it has it already.
-fn speed_command(clip: &Clip, speed: Speed) -> Option<Box<dyn EditCommand>> {
-    (speed != clip.speed)
-        .then(|| command(SetSpeed::new(clip.id.clone(), speed)))
-        .flatten()
+/// The ids of `clips` with the speed that `speed` makes of each, for [`SetSpeeds`]. A clip it
+/// makes none for, or that has that speed already, is left out.
+fn new_speeds(clips: &[Clip], speed: impl Fn(&Clip) -> Option<Speed>) -> Vec<(String, Speed)> {
+    clips
+        .iter()
+        .filter_map(|clip| {
+            let new = speed(clip)?;
+            (new != clip.speed).then(|| (clip.id.clone(), new))
+        })
+        .collect()
 }
 
 impl EditorVm {
@@ -135,10 +140,12 @@ impl EditorVm {
     }
 
     /// Every clip a change goes to (#261) gets the speed `speed` makes of its own, in one undo
-    /// step; a clip it makes none for keeps its own. When nothing changes the tab shows the
-    /// clip's speed again.
+    /// step; a clip it makes none for keeps its own. They change together ([`SetSpeeds`]), so what
+    /// comes after them moves once (#277). When nothing changes the tab shows the clip's speed
+    /// again.
     fn set_speed_each(&mut self, ui: &Rc<Ui>, speed: impl Fn(&Clip) -> Option<Speed>) {
-        let changed = self.edit_each(ui, |_, clip| speed_command(clip, speed(clip)?));
+        let speeds = new_speeds(&self.inspector_targets(), speed);
+        let changed = !speeds.is_empty() && self.edit(ui, SetSpeeds::new(speeds));
         if !changed {
             self.refresh_inspector(ui);
         }
@@ -196,6 +203,8 @@ impl EditorVm {
 
 #[cfg(test)]
 mod tests {
+    use clipra_model::ClipType;
+
     use super::*;
 
     /// Mobile `SpeedScreenTest.constantSpeeds`: 2×, then Hero, then reverse, each from 1×.
@@ -232,6 +241,48 @@ mod tests {
                 reverse: true,
                 ..Speed::default()
             })
+        );
+    }
+
+    /// Several clips selected (#261): each takes the speed picked with its own Reverse, and one
+    /// that has the speed already, or that it is not for, is left out.
+    #[test]
+    fn each_clip_gets_its_own_new_speed() {
+        let clip = |id: &str, speed: Speed| Clip {
+            speed,
+            ..Clip::new(id, ClipType::Video, 0, 1_000_000)
+        };
+        let reversed = Speed {
+            reverse: true,
+            ..Speed::default()
+        };
+        let fast = Speed {
+            rate: 2.0,
+            ..Speed::default()
+        };
+        let clips = [
+            clip("plain", Speed::default()),
+            clip("reversed", reversed.clone()),
+            clip("fast", fast.clone()),
+        ];
+        assert_eq!(
+            new_speeds(&clips, |clip| constant(&clip.speed, 4)),
+            [
+                ("plain".to_string(), fast.clone()),
+                (
+                    "reversed".to_string(),
+                    Speed {
+                        rate: 2.0,
+                        ..reversed.clone()
+                    }
+                ),
+            ]
+        );
+        // Nothing to change: no edit.
+        assert_eq!(new_speeds(&clips, |clip| Some(clip.speed.clone())), []);
+        assert_eq!(
+            new_speeds(&clips, |clip| (clip.id == "fast").then(|| reversed.clone())),
+            [("fast".to_string(), reversed.clone())]
         );
     }
 
