@@ -17,7 +17,7 @@ use crate::clip::{
 };
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
-use crate::edit::links::{Stretch, id_set};
+use crate::edit::links::{Stretch, id_set, is_picture};
 use crate::kotlin::{coerce_in, round_to_long};
 use crate::project::{CaptionOptions, MediaKind, Project, Transcript, Word};
 use crate::speed_curve::SpeedCurve;
@@ -62,7 +62,9 @@ pub enum Edge {
 
 impl Clip {
     /// The clip cut down to what plays from `from_us` to `to_us` of it (offsets from its start):
-    /// its media and its window of a speed ramp (#22), forwards or reversed. Stills have no media
+    /// its media and its window of a speed ramp (#22), forwards or reversed. A part that plays to
+    /// the end of the clip ends with the clip's own media: length times speed can be a microsecond
+    /// off it, which would part the clips behind it at the next speed (#283). Stills have no media
     /// to cut.
     pub(crate) fn played(&self, from_us: i64, to_us: i64) -> Clip {
         let mut clip = self.clone();
@@ -75,7 +77,13 @@ impl Clip {
         }
         let span = media.out_point_us - media.in_point_us;
         let from = SpeedCurve::forward_offset(&self.speed, span, from_us);
-        let to = SpeedCurve::forward_offset(&self.speed, span, to_us);
+        // A clip kept at the least length can be longer than its media: a part past the end of that
+        // has none of it.
+        let to = if to_us == self.duration_us && from < span {
+            span
+        } else {
+            SpeedCurve::forward_offset(&self.speed, span, to_us)
+        };
         let cut = if self.speed.reverse {
             MediaRef {
                 in_point_us: media.out_point_us - to,
@@ -1085,10 +1093,14 @@ impl EditCommand for SetSpeed {
 ///    J or an L cut (#278, `sounds_in_sync`): the picture keeps its place and the sound moves,
 ///    earlier or later. It starts earlier in the gap in front of it, and only for what is missing
 ///    there the picture waits. Where this would refuse the edit, the sounds keep their starts.
-/// 4. When no clip gets longer or shorter and no sound has to move (Reverse, mostly), every clip
-///    stays where it is, also one that v1.1.0 left on top of another.
-/// 5. The captions said in the clips go where their words play now (`captions_said_in`).
-/// 6. A clip that changes or moves on a locked layer refuses the whole edit with
+/// 4. A gap in front of a clip doesn't hold back a picture that moves with it and is behind a
+///    changed clip on its own layer (#283): the clip gives up that gap, so pictures that touch stay
+///    so. Where this would refuse the edit, the gap stays.
+/// 5. Reverse alone keeps every clip's length and moves no picture (#283). A sound still moves to
+///    stay in sync, with whatever is behind it, but when a picture would have to move for that,
+///    every clip stays where it is, also one that v1.1.0 left on top of another.
+/// 6. The captions said in the clips go where their words play now (`captions_said_in`).
+/// 7. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -1136,26 +1148,46 @@ impl EditCommand for SetSpeeds {
                 (id, stretch)
             })
             .collect();
+        let edited = |stretches: &HashMap<_, _>, give_way: bool| {
+            with_speeds(project, &by_id, changed.clone(), stretches, give_way)
+        };
         let in_sync = sounds_in_sync(project, &by_id, &changed);
         if !in_sync.is_empty() {
             let mut together = alone.clone();
             together.extend(in_sync);
-            if let Ok(edited) = with_speeds(project, &by_id, changed.clone(), &together) {
-                return Ok(edited);
+            // Reverse alone moves no picture (#283).
+            let turned = changed
+                .iter()
+                .all(|(id, clip)| only_turned(by_id[id], &clip.speed));
+            let synced = [true, false]
+                .into_iter()
+                .filter_map(|give_way| edited(&together, give_way).ok())
+                .find(|edited| !turned || pictures_stay(project, edited));
+            if let Some(synced) = synced {
+                return Ok(synced);
             }
         }
-        with_speeds(project, &by_id, changed, &alone)
+        // A gap that is given up (#283) is no reason to refuse the edit.
+        edited(&alone, true).or_else(|_| edited(&alone, false))
     }
 }
 
+/// Whether every picture of `before` still starts where it did.
+fn pictures_stay(before: &Project, after: &Project) -> bool {
+    let after = after.clips_by_id();
+    let mut clips = before.layers.iter().flat_map(|l| &l.clips);
+    clips.all(|c| !is_picture(c) || after[c.id.as_str()].start_us == c.start_us)
+}
+
 /// `project` with the clips of `changed`, which have their new speeds already, as long as
-/// `stretches` makes them. Every clip goes where [`Project::ripple`] moves it, and a caption where
-/// its words play.
+/// `stretches` makes them. Every clip goes where [`Project::ripple`] moves it (with `give_way`), and
+/// a caption where its words play.
 fn with_speeds<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
     mut changed: HashMap<&'a str, Clip>,
     stretches: &HashMap<&'a str, Stretch<'a>>,
+    give_way: bool,
 ) -> Result<Project, EditRejected> {
     // Nothing moves then, and a clip on top of another is no reason to refuse the edit.
     let in_place = stretches
@@ -1164,7 +1196,7 @@ fn with_speeds<'a>(
     let moves = if in_place {
         HashMap::new()
     } else {
-        project.ripple(stretches)?
+        project.ripple(stretches, give_way)?
     };
     let new_start = |c: &Clip| c.start_us + moves.get(c.id.as_str()).copied().unwrap_or(0);
     for (id, clip) in &mut changed {
@@ -1246,7 +1278,7 @@ const IN_SYNC_US: i64 = 1_000;
 /// nearest microsecond, so two sounds that touched never need a microsecond more than there is,
 /// which would part their pictures, and a sound still ends with its picture. A ramp runs over each
 /// clip's own length, so only one moment can be in sync: the out point they share, or else the
-/// later of their in points.
+/// later of their in points. A sound that is only turned round keeps its length.
 fn stretch_in_sync<'a>(
     picture: &'a Clip,
     new_picture: &Clip,
@@ -1293,11 +1325,26 @@ fn stretch_in_sync<'a>(
             round_to_long((ahead + span) as f64 / speed.rate),
         )
     };
+    let start_us = new_from - from;
+    let end_us = if only_turned(sound, speed) {
+        start_us
+    } else {
+        new_to.max(new_from + MIN_CLIP_US) - to
+    };
     Some(Stretch {
         with: &picture.id,
-        start_us: new_from - from,
-        end_us: new_to.max(new_from + MIN_CLIP_US) - to,
+        start_us,
+        end_us,
     })
+}
+
+/// Whether `speed` is the one `clip` has, the same way round or the other one (Reverse).
+fn only_turned(clip: &Clip, speed: &Speed) -> bool {
+    let turned = Speed {
+        reverse: speed.reverse,
+        ..clip.speed.clone()
+    };
+    turned == *speed
 }
 
 /// Whether `a` and `b` play media at the same speed: the same constant one or the same ramp, the
@@ -1311,7 +1358,8 @@ fn same_speed(a: &Speed, b: &Speed) -> bool {
         }
 }
 
-/// The speed `clip` gets when it is set to `speed`, and the clip's length at it.
+/// The speed `clip` gets when it is set to `speed`, and the clip's length at it. A clip that is
+/// only turned round keeps its length: after a split that can be a microsecond off its media's.
 fn fresh_speed(clip: &Clip, speed: &Speed) -> Result<(Speed, i64), EditRejected> {
     // Only moving pictures and sound have a speed.
     let Some(media) = clip
@@ -1343,7 +1391,11 @@ fn fresh_speed(clip: &Clip, speed: &Speed) -> Result<(Speed, i64), EditRejected>
     } else {
         speed.clone()
     };
-    let duration_us = SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US);
+    let duration_us = if only_turned(clip, &fresh) {
+        clip.duration_us
+    } else {
+        SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US)
+    };
     Ok((fresh, duration_us))
 }
 

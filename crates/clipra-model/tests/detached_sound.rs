@@ -1980,3 +1980,780 @@ fn a_talk_saved_with_a_part_on_top_can_be_reversed() {
         }
     }
 }
+
+// A gap on another layer doesn't hold a picture back when a changed clip is in front of the
+// picture on its own layer (#283).
+
+fn title(id: &str, start_s: f64, end_s: f64) -> Clip {
+    let us = |s: f64| (s * SEC as f64).round() as i64;
+    Clip {
+        text: Some(TextSpec::new("Title")),
+        ..Clip::new(id, ClipType::Text, us(start_s), us(end_s - start_s))
+    }
+}
+
+/// `project` with a transition on the cut of L1 at `at_s`.
+fn dissolved(project: &Project, at_s: f64) -> Project {
+    let at_us = (at_s * SEC as f64).round() as i64;
+    let dissolve = SetTransition::new("L1", at_us, Some("dissolve"));
+    dissolve.apply(project).unwrap()
+}
+
+/// `picked` at `speed`, as [`at_speed`] checks it, and once more with a transition on the cut of L1
+/// at `from_s`: after the change and after redo it is at `to_s`, after undo at `from_s`.
+fn at_speed_with_cut(
+    project: &Project,
+    (from_s, to_s): (f64, f64),
+    picked: &[&str],
+    speed: Speed,
+) -> Project {
+    let plain = at_speed(project, picked, speed.clone());
+    let picked: Vec<String> = picked.iter().map(|id| id.to_string()).collect();
+    let before = dissolved(project, from_s);
+    let edited = apply_and_check_inverse(all_at(&picked, &speed), &before);
+    assert_eq!(spans(&plain), spans(&edited));
+    assert_eq!(dissolved(&plain, to_s).cuts(), edited.cuts());
+    let cuts: Vec<f64> = edited
+        .transitions
+        .iter()
+        .map(|t| t.cut_time_us as f64 / SEC as f64)
+        .collect();
+    assert_eq!(vec![to_s], cuts);
+    plain
+}
+
+/// Two scenes end to end. The sound "b" of the first one was trimmed at its end, and `d` is the
+/// sound of the second one.
+fn paused(d: Clip) -> Project {
+    timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("c", "m2", 5.0, 10.0)],
+            vec![sound("b", "m1", 0.0, 4.8), d],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    )
+}
+
+/// Three scenes end to end. "m" has its sound in it, so its whole length is a gap between the
+/// sounds of the others.
+fn sound_inside() -> Project {
+    timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                picture("m", "m3", 5.0, 13.0),
+                picture("c", "m2", 13.0, 18.0),
+            ],
+            vec![sound("b", "m1", 0.0, 5.0), sound("d", "m2", 13.0, 18.0)],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    )
+}
+
+/// Two scenes end to end, with a gap of 0.1 s between their sounds and a J cut of 0.2 s behind it.
+fn paused_j_cut() -> Project {
+    timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 4.7),
+                playing("d", ClipType::Audio, "m2", 4.8, 10.0, 0.8),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    )
+}
+
+#[test]
+fn a_pause_between_two_sounds_does_not_part_their_pictures() {
+    let project = paused(sound("d", "m2", 5.0, 10.0));
+    for (speed, cut, end, pause) in [
+        (2.0, 2.5, 5.0, 2.4),
+        (4.0, 1.25, 2.5, 1.2),
+        (0.5, 10.0, 20.0, 9.6),
+    ] {
+        let picked = ["a", "b", "c", "d"];
+        let edited = at_speed_with_cut(&project, (5.0, cut), &picked, rate(speed));
+        assert_eq!(
+            vec![
+                ("a", 0.0, cut),
+                ("c", cut, end),
+                ("b", 0.0, pause),
+                ("d", cut, end),
+            ],
+            spans(&edited),
+            "{speed}"
+        );
+    }
+}
+
+#[test]
+fn a_scene_that_keeps_its_speed_stays_behind_a_faster_one() {
+    let project = paused(sound("d", "m2", 5.0, 10.0));
+    let fast = at_speed_with_cut(&project, (5.0, 2.5), &["a", "b"], rate(2.0));
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.5, 7.5),
+            ("b", 0.0, 2.4),
+            ("d", 2.5, 7.5),
+        ],
+        spans(&fast)
+    );
+    // Trimmed too, "d" is not in step with "c" and keeps its speed.
+    let trimmed = paused(sound("d", "m2", 5.0, 9.7));
+    let fast = at_speed_with_cut(&trimmed, (5.0, 2.5), &["a", "b", "c"], rate(2.0));
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.5, 5.0),
+            ("b", 0.0, 2.4),
+            ("d", 2.5, 7.2),
+        ],
+        spans(&fast)
+    );
+}
+
+#[test]
+fn a_scene_with_its_sound_in_it_leaves_no_gap_behind_it() {
+    for (picked, end) in [
+        (&["a", "b", "m", "c", "d"][..], 9.0),
+        (&["a", "b", "m"], 11.5),
+    ] {
+        let fast = at_speed_with_cut(&sound_inside(), (13.0, 6.5), picked, rate(2.0));
+        assert_eq!(
+            vec![
+                ("a", 0.0, 2.5),
+                ("m", 2.5, 6.5),
+                ("c", 6.5, end),
+                ("b", 0.0, 2.5),
+                ("d", 6.5, end),
+            ],
+            spans(&fast),
+            "{picked:?}"
+        );
+    }
+}
+
+/// Without room for its lead, "d" stops behind "b", and "c" waits for it.
+#[test]
+fn a_sound_that_gives_way_does_not_land_on_the_one_in_front() {
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.55, 7.55),
+            ("b", 0.0, 2.35),
+            ("d", 2.35, 7.55),
+        ],
+        spans(&at_speed(&paused_j_cut(), &["a", "b"], rate(2.0)))
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.5, 5.0),
+            ("b", 0.0, 2.35),
+            ("d", 2.4, 5.0),
+        ],
+        spans(&at_speed(&paused_j_cut(), &["a", "b", "c", "d"], rate(2.0)))
+    );
+}
+
+/// Nothing that changes is in front of "c" on its own layer, so only the gap behind the voice-over
+/// says where the scene goes.
+#[test]
+fn a_scene_keeps_its_distance_from_a_voice_over() {
+    let project = timeline(
+        vec![
+            vec![picture("c", "m2", 5.0, 10.0)],
+            vec![sound("vo", "m1", 0.0, 4.0), sound("d", "m2", 5.0, 10.0)],
+        ],
+        &[&["c", "d"]],
+    );
+    for (picked, end) in [(&["vo"][..], 8.0), (&["vo", "c", "d"], 5.5)] {
+        assert_eq!(
+            vec![("c", 3.0, end), ("vo", 0.0, 2.0), ("d", 3.0, end)],
+            spans(&at_speed(&project, picked, rate(2.0))),
+            "{picked:?}"
+        );
+    }
+}
+
+/// The gap between two pictures was made by hand, and nothing links the music to a picture.
+#[test]
+fn gaps_between_pictures_and_in_front_of_music_stay() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                picture("c", "m2", 6.0, 10.0),
+                picture("x", "m3", 12.0, 14.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 4.8),
+                sound("d", "m2", 6.0, 10.0),
+                sound("music", "m3", 11.0, 14.0),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 3.5, 5.5),
+            ("x", 7.5, 9.5),
+            ("b", 0.0, 2.4),
+            ("d", 3.5, 5.5),
+            ("music", 6.5, 9.5),
+        ],
+        spans(&at_speed(&project, &["a", "b", "c", "d"], rate(2.0)))
+    );
+}
+
+#[test]
+fn a_sound_that_is_not_in_sync_gives_way_too() {
+    for (d, why) in [
+        (
+            playing("d", ClipType::Audio, "m2", 5.0, 10.0, 0.2),
+            "0.2 s off",
+        ),
+        (sound("d", "m3", 5.0, 10.0), "another media"),
+    ] {
+        assert_eq!(
+            vec![
+                ("a", 0.0, 2.5),
+                ("c", 2.5, 5.0),
+                ("b", 0.0, 2.4),
+                ("d", 2.5, 5.0),
+            ],
+            spans(&at_speed(&paused(d), &["a", "b", "c", "d"], rate(2.0))),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn speeds_tried_in_turn_leave_no_trace_with_a_gap_between_the_sounds() {
+    let pause = paused(sound("d", "m2", 5.0, 10.0));
+    for (project, picked) in [
+        (&pause, &["a", "b", "c", "d"][..]),
+        (&sound_inside(), &["a", "b", "m", "c", "d"]),
+        (&paused_j_cut(), &["a", "b", "c", "d"]),
+        (&pause, &["a", "b"]),
+    ] {
+        let turn = |project, speed: &f64| at_speed(&project, picked, rate(*speed));
+        let back = [0.5, 2.0, 0.25, 1.5, 4.0, 1.0]
+            .iter()
+            .fold(project.clone(), turn);
+        assert_eq!(*project, back, "{picked:?}");
+    }
+}
+
+/// With "c" at 2.5 s, its title "t" would land on "u", which nothing links to it.
+#[test]
+fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 4.4),
+                playing("d", ClipType::Audio, "m2", 4.6, 10.0, 0.6),
+            ],
+            vec![title("u", 1.0, 2.55), title("t", 5.0, 6.0)],
+        ],
+        &[&["a", "b"], &["c", "d"], &["c", "t"]],
+    );
+    let fast = at_speed(&project, &["a", "b", "c", "d"], rate(2.0));
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.6, 5.1),
+            ("b", 0.0, 2.2),
+            ("d", 2.4, 5.1),
+            ("u", 1.0, 2.55),
+            ("t", 2.6, 3.6),
+        ],
+        spans(&fast)
+    );
+    assert_in_sync(&fast, "c", "d", 3 * SEC);
+}
+
+/// "o" and "q" lie over two scenes of three. Both "c" and "q" are behind a changed clip.
+#[test]
+fn of_two_linked_pictures_the_lower_one_leads() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                picture("m", "m3", 5.0, 13.0),
+                picture("c", "m2", 13.0, 18.0),
+            ],
+            vec![picture("o", "m3", 0.0, 5.0), picture("q", "m1", 13.0, 16.0)],
+        ],
+        &[&["a", "o"], &["c", "q"]],
+    );
+    let picked = ["a", "o", "m", "c", "q"];
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("m", 2.5, 6.5),
+            ("c", 6.5, 9.0),
+            ("o", 0.0, 2.5),
+            ("q", 6.5, 8.0),
+        ],
+        spans(&at_speed_with_cut(
+            &project,
+            (13.0, 6.5),
+            &picked,
+            rate(2.0)
+        ))
+    );
+}
+
+#[test]
+fn a_title_on_the_sounds_layer_gives_way_too() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                picture("m", "m3", 5.0, 13.0),
+                picture("c", "m2", 13.0, 18.0),
+            ],
+            vec![sound("b", "m1", 0.0, 5.0), title("t", 14.0, 16.0)],
+        ],
+        &[&["a", "b"], &["c", "t"]],
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("m", 2.5, 6.5),
+            ("c", 6.5, 9.0),
+            ("b", 0.0, 2.5),
+            ("t", 7.5, 9.5),
+        ],
+        spans(&at_speed(&project, &["a", "b", "m", "c"], rate(2.0)))
+    );
+}
+
+/// The title is linked to the sound "d" only, and moves with "c" all the same.
+#[test]
+fn a_title_gives_way_as_far_as_the_links_reach() {
+    let mut project = sound_inside();
+    project.layers.push(Layer {
+        clips: shared([sound("fx", "m1", 0.0, 2.0), title("t", 14.0, 16.0)]),
+        ..Layer::new("L3")
+    });
+    for (id, pair) in [("g2", ["a", "fx"]), ("g3", ["d", "t"])] {
+        project.links.push(Arc::new(LinkGroup {
+            id: id.into(),
+            clip_ids: pair.map(String::from).to_vec(),
+        }));
+    }
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("m", 2.5, 6.5),
+            ("c", 6.5, 9.0),
+            ("b", 0.0, 2.5),
+            ("d", 6.5, 9.0),
+            ("fx", 0.0, 1.0),
+            ("t", 7.5, 9.5),
+        ],
+        spans(&at_speed(
+            &project,
+            &["a", "b", "m", "c", "d", "fx"],
+            rate(2.0)
+        ))
+    );
+}
+
+/// A talk in one link group behind a voice-over. "c2" is behind "c1", but nothing that changes is
+/// in front of "c1", and "s1" moves with that one.
+#[test]
+fn a_talk_keeps_its_distance_from_a_voice_over() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("c1", "m1", 5.0, 10.0),
+                picture("c2", "m2", 10.0, 15.0),
+            ],
+            vec![
+                sound("vo", "m3", 0.0, 4.0),
+                sound("s1", "m1", 5.0, 10.5),
+                playing("s2", ClipType::Audio, "m2", 10.5, 15.0, 0.5),
+            ],
+        ],
+        &[&["c2", "c1", "s1", "s2"]],
+    );
+    assert_eq!(
+        vec![
+            ("c1", 3.0, 5.5),
+            ("c2", 5.5, 8.0),
+            ("vo", 0.0, 2.0),
+            ("s1", 3.0, 5.75),
+            ("s2", 5.75, 8.0),
+        ],
+        spans(&at_speed(
+            &project,
+            &["vo", "c1", "c2", "s1", "s2"],
+            rate(2.0)
+        ))
+    );
+}
+
+#[test]
+fn a_photo_and_a_text_card_lead_their_sound_too() {
+    for kind in [ClipType::Photo, ClipType::TextCard] {
+        let still = Clip::new("c", kind, 13 * SEC, 5 * SEC);
+        let project = sound_inside().replace_clip(&still);
+        assert_eq!(
+            vec![
+                ("a", 0.0, 2.5),
+                ("m", 2.5, 6.5),
+                ("c", 6.5, 11.5),
+                ("b", 0.0, 2.5),
+                ("d", 6.5, 11.5),
+            ],
+            spans(&at_speed(&project, &["a", "b", "m"], rate(2.0))),
+            "{kind:?}"
+        );
+    }
+}
+
+/// The effect plays in the last second and a half before the cut, not with "c".
+#[test]
+fn a_sound_in_front_of_its_picture_gives_way_too() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("c", "m2", 5.0, 10.0)],
+            vec![sound("b", "m1", 0.0, 2.0), sound("fx", "m3", 3.5, 4.5)],
+        ],
+        &[&["a", "b"], &["c", "fx"]],
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.5, 7.5),
+            ("b", 0.0, 1.0),
+            ("fx", 1.0, 2.0),
+        ],
+        spans(&at_speed(&project, &["a", "b"], rate(2.0)))
+    );
+}
+
+/// At 4x the title is behind the whole scene, and does not move with it any more. Led by it, the
+/// title would jump to its start and not come back.
+#[test]
+fn a_title_behind_its_fast_scene_comes_back() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("c", "m2", 5.0, 15.0)],
+            vec![sound("b", "m1", 0.0, 5.0), title("t", 9.0, 11.0)],
+        ],
+        &[&["a", "b"], &["c", "t"]],
+    );
+    let turn = |project, speed: &f64| at_speed(&project, &["a", "b", "c"], rate(*speed));
+    let back = [2.0, 4.0, 1.0].iter().fold(project.clone(), turn);
+    assert_eq!(project, back);
+}
+
+/// "d" is the first clip of its layer that changes: "w" doesn't push it, in front or behind.
+#[test]
+fn a_scene_passes_a_sound_that_stands_still() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 6.0), picture("c", "m2", 6.0, 12.0)],
+            vec![sound("w", "m3", 4.0, 5.0), sound("d", "m2", 6.0, 12.0)],
+        ],
+        &[&["c", "d"]],
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 1.5),
+            ("c", 1.5, 3.0),
+            ("d", 1.5, 3.0),
+            ("w", 4.0, 5.0),
+        ],
+        spans(&at_speed(&project, &["a", "c", "d"], rate(4.0)))
+    );
+}
+
+/// "d" needs half a second more in front of it and has 0.2 s: "c" waits for the rest.
+#[test]
+fn a_picture_waits_only_for_what_is_missing() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 4.3),
+                playing("d", ClipType::Audio, "m2", 4.5, 10.0, 0.5),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 5.0),
+            ("c", 5.3, 15.3),
+            ("b", 0.0, 4.3),
+            ("d", 4.3, 15.3),
+        ],
+        spans(&at_speed(&project, &["c", "d"], rate(0.5)))
+    );
+}
+
+/// The first speed leaves a microsecond between the sounds. The second one doesn't hand it to the
+/// pictures.
+#[test]
+fn a_second_speed_keeps_pictures_end_to_end() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 4.0),
+                playing("c", ClipType::Video, "m2", 4.0, 8.0, 1.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 3.6),
+                playing("d", ClipType::Audio, "m2", 3.6, 8.0, 0.6),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    );
+    let picked = ["a", "b", "c", "d"].map(String::from);
+    let mut now = dissolved(&project, 4.0);
+    for speed in [1.5, 2.0] {
+        now = apply_and_check_inverse(all_at(&picked, &rate(speed)), &now);
+    }
+    assert_eq!(
+        (2 * SEC, 2 * SEC),
+        (clip(&now, "a").end_us(), clip(&now, "c").start_us)
+    );
+    let cuts: Vec<i64> = now.transitions.iter().map(|t| t.cut_time_us).collect();
+    assert_eq!(vec![2 * SEC], cuts);
+}
+
+/// Reversed, the lead of "d" needs room behind it, where "f" is: "e" would have to wait, so
+/// nothing moves.
+#[test]
+fn reverse_moves_no_picture() {
+    let project = interview(0.5);
+    let back = at_speed(&project, &["c", "d"], reversed());
+    assert_eq!(spans(&project), spans(&back));
+    assert!(clip(&back, "c").speed.reverse && clip(&back, "d").speed.reverse);
+    assert_eq!(project, at_speed(&back, &["c", "d"], rate(1.0)));
+}
+
+#[test]
+fn a_photo_or_a_text_card_does_not_wait_for_a_reversed_scene() {
+    for kind in [ClipType::Photo, ClipType::TextCard] {
+        let project = timeline(
+            vec![
+                vec![
+                    playing("c", ClipType::Video, "m1", 5.0, 10.0, 1.0),
+                    Clip::new("e", kind, 10 * SEC, 5 * SEC),
+                ],
+                vec![
+                    playing("d", ClipType::Audio, "m1", 4.5, 10.0, 0.5),
+                    sound("f", "m3", 10.0, 12.0),
+                ],
+            ],
+            &[&["c", "d"], &["e", "f"]],
+        );
+        let back = at_speed(&project, &["c", "d"], reversed());
+        assert_eq!(spans(&project), spans(&back), "{kind:?}");
+    }
+}
+
+/// Only pictures keep their place at Reverse: "x" makes room for the sound.
+#[test]
+fn a_sound_behind_a_reversed_scene_waits() {
+    let project = timeline(
+        vec![
+            vec![playing("c", ClipType::Video, "m1", 5.0, 10.0, 1.0)],
+            vec![
+                playing("d", ClipType::Audio, "m1", 4.5, 10.0, 0.5),
+                sound("x", "m3", 10.0, 12.0),
+            ],
+        ],
+        &[&["c", "d"]],
+    );
+    assert_eq!(
+        vec![("c", 5.0, 10.0), ("d", 5.0, 10.5), ("x", 10.5, 12.5)],
+        spans(&at_speed(&project, &["c", "d"], reversed()))
+    );
+}
+
+/// The voice-over in front gets no shorter at Reverse, so "c" has no reason to start earlier
+/// though "d" starts later. At 2x it has.
+#[test]
+fn a_sound_does_not_pull_its_picture_forward() {
+    let project = timeline(
+        vec![
+            vec![playing("c", ClipType::Video, "m1", 5.0, 10.0, 1.0)],
+            vec![
+                sound("vo", "m2", 0.0, 4.0),
+                playing("d", ClipType::Audio, "m1", 4.5, 10.0, 0.5),
+            ],
+        ],
+        &[&["c", "d"]],
+    );
+    let picked = ["vo", "c", "d"];
+    assert_eq!(
+        vec![("c", 5.0, 10.0), ("vo", 0.0, 4.0), ("d", 5.0, 10.5)],
+        spans(&at_speed(&project, &picked, reversed()))
+    );
+    assert_eq!(
+        vec![("c", 3.0, 5.5), ("vo", 0.0, 2.0), ("d", 2.75, 5.5)],
+        spans(&at_speed(&project, &picked, rate(2.0)))
+    );
+}
+
+/// Reversed, "d2" comes first: it is the part that must not land on "w".
+#[test]
+fn a_split_sound_waits_by_the_part_that_comes_first() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("x", "m2", 0.0, 2.0),
+                playing("c", ClipType::Video, "m1", 5.0, 10.0, 1.0),
+            ],
+            vec![
+                sound("w", "m3", 0.0, 4.5),
+                playing("d1", ClipType::Audio, "m1", 4.5, 7.0, 0.5),
+                playing("d2", ClipType::Audio, "m1", 7.0, 10.0, 3.0),
+            ],
+        ],
+        &[&["c", "d1", "d2"]],
+    );
+    let slow_back = Speed {
+        rate: 0.5,
+        ..reversed()
+    };
+    assert_eq!(
+        vec![
+            ("x", 0.0, 4.0),
+            ("c", 9.0, 19.0),
+            ("w", 0.0, 9.0),
+            ("d2", 9.0, 15.0),
+            ("d1", 15.0, 20.0),
+        ],
+        spans(&at_speed(&project, &["x", "w", "c", "d1", "d2"], slow_back))
+    );
+}
+
+#[test]
+fn a_short_sound_in_sync_keeps_the_least_length() {
+    let project = timeline(
+        vec![
+            vec![playing("c", ClipType::Video, "m1", 5.0, 10.0, 1.0)],
+            vec![playing("d", ClipType::Audio, "m1", 9.9, 10.0, 5.9)],
+        ],
+        &[&["c", "d"]],
+    );
+    let fast = at_speed(&project, &["c", "d"], rate(4.0));
+    let d = clip(&fast, "d");
+    assert_eq!((6_225_000, MIN_CLIP_US), (d.start_us, d.duration_us));
+}
+
+/// `clip_ids` split at `at_us`, and the ids of every clip there is then.
+fn split_at(project: &Project, clip_ids: &[&str], at_us: i64) -> (Project, Vec<String>) {
+    let clip_ids = clip_ids.iter().map(|id| id.to_string()).collect();
+    let split = SplitClips::new(clip_ids, at_us)
+        .ids(ids(&["right", "right-2", "g-right"]))
+        .apply(project)
+        .unwrap();
+    let every_id = clip_ids_of(&split);
+    (split, every_id)
+}
+
+fn clip_ids_of(project: &Project) -> Vec<String> {
+    clip_ids(project).into_iter().collect()
+}
+
+/// At 0.25x a cut on a frame gives a part a microsecond more than its media plays. Reverse leaves
+/// it so, for the picture and for its sound: with a microsecond less they would come apart.
+#[test]
+fn reverse_keeps_every_length() {
+    let project = timeline(
+        vec![
+            vec![picture("c", "m1", 0.0, 4.0)],
+            vec![sound("d", "m1", 0.0, 4.0)],
+        ],
+        &[&["c", "d"]],
+    );
+    let slow = at_speed(&project, &["c", "d"], rate(0.25));
+    let (split, every_id) = split_at(&slow, &["c", "d"], 333_333);
+    let slow_back = Speed {
+        rate: 0.25,
+        ..reversed()
+    };
+    let back = apply_and_check_inverse(all_at(&every_id, &slow_back), &split);
+    assert_eq!(spans(&split), spans(&back));
+}
+
+/// The media every clip plays, layer by layer.
+fn media(project: &Project) -> Vec<(i64, i64)> {
+    project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .filter_map(|c| c.source.as_ref())
+        .map(|m| (m.in_point_us, m.out_point_us))
+        .collect()
+}
+
+/// At 1.5x the length of "a" times its speed is a microsecond more than its media: that would part
+/// "c" from it back at 1x.
+#[test]
+fn a_split_ends_with_the_clips_own_media() {
+    let project = timeline(
+        vec![vec![
+            picture("a", "m1", 0.0, 4.0),
+            picture("c", "m2", 4.0, 8.0),
+        ]],
+        &[],
+    );
+    let fast = at_speed(&project, &["a", "c"], rate(1.5));
+    let (split, every_id) = split_at(&fast, &["a"], SEC);
+    assert_eq!(
+        vec![(0, 1_500_000), (1_500_000, 4 * SEC), (0, 4 * SEC)],
+        media(&split)
+    );
+    let back = apply_and_check_inverse(all_at(&every_id, &rate(1.0)), &split);
+    assert_eq!(
+        vec![("a", 0.0, 1.5), ("right", 1.5, 4.0), ("c", 4.0, 8.0)],
+        spans(&back)
+    );
+    let fast_back = Speed {
+        rate: 1.5,
+        ..reversed()
+    };
+    let fast = at_speed(&project, &["a", "c"], fast_back);
+    assert_eq!(
+        vec![(2_500_000, 4 * SEC), (0, 2_500_000), (0, 4 * SEC)],
+        media(&split_at(&fast, &["a"], SEC).0)
+    );
+}
+
+/// 0.1 s of media at 4x is kept at the least length, which is longer than it plays. A part behind
+/// its end still has its out point after its in point.
+#[test]
+fn a_part_past_the_end_of_a_short_clips_media_is_not_turned_round() {
+    let short = timeline(vec![vec![picture("a", "m1", 0.0, 0.1)]], &[]);
+    let fast = at_speed(&short, &["a"], rate(4.0));
+    assert_eq!(MIN_CLIP_US, clip(&fast, "a").duration_us);
+    let cut = CutTimeRanges::new(vec![28_000..=30_000])
+        .apply(&fast)
+        .unwrap();
+    let media = media(&cut);
+    assert_eq!(2, media.len());
+    assert!(media.iter().all(|(from, to)| from < to), "{media:?}");
+}
