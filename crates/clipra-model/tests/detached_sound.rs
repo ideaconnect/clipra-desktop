@@ -4231,8 +4231,8 @@ fn a_sound_alone_takes_the_captions_of_a_single_scene_along() {
 }
 
 /// "d" is what is left of the sound of "a", under B-roll "e" from the same file. Both pictures play
-/// all of it, and it plays over the middle of neither. It is still a sound of "a", so its caption
-/// stays with it when "a" changes alone.
+/// all of it, and it plays over the middle of neither. It is still a sound of "a", so the caption,
+/// made before the trim and longer than "d", stays with it when "a" changes alone.
 #[test]
 fn a_short_sound_under_two_pictures_of_its_file_keeps_its_caption() {
     let project = timeline(
@@ -4243,8 +4243,8 @@ fn a_short_sound_under_two_pictures_of_its_file_keeps_its_caption() {
         ],
         &[&["a", "d", "e"]],
     );
-    let project = captioned(project, &[("a", &[1.5, 2.5])]);
+    let project = captioned(project, &[("a", &[1.4, 2.5])]);
     let fast = at_speed(&project, &["a"], rate(2.0));
     assert_eq!(3 * SEC, clip(&fast, "a").end_us());
-    assert_eq!(vec![("a-1", 1.5, 2.5)], caption_spans(&fast));
+    assert_eq!(vec![("a-1", 1.4, 2.5)], caption_spans(&fast));
 }
