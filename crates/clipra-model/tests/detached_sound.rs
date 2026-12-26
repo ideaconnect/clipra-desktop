@@ -2095,10 +2095,8 @@ fn a_part_of_a_ramp_stays_in_step() {
 fn a_short_part_of_a_ramp_keeps_its_length_at_reverse() {
     let hero = at_speed(&cut_apart(5.0, 10.0), &["c", "d"], ramp("hero"));
     let part_us = 20_000;
-    let end_us = clip(&hero, "c").end_us();
-    let cut = CutTimeRanges::new(vec![5 * SEC + part_us..=end_us])
-        .apply(&hero)
-        .unwrap();
+    let range = 5 * SEC + part_us..=clip(&hero, "c").end_us();
+    let cut = CutTimeRanges::new(vec![range]).apply(&hero).unwrap();
     assert!(part_us < MIN_CLIP_US);
     assert_eq!(vec![("c", 5.0, 5.02), ("d", 5.0, 5.02)], spans(&cut));
     let back = change_each(&cut, &["c", "d"], turned(true));
@@ -3611,25 +3609,35 @@ fn a_caption_longer_than_its_sound_ends_with_its_picture_on_a_ramp() {
 /// or pulled to where it plays something else.
 #[test]
 fn captions_go_with_a_sound_that_was_not_in_sync() {
-    for (end_s, captions, places) in [
+    let scene = |c: Clip, d: Clip, edges_s: &[f64]| {
+        let project = timeline(vec![vec![c], vec![d]], &[&["c", "d"]]);
+        captioned(project, &[("d", edges_s)])
+    };
+    let c = || playing("c", ClipType::Video, "m1", 5.0, 10.0, 2.0);
+    let d = |start_s, end_s| playing("d", ClipType::Audio, "m1", start_s, end_s, start_s - 3.0);
+    let runs_on = scene(c(), d(5.0, 12.0), &[5.0, 9.0, 11.0, 12.0]);
+    let leads = scene(c(), d(3.0, 10.0), &[3.0, 4.0, 6.0, 10.0]);
+    let trimmed = scene(c(), d(5.0, 9.5), &[9.0, 10.0]);
+    for (project, reverse, places) in [
         (
-            12.0,
-            &[5.0, 9.0, 11.0, 12.0][..],
+            runs_on,
+            false,
             &[("d-1", 5.0, 7.0), ("d-2", 7.0, 8.0), ("d-3", 8.0, 8.5)][..],
         ),
-        (9.5, &[9.0, 10.0], &[("d-1", 7.0, 7.5)]),
+        (
+            at_speed(&leads, &["c", "d"], reversed()),
+            true,
+            &[("d-3", 5.0, 7.0), ("d-2", 7.0, 8.0), ("d-1", 8.0, 8.5)],
+        ),
+        (trimmed, false, &[("d-1", 7.0, 7.5)]),
     ] {
-        let project = timeline(
-            vec![
-                vec![picture("c", "m1", 5.0, 10.0)],
-                vec![sound("d", "m1", 5.0, end_s)],
-            ],
-            &[&["c", "d"]],
-        );
-        let project = captioned(project, &[("d", captions)]);
-        let sound_only = at_speed(&project, &["d"], rate(2.0));
+        let fast = Speed {
+            reverse,
+            ..rate(2.0)
+        };
+        let sound_only = at_speed(&project, &["d"], fast.clone());
         assert_eq!(places, caption_spans(&sound_only));
-        let both = at_speed(&sound_only, &["c", "d"], rate(2.0));
+        let both = at_speed(&sound_only, &["c", "d"], fast);
         assert_eq!(places, caption_spans(&both));
         assert_in_sync(&both, "c", "d", 6 * SEC);
     }
