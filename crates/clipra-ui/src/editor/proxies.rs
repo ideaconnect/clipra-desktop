@@ -27,8 +27,9 @@ enum Outcome {
 }
 
 impl EditorVm {
-    /// Makes the proxies the project's videos need, each checked once per session, once its
-    /// original is there.
+    /// Makes the proxies the project's videos need, each checked once while the project is
+    /// open, once its original is there; again when the check was stopped, or the original was
+    /// gone by the time it failed.
     pub(crate) fn request_proxies(&mut self, ui: &Rc<Ui>) {
         let mode = ui.ctx.settings.borrow().proxies;
         if mode == ProxyMode::Off {
@@ -54,9 +55,15 @@ impl EditorVm {
                 .jobs
                 .add(format!("proxy {id}"), Priority::Background, move || {
                     let outcome = check_and_make(&source, &out, mode, &gpu, hw.as_deref(), &cancel);
+                    let again = not_tried(&outcome, &source, cancel.load(Ordering::Relaxed));
                     post(move |_| {
                         with_editor(|e, ui| {
                             e.proxies_making.remove(&id);
+                            // The next edit asks again. Not from here: a stopped job may
+                            // still hold its key, and `Jobs::add` would drop the request.
+                            if again {
+                                e.proxies_checked.remove(&id);
+                            }
                             match outcome {
                                 // Reversed clips' copies (#229) waited for the proxy.
                                 Outcome::NotNeeded => e.request_reversed(ui),
@@ -95,6 +102,12 @@ impl EditorVm {
     }
 }
 
+/// Whether a check that ended as `outcome` says nothing about its video: it was stopped (its
+/// project closed), or its file is gone by now.
+fn not_tried(outcome: &Outcome, source: &Path, stopped: bool) -> bool {
+    stopped || matches!(outcome, Outcome::Failed(_)) && !source.is_file()
+}
+
 /// Makes `source`'s proxy at `out` when `mode` asks for one: under Auto, when the GPU decodes it
 /// neither with Vulkan Video nor with VA-API (`HwDevice::decode_support`, asked here, off the UI
 /// thread, as it opens VA-API the first time).
@@ -128,5 +141,23 @@ fn check_and_make(
             Outcome::Made
         }
         Err(e) => Outcome::Failed(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_that_was_stopped_or_lost_its_file_is_not_a_try() {
+        let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let gone = there.with_file_name("gone.mp4");
+        let failed = Outcome::Failed("no".into());
+        assert!(not_tried(&failed, &gone, false));
+        assert!(not_tried(&failed, &there, true));
+        assert!(not_tried(&Outcome::NotNeeded, &there, true));
+        assert!(!not_tried(&failed, &there, false));
+        assert!(!not_tried(&Outcome::Made, &gone, false));
+        assert!(!not_tried(&Outcome::NotNeeded, &gone, false));
     }
 }
