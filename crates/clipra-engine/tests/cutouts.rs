@@ -333,6 +333,7 @@ fn a_media_that_failed_without_a_file_is_asked_for_once_its_original_is_back() {
             .prepare(&project.media[0], &original, &|| false)
             .is_err()
     );
+    assert!(!asks(&cutouts, &project));
     unreadable(&original);
     assert!(asks(&cutouts, &project));
     std::fs::remove_dir_all(cache.root()).ok();

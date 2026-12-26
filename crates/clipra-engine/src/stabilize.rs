@@ -1121,6 +1121,7 @@ mod tests {
     fn a_media_that_failed_without_a_file_is_asked_for_once_its_original_is_back() {
         let (root, stabilizer, project, original) = one_clip("put-back");
         assert!(!stabilizer.prepare(&project.media[0], &|| false));
+        assert!(!asks(&stabilizer, &project));
         unreadable(&original);
         assert!(asks(&stabilizer, &project));
         std::fs::remove_dir_all(root).ok();
