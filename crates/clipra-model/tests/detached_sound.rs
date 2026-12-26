@@ -4074,6 +4074,28 @@ fn a_voice_over_in_parts_takes_its_captions_along() {
     );
 }
 
+/// The voice-over "v" is linked with the picture it is spoken over, which is from another file. That
+/// makes it no sound of the picture: its own captions still go with it.
+#[test]
+fn a_voice_over_under_a_picture_takes_its_captions_along() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("c", "m2", 5.0, 10.0)],
+            vec![sound("b", "m1", 0.0, 5.0), sound("v", "m3", 5.0, 10.0)],
+        ],
+        &[&["a", "b"], &["c", "v"]],
+    );
+    assert_same_in_one_group(
+        &captioned(
+            project,
+            &[("a", &[0.0, 2.0, 5.0]), ("v", &[5.0, 7.0, 10.0])],
+        ),
+        &[&["v"], &["c", "v"], &["a", "b"]],
+        &[reversed(), rate(2.0)],
+        "voice-over",
+    );
+}
+
 /// "d" plays the media of "c" 0.7 s later, so neither plays over the middle of the other. There is
 /// no other picture it could belong to.
 #[test]
