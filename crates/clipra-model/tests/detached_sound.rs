@@ -2793,3 +2793,347 @@ fn a_part_past_the_end_of_a_short_clips_media_is_not_turned_round() {
     assert_eq!(2, media.len());
     assert!(media.iter().all(|(from, to)| from < to), "{media:?}");
 }
+
+// Captions go where their words play, and never refuse a change or part two pictures that the clips
+// alone would keep together (#283).
+
+/// `project` with one more layer that holds the captions of `sources`, each linked to its source:
+/// one between every two times of `edges_s`, "a-1" and so on.
+fn captioned(mut project: Project, sources: &[(&str, &[f64])]) -> Project {
+    let us = |s: f64| (s * SEC as f64).round() as i64;
+    let mut captions = Vec::new();
+    for (source, edges_s) in sources {
+        let mut clip_ids = vec![source.to_string()];
+        for (i, edges) in edges_s.windows(2).enumerate() {
+            let id = format!("{source}-{}", i + 1);
+            captions.push(caption_clip(&id, us(edges[0]), us(edges[1])));
+            clip_ids.push(id);
+        }
+        project.links.push(Arc::new(LinkGroup {
+            id: format!("captions-{source}"),
+            clip_ids,
+        }));
+    }
+    project.layers.push(Layer {
+        clips: shared(captions),
+        ..Layer::new("captions")
+    });
+    project
+}
+
+/// `project` without its captions' layer.
+fn uncaptioned(mut project: Project) -> Project {
+    project.layers.pop();
+    project
+}
+
+/// The captions were made before the J cut, so the last one is longer than "b". "b" has no room to
+/// stay in sync, so nothing moves, and with "b" the captions would start before 0 s.
+#[test]
+fn a_caption_longer_than_its_sound_does_not_refuse_reverse() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 4.5),
+                playing("d", ClipType::Audio, "m2", 4.5, 10.0, 0.5),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    );
+    let project = captioned(project, &[("a", &[0.0, 2.0, 5.0])]);
+    let back = at_speed(&project, &["a", "b"], reversed());
+    assert_eq!(
+        vec![
+            ("a", 0.0, 5.0),
+            ("c", 5.0, 10.0),
+            ("b", 0.0, 4.5),
+            ("d", 4.5, 10.0),
+            ("a-2", 0.0, 3.0),
+            ("a-1", 3.0, 5.0),
+        ],
+        spans(&back)
+    );
+    assert_eq!(project, at_speed(&back, &["a", "b"], rate(1.0)));
+}
+
+/// The sound "d" plays both captions of "c", but it starts under "a": with it, one of them would
+/// land on the last caption of "a".
+#[test]
+fn a_caption_does_not_land_on_the_scene_in_front_at_reverse() {
+    let project = captioned(
+        interview(0.5),
+        &[("a", &[0.0, 2.0, 5.0]), ("c", &[5.0, 7.0, 10.0])],
+    );
+    let back = at_speed(&project, &["c", "d"], reversed());
+    assert_eq!(
+        spans(&uncaptioned(project.clone())),
+        spans(&uncaptioned(back.clone()))
+    );
+    assert_eq!(
+        vec![("c-2", 5.0, 8.0), ("c-1", 8.0, 10.0)],
+        spans(&back)[9..]
+    );
+    assert_eq!(project, at_speed(&back, &["c", "d"], rate(1.0)));
+}
+
+/// The picture "c" was trimmed after its captions were made. Its sound plays all of them, and has no
+/// room to move: they go with what is heard. That one of "a" is longer than "a", which has its sound
+/// in it, says nothing about them.
+#[test]
+fn a_caption_goes_with_what_is_heard_at_reverse() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 1.0, 5.0), picture("c", "m2", 5.5, 9.5)],
+            vec![sound("vo", "m3", 0.0, 5.5), sound("d", "m2", 5.5, 10.0)],
+        ],
+        &[&["c", "d"]],
+    );
+    let project = captioned(
+        project,
+        &[("a", &[1.0, 3.0, 5.2]), ("c", &[5.5, 7.0, 10.0])],
+    );
+    let back = at_speed(&project, &["a", "c", "d"], reversed());
+    assert_eq!(
+        vec![
+            ("a", 1.0, 5.0),
+            ("c", 5.5, 9.5),
+            ("vo", 0.0, 5.5),
+            ("d", 5.5, 10.0),
+            ("a-2", 0.8, 3.0),
+            ("a-1", 3.0, 5.0),
+            ("c-2", 5.5, 8.5),
+            ("c-1", 8.5, 10.0),
+        ],
+        spans(&back)
+    );
+}
+
+/// One caption of "c" sticks out of its picture and the other out of its sound. With the picture the
+/// first would land on the caption of "e".
+#[test]
+fn captions_go_with_their_sound_where_the_picture_has_no_place_for_them() {
+    let project = timeline(
+        vec![
+            vec![
+                playing("c", ClipType::Video, "m1", 5.0, 10.0, 1.0),
+                playing("e", ClipType::Video, "m2", 10.0, 15.0, 1.0),
+            ],
+            vec![
+                playing("d", ClipType::Audio, "m1", 4.5, 9.0, 0.5),
+                playing("f", ClipType::Audio, "m2", 9.0, 15.0, 0.0),
+            ],
+        ],
+        &[&["c", "d"], &["e", "f"]],
+    );
+    let mut project = captioned(
+        project,
+        &[("c", &[4.5, 5.5, 8.0, 9.5]), ("e", &[10.0, 12.0])],
+    );
+    project = without(&project, "c-2");
+    let back = at_speed(&project, &["c", "d"], reversed());
+    assert_eq!(
+        vec![
+            ("c", 5.0, 10.0),
+            ("e", 10.0, 15.0),
+            ("d", 4.5, 9.0),
+            ("f", 9.0, 15.0),
+            ("c-3", 4.0, 5.5),
+            ("c-1", 8.0, 9.0),
+            ("e-1", 10.0, 12.0),
+        ],
+        spans(&back)
+    );
+}
+
+/// A J cut and an L cut. Reversed with "f", the captions of "e" would stick out behind it, and with
+/// all three scenes forwards again they would have no place any more.
+#[test]
+fn scenes_reversed_one_by_one_go_forwards_together() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+                picture("e", "m3", 10.0, 15.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 4.5),
+                playing("d", ClipType::Audio, "m2", 4.5, 10.5, 0.5),
+                playing("f", ClipType::Audio, "m3", 10.5, 15.0, 0.5),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    );
+    let project = captioned(
+        project,
+        &[
+            ("a", &[0.0, 2.0, 5.0]),
+            ("c", &[5.0, 7.0, 10.0]),
+            ("e", &[10.0, 12.0, 15.0]),
+        ],
+    );
+    let mut back = project.clone();
+    for scene in [["a", "b"], ["c", "d"], ["e", "f"]] {
+        back = at_speed(&back, &scene, reversed());
+    }
+    assert_eq!(
+        vec![
+            ("a-2", 0.0, 3.0),
+            ("a-1", 3.0, 5.0),
+            ("c-2", 5.0, 8.0),
+            ("c-1", 8.0, 10.0),
+            ("e-2", 10.0, 13.0),
+            ("e-1", 13.0, 15.0),
+        ],
+        spans(&back)[6..]
+    );
+    let every_id = ["a", "b", "c", "d", "e", "f"].map(String::from);
+    let forwards = apply_and_check_inverse(all_at(&every_id, &rate(1.0)), &back);
+    assert_eq!(project, forwards);
+}
+
+/// At 1.5x the lengths of "a" and "c" times their speed are not their media: a caption that ends with
+/// its clip must not end a microsecond behind it.
+#[test]
+fn a_captioned_talk_at_a_speed_that_rounds_can_be_reversed() {
+    let project = timeline(
+        vec![vec![
+            picture("a", "m1", 0.0, 4.0),
+            picture("c", "m2", 4.0, 8.0),
+        ]],
+        &[],
+    );
+    let project = captioned(project, &[("a", &[0.0, 2.0, 4.0]), ("c", &[4.0, 6.0, 8.0])]);
+    let fast = at_speed(&project, &["a", "c"], rate(1.5));
+    let fast_back = Speed {
+        rate: 1.5,
+        ..reversed()
+    };
+    let back = at_speed(&fast, &["a", "c"], fast_back);
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.666667),
+            ("c", 2.666667, 5.333334),
+            ("a-2", 0.0, 1.333333),
+            ("a-1", 1.333333, 2.666667),
+            ("c-2", 2.666667, 4.0),
+            ("c-1", 4.0, 5.333334),
+        ],
+        spans(&back)
+    );
+    let fast = at_speed(&back, &["a", "c"], rate(1.5));
+    assert_eq!(
+        spans(&project),
+        spans(&at_speed(&fast, &["a", "c"], rate(1.0)))
+    );
+}
+
+/// At 0.25x a cut on a frame gives a part a microsecond more or less than its media plays.
+#[test]
+fn the_parts_of_a_captioned_clip_can_be_reversed() {
+    let project = timeline(vec![vec![picture("c", "m1", 0.0, 4.0)]], &[]);
+    let project = captioned(project, &[("c", &[0.0, 1.0, 4.0])]);
+    let slow = at_speed(&project, &["c"], rate(0.25));
+    let cut_us = 366_667;
+    let (split, _) = split_at(&slow, &["c"], cut_us);
+    let slow_back = Speed {
+        rate: 0.25,
+        ..reversed()
+    };
+    // The speed it has once more changes nothing either.
+    for (picked, speed) in [(&["c", "right"][..], slow_back), (&["c"], rate(0.25))] {
+        let edited = at_speed(&split, picked, speed);
+        assert_eq!(
+            spans(&uncaptioned(split.clone())),
+            spans(&uncaptioned(edited.clone()))
+        );
+        for caption in &edited.layers.last().unwrap().clips {
+            assert!(
+                caption.end_us() <= cut_us || caption.start_us >= cut_us,
+                "{:?}",
+                spans(&edited)
+            );
+        }
+    }
+}
+
+/// `picked` at 1.5x, with a transition on the cut of L1 at `cut_s`: it is still there, and every
+/// picture starts where the one in front of it ends.
+fn assert_end_to_end(project: &Project, cut_s: f64, picked: &[&str]) {
+    let picked: Vec<String> = picked.iter().map(|id| id.to_string()).collect();
+    let fast = all_at(&picked, &rate(1.5));
+    let fast = apply_and_check_inverse(fast, &dissolved(project, cut_s));
+    let pictures = &fast.layers[0].clips;
+    for pair in pictures.windows(2) {
+        assert_eq!(pair[0].end_us(), pair[1].start_us, "{:?}", spans(&fast));
+    }
+    let cuts: Vec<i64> = fast.transitions.iter().map(|t| t.cut_time_us).collect();
+    assert_eq!(vec![(cut_s * SEC as f64 / 1.5).round() as i64], cuts);
+}
+
+/// The captions were made on the sounds. The one of "b" must not end a microsecond inside "d".
+#[test]
+fn captions_do_not_part_the_pictures() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 2.0),
+                playing("c", ClipType::Video, "m2", 2.0, 4.0, 1.0),
+                picture("e", "m3", 4.0, 7.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 1.9),
+                playing("d", ClipType::Audio, "m2", 1.9, 4.0, 0.9),
+                sound("f", "m3", 4.0, 7.0),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    );
+    let captions: [(&str, &[f64]); 3] =
+        [("b", &[0.0, 1.9]), ("d", &[1.9, 4.0]), ("f", &[4.0, 7.0])];
+    let project = captioned(project, &captions);
+    assert_end_to_end(&project, 2.0, &["a", "b", "c", "d", "e", "f"]);
+}
+
+/// The captions were made on the pictures. The last one of "c" sticks out of "d", and counted from
+/// there it ends a microsecond inside "e".
+#[test]
+fn captions_longer_than_their_sound_do_not_part_the_pictures() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 4.0),
+                playing("c", ClipType::Video, "m2", 4.0, 7.0, 1.0),
+                picture("e", "m3", 7.0, 10.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 3.6),
+                playing("d", ClipType::Audio, "m2", 3.6, 6.5, 0.6),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    );
+    let captions: [(&str, &[f64]); 2] = [("c", &[4.0, 5.5, 7.0]), ("e", &[7.0, 10.0])];
+    let project = captioned(project, &captions);
+    assert_end_to_end(&project, 7.0, &["a", "b", "c", "d", "e"]);
+}
+
+/// Only "q" has a changed clip in front of it, so "c" below it doesn't say where they go.
+#[test]
+fn a_picture_that_is_not_led_does_not_lead() {
+    let project = timeline(
+        vec![
+            vec![picture("c", "m2", 5.0, 10.0)],
+            vec![picture("o", "m1", 0.0, 3.0), picture("q", "m3", 5.0, 8.0)],
+        ],
+        &[&["c", "q"]],
+    );
+    assert_eq!(
+        vec![("c", 3.5, 8.5), ("o", 0.0, 1.5), ("q", 3.5, 6.5)],
+        spans(&at_speed(&project, &["o"], rate(2.0)))
+    );
+}
