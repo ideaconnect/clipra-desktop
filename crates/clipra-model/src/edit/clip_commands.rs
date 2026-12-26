@@ -1107,7 +1107,7 @@ impl EditCommand for SetSpeed {
 ///    picture waits for its sound after all.
 /// 6. The captions said in the clips go where their words play now: with the sounds that change,
 ///    or with the pictures where that would refuse the edit (`pictures_first`). What of a caption
-///    is outside its sound goes with the picture the sound is in sync with (`retimed`).
+///    is outside its sound goes with the picture the sound is and stays in sync with (`retimed`).
 /// 7. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
@@ -1254,6 +1254,11 @@ fn with_speeds<'a>(
                 (!in_place).then(|| changed.clone())
             } else if let Some(source) = said_in.get(id) {
                 let with = stretches[source].with;
+                let with = if in_sync_throughout(by_id[with], by_id[source]) {
+                    with
+                } else {
+                    source
+                };
                 Some(retimed(
                     clip,
                     (by_id[source], &changed[source]),
@@ -1308,6 +1313,24 @@ fn sounds_in_sync<'a>(
 /// roundings make, and less than anybody notices.
 const IN_SYNC_US: i64 = 1_000;
 
+/// Whether `a` and `b` play `media_us` of their media at the same time.
+fn in_sync_at(media_us: i64, a: &Clip, b: &Clip) -> bool {
+    a.timeline_at(media_us)
+        .zip(b.timeline_at(media_us))
+        .is_some_and(|(a, b)| (a - b).abs() <= IN_SYNC_US)
+}
+
+/// Whether `a` and `b` play all the media they share at the same time: its first moment and its last
+/// one. Two clips that got a speed each, one after the other, do so at one moment only.
+fn in_sync_throughout(a: &Clip, b: &Clip) -> bool {
+    let (Some(of_a), Some(of_b)) = (&a.source, &b.source) else {
+        return false;
+    };
+    let from = of_a.in_point_us.max(of_b.in_point_us);
+    let to = of_a.out_point_us.min(of_b.out_point_us);
+    in_sync_at(from, a, b) && in_sync_at(to, a, b)
+}
+
 /// How `sound` stretches and stays in sync with `picture`, which gets to `new_picture` (#278), and
 /// the speed it plays at then; `None` when they are not in sync before, or `new_speed` of the sound
 /// is not the picture's.
@@ -1344,8 +1367,7 @@ fn stretch_in_sync<'a>(
     } else {
         seen.in_point_us.max(heard.in_point_us)
     };
-    let apart_us = picture.timeline_at(moment)? - sound.timeline_at(moment)?;
-    if apart_us.abs() > IN_SYNC_US {
+    if !in_sync_at(moment, picture, sound) {
         return None;
     }
     // The media the sound plays, in playing order from where the picture starts.
@@ -1528,7 +1550,8 @@ fn captions_said_in<'a>(
 
 /// `caption` with every word where the clip it is `said_in` plays the media it played under it
 /// (#148). `said_in` and `picture` are a clip before and after the change; `picture` is the one that
-/// a sound is in sync with ([`Stretch::with`]), or `said_in` once more.
+/// a sound is in sync with, before ([`in_sync_throughout`]) and after ([`Stretch::with`]), or
+/// `said_in` once more.
 ///
 /// A caption made before a J or L cut can be longer than its trimmed sound. What is outside the sound
 /// goes with the picture: that one still plays it, at a speed the sound's own end doesn't tell on a
