@@ -4191,3 +4191,55 @@ fn captions_of_a_sound_go_with_it_when_link_joins_two_scenes_after_a_j_cut() {
 fn a_sound_alone_takes_the_captions_along_that_only_it_is_linked_with() {
     assert_same_when_joined((4.5, 4.5), &[&["d"]]);
 }
+
+/// "c-1" sticks out of "d", so the captions go with their pictures. "a-2" runs on under "c" for 0.4 s,
+/// but "a" plays most of it.
+#[test]
+fn a_caption_that_runs_on_under_a_reversed_picture_stays_with_its_own() {
+    let captions: [(&str, &[f64]); 2] = [("a", &[0.0, 2.0, 5.4]), ("c", &[5.4, 7.0, 10.0])];
+    for second in SECOND_FILE {
+        assert_same_in_one_group(
+            &captioned(two_scenes(second, (5.5, 5.5)), &captions),
+            &[&["c", "d"]],
+            &[reversed()],
+            second,
+        );
+    }
+}
+
+/// Without another scene in the group the captions go with the sound, though "a" is linked with them
+/// too.
+#[test]
+fn a_sound_alone_takes_the_captions_of_a_single_scene_along() {
+    let scene = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0)],
+            vec![sound("b", "m1", 0.0, 5.0)],
+        ],
+        &[],
+    );
+    let project = in_one_group(captioned(scene, &[("a", &[0.0, 2.0, 5.0])]));
+    assert_eq!(
+        vec![("a-1", 0.0, 1.0), ("a-2", 1.0, 2.5)],
+        caption_spans(&at_speed(&project, &["b"], rate(2.0)))
+    );
+}
+
+/// "d" is what is left of the sound of "a", under B-roll "e" from the same file. Both pictures play
+/// all of it, and it plays over the middle of neither. It is still a sound of "a", so its caption
+/// stays with it when "a" changes alone.
+#[test]
+fn a_short_sound_under_two_pictures_of_its_file_keeps_its_caption() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 6.0)],
+            vec![playing("e", ClipType::Video, "m1", 1.0, 5.0, 20.0)],
+            vec![playing("d", ClipType::Audio, "m1", 1.5, 2.5, 1.5)],
+        ],
+        &[&["a", "d", "e"]],
+    );
+    let project = captioned(project, &[("a", &[1.5, 2.5])]);
+    let fast = at_speed(&project, &["a"], rate(2.0));
+    assert_eq!(3 * SEC, clip(&fast, "a").end_us());
+    assert_eq!(vec![("a-1", 1.5, 2.5)], caption_spans(&fast));
+}
