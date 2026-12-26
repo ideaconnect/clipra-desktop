@@ -125,7 +125,7 @@ impl Project {
     /// only when its picture is led: otherwise it would pull the picture forward.
     ///
     /// With `give_way`, a gap on another layer doesn't hold a picture back (#283). A picture
-    /// ([`is_picture`]) is led when a changed clip is in front of it on its own layer: that layer
+    /// ([`is_scene`]) is led when a changed clip is in front of it on its own layer: that layer
     /// says where it goes. The clips that rule 2 moves with it give way: they give up the gap in
     /// front of them, and only must not land on the clip there ([`Self::giving_way`]).
     pub(crate) fn ripple<'a>(
@@ -229,8 +229,8 @@ impl Project {
                 let furthest = if push.leaders.is_empty() {
                     Some(0)
                 } else {
-                    let led = push.leaders.iter().filter_map(|id| moves.get(id));
-                    led.max().copied()
+                    let known = push.leaders.iter().filter_map(|id| moves.get(id));
+                    known.max().copied()
                 };
                 let Some(by) = furthest.map(|us| us + push.more_us) else {
                     continue;
@@ -319,11 +319,11 @@ impl Project {
         for part in chains.iter().flatten() {
             let leading = part
                 .iter()
-                .filter(|c| is_picture(c) && led.contains(c.id.as_str()));
+                .filter(|c| is_scene(c) && led.contains(c.id.as_str()));
             let Some(lowest) = leading.map(|c| on(c)).min() else {
                 continue;
             };
-            let gives_way = |c: &&&'a Clip| !is_picture(c) || on(c) > lowest;
+            let gives_way = |c: &&&'a Clip| !is_scene(c) || on(c) > lowest;
             giving_way.extend(part.iter().filter(gives_way).map(|c| c.id.as_str()));
         }
         giving_way
@@ -516,7 +516,7 @@ fn plays_after(clip: &Clip, other: &Clip) -> bool {
 
 /// Whether `clip` is a scene of its own: a video, a photo or a text card. The sounds, titles and
 /// captions linked to it go where it goes (#283).
-pub(crate) fn is_picture(clip: &Clip) -> bool {
+pub(crate) fn is_scene(clip: &Clip) -> bool {
     matches!(
         clip.r#type,
         ClipType::Video | ClipType::Photo | ClipType::TextCard

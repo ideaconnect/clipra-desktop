@@ -17,7 +17,7 @@ use crate::clip::{
 };
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
-use crate::edit::links::{Stretch, id_set, is_picture};
+use crate::edit::links::{Stretch, id_set, is_scene};
 use crate::kotlin::{coerce_in, round_to_long};
 use crate::project::{CaptionOptions, MediaKind, Project, Transcript, Word};
 use crate::speed_curve::SpeedCurve;
@@ -1176,7 +1176,7 @@ impl EditCommand for SetSpeeds {
 fn pictures_stay(before: &Project, after: &Project) -> bool {
     let after = after.clips_by_id();
     let mut clips = before.layers.iter().flat_map(|l| &l.clips);
-    clips.all(|c| !is_picture(c) || after[c.id.as_str()].start_us == c.start_us)
+    clips.all(|c| !is_scene(c) || after[c.id.as_str()].start_us == c.start_us)
 }
 
 /// `project` with the clips of `changed`, which have their new speeds already, as long as
