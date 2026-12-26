@@ -33,6 +33,7 @@ use clipra_model::stabilizing::CameraStep;
 use clipra_model::{ClipType, MediaAsset, MediaKind, Project};
 
 use crate::cache::MediaCache;
+use crate::failed_media::FailedMedia;
 use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
 use crate::motion::{Gray, Motion, MotionEstimator, Prepared};
@@ -568,7 +569,7 @@ pub fn cached(file: &Path) -> Option<Arc<CameraMotion>> {
 #[derive(Default)]
 struct State {
     working: HashMap<String, f32>,
-    failed: HashSet<String>,
+    failed: FailedMedia<()>,
     locks: HashMap<String, Arc<Mutex<()>>>,
     stops: HashMap<String, Arc<AtomicBool>>,
 }
@@ -602,9 +603,10 @@ impl Stabilizer {
         self.state.lock().unwrap().working.clone()
     }
 
-    /// The media whose analysis failed since the app started.
+    /// The media whose analysis failed since the app started. [`Self::request_all`] asks for
+    /// one again once there is another file to read.
     pub fn failed(&self) -> HashSet<String> {
-        self.state.lock().unwrap().failed.clone()
+        self.state.lock().unwrap().failed.ids()
     }
 
     /// The camera motion of `media_id`, once it is known.
@@ -622,7 +624,7 @@ impl Stabilizer {
         let stop = Arc::new(AtomicBool::new(false));
         let earlier = {
             let mut state = self.state.lock().unwrap();
-            state.failed.remove(&id);
+            state.failed.forget(&id);
             state.stops.insert(id.clone(), stop.clone())
         };
         let this = self.clone();
@@ -650,19 +652,20 @@ impl Stabilizer {
 
     /// Requests the analysis of every stabilized video clip's media that has no camera motion,
     /// such as after the cache was cleared or for a project from the phone (mobile `requestAll`,
-    /// #156); the editor asks when a project opens and with every change. A media whose analysis
-    /// failed is left until it is asked for again (Retry), and one with neither a proxy nor its
-    /// original until it is relinked. The media asked for, queued now or already: the ones the
-    /// editor follows.
+    /// #156); the editor asks when a project opens and with every change. A media with neither a
+    /// proxy nor its original waits for one. A media whose analysis failed is left while the
+    /// file to read is still the one that was tried, unless it is asked for again (Retry). The
+    /// media asked for, queued now or already: the ones the editor follows.
     pub fn request_all(self: &Arc<Self>, jobs: &Jobs, project: &Project) -> Vec<String> {
-        let failed = self.failed();
         let mut asked = Vec::new();
         for asset in steadied_media(project) {
-            if asset.kind != MediaKind::Video
-                || failed.contains(&asset.id)
-                || self.cache.stabilize(&asset.id).exists()
-                || self.source(asset).is_none()
-            {
+            if asset.kind != MediaKind::Video || self.cache.stabilize(&asset.id).exists() {
+                continue;
+            }
+            let Some(file) = self.source(asset) else {
+                continue;
+            };
+            if self.state.lock().unwrap().failed.holds(&asset.id, &file) {
                 continue;
             }
             self.request(jobs, asset);
@@ -696,10 +699,13 @@ impl Stabilizer {
         let _one_at_a_time = lock.lock().unwrap();
         let file = self.cache.stabilize(&asset.id);
         if file.exists() {
+            self.state.lock().unwrap().failed.forget(&asset.id);
             return true;
         }
+        // Looked up before the attempt: a proxy made during it has not been tried.
+        let source = self.source(asset);
         self.set_progress(&asset.id, Some(0.0));
-        let done = self.analyse(asset, stopped);
+        let done = self.analyse(asset, source.as_deref(), stopped);
         self.set_progress(&asset.id, None);
         let written = match done {
             Ok(Some(analysis)) => write(&file, &analysis.motion).map_err(MediaError::from),
@@ -707,11 +713,14 @@ impl Stabilizer {
             Err(e) => Err(e),
         };
         match written {
-            Ok(()) => true,
+            Ok(()) => {
+                self.state.lock().unwrap().failed.forget(&asset.id);
+                true
+            }
             Err(e) => {
                 log::warn!("stabilize {}: {e}", asset.id);
                 if !stopped() {
-                    self.state.lock().unwrap().failed.insert(asset.id.clone());
+                    self.state.lock().unwrap().failed.add(&asset.id, (), source);
                 }
                 false
             }
@@ -737,28 +746,27 @@ impl Stabilizer {
         };
     }
 
-    /// The analysis of `asset` from its proxy, or its original: on the GPU, or on the CPU when
-    /// there is none or the GPU failed.
+    /// The analysis of `asset` from `source`, its proxy or its original ([`Self::source`]): on
+    /// the GPU, or on the CPU when there is none or the GPU failed.
     fn analyse(
         &self,
         asset: &MediaAsset,
+        source: Option<&Path>,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Option<Analysis>, MediaError> {
-        let source = self
-            .source(asset)
-            .ok_or_else(|| unsupported("the media is missing"))?;
+        let source = source.ok_or_else(|| unsupported("the media is missing"))?;
         let mut progress = |p: f32| self.set_progress(&asset.id, Some(p));
         if let Some(gpu) = &self.gpu {
             let device = Device::Gpu {
                 gpu,
                 hw: self.hw.as_deref(),
             };
-            match analyse(&source, device, &mut progress, stopped) {
+            match analyse(source, device, &mut progress, stopped) {
                 Ok(done) => return Ok(done),
                 Err(e) => log::warn!("stabilize {} on the GPU: {e}; on the CPU", asset.id),
             }
         }
-        analyse(&source, Device::Cpu, &mut progress, stopped)
+        analyse(source, Device::Cpu, &mut progress, stopped)
     }
 }
 
@@ -1052,6 +1060,157 @@ mod tests {
         assert_eq!(jobs.pending(), 0);
         assert!(stabilizer.request(&jobs, &project.media[0]));
         jobs.wait_idle();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A stabilizer with a fresh cache, a project with one stabilized clip of the media "m",
+    /// and the path of its original, not written yet.
+    fn one_clip(name: &str) -> (PathBuf, Arc<Stabilizer>, Project, PathBuf) {
+        let (root, stabilizer) = scratch(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let original = root.join("m.mp4");
+        let mut media = video("m");
+        media.uri = crate::import::file_uri(&original);
+        let project = Project {
+            media: vec![media],
+            layers: vec![Layer {
+                clips: vec![Arc::new(clip("c", "m", ClipType::Video, true))],
+                ..Layer::new("L1")
+            }],
+            ..Project::new("p", "One clip")
+        };
+        (root, Arc::new(stabilizer), project, original)
+    }
+
+    /// Writes a file that is no video to `path`: an analysis of it fails.
+    fn unreadable(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not a video").unwrap();
+    }
+
+    /// Whether an edit asks for the analysis of "m". The only worker is held, and the job is
+    /// taken out again unrun; asking has forgotten the failure by then.
+    fn asks(stabilizer: &Arc<Stabilizer>, project: &Project) -> bool {
+        let jobs = Jobs::new(1);
+        let (hold, held) = mpsc::channel::<()>();
+        jobs.add("hold", Priority::Now, move || {
+            held.recv().ok();
+        });
+        let asked = !stabilizer.request_all(&jobs, project).is_empty();
+        assert_eq!(jobs.remove("stabilize-m"), asked);
+        hold.send(()).unwrap();
+        jobs.wait_idle();
+        asked
+    }
+
+    #[test]
+    fn a_media_that_failed_without_a_file_is_asked_for_after_a_relink() {
+        let (root, stabilizer, mut project, _) = one_clip("relinked");
+        assert!(!stabilizer.prepare(&project.media[0], &|| false));
+        assert!(!asks(&stabilizer, &project));
+
+        // The same file in its new place, under the same id.
+        let moved = root.join("moved.mp4");
+        unreadable(&moved);
+        project.media[0].uri = crate::import::file_uri(&moved);
+        assert!(asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_media_that_failed_without_a_file_is_asked_for_once_its_original_is_back() {
+        let (root, stabilizer, project, original) = one_clip("put-back");
+        assert!(!stabilizer.prepare(&project.media[0], &|| false));
+        assert!(!asks(&stabilizer, &project));
+        unreadable(&original);
+        assert!(asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_failed_original_is_read_again_only_as_a_proxy() {
+        let (root, stabilizer, project, original) = one_clip("proxy-since");
+        unreadable(&original);
+        assert!(!stabilizer.prepare(&project.media[0], &|| false));
+        assert!(!asks(&stabilizer, &project));
+        unreadable(&stabilizer.cache.proxy("m"));
+        assert!(asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_proxy_that_failed_is_not_read_again() {
+        let (root, stabilizer, project, _) = one_clip("bad-proxy");
+        unreadable(&stabilizer.cache.proxy("m"));
+        assert!(!stabilizer.prepare(&project.media[0], &|| false));
+        assert!(!asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    // For a file that is no video the stop check is asked once, after the read has failed:
+    // the two tests below change the files there, during the attempt.
+
+    #[test]
+    fn a_proxy_made_during_a_failed_analysis_is_asked_for() {
+        let (root, stabilizer, project, original) = one_clip("proxy-meanwhile");
+        unreadable(&original);
+        let proxy = stabilizer.cache.proxy("m");
+        assert!(!stabilizer.prepare(&project.media[0], &|| {
+            unreadable(&proxy);
+            false
+        }));
+        assert!(asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_file_gone_when_its_analysis_fails_is_asked_for_once_it_is_back() {
+        let (root, stabilizer, project, original) = one_clip("unplugged");
+        unreadable(&original);
+        assert!(!stabilizer.prepare(&project.media[0], &|| {
+            std::fs::remove_file(&original).ok();
+            false
+        }));
+        assert!(!asks(&stabilizer, &project));
+        unreadable(&original);
+        assert!(asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_analysis_that_works_after_a_failure_clears_it() {
+        let (root, stabilizer, project, original) = one_clip("works-after");
+        unreadable(&original);
+        assert!(!stabilizer.prepare(&project.media[0], &|| false));
+        assert_eq!(ids(stabilizer.failed()), ["m"]);
+
+        let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/small-h264.mp4");
+        std::fs::copy(video, &original).unwrap();
+        assert!(stabilizer.prepare(&project.media[0], &|| false));
+        assert!(stabilizer.failed().is_empty());
+
+        std::fs::remove_file(stabilizer.cache.stabilize("m")).unwrap();
+        assert!(asks(&stabilizer, &project));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_motion_found_there_clears_a_failure() {
+        let (root, stabilizer, project, original) = one_clip("found-there");
+        unreadable(&original);
+        assert!(!stabilizer.prepare(&project.media[0], &|| false));
+
+        // Made in another process, as by `clipra --mcp`.
+        let motion = CameraMotion {
+            aspect: 1.0,
+            steps: Vec::new(),
+        };
+        write(&stabilizer.cache.stabilize("m"), &motion).unwrap();
+        assert!(stabilizer.prepare(&project.media[0], &|| false));
+        assert!(stabilizer.failed().is_empty());
+
+        std::fs::remove_file(stabilizer.cache.stabilize("m")).unwrap();
+        assert!(asks(&stabilizer, &project));
         std::fs::remove_dir_all(root).ok();
     }
 }

@@ -25,6 +25,7 @@ use thiserror::Error;
 
 use crate::cache::MediaCache;
 use crate::cutout_file::{MaskFile, MaskWriter};
+use crate::failed_media::FailedMedia;
 use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
 use crate::render::media::MASK_SIZE;
@@ -73,7 +74,7 @@ pub struct Cutouts {
     working: Mutex<HashMap<String, f32>>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     stops: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    failed: Mutex<HashMap<String, CutoutFailure>>,
+    failed: Mutex<FailedMedia<CutoutFailure>>,
 }
 
 impl Cutouts {
@@ -86,14 +87,14 @@ impl Cutouts {
             working: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
             stops: Mutex::new(HashMap::new()),
-            failed: Mutex::new(HashMap::new()),
+            failed: Mutex::default(),
         }
     }
 
     /// Why the masks of `media_id` could not be made, since the app started; asking for them
-    /// again forgets it.
+    /// again forgets it, and so does an attempt that works.
     pub fn failure(&self, media_id: &str) -> Option<CutoutFailure> {
-        self.failed.lock().unwrap().get(media_id).copied()
+        self.failed.lock().unwrap().why(media_id)
     }
 
     /// The masks of `media_id`, once they are made.
@@ -112,7 +113,7 @@ impl Cutouts {
         if self.cache.cutout(&asset.id).exists() {
             return false;
         }
-        self.failed.lock().unwrap().remove(&asset.id);
+        self.failed.lock().unwrap().forget(&asset.id);
         // One flag per media, shared by its job whether it is new or already queued; asking
         // again takes back a cancel.
         let stop = self
@@ -136,8 +137,9 @@ impl Cutouts {
     }
 
     /// Makes the masks of every clip with a person cutout that has none, such as after the
-    /// cache was cleared (mobile `requestAll`). A chroma key (#51) needs none, and media whose
-    /// masks failed are left until they are asked for again.
+    /// cache was cleared (mobile `requestAll`). A chroma key (#51) needs none, and a media with
+    /// neither a proxy nor its original waits for one. A media whose masks failed is left while
+    /// the file to read is still the one that was tried, unless it is asked for again.
     pub fn request_all(self: &Arc<Self>, jobs: &Jobs, project: &Project) {
         for clip in project.layers.iter().flat_map(|l| &l.clips) {
             if clip.cutout.as_ref().is_none_or(|c| c.key.is_some()) {
@@ -150,12 +152,15 @@ impl Cutouts {
             else {
                 continue;
             };
-            if self.failure(&asset.id).is_some() {
+            // A media with a proxy needs no original, nor even a path to one.
+            let path = uri_path(&asset.uri).unwrap_or_default();
+            let Some(file) = self.source(asset, &path) else {
+                continue;
+            };
+            if self.failed.lock().unwrap().holds(&asset.id, &file) {
                 continue;
             }
-            if let Some(path) = uri_path(&asset.uri).filter(|p| p.is_file()) {
-                self.request(jobs, asset, path);
-            }
+            self.request(jobs, asset, path);
         }
     }
 
@@ -185,10 +190,13 @@ impl Cutouts {
         let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
         let target = self.cache.cutout(&asset.id);
         if target.exists() {
+            self.failed.lock().unwrap().forget(&asset.id);
             return Ok(true);
         }
+        // Looked up before the attempt: a proxy made during it has not been tried.
+        let source = self.source(asset, path);
         self.working.lock().unwrap().insert(asset.id.clone(), 0.0);
-        let result = self.make(asset, path, &target, stopped);
+        let result = self.make(asset, source.as_deref(), &target, stopped);
         // Stopped is not a failure; a media without a single frame is.
         let failure = match &result {
             Err(e) => Some(e.failure()),
@@ -196,30 +204,41 @@ impl Cutouts {
             Ok(_) => None,
         };
         if let Some(failure) = failure {
-            self.failed
-                .lock()
-                .unwrap()
-                .insert(asset.id.clone(), failure);
+            self.failed.lock().unwrap().add(&asset.id, failure, source);
+        } else if matches!(result, Ok(true)) {
+            self.failed.lock().unwrap().forget(&asset.id);
         }
         self.working.lock().unwrap().remove(&asset.id);
         result
     }
 
+    /// The file the masks of `asset` are made from: a video's proxy, or `path`, its original;
+    /// `None` when neither is there.
+    fn source(&self, asset: &MediaAsset, path: &Path) -> Option<PathBuf> {
+        if asset.kind == MediaKind::Video {
+            let proxy = self.cache.proxy(&asset.id);
+            if proxy.is_file() {
+                return Some(proxy);
+            }
+        }
+        Some(path.to_path_buf()).filter(|p| p.is_file())
+    }
+
     fn make(
         &self,
         asset: &MediaAsset,
-        path: &Path,
+        source: Option<&Path>,
         target: &Path,
         stopped: &dyn Fn() -> bool,
     ) -> Result<bool, CutoutError> {
         let mut maker = MaskMaker::new(SelfieSegmenter::new(self.options)?);
+        // After the model, so that a machine without ONNX Runtime says that and not this.
+        let source = source.ok_or_else(|| CutoutError::Picture("the media is missing".into()))?;
         let mut writer = MaskWriter::create(target)?;
         let done = if asset.kind == MediaKind::Photo {
-            photo(path, &mut maker, &mut writer)
+            photo(source, &mut maker, &mut writer)
         } else {
-            let proxy = self.cache.proxy(&asset.id);
-            let file = if proxy.is_file() { &proxy } else { path };
-            self.video(&asset.id, file, &mut maker, &mut writer, stopped)
+            self.video(&asset.id, source, &mut maker, &mut writer, stopped)
         };
         match done {
             Ok(true) => {
