@@ -1439,8 +1439,8 @@ fn a_part_on_top_that_changes_too_refuses_the_speed_of_every_clip() {
     );
 }
 
-/// A ramp runs over the length of each clip, so the picture of an L cut and its longer sound play a
-/// word at different times: the caption goes with the sound.
+/// With a ramp each, the picture of an L cut and its longer sound play a word at different times: the
+/// caption goes with the sound.
 #[test]
 fn a_caption_goes_with_the_sound_where_the_picture_plays_its_words_elsewhere() {
     let project = timeline(
@@ -1451,7 +1451,7 @@ fn a_caption_goes_with_the_sound_where_the_picture_plays_its_words_elsewhere() {
         ],
         &[&["a", "k"], &["a", "b"]],
     );
-    let ramped = at_speed(&project, &["a", "b"], ramp("hero"));
+    let ramped = apply_and_check_inverse(hero_and_montage("a", "b"), &project);
     let said = |id| {
         let source = clip(&ramped, id);
         (source.timeline_at(SEC), source.timeline_at(3 * SEC))
@@ -1846,16 +1846,393 @@ fn a_sound_goes_with_the_picture_it_plays_under_longest() {
     );
 }
 
-/// A ramp runs over the length of each clip, so only one moment can be in sync: the end they
-/// share (#282).
-#[test]
-fn a_j_cut_with_a_ramp_ends_together() {
-    for name in ["hero", "montage", "bullet", "flash_in"] {
-        let ramped = at_speed(&scene(4.5), &["c", "d"], ramp(name));
-        let (c, d) = (clip(&ramped, "c"), clip(&ramped, "d"));
-        assert_eq!(5 * SEC, c.start_us, "{name}");
-        assert_eq!(c.end_us(), d.end_us(), "{name}");
+// A ramp stays the picture's own, and its sound goes on with it on both sides (#282).
+
+const RAMPS: [&str; 6] = [
+    "montage",
+    "hero",
+    "bullet",
+    "flash_in",
+    "flash_out",
+    SpeedCurve::CUSTOM,
+];
+
+/// The picture "c" (5-10 s) and its sound "d", in sync, from `start_s` to `end_s`.
+fn cut_apart(start_s: f64, end_s: f64) -> Project {
+    let c = playing("c", ClipType::Video, "m1", 5.0, 10.0, 11.0);
+    let d = playing("d", ClipType::Audio, "m1", start_s, end_s, start_s + 6.0);
+    timeline(vec![vec![c], vec![d]], &[&["c", "d"]])
+}
+
+/// The sound of [`cut_apart`] sticking out of its picture or trimmed inside it: at its start, at its
+/// end and at both.
+const CUTS: [(f64, f64); 6] = [
+    (4.5, 10.0),
+    (5.0, 10.5),
+    (5.5, 10.0),
+    (5.0, 9.5),
+    (4.5, 10.5),
+    (5.5, 9.5),
+];
+
+/// `picture_id` and `sound_id` play all the media they share at the same time, to 5 us.
+fn assert_one_ramp(project: &Project, picture_id: &str, sound_id: &str, what: &str) {
+    let (picture, sound) = (clip(project, picture_id), clip(project, sound_id));
+    let media = |clip: &Clip| {
+        let media = clip.source.as_ref().unwrap();
+        (media.in_point_us, media.out_point_us)
+    };
+    let from = media(picture).0.max(media(sound).0);
+    let to = media(picture).1.min(media(sound).1);
+    assert!(from < to, "{what}");
+    for i in 0..=40 {
+        let at_us = from + (to - from) * i / 40;
+        let off_us = picture.timeline_at(at_us).unwrap() - sound.timeline_at(at_us).unwrap();
+        assert!(off_us.abs() <= 5, "{what}: {off_us} us off at {at_us}");
     }
+}
+
+/// `clip_ids`, each with the speed that `change` makes of its own, as the Speed tab changes them.
+fn change_each(project: &Project, clip_ids: &[&str], change: impl Fn(&Speed) -> Speed) -> Project {
+    let speeds = clip_ids
+        .iter()
+        .map(|id| (id.to_string(), change(&clip(project, id).speed)));
+    apply_and_check_inverse(SetSpeeds::new(speeds.collect()), project)
+}
+
+/// One of a Custom ramp's three speeds, for [`change_each`].
+fn slider(index: usize, value: f32) -> impl Fn(&Speed) -> Speed {
+    move |own| {
+        let mut custom = own.custom.clone();
+        custom.get_or_insert(SpeedCurve::CUSTOM_DEFAULT.to_vec())[index] = value;
+        Speed {
+            custom,
+            ..own.clone()
+        }
+    }
+}
+
+/// Reverse switched on or off, for [`change_each`].
+fn turned(reverse: bool) -> impl Fn(&Speed) -> Speed {
+    move |own| Speed {
+        reverse,
+        ..own.clone()
+    }
+}
+
+/// Two ramps, so the picture and the sound come apart.
+fn hero_and_montage(picture_id: &str, sound_id: &str) -> SetSpeeds {
+    SetSpeeds::new(vec![
+        (picture_id.into(), ramp("hero")),
+        (sound_id.into(), ramp("montage")),
+    ])
+}
+
+/// The picture gets what it gets alone, and plays every moment with its sound.
+#[test]
+fn a_sound_takes_the_ramp_of_its_picture() {
+    for (start_s, end_s) in CUTS {
+        for name in RAMPS {
+            let what = format!("{start_s} to {end_s}, {name}");
+            let project = cut_apart(start_s, end_s);
+            let ramped = at_speed(&project, &["c", "d"], ramp(name));
+            assert_one_ramp(&ramped, "c", "d", &what);
+            let alone = SetSpeed::new("c", ramp(name)).apply(&project).unwrap();
+            assert_eq!(clip(&alone, "c"), clip(&ramped, "c"), "{what}");
+            if end_s == 10.0 {
+                let end = |id| clip(&ramped, id).end_us();
+                assert_eq!(end("c"), end("d"), "{what}");
+            }
+        }
+    }
+    assert_eq!(
+        vec![("c", 5.0, 12.11206), ("d", 4.5, 12.11206)],
+        spans(&at_speed(&cut_apart(4.5, 10.0), &["c", "d"], ramp("hero")))
+    );
+}
+
+/// Beside its picture a sound plays at the first and at the last speed of the ramp. The slow motion
+/// stays in the picture, however long the sound is.
+#[test]
+fn a_ramp_goes_on_beside_its_picture() {
+    let c = playing("c", ClipType::Video, "m1", 5.0, 7.0, 11.0);
+    let d = playing("d", ClipType::Audio, "m1", 4.0, 20.0, 10.0);
+    let project = timeline(vec![vec![c], vec![d]], &[&["c", "d"]]);
+    for (name, lead_us, tail_us) in [
+        ("hero", SEC, 13 * SEC),
+        ("flash_in", SEC / 4, 13 * SEC),
+        ("flash_out", SEC, 13 * SEC / 4),
+    ] {
+        let ramped = at_speed(&project, &["c", "d"], ramp(name));
+        let (c, d) = (clip(&ramped, "c"), clip(&ramped, "d"));
+        assert_eq!(
+            (lead_us, tail_us),
+            (c.start_us - d.start_us, d.end_us() - c.end_us()),
+            "{name}"
+        );
+        assert_one_ramp(&ramped, "c", "d", name);
+        let alone = SetSpeed::new("c", ramp(name)).apply(&project).unwrap();
+        assert_eq!(clip(&alone, "c"), c, "{name}");
+    }
+}
+
+/// Each change takes the clips from where the one before it left them: the sound's part of the ramp
+/// is counted again, also for the other end of it after Reverse.
+#[test]
+fn a_ramp_changed_in_turn_stays_the_pictures() {
+    type Change = Box<dyn Fn(&Speed) -> Speed>;
+    let flash_in = |own: &Speed| Speed {
+        reverse: own.reverse,
+        ..ramp("flash_in")
+    };
+    let changes: [(&str, Change); 8] = [
+        ("custom", Box::new(|_| ramp(SpeedCurve::CUSTOM))),
+        ("start 3x", Box::new(slider(0, 3.0))),
+        ("reversed", Box::new(turned(true))),
+        ("middle 0.25x", Box::new(slider(1, 0.25))),
+        ("end 2x", Box::new(slider(2, 2.0))),
+        ("flash in", Box::new(flash_in)),
+        ("forwards", Box::new(turned(false))),
+        ("hero", Box::new(|_| ramp("hero"))),
+    ];
+    for (start_s, end_s) in CUTS {
+        let project = cut_apart(start_s, end_s);
+        let mut now = project.clone();
+        for (name, change) in &changes {
+            now = change_each(&now, &["c", "d"], change);
+            assert_one_ramp(&now, "c", "d", &format!("{start_s} to {end_s}, {name}"));
+        }
+        assert_eq!(now, at_speed(&now, &["c", "d"], ramp("hero")), "once more");
+        let back = at_speed(&now, &["c", "d"], rate(1.0));
+        assert_eq!(spans(&project), spans(&back));
+    }
+}
+
+/// What the sound led by lasts half a second at the end of Flash in, not an eighth at its start. The
+/// picture keeps its place and its length.
+#[test]
+fn a_lead_plays_at_the_other_end_of_a_reversed_ramp() {
+    let ramped = at_speed(&cut_apart(4.5, 10.0), &["c", "d"], ramp("flash_in"));
+    let back = change_each(&ramped, &["c", "d"], turned(true));
+    let place = |project, id| {
+        let clip = clip(project, id);
+        (clip.start_us, clip.end_us())
+    };
+    let (start, end) = place(&ramped, "c");
+    assert_eq!((start - SEC / 8, end), place(&ramped, "d"));
+    assert_eq!((start, end), place(&back, "c"));
+    assert_eq!((start, end + SEC / 2), place(&back, "d"));
+    assert_one_ramp(&back, "c", "d", "reversed");
+    assert_eq!(ramped, change_each(&back, &["c", "d"], turned(false)));
+}
+
+/// Reversed, the lead of "d" needs room behind it, where "f" is: "e" would have to wait, so nothing
+/// moves, and "d" keeps its own part of the ramp with its length.
+#[test]
+fn a_reversed_ramp_moves_no_picture() {
+    let project = without(&interview(0.5), "title");
+    let ramped = at_speed(&project, &["a", "b", "c", "d"], ramp("flash_in"));
+    let back = change_each(&ramped, &["c", "d"], turned(true));
+    assert_eq!(spans(&ramped), spans(&back));
+    let part = |project| {
+        let speed = &clip(project, "d").speed;
+        (speed.ramp_from, speed.ramp_to)
+    };
+    assert_eq!((-0.1, 1.0), part(&ramped));
+    assert_eq!(part(&ramped), part(&back));
+    assert_eq!(ramped, change_each(&back, &["c", "d"], turned(false)));
+}
+
+/// Each part of a split sound plays its own part of the ramp, and they still meet.
+#[test]
+fn the_parts_of_a_split_sound_play_one_ramp() {
+    let project = timeline(
+        vec![
+            vec![playing("c", ClipType::Video, "m1", 5.0, 10.0, 11.0)],
+            vec![
+                playing("d1", ClipType::Audio, "m1", 4.5, 7.0, 10.5),
+                playing("d2", ClipType::Audio, "m1", 7.0, 10.0, 13.0),
+            ],
+        ],
+        &[&["c", "d1", "d2"]],
+    );
+    for name in RAMPS {
+        let ramped = at_speed(&project, &["c", "d1", "d2"], ramp(name));
+        assert_one_ramp(&ramped, "c", "d1", name);
+        assert_one_ramp(&ramped, "c", "d2", name);
+        let (d1, d2) = (clip(&ramped, "d1"), clip(&ramped, "d2"));
+        let gap_us = d2.start_us - d1.end_us();
+        assert!((0..=1).contains(&gap_us), "{name}: {gap_us} us");
+        assert_eq!(clip(&ramped, "c").end_us(), d2.end_us(), "{name}");
+    }
+}
+
+/// A sound in step with a part of a ramp gets exactly that part: with another rounding of it, the
+/// two would not be in step any more.
+#[test]
+fn a_part_of_a_ramp_stays_in_step() {
+    let custom = at_speed(&cut_apart(5.0, 10.0), &["c", "d"], ramp(SpeedCurve::CUSTOM));
+    let length_us = clip(&custom, "c").duration_us;
+    for i in 1..20 {
+        let (split, _) = split_at(&custom, &["c"], 5 * SEC + length_us * i / 20);
+        for pair in [["c", "d"], ["right", "right-2"]] {
+            let slow = change_each(&split, &pair, slider(1, 0.25));
+            let back = change_each(&slow, &pair, turned(true));
+            for now in [&slow, &back] {
+                let [seen, heard] = pair.map(|id| {
+                    let clip = clip(now, id);
+                    (clip.start_us, clip.duration_us, &clip.speed)
+                });
+                assert_eq!(seen, heard, "{pair:?}, cut {i} of 20");
+            }
+        }
+    }
+}
+
+/// Edit by text can leave a part shorter than the least length. Turned round, its sound gets no
+/// longer than it.
+#[test]
+fn a_short_part_of_a_ramp_keeps_its_length_at_reverse() {
+    let hero = at_speed(&cut_apart(5.0, 10.0), &["c", "d"], ramp("hero"));
+    let part_us = 20_000;
+    let range = 5 * SEC + part_us..=clip(&hero, "c").end_us();
+    let cut = CutTimeRanges::new(vec![range]).apply(&hero).unwrap();
+    assert!(part_us < MIN_CLIP_US);
+    assert_eq!(vec![("c", 5.0, 5.02), ("d", 5.0, 5.02)], spans(&cut));
+    let back = change_each(&cut, &["c", "d"], turned(true));
+    assert_eq!(spans(&cut), spans(&back));
+}
+
+/// Two scenes cut on 30 fps frames: the pictures at `cut`, the sounds `roll` frames later (or
+/// earlier), both up to `end`.
+fn framed(cut: i64, end: i64, roll: i64) -> Project {
+    let us = |frame: i64| (frame as f64 * SEC as f64 / 30.0).round() as i64;
+    let scene = |id: &str, r#type, media_id: &str, from: i64, to: i64, picture: i64| {
+        let in_point_us = 5 * SEC + us(from) - us(picture);
+        let length_us = us(to) - us(from);
+        Clip {
+            source: Some(MediaRef::new(
+                media_id,
+                in_point_us,
+                in_point_us + length_us,
+            )),
+            ..Clip::new(id, r#type, us(from), length_us)
+        }
+    };
+    let (video, audio) = (ClipType::Video, ClipType::Audio);
+    timeline(
+        vec![
+            vec![
+                scene("a", video, "m1", 0, cut, 0),
+                scene("c", video, "m2", cut, end, cut),
+            ],
+            vec![
+                scene("b", audio, "m1", 0, cut + roll, 0),
+                scene("d", audio, "m2", cut + roll, end, cut),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    )
+}
+
+/// Hero starts and ends at 1x, so sounds that met meet again. No picture waits for a microsecond that
+/// a rounding made.
+#[test]
+fn a_ramp_keeps_pictures_end_to_end() {
+    let every_id = ["a", "b", "c", "d"];
+    for cut in (90..240).step_by(3) {
+        for (length, roll) in [120, 150]
+            .into_iter()
+            .flat_map(|length| [-15, -10, -6, 6, 10, 15].map(|roll| (length, roll)))
+        {
+            let project = framed(cut, cut + length, roll);
+            let ramped = change_each(&project, &every_id, |_| ramp("hero"));
+            assert_eq!(
+                clip(&ramped, "a").end_us(),
+                clip(&ramped, "c").start_us,
+                "cut {cut}, length {length}, roll {roll}"
+            );
+        }
+    }
+    let project = dissolved(&framed(90, 210, 15), 3.0);
+    let ramped = change_each(&project, &every_id, |_| ramp("hero"));
+    let cuts: Vec<i64> = ramped.transitions.iter().map(|t| t.cut_time_us).collect();
+    assert_eq!(vec![clip(&ramped, "c").start_us], cuts);
+}
+
+/// The lead of "d" lasts a second at 0.5x, so "c" has to wait with its title. Where that is locked,
+/// each clip keeps its start and gets a ramp of its own.
+#[test]
+fn a_ramp_is_not_refused_to_keep_a_sound_in_sync() {
+    let slow_start = Speed {
+        custom: Some(vec![0.5, 1.0, 1.0]),
+        ..ramp(SpeedCurve::CUSTOM)
+    };
+    let project = interview(0.5);
+    let ramped = at_speed(&project, &["c", "d"], slow_start.clone());
+    let start = |project, id| clip(project, id).start_us;
+    assert_eq!(5_500_000, start(&ramped, "c"));
+    assert_eq!(4_500_000, start(&ramped, "d"));
+    assert_one_ramp(&ramped, "c", "d", "not locked");
+
+    let locked = project.update_layer("L3", |l| Layer { locked: true, ..l });
+    let ramped = at_speed(&locked, &["c", "d"], slow_start);
+    assert_eq!(5_000_000, start(&ramped, "c"));
+    assert_eq!(4_500_000, start(&ramped, "d"));
+    for id in ["c", "d"] {
+        assert_whole_ramp(&ramped, id);
+    }
+}
+
+fn assert_whole_ramp(project: &Project, id: &str) {
+    let speed = &clip(project, id).speed;
+    assert_eq!((0.0, 1.0), (speed.ramp_from, speed.ramp_to), "{id}");
+}
+
+/// Not in sync with "c", with a speed of its own, or changed alone: "d" has nothing to go on with.
+#[test]
+fn any_other_sound_gets_a_ramp_of_its_own() {
+    let with = |media_id: &str, from_s: f64| {
+        let c = playing("c", ClipType::Video, "m1", 5.0, 10.0, 11.0);
+        let d = playing("d", ClipType::Audio, media_id, 4.5, 10.0, from_s);
+        timeline(vec![vec![c], vec![d]], &[&["c", "d"]])
+    };
+    let in_sync = cut_apart(4.5, 10.0);
+    for (ramped, why) in [
+        (
+            at_speed(&with("m1", 10.7), &["c", "d"], ramp("hero")),
+            "0.2 s off",
+        ),
+        (
+            at_speed(&with("m2", 10.5), &["c", "d"], ramp("hero")),
+            "another media",
+        ),
+        (
+            apply_and_check_inverse(hero_and_montage("c", "d"), &in_sync),
+            "another ramp",
+        ),
+        (at_speed(&in_sync, &["d"], ramp("hero")), "alone"),
+    ] {
+        assert_eq!(4_500_000, clip(&ramped, "d").start_us, "{why}");
+        assert_whole_ramp(&ramped, "d");
+    }
+}
+
+/// The two parts of a shot get a ramp each, and their sound can go on with only one.
+#[test]
+fn a_sound_takes_the_ramp_of_the_picture_it_plays_under_longest() {
+    let shot = timeline(
+        vec![
+            vec![
+                playing("p1", ClipType::Video, "m1", 5.0, 7.0, 11.0),
+                playing("p2", ClipType::Video, "m1", 7.0, 10.0, 13.0),
+            ],
+            vec![playing("s", ClipType::Audio, "m1", 5.0, 10.0, 11.0)],
+        ],
+        &[&["p1", "p2", "s"]],
+    );
+    let ramped = at_speed(&shot, &["p1", "p2", "s"], ramp("hero"));
+    assert_one_ramp(&ramped, "p2", "s", "the longer one");
 }
 
 /// Most of "s" plays before "p1" ends, but its picture "p2" is behind "p1", and so is it.
@@ -2979,8 +3356,8 @@ fn captions_go_with_their_sound_where_the_picture_has_no_place_for_them() {
     );
 }
 
-/// "a-2" is longer than the sound "b". Under a ramp "a" and "b" play a word at different times, and
-/// "a-1" still goes with what is heard: only at Reverse a caption that sticks out changes that.
+/// "a-2" is longer than the sound "b". With a ramp each, "a" and "b" play a word at different times,
+/// and "a-1" still goes with what is heard: only at Reverse a caption that sticks out changes that.
 #[test]
 fn a_caption_longer_than_its_sound_goes_with_it_at_a_new_speed() {
     let project = timeline(
@@ -2991,7 +3368,7 @@ fn a_caption_longer_than_its_sound_goes_with_it_at_a_new_speed() {
         &[&["a", "b"]],
     );
     let project = captioned(project, &[("a", &[0.0, 2.0, 5.0])]);
-    let ramped = at_speed(&project, &["a", "b"], ramp("hero"));
+    let ramped = apply_and_check_inverse(hero_and_montage("a", "b"), &project);
     let end_in = |id| clip(&ramped, id).timeline_at(2 * SEC);
     assert_eq!(Some(clip(&ramped, "a-1").end_us()), end_in("b"));
     assert_ne!(end_in("a"), end_in("b"));
@@ -3102,30 +3479,167 @@ fn captions_in_one_link_group_go_with_their_own_pictures_at_reverse() {
     }
 }
 
-/// A ramp runs over the length of each clip, so a caption placed by the sound doesn't fit the
-/// picture: where nothing moves, the captions have no place with either. Then "e" waits for "d".
+/// "c-2" plays on in "e", the next part of the take. Where nothing moves it would reach into "a-1"
+/// with its picture, and "c-1" into "e-1" with its sound. Then "c" waits for "d".
 #[test]
 fn a_picture_waits_at_reverse_where_the_captions_have_no_place() {
-    let every_id = SCENES.map(String::from);
-    for (name, waits_until_us) in [("hero", 15_009_964), ("bullet", 66_022_353)] {
-        let ramped = all_at(&every_id, &ramp(name));
-        let ramped = apply_and_check_inverse(ramped, &captioned_interview());
-        let turned = Speed {
-            reverse: true,
-            ..ramp(name)
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 3.0),
+                playing("c", ClipType::Video, "m2", 3.0, 8.0, 1.0),
+                playing("e", ClipType::Video, "m2", 8.0, 10.0, 6.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, 3.5),
+                playing("d", ClipType::Audio, "m2", 3.5, 8.0, 1.5),
+                playing("f", ClipType::Audio, "m2", 8.0, 10.0, 6.0),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    );
+    let project = captioned(
+        project,
+        &[
+            ("a", &[0.0, 3.0]),
+            ("c", &[3.0, 5.5, 8.25]),
+            ("e", &[8.25, 10.0]),
+        ],
+    );
+    assert_eq!(
+        vec![
+            ("a", 0.0, 3.0),
+            ("c", 3.5, 8.5),
+            ("e", 8.5, 10.5),
+            ("b", 0.0, 3.5),
+            ("d", 3.5, 8.0),
+            ("f", 8.5, 10.5),
+            ("a-1", 0.0, 3.0),
+            ("c-2", 3.25, 6.0),
+            ("c-1", 6.0, 8.5),
+            ("e-1", 8.75, 10.5),
+        ],
+        spans(&at_speed(&project, &["c", "d"], reversed()))
+    );
+}
+
+/// The captions of [`framed`], two a scene: the pictures' cut is theirs, as when they were made
+/// before the sounds' cut moved, or, `on_sounds`, the sounds' cut.
+fn framed_captions(cut: i64, end: i64, roll: i64, on_sounds: bool) -> Project {
+    let s = |frame: i64| frame as f64 / 30.0;
+    let edge_s = s(if on_sounds { cut + roll } else { cut });
+    captioned(
+        framed(cut, end, roll),
+        &[
+            ("a", &[0.0, s(40), edge_s]),
+            ("c", &[edge_s, s(cut + 50), s(end)]),
+        ],
+    )
+}
+
+/// A caption that is longer than its sound goes on with the picture there, which still plays the
+/// ramp. So no caption gets out of its scene, and Reverse finds a place for all of them.
+#[test]
+fn captions_stay_in_their_scenes_when_a_ramp_is_reversed() {
+    let every_id = ["a", "b", "c", "d"];
+    let scenes = [("a", "b", ["a-1", "a-2"]), ("c", "d", ["c-1", "c-2"])];
+    let rolls = [-15, -10, -6, 6, 10, 15];
+    let cuts = (90..240).step_by(6);
+    for (cut, roll) in cuts.flat_map(|cut| rolls.map(|roll| (cut, roll))) {
+        for (name, on_sounds) in RAMPS.into_iter().flat_map(|n| [(n, false), (n, true)]) {
+            let what = format!("{name}, cut {cut}, roll {roll}, on the sounds: {on_sounds}");
+            let project = framed_captions(cut, cut + 120, roll, on_sounds);
+            let ramped = change_each(&project, &every_id, |_| ramp(name));
+            let back = change_each(&ramped, &every_id, turned(true));
+            for now in [&ramped, &back] {
+                for (picture, sound, captions) in scenes {
+                    let start = |project| clip(project, picture).start_us;
+                    assert_eq!(start(&ramped), start(now), "{what}");
+                    let around = clip(now, if on_sounds { sound } else { picture });
+                    for caption in captions.map(|id| clip(now, id)) {
+                        assert!(
+                            around.start_us <= caption.start_us
+                                && caption.end_us() <= around.end_us(),
+                            "{what}: {}",
+                            caption.id
+                        );
+                    }
+                }
+            }
+            let forwards = change_each(&back, &every_id, turned(false));
+            assert_eq!(
+                uncaptioned(ramped.clone()),
+                uncaptioned(forwards.clone()),
+                "{what}"
+            );
+            for (_, _, captions) in scenes {
+                for id in captions {
+                    let (was, is) = (clip(&ramped, id), clip(&forwards, id));
+                    let off_us = (was.start_us - is.start_us)
+                        .abs()
+                        .max((was.end_us() - is.end_us()).abs());
+                    assert!(off_us <= 3, "{what}: {id} is {off_us} us off");
+                }
+            }
+        }
+    }
+}
+
+/// "a-2" plays on after its trimmed sound, to the end of the picture.
+#[test]
+fn a_caption_longer_than_its_sound_ends_with_its_picture_on_a_ramp() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0)],
+            vec![sound("b", "m1", 0.0, 4.5)],
+        ],
+        &[&["a", "b"]],
+    );
+    let project = captioned(project, &[("a", &[0.0, 2.0, 5.0])]);
+    for name in RAMPS {
+        let ramped = at_speed(&project, &["a", "b"], ramp(name));
+        let (a, last) = (clip(&ramped, "a"), clip(&ramped, "a-2"));
+        assert_eq!(a.timeline_at(2 * SEC), Some(last.start_us), "{name}");
+        assert_eq!(a.end_us(), last.end_us(), "{name}");
+    }
+}
+
+/// The sound got its speed first. Until the picture has it too, what plays over the picture is not
+/// what it plays: the captions go with the sound alone, and none is cut off where the picture ends
+/// or pulled to where it plays something else.
+#[test]
+fn captions_go_with_a_sound_that_was_not_in_sync() {
+    let scene = |c: Clip, d: Clip, edges_s: &[f64]| {
+        let project = timeline(vec![vec![c], vec![d]], &[&["c", "d"]]);
+        captioned(project, &[("d", edges_s)])
+    };
+    let c = || playing("c", ClipType::Video, "m1", 5.0, 10.0, 2.0);
+    let d = |start_s, end_s| playing("d", ClipType::Audio, "m1", start_s, end_s, start_s - 3.0);
+    let runs_on = scene(c(), d(5.0, 12.0), &[5.0, 9.0, 11.0, 12.0]);
+    let leads = scene(c(), d(3.0, 10.0), &[3.0, 4.0, 6.0, 10.0]);
+    let trimmed = scene(c(), d(5.0, 9.5), &[9.0, 10.0]);
+    for (project, reverse, places) in [
+        (
+            runs_on,
+            false,
+            &[("d-1", 5.0, 7.0), ("d-2", 7.0, 8.0), ("d-3", 8.0, 8.5)][..],
+        ),
+        (
+            at_speed(&leads, &["c", "d"], reversed()),
+            true,
+            &[("d-3", 5.0, 7.0), ("d-2", 7.0, 8.0), ("d-1", 8.0, 8.5)],
+        ),
+        (trimmed, false, &[("d-1", 7.0, 7.5)]),
+    ] {
+        let fast = Speed {
+            reverse,
+            ..rate(2.0)
         };
-        let back = apply_and_check_inverse(all_at(&every_id, &turned), &ramped);
-        for id in SCENES {
-            let (was, is) = (clip(&ramped, id), clip(&back, id));
-            assert_eq!(was.duration_us, is.duration_us, "{name}: {id}");
-        }
-        for id in ["a", "c"] {
-            let (was, is) = (clip(&ramped, id), clip(&back, id));
-            assert_eq!(was.start_us, is.start_us, "{name}: {id}");
-        }
-        assert!(clip(&ramped, "e").start_us < waits_until_us, "{name}");
-        assert_eq!(waits_until_us, clip(&back, "e").start_us, "{name}");
-        assert_eq!(waits_until_us, clip(&back, "d").end_us(), "{name}");
+        let sound_only = at_speed(&project, &["d"], fast.clone());
+        assert_eq!(places, caption_spans(&sound_only));
+        let both = at_speed(&sound_only, &["c", "d"], fast);
+        assert_eq!(places, caption_spans(&both));
+        assert_in_sync(&both, "c", "d", 6 * SEC);
     }
 }
 

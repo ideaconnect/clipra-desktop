@@ -6,7 +6,9 @@
 //!
 //! A clip plays its window of the ramp ([`Speed::ramp_from`] to [`Speed::ramp_to`]), and the steps
 //! sit at fixed places in the whole ramp, so the parts of a split or trimmed clip play every
-//! moment at the same speed as before. Reversed clips play their media from the end.
+//! moment at the same speed as before. A window can reach past the ramp, in a clip trimmed outwards
+//! or a sound longer than its picture (#282): the ramp goes on there at its first or last speed, in
+//! one step. Reversed clips play their media from the end.
 
 use std::ops::RangeInclusive;
 
@@ -156,7 +158,24 @@ impl SpeedCurve {
         round_to_long(at + (source_us - source_span_us) as f64 / last.speed)
     }
 
-    /// The part of the ramp from `from_source_us` to `to_source_us` of a clip's media.
+    /// How long the media from `from_source_us` to `to_source_us` plays at a clip's ramp, before it
+    /// is rounded. Both count as in [`Self::window`].
+    pub(crate) fn window_duration(
+        speed: &Speed,
+        source_span_us: i64,
+        from_source_us: i64,
+        to_source_us: i64,
+    ) -> f64 {
+        let part = Self::window(speed, source_span_us, from_source_us, to_source_us);
+        Self::steps(&part, to_source_us - from_source_us)
+            .iter()
+            .map(Step::timeline_us)
+            .sum()
+    }
+
+    /// The part of the ramp from `from_source_us` to `to_source_us` of a clip's media, in playing
+    /// order from where the clip starts. Both can lie outside the clip. The part from its start to
+    /// its end is exactly the clip's own, so a sound in step with it stays so (#282).
     pub fn window(
         speed: &Speed,
         source_span_us: i64,
@@ -166,12 +185,12 @@ impl SpeedCurve {
         if speed.ramp.is_none() || source_span_us <= 0 {
             return speed.clone();
         }
-        let width = speed.ramp_to - speed.ramp_from;
-        let from = speed.ramp_from + width * from_source_us as f32 / source_span_us as f32;
-        let to = speed.ramp_from + width * to_source_us as f32 / source_span_us as f32;
+        let from = speed.ramp_from as f64;
+        let width = speed.ramp_to as f64 - from;
+        let at = |us: i64| (from + width * (us as f64 / source_span_us as f64)) as f32;
         Speed {
-            ramp_from: from,
-            ramp_to: to,
+            ramp_from: at(from_source_us),
+            ramp_to: at(to_source_us),
             ..speed.clone()
         }
     }
@@ -202,7 +221,9 @@ impl SpeedCurve {
         Some((steps[current].to_us.ceil() as i64).max(source_us + 1))
     }
 
-    /// The steps of the ramp in the clip's window, over its `source_span_us` of media.
+    /// The steps of the ramp in the clip's window, over its `source_span_us` of media. What is
+    /// before the ramp and what is after it is one step each: in steps of a tenth of a second, an
+    /// hour of sound under a short scene would have tens of thousands (#282).
     fn steps(speed: &Speed, source_span_us: i64) -> Vec<Step> {
         let from = speed.ramp_from as f64;
         let to = speed.ramp_to as f64;
@@ -212,9 +233,19 @@ impl SpeedCurve {
         let count = speed.ramp_steps.clamp(1, Self::MAX_STEPS);
         let scale = source_span_us as f64 / (to - from);
         let mut steps = Vec::new();
-        for k in (from * count as f64).floor() as i32..(to * count as f64).ceil() as i32 {
-            let u0 = from.max(k as f64 / count as f64);
-            let u1 = to.min((k + 1) as f64 / count as f64);
+        let first = ((from * count as f64).floor() as i32).clamp(-1, count);
+        let end = ((to * count as f64).ceil() as i32).clamp(0, count + 1);
+        for k in first..end {
+            let u0 = if k < 0 {
+                from
+            } else {
+                from.max(k as f64 / count as f64)
+            };
+            let u1 = if k == count {
+                to
+            } else {
+                to.min((k + 1) as f64 / count as f64)
+            };
             let start = (u0 - from) * scale;
             let end = if u1 >= to {
                 source_span_us as f64

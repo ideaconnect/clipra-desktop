@@ -283,6 +283,32 @@ fn splitting_or_trimming_a_ramp_keeps_every_moment() {
     }
 }
 
+/// An hour of sound under a scene of 10 s: before the ramp and after it one step each, not one for
+/// every tenth of a second.
+#[test]
+fn a_ramp_goes_on_in_one_step() {
+    let hour_us = 3600 * SEC;
+    let long = Speed {
+        ramp_from: -180.0,
+        ramp_to: 180.0,
+        ramp_steps: 100,
+        ..ramp("flash_in")
+    };
+    let next_change = |at_us| SpeedCurve::next_speed_change_us(&long, hour_us, at_us);
+    assert_eq!(Some(1800 * SEC), next_change(0));
+    assert_eq!(None, next_change(1811 * SEC));
+    let speed_at = |at_us| SpeedCurve::media_speed_at(&long, hour_us, at_us);
+    assert_eq!((4.0, 1.0), (speed_at(0), speed_at(1811 * SEC)));
+    let scene = Speed {
+        ramp_steps: 100,
+        ..ramp("flash_in")
+    };
+    assert_eq!(
+        450 * SEC + SpeedCurve::timeline_duration(&scene, 10 * SEC) + 1790 * SEC,
+        SpeedCurve::timeline_duration(&long, hour_us)
+    );
+}
+
 #[test]
 fn a_freeze_frame_holds_the_frame_on_screen_at_any_speed() {
     let freeze = || {

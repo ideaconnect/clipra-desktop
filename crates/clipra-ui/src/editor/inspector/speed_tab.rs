@@ -77,13 +77,15 @@ pub(super) fn with_custom(speed: &Speed, slider: InspectorSlider, value: f32) ->
 }
 
 /// The ids of `clips` with the speed that `speed` makes of each, for [`SetSpeeds`]. A clip it
-/// makes none for, or that has that speed already, is left out.
+/// makes none for, or that has that constant speed already, is left out. One that has that ramp
+/// already goes along: its detached sound plays a part of the picture's ramp, and picked without
+/// the picture it would get a ramp of its own (#282).
 fn new_speeds(clips: &[Clip], speed: impl Fn(&Clip) -> Option<Speed>) -> Vec<(String, Speed)> {
     clips
         .iter()
         .filter_map(|clip| {
             let new = speed(clip)?;
-            (new != clip.speed).then(|| (clip.id.clone(), new))
+            (new.ramp.is_some() || new != clip.speed).then(|| (clip.id.clone(), new))
         })
         .collect()
 }
@@ -203,7 +205,9 @@ impl EditorVm {
 
 #[cfg(test)]
 mod tests {
-    use clipra_model::ClipType;
+    use std::sync::Arc;
+
+    use clipra_model::{ClipType, EditCommand, Layer, LinkGroup, MediaRef, Project};
 
     use super::*;
 
@@ -284,6 +288,43 @@ mod tests {
             new_speeds(&clips, |clip| (clip.id == "fast").then(|| reversed.clone())),
             [("fast".to_string(), reversed.clone())]
         );
+    }
+
+    /// The picture of 3.2 s has the 32 steps of a ramp just picked, so Hero once more is no new speed
+    /// for it, but it is for its longer sound. Without the picture that would get a ramp of its own.
+    #[test]
+    fn a_ramp_picked_again_keeps_a_sound_in_sync() {
+        let clip = |id: &str, r#type, start_us, in_point_us| {
+            let length_us = 8_200_000 - start_us;
+            Arc::new(Clip {
+                source: Some(MediaRef::new("m", in_point_us, in_point_us + length_us)),
+                ..Clip::new(id, r#type, start_us, length_us)
+            })
+        };
+        let layer = |id: &str, clip| Layer {
+            clips: vec![clip],
+            ..Layer::new(id)
+        };
+        let project = Project {
+            layers: vec![
+                layer("L1", clip("picture", ClipType::Video, 5_000_000, 1_000_000)),
+                layer("L2", clip("sound", ClipType::Audio, 4_500_000, 500_000)),
+            ],
+            links: vec![Arc::new(LinkGroup {
+                id: "g".into(),
+                clip_ids: vec!["picture".into(), "sound".into()],
+            })],
+            ..Project::new("p", "Project")
+        };
+        let hero = |project: &Project| {
+            let clips = ["picture", "sound"].map(|id| project.find_clip(id).unwrap().1.clone());
+            let speeds = new_speeds(&clips, |clip| ramp(&clip.speed, 1));
+            SetSpeeds::new(speeds).apply(project).unwrap()
+        };
+        let once = hero(&project);
+        assert_eq!(once.find_clip("picture").unwrap().1.speed.ramp_steps, 32);
+        assert!(once.find_clip("sound").unwrap().1.speed.ramp_from < 0.0);
+        assert_eq!(hero(&once), once);
     }
 
     #[test]

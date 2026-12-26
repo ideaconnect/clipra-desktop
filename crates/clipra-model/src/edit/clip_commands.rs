@@ -1093,16 +1093,21 @@ impl EditCommand for SetSpeed {
 /// 3. A sound and its picture that play in sync and get the same speed stay in sync, also after a
 ///    J or an L cut (#278, `sounds_in_sync`): the picture keeps its place and the sound moves,
 ///    earlier or later. It starts earlier in the gap in front of it, and only for what is missing
-///    there the picture waits. Where this would refuse the edit, the sounds keep their starts.
+///    there the picture waits. A ramp is the picture's, as if it changed alone, and the sound goes
+///    on with it before and after the picture (#282). Where this would refuse the edit, the sounds
+///    keep their starts, each with a ramp of its own.
 /// 4. A gap in front of a clip doesn't hold back a picture that moves with it and is behind a
 ///    changed clip on its own layer (#283): the clip gives up that gap, so pictures that touch stay
 ///    so. Where this would refuse the edit, the gap stays.
-/// 5. Reverse alone keeps every clip's length and moves no picture (#283). A sound still moves to
-///    stay in sync, with whatever is behind it, but when a picture would have to move for that,
-///    every clip stays where it is, also one that v1.1.0 left on top of another. Only where the
-///    captions have no place then, a picture waits for its sound after all.
+/// 5. Reverse alone moves no picture and keeps every clip's length (#283), except for a sound on a
+///    ramp that was trimmed apart from its picture: it plays another part of the ramp then, as its
+///    lead comes last (#282). A sound still moves to stay in sync, with whatever is behind it, but
+///    when a picture would have to move for that, every clip stays as long as it is and where it is,
+///    also one that v1.1.0 left on top of another. Only where the captions have no place then, a
+///    picture waits for its sound after all.
 /// 6. The captions said in the clips go where their words play now: with the sounds that change,
-///    or with the pictures where that would refuse the edit (`pictures_first`).
+///    or with the pictures where that would refuse the edit (`pictures_first`). What of a caption
+///    is outside its sound goes with the picture the sound is and stays in sync with (`retimed`).
 /// 7. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
@@ -1163,7 +1168,7 @@ impl EditCommand for SetSpeeds {
             said_in
         });
         let first = turned && pictures_first(&by_id, &by_sound, |id| by_picture[id]);
-        let edited = |stretches: &HashMap<_, _>, give_way: bool| {
+        let edited = |changed: &HashMap<_, Clip>, stretches: &HashMap<_, _>, give_way: bool| {
             let said_by = |picture: bool| {
                 let said_in = if picture { &*by_picture } else { &by_sound };
                 let changed = changed.clone();
@@ -1174,10 +1179,15 @@ impl EditCommand for SetSpeeds {
         let in_sync = sounds_in_sync(project, &by_id, &changed);
         let mut waits = None;
         if !in_sync.is_empty() {
-            let mut together = alone.clone();
-            together.extend(in_sync);
+            // These sounds get their pictures' ramps (#282), here only: where they keep their own
+            // starts below, they keep their own ramps too.
+            let (mut one_ramp, mut together) = (changed.clone(), alone.clone());
+            for (id, (stretch, speed)) in in_sync {
+                one_ramp.entry(id).and_modify(|sound| sound.speed = speed);
+                together.insert(id, stretch);
+            }
             for give_way in [true, false] {
-                let Ok(synced) = edited(&together, give_way) else {
+                let Ok(synced) = edited(&one_ramp, &together, give_way) else {
                     continue;
                 };
                 // Reverse alone moves no picture (#283).
@@ -1189,8 +1199,8 @@ impl EditCommand for SetSpeeds {
         }
         // A gap that is given up (#283) is no reason to refuse the edit. Nor is a caption without a
         // place where nothing moves: then a picture waits for its sound at Reverse too.
-        edited(&alone, true)
-            .or_else(|_| edited(&alone, false))
+        edited(&changed, &alone, true)
+            .or_else(|_| edited(&changed, &alone, false))
             .or_else(|refused| waits.ok_or(refused))
     }
 }
@@ -1243,7 +1253,17 @@ fn with_speeds<'a>(
             if let Some(changed) = changed.get(id) {
                 (!in_place).then(|| changed.clone())
             } else if let Some(source) = said_in.get(id) {
-                Some(retimed(clip, by_id[source], &changed[source]))
+                let with = stretches[source].with;
+                let with = if in_sync_throughout(by_id[with], by_id[source]) {
+                    with
+                } else {
+                    source
+                };
+                Some(retimed(
+                    clip,
+                    (by_id[source], &changed[source]),
+                    (by_id[with], &changed[with]),
+                ))
             } else {
                 let start_us = new_start(clip);
                 (start_us != clip.start_us).then(|| Clip {
@@ -1257,13 +1277,13 @@ fn with_speeds<'a>(
 }
 
 /// The sounds of `changed` that play in sync with a picture linked to them and get the same speed
-/// as it, with how they stay in sync (#278, [`stretch_in_sync`]). A sound under several such
-/// pictures goes with the one it plays under longest.
+/// as it, with how they stay in sync (#278, [`stretch_in_sync`]) and the speed they do it at. A sound
+/// under several such pictures goes with the one it plays under longest.
 fn sounds_in_sync<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
     changed: &HashMap<&'a str, Clip>,
-) -> HashMap<&'a str, Stretch<'a>> {
+) -> HashMap<&'a str, (Stretch<'a>, Speed)> {
     let mut in_sync = HashMap::new();
     for (&id, sound) in changed {
         if sound.r#type != ClipType::Audio {
@@ -1278,12 +1298,12 @@ fn sounds_in_sync<'a>(
                 let new_picture = changed.get(partner.as_str())?;
                 let together_us =
                     picture.end_us().min(was.end_us()) - picture.start_us.max(was.start_us);
-                let stretch = stretch_in_sync(picture, new_picture, was, sound)?;
-                (together_us > 0).then_some((together_us, stretch))
+                let synced = stretch_in_sync(picture, new_picture, was, &sound.speed)?;
+                (together_us > 0).then_some((together_us, synced))
             })
             .min_by_key(|(together_us, _)| Reverse(*together_us));
-        if let Some((_, stretch)) = longest {
-            in_sync.insert(id, stretch);
+        if let Some((_, synced)) = longest {
+            in_sync.insert(id, synced);
         }
     }
     in_sync
@@ -1293,72 +1313,109 @@ fn sounds_in_sync<'a>(
 /// roundings make, and less than anybody notices.
 const IN_SYNC_US: i64 = 1_000;
 
-/// How `sound` stretches to `new_sound` and stays in sync with `picture`, which gets to
-/// `new_picture` (#278); `None` when they are not in sync before, or get two speeds.
+/// Whether `a` and `b` play `media_us` of their media at the same time.
+fn in_sync_at(media_us: i64, a: &Clip, b: &Clip) -> bool {
+    a.timeline_at(media_us)
+        .zip(b.timeline_at(media_us))
+        .is_some_and(|(a, b)| (a - b).abs() <= IN_SYNC_US)
+}
+
+/// Whether `a` and `b` play all the media they share at the same time: its first moment and its last
+/// one. Two clips that got a speed each, one after the other, do so at one moment only.
+fn in_sync_throughout(a: &Clip, b: &Clip) -> bool {
+    let (Some(of_a), Some(of_b)) = (&a.source, &b.source) else {
+        return false;
+    };
+    let from = of_a.in_point_us.max(of_b.in_point_us);
+    let to = of_a.out_point_us.min(of_b.out_point_us);
+    in_sync_at(from, a, b) && in_sync_at(to, a, b)
+}
+
+/// How `sound` stretches and stays in sync with `picture`, which gets to `new_picture` (#278), and
+/// the speed it plays at then; `None` when they are not in sync before, or `new_speed` of the sound
+/// is not the picture's.
 ///
-/// The sound starts where it plays what the picture plays then. At a constant speed that is
-/// counted in media from the start of the picture. The start is rounded up and the end to the
-/// nearest microsecond, so two sounds that touched never need a microsecond more than there is,
-/// which would part their pictures, and a sound still ends with its picture. A ramp runs over each
-/// clip's own length, so only one moment can be in sync: the out point they share, or else the
-/// later of their in points. A sound that is only turned round keeps its length.
+/// The sound starts where it plays what the picture plays then, counted in media from the start of
+/// the picture. The start is rounded up and the end to the nearest microsecond, so two sounds that
+/// touched never need a microsecond more than there is, which would part their pictures, and a sound
+/// still ends with its picture. On a ramp the end is counted from the picture's, which is rounded
+/// already.
+///
+/// A ramp stays the picture's own, and the sound plays the part of it that belongs to its media
+/// (#282). What it leads by and what it runs on for lie outside the picture, where the ramp goes on.
+/// One ramp over both would take a slow motion away from a short scene under a long sound.
 fn stretch_in_sync<'a>(
     picture: &'a Clip,
     new_picture: &Clip,
     sound: &Clip,
-    new_sound: &Clip,
-) -> Option<Stretch<'a>> {
+    new_speed: &Speed,
+) -> Option<(Stretch<'a>, Speed)> {
     let (seen, heard) = (picture.source.as_ref()?, sound.source.as_ref()?);
-    let speed = &new_sound.speed;
+    let speed = &new_picture.speed;
     if picture.r#type != ClipType::Video
         || seen.media_id != heard.media_id
-        || !same_speed(&new_picture.speed, speed)
+        || !same_speed(speed, new_speed)
+        || (speed.ramp.is_none() && speed.rate <= 0.0)
     {
         return None;
     }
+    // One moment tells: the out point they share, or else the later of their in points. Two clips
+    // with a ramp each over its own length, as up to v1.1.0, can be in sync there and nowhere else.
+    // The next ramp puts them right.
     let moment = if seen.out_point_us == heard.out_point_us {
         seen.out_point_us
     } else {
         seen.in_point_us.max(heard.in_point_us)
     };
-    let apart = |picture: &Clip, sound: &Clip| {
-        Some(picture.timeline_at(moment)? - sound.timeline_at(moment)?)
-    };
-    if apart(picture, sound)?.abs() > IN_SYNC_US {
+    if !in_sync_at(moment, picture, sound) {
         return None;
     }
-    // Where the sound starts and ends, from the start of the picture.
-    let (from, to) = (
-        sound.start_us - picture.start_us,
-        sound.end_us() - picture.start_us,
-    );
-    // Neither has moved yet, so this is how much later the sound has to play.
-    let later = apart(new_picture, new_sound)?;
-    let (new_from, new_to) = if speed.ramp.is_some() {
-        (from + later, from + later + new_sound.duration_us)
+    // The media the sound plays, in playing order from where the picture starts.
+    let from = if speed.reverse {
+        seen.out_point_us - heard.out_point_us
     } else {
-        let ahead = if speed.reverse {
-            seen.out_point_us - heard.out_point_us
+        heard.in_point_us - seen.in_point_us
+    };
+    let to = from + heard.out_point_us - heard.in_point_us;
+    // The speed for it, and where the sound starts and ends then, from the start of the picture.
+    let (speed, new_from, new_to) = if speed.ramp.is_some() {
+        let span = seen.out_point_us - seen.in_point_us;
+        let lasts = |from, to| SpeedCurve::window_duration(speed, span, from, to);
+        let starts = if from < 0 {
+            -lasts(from, 0)
         } else {
-            heard.in_point_us - seen.in_point_us
+            lasts(0, from)
         };
-        let span = heard.out_point_us - heard.in_point_us;
+        let runs_on_us = if to < span {
+            -round_to_long(lasts(to, span))
+        } else {
+            round_to_long(lasts(span, to))
+        };
         (
-            (ahead as f64 / speed.rate).ceil() as i64,
-            round_to_long((ahead + span) as f64 / speed.rate),
+            SpeedCurve::window(speed, span, from, to),
+            starts.ceil() as i64,
+            new_picture.duration_us + runs_on_us,
+        )
+    } else {
+        (
+            speed.clone(),
+            (from as f64 / speed.rate).ceil() as i64,
+            round_to_long(to as f64 / speed.rate),
         )
     };
-    let start_us = new_from - from;
-    let end_us = if only_turned(sound, speed) {
+    let start_us = new_from - (sound.start_us - picture.start_us);
+    // A sound that is only turned round keeps its length, as its picture does ([`fresh_speed`]).
+    let end_us = if only_turned(sound, &speed) {
         start_us
     } else {
-        new_to.max(new_from + MIN_CLIP_US) - to
+        new_to.max(new_from + MIN_CLIP_US) - (sound.end_us() - picture.start_us)
     };
-    Some(Stretch {
+    let stretch = Stretch {
         with: &picture.id,
         start_us,
         end_us,
-    })
+    };
+    Some((stretch, speed))
 }
 
 /// Whether `speed` is the one `clip` has, the same way round or the other one (Reverse).
@@ -1371,7 +1428,7 @@ fn only_turned(clip: &Clip, speed: &Speed) -> bool {
 }
 
 /// Whether `a` and `b` play media at the same speed: the same constant one or the same ramp, the
-/// same way round. Two clips play their own parts of a ramp, in steps for their own lengths.
+/// same way round. Which part of the ramp each plays, and in how many steps, doesn't count.
 fn same_speed(a: &Speed, b: &Speed) -> bool {
     a.reverse == b.reverse
         && a.ramp == b.ramp
@@ -1491,20 +1548,34 @@ fn captions_said_in<'a>(
     said_in
 }
 
-/// `caption` with every word where `after` plays the media `before` played under it (#148). What is
-/// inside the clip stays inside: the clip's length times its speed can be a microsecond off its
-/// media, and that microsecond would be on top of the next clip's caption (#283).
-fn retimed(caption: &Clip, before: &Clip, after: &Clip) -> Clip {
+/// `caption` with every word where the clip it is `said_in` plays the media it played under it
+/// (#148). `said_in` and `picture` are a clip before and after the change; `picture` is the one that
+/// a sound is in sync with, before ([`in_sync_throughout`]) and after ([`Stretch::with`]), or
+/// `said_in` once more.
+///
+/// A caption made before a J or L cut can be longer than its trimmed sound. What is outside the sound
+/// goes with the picture: that one still plays it, at a speed the sound's own end doesn't tell on a
+/// ramp (#282). What is inside a clip stays inside it, for both: the clip's length times its speed
+/// can be a microsecond off its media, and that microsecond would be on top of the next clip's
+/// caption (#283).
+fn retimed(caption: &Clip, said_in: (&Clip, &Clip), picture: (&Clip, &Clip)) -> Clip {
     let moved = |at_us: i64| -> i64 {
+        let plays = |clip: &Clip| (clip.start_us..=clip.end_us()).contains(&at_us);
+        let (before, after) = if plays(picture.0) && !plays(said_in.0) {
+            picture
+        } else {
+            said_in
+        };
         let to_us = before
             .media_time_at(at_us - before.start_us)
             .and_then(|media| after.timeline_at(media))
             .unwrap_or(at_us);
-        if (before.start_us..=before.end_us()).contains(&at_us) {
-            to_us.clamp(after.start_us, after.end_us())
-        } else {
-            to_us
-        }
+        [said_in, picture]
+            .into_iter()
+            .filter(|(before, _)| plays(before))
+            .fold(to_us, |us, (_, after)| {
+                us.clamp(after.start_us, after.end_us())
+            })
     };
     let a = moved(caption.start_us);
     let b = moved(caption.end_us());
