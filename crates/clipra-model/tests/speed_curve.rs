@@ -403,6 +403,132 @@ fn a_window_of_a_ramp_plays_every_moment_as_the_whole_did() {
     }
 }
 
+/// The five presets and a Custom ramp with three speeds of its own.
+fn every_ramp() -> Vec<Speed> {
+    let custom = Speed {
+        custom: Some(vec![3.0, 0.3, 2.0]),
+        ..ramp(SpeedCurve::CUSTOM)
+    };
+    SpeedCurve::RAMPS
+        .iter()
+        .map(|(name, _)| ramp(name))
+        .chain([custom])
+        .collect()
+}
+
+/// Outside a part of a ramp its media goes on along the steps the whole clip has there, and past
+/// the ramp's ends at its first and last speed (#291).
+#[test]
+fn a_ramp_goes_on_outside_a_clip() {
+    for ramped in every_ramp() {
+        for reverse in [false, true] {
+            let speed = Speed {
+                reverse,
+                ..ramped.clone()
+            };
+            let whole = speed_a(speed.clone());
+            let fifth = |n: i64| whole.duration_us * n / 5;
+            for (from, to) in [(0, 2), (2, 5), (1, 3), (3, 5)] {
+                let part = Clip {
+                    start_us: fifth(from),
+                    ..played(&whole, fifth(from), fifth(to))
+                };
+                for t in (-2 * SEC..=whole.duration_us + 2 * SEC).step_by(50_000) {
+                    let what = format!("{speed:?}, part {from}-{to} at {t}");
+                    let media = whole.media_time_at(t).unwrap();
+                    let seen = part.media_time_at(t - part.start_us).unwrap();
+                    assert!((media - seen).abs() <= 5, "{what}: {media} vs {seen}");
+                    let back = part.timeline_at(seen).unwrap();
+                    assert!((t - back).abs() <= 10, "{what}: back at {back}");
+                }
+            }
+            let points = SpeedCurve::points(&speed).unwrap();
+            let a_second_from = |t: i64| {
+                let at = |t| whole.media_time_at(t).unwrap();
+                (at(t + SEC) - at(t)).abs()
+            };
+            for (from_us, point) in [
+                (-2 * SEC, points[0]),
+                (whole.duration_us + SEC, points[points.len() - 1]),
+            ] {
+                let expected_us = (point as f64 * SEC as f64).round() as i64;
+                let off_us = a_second_from(from_us) - expected_us;
+                assert!(off_us.abs() <= 1, "{speed:?} from {from_us}: {off_us} us");
+            }
+        }
+    }
+}
+
+/// "a" playing all of a file of `file_us`, from 20 s on, alone on its layer.
+fn whole_file(file_us: i64) -> Project {
+    Project {
+        media: vec![MediaAsset {
+            duration_us: file_us,
+            ..MediaAsset::new("v", "content://v", MediaKind::Video)
+        }],
+        layers: vec![Layer {
+            clips: vec![Arc::new(video(
+                "a",
+                20 * SEC,
+                MediaRef::new("v", 0, file_us),
+            ))],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "Trim")
+    }
+}
+
+/// A clip that plays its whole file, trimmed and dragged back to where it was, gets all of it
+/// again: a rounding past the file's ends is no reason to refuse that, 10 ms are (#291).
+#[test]
+fn a_clip_trimmed_back_gets_all_of_its_file() {
+    let constants = [0.5, 1.5, 2.0, 4.0].map(rate);
+    let files = (5_000_000..=5_000_007).chain([1_234_567, 9_876_543]);
+    for file_us in files {
+        for picked in constants.iter().cloned().chain(every_ramp()) {
+            for reverse in [false, true] {
+                let speed = Speed {
+                    reverse,
+                    ..picked.clone()
+                };
+                let sped = SetSpeed::new("a", speed.clone())
+                    .apply(&whole_file(file_us))
+                    .unwrap();
+                let old = clip(&sped, "a");
+                for (edge, old_us, inwards) in [
+                    (Edge::Start, old.start_us, 1),
+                    (Edge::End, old.end_us(), -1),
+                ] {
+                    for percent in [10, 30, 70] {
+                        let what = format!("{speed:?}, {file_us} us, {edge:?} in by {percent} %");
+                        let trim =
+                            |from: &Project, to_us| TrimClip::new("a", edge, to_us).apply(from);
+                        let cut_us = old_us + inwards * old.duration_us * percent / 100;
+                        let trimmed = trim(&sped, cut_us).expect(&what);
+
+                        let back = trim(&trimmed, old_us).expect(&what);
+                        let a = clip(&back, "a");
+                        assert_eq!(
+                            (old.start_us, old.duration_us),
+                            (a.start_us, a.duration_us),
+                            "{what}"
+                        );
+                        let media = a.source.as_ref().unwrap();
+                        assert!((0..=5).contains(&media.in_point_us), "{what}: {media:?}");
+                        assert!(
+                            (file_us - 5..=file_us).contains(&media.out_point_us),
+                            "{what}: {media:?}"
+                        );
+
+                        let past = trim(&trimmed, old_us - inwards * 10_000).expect_err(&what);
+                        assert_eq!(Reason::OutOfRange, past.reason, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Ported from mobile's `SpeedTest` (#148): `SetSpeed` retimes the clip's linked captions, and
 // `CreateCaptions` sorts a reversed clip's words.
 

@@ -26,6 +26,10 @@ use crate::speed_curve::SpeedCurve;
 /// The shortest a clip can get by trimming or splitting: about one frame at 30 fps.
 pub const MIN_CLIP_US: i64 = 33_334;
 
+/// How far past its media's start or end a trim can come out and still mean that end: a speed
+/// rounds by microseconds, and the `f32` window of a ramp by some tenths of a millisecond.
+const ROUNDING_US: i64 = 1_000;
+
 /// A random id for clips, layers and link groups: a version 4 UUID, as the mobile app makes
 /// them. The randomness is the standard library's (the keys of its hash maps), so the model
 /// needs no dependency for it.
@@ -515,6 +519,8 @@ impl EditCommand for DuplicateClip {
 /// media. A video or sound clip can't reach past its media; no clip gets shorter than
 /// [`MIN_CLIP_US`] or overlaps its neighbours. A caption keeps each word where it is said, by
 /// the rule [`SplitClip`] uses, and a trim that would take its last word is refused (#253).
+/// On a speed ramp the clip gets the media the ramp plays there, and an edge up to a millisecond
+/// past the media's end lands on it (#291).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrimClip {
     pub clip_id: String,
@@ -575,10 +581,14 @@ impl EditCommand for TrimClip {
             // A still has no source length to respect.
             Some(asset) if asset.kind != MediaKind::Photo => {
                 let mut played = keyed.played(start - clip.start_us, end - clip.start_us);
-                let media = played.source.as_ref().expect("a clip with media");
-                if media.in_point_us < 0 || media.out_point_us > asset.duration_us {
+                let media = played.source.as_mut().expect("a clip with media");
+                if media.in_point_us < -ROUNDING_US
+                    || media.out_point_us > asset.duration_us + ROUNDING_US
+                {
                     return rejected(Reason::OutOfRange);
                 }
+                media.in_point_us = media.in_point_us.max(0);
+                media.out_point_us = media.out_point_us.min(asset.duration_us);
                 played.start_us = start;
                 played
             }
