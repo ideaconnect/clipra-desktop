@@ -1483,10 +1483,10 @@ fn a_sound_that_runs_on_moves_with_its_picture() {
     );
 }
 
-/// "k" plays over all three, and all three change: it goes with "p1", the first on the lowest
-/// layer, though "y" starts before it.
+/// "k" plays over all three, and all three change: it goes with "y", which plays all of it. "p1" is
+/// on a lower layer, but plays only half.
 #[test]
-fn a_caption_over_several_changed_clips_goes_with_the_first() {
+fn a_caption_over_several_changed_clips_goes_with_the_one_that_plays_most_of_it() {
     let project = timeline(
         vec![
             vec![picture("p1", "m1", 1.0, 3.0), picture("p2", "m2", 3.5, 6.0)],
@@ -1500,7 +1500,7 @@ fn a_caption_over_several_changed_clips_goes_with_the_first() {
             ("p1", 1.0, 5.0),
             ("p2", 5.5, 10.5),
             ("y", 0.0, 8.0),
-            ("k", 3.0, 7.0),
+            ("k", 4.0, 8.0),
         ],
         spans(&at_speed(&project, &["p1", "p2", "y"], rate(0.5)))
     );
@@ -3448,11 +3448,7 @@ fn caption_spans(project: &Project) -> Vec<(&str, f64, f64)> {
 /// the picture it plays over, whichever layer is lower.
 #[test]
 fn captions_in_one_link_group_go_with_their_own_pictures_at_reverse() {
-    let mut project = captioned_interview();
-    project.links = shared([LinkGroup {
-        id: "all".into(),
-        clip_ids: clip_ids_of(&project),
-    }]);
+    let mut project = in_one_group(captioned_interview());
     let every_id = SCENES.map(String::from);
     for sounds_below in [false, true] {
         if sounds_below {
@@ -3871,4 +3867,256 @@ fn a_picture_that_is_not_led_does_not_lead() {
         vec![("c", 3.5, 8.5), ("o", 0.0, 1.5), ("q", 3.5, 6.5)],
         spans(&at_speed(&project, &["o"], rate(2.0)))
     );
+}
+
+// Several scenes in one link group: a caption goes with the scene that plays most of it, as it does
+// when every scene is linked on its own (#287).
+
+/// `project` with every clip in one link group.
+fn in_one_group(mut project: Project) -> Project {
+    project.links = shared([LinkGroup {
+        id: "all".into(),
+        clip_ids: clip_ids_of(&project),
+    }]);
+    project
+}
+
+/// Two scenes, each linked on its own: "a" and its sound "b", and "c", from the file `second`, with
+/// its sound "d". The pictures' cut is at 5 s. "b" ends and "d" starts at `sounds_s`.
+fn two_scenes(second: &str, sounds_s: (f64, f64)) -> Project {
+    let (b_ends_s, d_starts_s) = sounds_s;
+    timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 5.0),
+                playing("c", ClipType::Video, second, 5.0, 10.0, 5.0),
+            ],
+            vec![
+                sound("b", "m1", 0.0, b_ends_s),
+                playing("d", ClipType::Audio, second, d_starts_s, 10.0, d_starts_s),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    )
+}
+
+/// The captions of [`two_scenes`], made on the pictures.
+const ON_PICTURES: [(&str, &[f64]); 2] = [("a", &[0.0, 2.0, 5.0]), ("c", &[5.0, 7.0, 10.0])];
+
+/// The second scene is cut from the file of the first one, or from another file.
+const SECOND_FILE: [&str; 2] = ["m1", "m2"];
+
+/// Each of `picks` at each of `speeds` puts every clip of `project` in the same place when they are
+/// all in one link group.
+fn assert_same_in_one_group(project: &Project, picks: &[&[&str]], speeds: &[Speed], what: &str) {
+    let grouped = in_one_group(project.clone());
+    for (picked, speed) in picks
+        .iter()
+        .flat_map(|p| speeds.iter().map(move |s| (p, s)))
+    {
+        assert_eq!(
+            spans(&at_speed(project, picked, speed.clone())),
+            spans(&at_speed(&grouped, picked, speed.clone())),
+            "{what}: {picked:?} at {speed:?}"
+        );
+    }
+}
+
+#[test]
+fn captions_in_one_link_group_go_with_their_own_scene() {
+    let on_sounds: [(&str, &[f64]); 2] = [("b", &[0.0, 2.0, 4.5]), ("d", &[4.5, 7.0, 10.0])];
+    let speeds = [
+        reversed(),
+        rate(2.0),
+        rate(1.5),
+        ramp("hero"),
+        ramp("montage"),
+    ];
+    for second in SECOND_FILE {
+        for (made_on, captions) in [("pictures", ON_PICTURES), ("sounds", on_sounds)] {
+            assert_same_in_one_group(
+                &captioned(two_scenes(second, (4.5, 4.5)), &captions),
+                &[&["c", "d"], &["a", "b"], &["a", "b", "c", "d"]],
+                &speeds,
+                &format!("{second}, on the {made_on}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slower_last_scene_leaves_the_captions_in_front_of_it() {
+    for second in SECOND_FILE {
+        let project = in_one_group(captioned(two_scenes(second, (4.5, 4.5)), &ON_PICTURES));
+        assert_eq!(
+            vec![
+                ("a-1", 0.0, 2.0),
+                ("a-2", 2.0, 5.0),
+                ("c-1", 5.5, 9.5),
+                ("c-2", 9.5, 15.5),
+            ],
+            caption_spans(&at_speed(&project, &["c", "d"], rate(0.5))),
+            "{second}"
+        );
+    }
+}
+
+/// "a-2" plays longer over "d" than over "b". The picture "a" plays all of it.
+#[test]
+fn a_caption_belongs_to_the_picture_that_plays_all_of_it() {
+    let captions: [(&str, &[f64]); 2] = [("a", &[0.0, 4.0, 5.0]), ("c", &[5.0, 7.0, 10.0])];
+    for second in SECOND_FILE {
+        assert_same_in_one_group(
+            &captioned(two_scenes(second, (4.2, 4.3)), &captions),
+            &[&["a", "b"], &["c", "d"]],
+            &[reversed(), rate(2.0)],
+            second,
+        );
+    }
+}
+
+/// "a" has its sound still in it. "d" is not its sound, though it starts under it.
+#[test]
+fn a_scene_with_its_sound_in_it_takes_its_captions_along() {
+    for second in SECOND_FILE {
+        let mut project = without(&two_scenes(second, (4.5, 4.5)), "b");
+        project.links.remove(0);
+        assert_same_in_one_group(
+            &captioned(project, &ON_PICTURES),
+            &[&["a"], &["c", "d"], &["a", "c", "d"]],
+            &[reversed(), rate(2.0)],
+            second,
+        );
+    }
+}
+
+/// Music plays all of every caption, and says nothing about whose they are.
+#[test]
+fn linked_music_takes_no_captions_along() {
+    let mut project = captioned(two_scenes("m1", (4.5, 4.5)), &ON_PICTURES);
+    project.layers.push(Layer {
+        clips: shared([sound("music", "m3", 0.0, 10.0)]),
+        ..Layer::new("music")
+    });
+    let picks: [&[&str]; 2] = [&["c", "d"], &["a", "b", "c", "d"]];
+    assert_same_in_one_group(&project, &picks, &[reversed()], "with music");
+}
+
+/// Nothing tells whether the captions were made on "c" or on "d".
+#[test]
+fn a_sound_alone_leaves_the_captions_of_several_scenes() {
+    for second in SECOND_FILE {
+        let project = in_one_group(captioned(two_scenes(second, (4.5, 4.5)), &ON_PICTURES));
+        let fast = at_speed(&project, &["d"], rate(2.0));
+        assert_eq!(7_250_000, clip(&fast, "d").end_us(), "{second}");
+        assert_eq!(caption_spans(&project), caption_spans(&fast), "{second}");
+    }
+}
+
+/// "a" and "c" play half of "k-1" each: it goes with the one that changes, or with the lower or
+/// earlier one when both do.
+#[test]
+fn a_caption_across_a_cut_goes_with_the_clip_that_changes() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("c", "m2", 5.0, 10.0)],
+            vec![caption_clip("k-1", 4 * SEC, 6 * SEC)],
+        ],
+        &[&["c", "a", "k-1"]],
+    );
+    for (speeds, start_s, end_s) in [
+        (&[("c", 2.0)][..], 4.5, 5.5),
+        (&[("a", 2.0)], 2.0, 3.0),
+        (&[("c", 2.0), ("a", 0.5)], 8.0, 12.0),
+    ] {
+        let each = speeds.iter().map(|(id, x)| (id.to_string(), rate(*x)));
+        let edited = apply_and_check_inverse(SetSpeeds::new(each.collect()), &project);
+        assert_eq!(
+            vec![("k-1", start_s, end_s)],
+            caption_spans(&edited),
+            "{speeds:?}"
+        );
+    }
+}
+
+/// "d-1" is said before the picture "c" starts. "a" plays as much of it as "d", or more than "c".
+#[test]
+fn a_caption_in_the_lead_goes_with_its_sound() {
+    for (second, end_s) in SECOND_FILE.into_iter().flat_map(|m| [(m, 5.0), (m, 5.2)]) {
+        let captions: [(&str, &[f64]); 2] = [("b", &[0.0, 2.0, 4.4]), ("d", &[4.4, end_s, 10.0])];
+        assert_same_in_one_group(
+            &captioned(two_scenes(second, (4.4, 4.4)), &captions),
+            &[&["a", "b"], &["c", "d"], &["a", "b", "c", "d"]],
+            &[reversed(), rate(2.0)],
+            &format!("{second}, to {end_s} s"),
+        );
+    }
+}
+
+/// A sound that belongs to no picture is no scene's, so its own captions go with it.
+#[test]
+fn a_voice_over_in_parts_takes_its_captions_along() {
+    let project = timeline(
+        vec![vec![
+            sound("b", "m1", 0.0, 4.5),
+            playing("d", ClipType::Audio, "m1", 4.5, 10.0, 6.0),
+        ]],
+        &[],
+    );
+    assert_same_in_one_group(
+        &captioned(
+            project,
+            &[("b", &[0.0, 2.0, 4.5]), ("d", &[4.5, 7.0, 10.0])],
+        ),
+        &[&["b"], &["d"], &["b", "d"]],
+        &[reversed(), rate(2.0)],
+        "voice-over",
+    );
+}
+
+/// "d" plays the media of "c" 0.7 s later, so neither plays over the middle of the other. There is
+/// no other picture it could belong to.
+#[test]
+fn a_sound_far_from_its_picture_still_belongs_to_it() {
+    let project = timeline(
+        vec![
+            vec![playing("c", ClipType::Video, "m1", 5.0, 6.0, 5.0)],
+            vec![playing("d", ClipType::Audio, "m1", 5.7, 7.0, 5.0)],
+            vec![caption_clip("k-1", 5_600_000, 7 * SEC)],
+        ],
+        &[&["c", "k-1"], &["c", "d"]],
+    );
+    let fast = at_speed(&project, &["c", "d"], rate(2.0));
+    let caption = clip(&fast, "k-1");
+    assert_eq!(clip(&fast, "d").end_us(), caption.end_us());
+    assert_eq!(700_000, caption.duration_us);
+}
+
+/// The picture of the second scene is cut in two, "c" and "e", over one sound: it belongs to both.
+#[test]
+fn a_sound_under_two_pictures_belongs_to_both() {
+    for second in SECOND_FILE {
+        let project = timeline(
+            vec![
+                vec![
+                    picture("a", "m1", 0.0, 5.0),
+                    playing("c", ClipType::Video, second, 5.0, 8.0, 5.0),
+                    playing("e", ClipType::Video, second, 8.0, 10.0, 8.0),
+                ],
+                vec![
+                    sound("b", "m1", 0.0, 4.5),
+                    playing("d", ClipType::Audio, second, 4.5, 10.0, 4.5),
+                ],
+            ],
+            &[&["a", "b"], &["c", "e", "d"]],
+        );
+        let captions: [(&str, &[f64]); 2] =
+            [("a", &[0.0, 2.0, 5.0]), ("d", &[5.0, 8.0, 9.0, 10.0])];
+        assert_same_in_one_group(
+            &captioned(project, &captions),
+            &[&["e", "d"], &["a", "b"]],
+            &[reversed(), rate(2.0)],
+            second,
+        );
+    }
 }
