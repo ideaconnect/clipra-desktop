@@ -13,13 +13,13 @@
 //! export without a GPU or an H.264 encoder.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use clipra_engine::cache::MediaCache;
 use clipra_engine::cutouts::{CutoutError, CutoutFailure, Cutouts};
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
 use clipra_engine::import::file_uri;
-use clipra_engine::jobs::Jobs;
+use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::media::{CutoutMasks, MASK_SIZE};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
@@ -247,6 +247,209 @@ fn a_missing_runtime_is_a_failure_of_its_own() {
     jobs.wait_idle();
     assert!(cutouts.failure("unreadable").is_some());
     assert!(cutouts.masks("unreadable").is_none());
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+/// A fresh cache, a project with one cut-out clip of the video "m", and the path of its
+/// original, not written yet.
+fn one_clip(name: &str) -> (MediaCache, Project, PathBuf) {
+    let cache = cache(name);
+    std::fs::create_dir_all(cache.root()).unwrap();
+    let original = cache.root().join("m.mp4");
+    let mut clip = Clip::new("c", ClipType::Video, 0, 1_000_000);
+    clip.source = Some(MediaRef::new("m", 0, 1_000_000));
+    clip.cutout = Some(Cutout::default());
+    let mut layer = Layer::new("L1");
+    layer.clips = vec![Arc::new(clip)];
+    let mut project = Project::new("p", "One clip");
+    project.media = vec![asset("m", &original, MediaKind::Video)];
+    project.layers = vec![layer];
+    (cache, project, original)
+}
+
+/// Writes a file that is no video to `path`: an attempt on it fails.
+fn unreadable(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"not a video").unwrap();
+}
+
+/// `small-h264.mp4` with the contents of its `mdat` box set to 0: it opens, and decoding it
+/// fails.
+fn undecodable(path: &Path) {
+    let mut bytes = std::fs::read(root().join("tests/media/small-h264.mp4")).unwrap();
+    let name = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+    let size = u32::from_be_bytes(bytes[name - 4..name].try_into().unwrap()) as usize;
+    bytes[name + 4..name - 4 + size].fill(0);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Whether an edit asks for the masks of "m". The only worker is held, and the job is taken
+/// out again unrun; asking has forgotten the failure by then.
+fn asks(cutouts: &Arc<Cutouts>, project: &Project) -> bool {
+    let jobs = Jobs::new(1);
+    let (hold, held) = mpsc::channel::<()>();
+    jobs.add("hold", Priority::Now, move || {
+        held.recv().ok();
+    });
+    cutouts.request_all(&jobs, project);
+    let asked = jobs.remove("cutout-m");
+    hold.send(()).unwrap();
+    jobs.wait_idle();
+    asked
+}
+
+#[test]
+fn a_media_that_failed_without_a_file_is_asked_for_after_a_relink() {
+    let (cache, mut project, original) = one_clip("relinked");
+    let cutouts = cutouts(&cache);
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .is_err()
+    );
+    // A machine without ONNX Runtime says so, also when the file is missing.
+    let why = if OnnxRuntime::get().is_ok() {
+        CutoutFailure::Failed
+    } else {
+        CutoutFailure::Unavailable
+    };
+    assert_eq!(cutouts.failure("m"), Some(why));
+    assert!(!asks(&cutouts, &project));
+
+    // The same file in its new place, under the same id.
+    let moved = cache.root().join("moved.mp4");
+    unreadable(&moved);
+    project.media[0].uri = file_uri(&moved);
+    assert!(asks(&cutouts, &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn a_media_that_failed_without_a_file_is_asked_for_once_its_original_is_back() {
+    let (cache, project, original) = one_clip("put-back");
+    let cutouts = cutouts(&cache);
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .is_err()
+    );
+    unreadable(&original);
+    assert!(asks(&cutouts, &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn a_failed_original_is_read_again_only_as_a_proxy() {
+    let (cache, project, original) = one_clip("proxy-since");
+    let cutouts = cutouts(&cache);
+    unreadable(&original);
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .is_err()
+    );
+    assert!(!asks(&cutouts, &project));
+    unreadable(&cache.proxy("m"));
+    assert!(asks(&cutouts, &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn a_proxy_that_failed_is_not_read_again() {
+    let (cache, project, original) = one_clip("bad-proxy");
+    let cutouts = cutouts(&cache);
+    unreadable(&cache.proxy("m"));
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .is_err()
+    );
+    assert!(!asks(&cutouts, &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn a_proxy_without_its_original_is_asked_for() {
+    let (cache, project, _) = one_clip("proxy-only");
+    unreadable(&cache.proxy("m"));
+    assert!(asks(&cutouts(&cache), &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn a_proxy_made_during_a_failed_attempt_is_asked_for() {
+    if !available() {
+        return;
+    }
+    let (cache, project, original) = one_clip("proxy-meanwhile");
+    let cutouts = cutouts(&cache);
+    undecodable(&original);
+    // The stop check is asked before the frame that fails to decode is read.
+    let proxy = cache.proxy("m");
+    let made = cutouts.prepare(&project.media[0], &original, &|| {
+        unreadable(&proxy);
+        false
+    });
+    assert_eq!(
+        cutouts.failure("m"),
+        Some(CutoutFailure::Failed),
+        "{made:?}"
+    );
+    assert!(proxy.is_file());
+    assert!(asks(&cutouts, &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn an_attempt_that_works_after_a_failure_clears_it() {
+    if !available() {
+        return;
+    }
+    let (cache, project, original) = one_clip("works-after");
+    let cutouts = cutouts(&cache);
+    unreadable(&original);
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .is_err()
+    );
+    assert!(cutouts.failure("m").is_some());
+
+    std::fs::copy(root().join("tests/media/small-h264.mp4"), &original).unwrap();
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .unwrap()
+    );
+    assert_eq!(cutouts.failure("m"), None);
+
+    std::fs::remove_file(cache.cutout("m")).unwrap();
+    assert!(asks(&cutouts, &project));
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+#[test]
+fn masks_found_there_clear_a_failure() {
+    let (cache, project, original) = one_clip("found-there");
+    let cutouts = cutouts(&cache);
+    unreadable(&original);
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .is_err()
+    );
+
+    // Made in another process, as by `clipra --mcp`; only that the file is there counts.
+    unreadable(&cache.cutout("m"));
+    assert!(
+        cutouts
+            .prepare(&project.media[0], &original, &|| false)
+            .unwrap()
+    );
+    assert_eq!(cutouts.failure("m"), None);
+
+    std::fs::remove_file(cache.cutout("m")).unwrap();
+    assert!(asks(&cutouts, &project));
     std::fs::remove_dir_all(cache.root()).ok();
 }
 

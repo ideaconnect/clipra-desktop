@@ -10,6 +10,7 @@ mod dmabuf_import;
 pub mod encode_frame;
 pub mod export;
 pub mod face_tracks;
+mod failed_media;
 pub mod frame_builder;
 pub mod import;
 pub mod jobs;
