@@ -2089,6 +2089,52 @@ fn a_part_of_a_ramp_stays_in_step() {
     }
 }
 
+/// A picture on a ramp trimmed outwards on its own is as long as its media plays and stays in sync
+/// with its sound (#291), from where it stood and back over what a trim inwards took.
+#[test]
+fn a_ramp_trimmed_outwards_stays_in_sync() {
+    for name in RAMPS {
+        for reverse in [false, true] {
+            let speed = Speed {
+                reverse,
+                ..ramp(name)
+            };
+            let ramped = at_speed(&cut_apart(5.0, 10.0), &["c", "d"], speed);
+            let whole = clip(&ramped, "c");
+            for (edge, old_us, inwards) in [
+                (Edge::Start, whole.start_us, 1),
+                (Edge::End, whole.end_us(), -1),
+            ] {
+                for percent in [0, 10, 40, 80] {
+                    let cut_us = old_us + inwards * whole.duration_us * percent / 100;
+                    let trimmed = TrimClip::new("c", edge, cut_us).apply(&ramped).unwrap();
+                    for to_us in [
+                        (cut_us + old_us) / 2,
+                        old_us,
+                        old_us - inwards * SEC / 2,
+                        old_us - inwards * 2 * SEC,
+                    ] {
+                        let what = format!(
+                            "{name}, reverse {reverse}, {edge:?} in by {percent} % then to {to_us}"
+                        );
+                        let edited = TrimClip::new("c", edge, to_us).apply(&trimmed).unwrap();
+                        let c = clip(&edited, "c");
+                        let media = c.source.as_ref().unwrap();
+                        let span_us = media.out_point_us - media.in_point_us;
+                        let plays_us = SpeedCurve::timeline_duration(&c.speed, span_us);
+                        let off_us = c.duration_us - plays_us;
+                        assert!(
+                            off_us.abs() <= 5,
+                            "{what}: {off_us} us longer than its media"
+                        );
+                        assert_one_ramp(&edited, "c", "d", &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Edit by text can leave a part shorter than the least length. Turned round, its sound gets no
 /// longer than it.
 #[test]

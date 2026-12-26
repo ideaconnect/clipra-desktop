@@ -110,17 +110,19 @@ impl SpeedCurve {
     }
 
     /// The media offset `timeline_us` into the clip plays, in playing order (reverse ignored).
+    /// Outside the clip (a trim outwards, a transition) the media goes on along the steps the ramp
+    /// has there, and past the ramp's ends at its first or last speed (#291).
     pub fn forward_offset(speed: &Speed, source_span_us: i64, timeline_us: i64) -> i64 {
         if speed.ramp.is_none() {
             return round_to_long(timeline_us as f64 * speed.rate);
         }
         let steps = Self::steps(speed, source_span_us);
-        let (Some(first), Some(last)) = (steps.first(), steps.last()) else {
+        if steps.is_empty() {
             return 0;
-        };
-        // Before the start or past the end (a transition's tail): on at the nearest speed.
+        }
         if timeline_us <= 0 {
-            return round_to_long(timeline_us as f64 * first.speed);
+            let before = Self::beside(speed, source_span_us, true);
+            return round_to_long(-media_in(&before, -timeline_us as f64));
         }
         let mut at = 0.0;
         for step in &steps {
@@ -129,10 +131,12 @@ impl SpeedCurve {
             }
             at += step.timeline_us();
         }
-        round_to_long(source_span_us as f64 + (timeline_us as f64 - at) * last.speed)
+        let after = Self::beside(speed, source_span_us, false);
+        round_to_long(source_span_us as f64 + media_in(&after, timeline_us as f64 - at))
     }
 
     /// The timeline offset into the clip at which `source_us` of its media (forward) plays.
+    /// Media outside the clip counts as in [`Self::forward_offset`], which this undoes.
     pub fn timeline_offset(speed: &Speed, source_span_us: i64, source_us: i64) -> i64 {
         if speed.ramp.is_none() {
             return if speed.rate <= 0.0 {
@@ -142,11 +146,12 @@ impl SpeedCurve {
             };
         }
         let steps = Self::steps(speed, source_span_us);
-        let (Some(first), Some(last)) = (steps.first(), steps.last()) else {
+        if steps.is_empty() {
             return 0;
-        };
+        }
         if source_us <= 0 {
-            return round_to_long(source_us as f64 / first.speed);
+            let before = Self::beside(speed, source_span_us, true);
+            return round_to_long(-timeline_of(&before, -source_us as f64));
         }
         let mut at = 0.0;
         for step in &steps {
@@ -155,7 +160,8 @@ impl SpeedCurve {
             }
             at += step.timeline_us();
         }
-        round_to_long(at + (source_us - source_span_us) as f64 / last.speed)
+        let after = Self::beside(speed, source_span_us, false);
+        round_to_long(at + timeline_of(&after, (source_us - source_span_us) as f64))
     }
 
     /// How long the media from `from_source_us` to `to_source_us` plays at a clip's ramp, before it
@@ -221,6 +227,33 @@ impl SpeedCurve {
         Some((steps[current].to_us.ceil() as i64).max(source_us + 1))
     }
 
+    /// The steps of the ramp before the clip's window or after it, in order from the clip
+    /// outwards: those the ramp has there, then its first or last speed without an end. A clip
+    /// trimmed outwards gets these steps ([`Self::window`]), so its length has to be counted with
+    /// them (#291).
+    fn beside(speed: &Speed, source_span_us: i64, before: bool) -> Vec<Step> {
+        let (from, to) = (speed.ramp_from, speed.ramp_to);
+        let (ramp_from, ramp_to) = if before { (0.0, from) } else { (to, 1.0) };
+        let part = Speed {
+            ramp_from,
+            ramp_to,
+            ..speed.clone()
+        };
+        let scale = source_span_us as f64 / (to as f64 - from as f64);
+        let part_us = round_to_long((ramp_to as f64 - ramp_from as f64) * scale);
+        let mut steps = Self::steps(&part, part_us);
+        if before {
+            steps.reverse();
+        }
+        let end = Self::speed_at(speed, if before { 0.0 } else { 1.0 });
+        steps.push(Step {
+            from_us: 0.0,
+            to_us: f64::INFINITY,
+            speed: end.max(Self::MIN_SPEED as f64),
+        });
+        steps
+    }
+
     /// The steps of the ramp in the clip's window, over its `source_span_us` of media. What is
     /// before the ramp and what is after it is one step each: in steps of a tenth of a second, an
     /// hour of sound under a short scene would have tens of thousands (#282).
@@ -280,6 +313,33 @@ impl Step {
     fn timeline_us(&self) -> f64 {
         (self.to_us - self.from_us) / self.speed
     }
+}
+
+/// How much media plays in the first `timeline_us` of `steps`.
+fn media_in(steps: &[Step], timeline_us: f64) -> f64 {
+    let (mut left_us, mut media_us) = (timeline_us, 0.0);
+    for step in steps {
+        if left_us < step.timeline_us() {
+            return media_us + left_us * step.speed;
+        }
+        left_us -= step.timeline_us();
+        media_us += step.to_us - step.from_us;
+    }
+    media_us
+}
+
+/// How long the first `media_us` of `steps` play.
+fn timeline_of(steps: &[Step], media_us: f64) -> f64 {
+    let (mut left_us, mut at_us) = (media_us, 0.0);
+    for step in steps {
+        let width_us = step.to_us - step.from_us;
+        if left_us < width_us {
+            return at_us + left_us / step.speed;
+        }
+        left_us -= width_us;
+        at_us += step.timeline_us();
+    }
+    at_us
 }
 
 impl Clip {
