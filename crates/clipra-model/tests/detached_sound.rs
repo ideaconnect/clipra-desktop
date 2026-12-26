@@ -1757,7 +1757,7 @@ fn a_sound_out_of_sync_with_its_picture_keeps_its_start() {
     };
     for (seen, heard) in [
         (rate(2.0), rate(0.5)),
-        (reversed(), rate(1.0)),
+        (rate(1.0), reversed()),
         (ramp("hero"), ramp("montage")),
         (custom(0.5), custom(2.0)),
     ] {
