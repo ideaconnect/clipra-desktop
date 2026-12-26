@@ -30,7 +30,7 @@ mod common;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipra_engine::audio_mix::PreviewMixer;
 use clipra_engine::cache::MediaCache;
@@ -39,7 +39,7 @@ use clipra_engine::frame_builder::clip_read;
 use clipra_engine::import::{file_uri, inspect};
 use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
-use clipra_engine::render::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
+use clipra_engine::render::{Picture, RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::reversed::{ReversedSounds, ReversedVideos, wav_header};
 use clipra_engine::sound_analysis::SoundAnalyzer;
@@ -52,6 +52,7 @@ use clipra_model::export::VideoCodec;
 use clipra_model::shared;
 use clipra_model::{
     Clip, ClipType, Format, FrameRate, Layer, MediaAsset, MediaKind, MediaRef, Project, Speed,
+    TextSpec,
 };
 use common::*;
 
@@ -606,6 +607,137 @@ fn a_reversed_sound_gone_before_it_is_read_is_made_once_it_is_back() {
     ramp(&dir);
     ask_for_sounds(&project, &cache, || {});
     assert!(cache.reversed_sound(&asset.id, FROM_US, TO_US).is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The media read from one place, there or not, as by a copy queued while the file was there.
+struct ReadFrom(PathBuf);
+
+impl MediaResolver for ReadFrom {
+    fn source(&self, _: &MediaAsset) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn image(&self, _: &MediaAsset) -> Option<Picture> {
+        None
+    }
+
+    fn text(&self, _: &Arc<TextSpec>, _: bool, _: i32, _: i32) -> Option<Picture> {
+        None
+    }
+}
+
+/// A project with one reversed clip of all of `frame-numbers.mp4`, where its copy goes, and
+/// what makes it.
+fn one_reversed_video(gpu: &Gpu, dir: &Path) -> (Project, PathBuf, ReversedVideos) {
+    let cache = MediaCache::new(dir.join("cache"));
+    let asset = inspect(&frame_numbers()).unwrap();
+    let clip = reversed_clip("clip", ClipType::Video, &asset, 0, DURATION_US);
+    let copy = cache.reversed_video(&asset.id, 0, DURATION_US);
+    let copies = ReversedVideos::new(
+        cache,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    );
+    (project_of(vec![asset], vec![vec![clip]]), copy, copies)
+}
+
+/// Asks for `project`'s copy, read from `file`, as an edit does, and waits for it; `meanwhile`
+/// runs while it is being made.
+fn ask_for_copy(
+    copies: &ReversedVideos,
+    project: &Project,
+    file: &Path,
+    mut meanwhile: impl FnMut(),
+) {
+    copies.request_all(project, &ReadFrom(file.to_path_buf()), &|_| false);
+    let asked = Instant::now();
+    while copies.pending() > 0 {
+        meanwhile();
+        assert!(asked.elapsed() < WAIT, "the copy never ended");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_copy_whose_file_was_gone_when_read_is_made_once_it_is_back() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-gone");
+    let (project, copy, copies) = one_reversed_video(gpu, &dir);
+    let video = dir.join("video.mp4");
+    ask_for_copy(&copies, &project, &video, || {});
+    assert!(!copy.is_file());
+
+    std::fs::copy(frame_numbers(), &video).unwrap();
+    ask_for_copy(&copies, &project, &video, || {});
+    assert!(copy.is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_not_read_again_for_a_copy() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-unread");
+    let (project, copy, copies) = one_reversed_video(gpu, &dir);
+    let video = dir.join("video.mp4");
+    std::fs::write(&video, "no video").unwrap();
+    ask_for_copy(&copies, &project, &video, || {});
+    assert!(!copy.is_file());
+
+    // A good video in the same place would be copied, were it read.
+    std::fs::copy(frame_numbers(), &video).unwrap();
+    ask_for_copy(&copies, &project, &video, || {});
+    assert!(!copy.is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_copy_that_failed_is_made_from_a_file_in_another_place() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-moved");
+    let (project, copy, copies) = one_reversed_video(gpu, &dir);
+    let video = dir.join("video.mp4");
+    std::fs::write(&video, "no video").unwrap();
+    ask_for_copy(&copies, &project, &video, || {});
+    assert!(!copy.is_file());
+
+    let moved = dir.join("moved.mp4");
+    std::fs::copy(frame_numbers(), &moved).unwrap();
+    ask_for_copy(&copies, &project, &moved, || {});
+    assert!(copy.is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// Not on Windows, which doesn't delete a file that FFmpeg holds open.
+#[cfg(not(windows))]
+#[test]
+fn a_copy_whose_file_went_while_it_was_made_is_made_once_it_is_back() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-pulled");
+    let (project, copy, copies) = one_reversed_video(gpu, &dir);
+    let video = dir.join("video.mp4");
+    // With the first tenth of its media data zeroed, the file opens and, read back to front,
+    // fails only near the end.
+    let mut bytes = std::fs::read(frame_numbers()).unwrap();
+    let kind = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+    let size = u32::from_be_bytes(bytes[kind - 4..kind].try_into().unwrap()) as usize;
+    bytes[kind + 4..][..(size - 8) / 10].fill(0);
+    std::fs::write(&video, bytes).unwrap();
+
+    let mut gone = false;
+    ask_for_copy(&copies, &project, &video, || {
+        if !gone && copies.making().values().any(|&done| done > 0.0) {
+            std::fs::remove_file(&video).unwrap();
+            gone = true;
+        }
+    });
+    assert!(gone, "the copy ended before its file could go");
+    assert!(!copy.is_file());
+
+    std::fs::copy(frame_numbers(), &video).unwrap();
+    ask_for_copy(&copies, &project, &video, || {});
+    assert!(copy.is_file());
     std::fs::remove_dir_all(&dir).ok();
 }
 

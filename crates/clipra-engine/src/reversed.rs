@@ -10,6 +10,8 @@
 //!   sound in (mobile keeps the source's channels and rate).
 //! - A copy is made at most at the desktop's proxy size, 1080 on the short side (mobile's
 //!   proxies are 720).
+//! - A copy that failed is made once there is another file to read, or once its file is back
+//!   if it was gone by then (mobile leaves it until the app is started again).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -416,9 +418,10 @@ pub struct ReversedVideos {
     maker: Arc<Maker>,
     /// One copy at a time: each holds a decoder, an encoder and its kept frames.
     worker: Jobs,
-    /// Copies queued or being made, and copies that failed in this run of the app, by file.
+    /// Copies queued or being made, by file.
     queued: Arc<Mutex<HashSet<PathBuf>>>,
-    failed: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Copies this maker couldn't make: the file to make and the file tried.
+    failed: Arc<Mutex<HashSet<(PathBuf, PathBuf)>>>,
 }
 
 /// What a copy is made with.
@@ -472,7 +475,8 @@ impl ReversedVideos {
     /// Queues the copy of every reversed video clip in `project` that has none yet, and
     /// returns. `media` finds the file a copy is made from (the preview's: the proxy where there
     /// is one); media whose proxy is still being made (`waiting`) waits for it: ask again once
-    /// it is ready.
+    /// it is ready. A copy that couldn't be made is not asked for again while it is read from
+    /// the same file; a file that was gone by then counts as not tried.
     pub fn request_all(
         &self,
         project: &Project,
@@ -483,8 +487,9 @@ impl ReversedVideos {
             let Some(job) = job_of(&self.maker.cache, project, clip, media, waiting) else {
                 continue;
             };
+            let tried = (job.file.clone(), job.path.clone());
             if job.file.is_file()
-                || self.failed.lock().unwrap().contains(&job.file)
+                || self.failed.lock().unwrap().contains(&tried)
                 || !self.queued.lock().unwrap().insert(job.file.clone())
             {
                 continue;
@@ -493,8 +498,12 @@ impl ReversedVideos {
                 (self.maker.clone(), self.queued.clone(), self.failed.clone());
             let key = format!("reversed video {}", job.file.display());
             self.worker.add(key, Priority::Background, move || {
-                if !make(&job, &maker) && !maker.cancel.load(Ordering::Relaxed) {
-                    failed.lock().unwrap().insert(job.file.clone());
+                // A file that is gone by now was not tried: it is read again once it is back.
+                if !make(&job, &maker)
+                    && !maker.cancel.load(Ordering::Relaxed)
+                    && job.path.is_file()
+                {
+                    failed.lock().unwrap().insert(tried);
                 }
                 queued.lock().unwrap().remove(&job.file);
             });
