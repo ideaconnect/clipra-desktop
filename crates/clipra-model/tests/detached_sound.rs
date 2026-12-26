@@ -2860,6 +2860,36 @@ fn a_caption_longer_than_its_sound_does_not_refuse_reverse() {
     assert_eq!(project, at_speed(&back, &["a", "b"], rate(1.0)));
 }
 
+/// The same scene a second later. With the sound "a-2" would find room in front of its scene, at
+/// 0.5 s: it stays under its picture.
+#[test]
+fn a_caption_longer_than_its_sound_stays_in_its_scene_at_reverse() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 1.0, 6.0),
+                playing("c", ClipType::Video, "m2", 6.0, 11.0, 1.0),
+            ],
+            vec![
+                sound("b", "m1", 1.0, 5.5),
+                playing("d", ClipType::Audio, "m2", 5.5, 11.0, 0.5),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"]],
+    );
+    let project = captioned(project, &[("a", &[1.0, 3.0, 6.0])]);
+    let back = at_speed(&project, &["a", "b"], reversed());
+    assert_eq!(
+        spans(&uncaptioned(project.clone())),
+        spans(&uncaptioned(back.clone()))
+    );
+    assert_eq!(
+        vec![("a-2", 1.0, 4.0), ("a-1", 4.0, 6.0)],
+        spans(&back)[4..]
+    );
+    assert_eq!(project, at_speed(&back, &["a", "b"], rate(1.0)));
+}
+
 /// The sound "d" plays both captions of "c", but it starts under "a": with it, one of them would
 /// land on the last caption of "a".
 #[test]
@@ -2947,6 +2977,24 @@ fn captions_go_with_their_sound_where_the_picture_has_no_place_for_them() {
         ],
         spans(&back)
     );
+}
+
+/// "a-2" is longer than the sound "b". Under a ramp "a" and "b" play a word at different times, and
+/// "a-1" still goes with what is heard: only at Reverse a caption that sticks out changes that.
+#[test]
+fn a_caption_longer_than_its_sound_goes_with_it_at_a_new_speed() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0)],
+            vec![sound("b", "m1", 0.0, 4.5)],
+        ],
+        &[&["a", "b"]],
+    );
+    let project = captioned(project, &[("a", &[0.0, 2.0, 5.0])]);
+    let ramped = at_speed(&project, &["a", "b"], ramp("hero"));
+    let end_in = |id| clip(&ramped, id).timeline_at(2 * SEC);
+    assert_eq!(Some(clip(&ramped, "a-1").end_us()), end_in("b"));
+    assert_ne!(end_in("a"), end_in("b"));
 }
 
 /// A J cut and an L cut. Reversed with "f", the captions of "e" would stick out behind it, and with
