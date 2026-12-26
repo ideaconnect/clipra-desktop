@@ -73,7 +73,9 @@ impl Project {
     /// `clip`'s detached sound, or the video a detached sound came from (#41): linked partners
     /// of the same media that play in step with it (same start, length, media span and speed). A
     /// speed change keeps them in step. Trims don't change what plays when, so a partner trimmed
-    /// apart (a J or L cut) stays in sync but no longer counts as in step.
+    /// apart (a J or L cut) stays in sync but no longer counts as in step: it keeps its speed when
+    /// `clip` alone changes, and stays in sync when both change at once
+    /// ([`crate::edit::SetSpeeds`], #278).
     pub(crate) fn in_step(&self, clip: &Clip) -> Vec<&Clip> {
         let linked = id_set(&self.linked_partners(&clip.id));
         self.layers
@@ -101,9 +103,8 @@ impl Project {
             .collect()
     }
 
-    /// How far each clip moves when the clips of `grown` get longer by so much, or shorter when
-    /// it is negative (#277). A clip that is not in the result stays. Each move is the smallest
-    /// one that keeps these rules:
+    /// How far each clip moves when the clips of `changes` get longer or shorter (#277). A clip
+    /// that is not in the result stays. Each move is the smallest one that keeps these rules:
     ///
     /// 1. On a layer, from its first changed clip on, a clip moves at least as far as the clip in
     ///    front of it, plus what that one grows: the gap between them never gets smaller. A clip
@@ -114,34 +115,51 @@ impl Project {
     ///    ([`plays_after`]) and the others.
     /// 3. A clip that neither rule moves goes with the clips linked to it when it is unchanged,
     ///    and keeps its start when it is changed.
+    ///
+    /// A sound that stays in sync with its picture ([`Stretch::with`], #278) moves with that one,
+    /// and by [`Stretch::start_us`] besides. So it is where its picture is for rule 2, and does
+    /// not part the clips itself. To start earlier it uses the gap in front of it, the one thing
+    /// that makes a gap smaller. What is missing there, down to 0 s for the first clip of a
+    /// layer, rule 1 adds to its move: its picture waits for it, with everything linked to it.
     pub(crate) fn ripple<'a>(
         &'a self,
-        grown: &HashMap<&'a str, i64>,
+        changes: &HashMap<&'a str, Stretch<'a>>,
     ) -> Result<HashMap<&'a str, i64>, EditRejected> {
         // Rule 1. `behind` are the clips it moves, in their layers' order.
         let mut pushes: Vec<Push> = Vec::new();
         let mut behind: Vec<&str> = Vec::new();
         for layer in &self.layers {
-            let unchanged = |c: &&Arc<Clip>| !grown.contains_key(c.id.as_str());
-            let mut in_front: Option<&Clip> = None;
-            for clip in layer.clips.iter().skip_while(unchanged) {
-                if let Some(front) = in_front {
+            let unchanged = |c: &&Arc<Clip>| !changes.contains_key(c.id.as_str());
+            let first = layer.clips.iter().take_while(unchanged).count();
+            let (still, rest) = layer.clips.split_at(first);
+            let mut in_front = still
+                .last()
+                .map(|c| Run::new(std::slice::from_ref(c), changes));
+            let runs = rest.chunk_by(|a, b| place_of(&a.id, changes) == place_of(&b.id, changes));
+            for (i, clips) in runs.enumerate() {
+                let run = Run::new(clips, changes);
+                let gap_us = run.start_us - in_front.as_ref().map_or(0, |front| front.end_us);
+                let missing_us = (-run.later_us - gap_us).max(0);
+                if i > 0 && gap_us < 0 {
                     // On top of it, as v1.1.0 could leave a clip linked to those behind a slowed
                     // one. If each pushed the other, neither would have a start to move from.
-                    if clip.start_us < front.end_us() {
-                        if grown.contains_key(clip.id.as_str()) {
-                            return rejected(Reason::Overlap);
-                        }
-                        continue;
+                    if changes.contains_key(run.id) {
+                        return rejected(Reason::Overlap);
                     }
-                    pushes.push(Push {
-                        leaders: vec![&front.id],
-                        followers: vec![&clip.id],
-                        more_us: grown.get(front.id.as_str()).copied().unwrap_or(0),
-                    });
-                    behind.push(&clip.id);
+                    continue;
                 }
-                in_front = Some(clip);
+                // Nothing in front of the first changed clip pushes it: only a sound without
+                // enough room there has to wait.
+                if i > 0 || (gap_us >= 0 && missing_us > 0) {
+                    let grown_us = in_front.as_ref().map_or(0, |front| front.grown_us);
+                    pushes.push(Push {
+                        leaders: in_front.iter().map(|front| front.id).collect(),
+                        followers: vec![run.id],
+                        more_us: grown_us - run.later_us.max(0) + missing_us,
+                    });
+                    behind.push(run.id);
+                }
+                in_front = Some(run);
             }
         }
         // Rules 2 and 3, for every chain of links with a clip that rule 1 moves.
@@ -159,12 +177,13 @@ impl Project {
             let changed: Vec<&Clip> = chain
                 .iter()
                 .copied()
-                .filter(|c| grown.contains_key(c.id.as_str()))
+                .filter(|c| changes.contains_key(c.id.as_str()) && place_of(&c.id, changes) == c.id)
                 .collect();
             // The parts of the chain: the clips behind the same changed ones.
             let mut parts: BTreeMap<Vec<bool>, Vec<&str>> = BTreeMap::new();
             for clip in &chain {
-                let place = changed.iter().map(|c| plays_after(clip, c)).collect();
+                let at = by_id[place_of(&clip.id, changes)];
+                let place = changed.iter().map(|c| plays_after(at, c)).collect();
                 parts.entry(place).or_default().push(&clip.id);
             }
             let mut leading: Vec<&str> = Vec::new();
@@ -176,7 +195,7 @@ impl Project {
                     .filter(|id| pushed.contains(id))
                     .collect();
                 if leaders.is_empty() {
-                    left.extend(part.iter().filter(|id| !grown.contains_key(*id)));
+                    left.extend(part.iter().filter(|id| !changes.contains_key(*id)));
                 } else {
                     leading.extend(&leaders);
                     pushes.push(Push {
@@ -192,18 +211,26 @@ impl Project {
                 more_us: 0,
             });
         }
-        // The changed clips that follow nothing keep their start, and the other moves come from
-        // theirs: each round takes them at least one push further.
+        // The clips that follow nothing keep their start: changed ones, and one in front of the
+        // first changed clip of its layer. The other moves come from theirs: each round takes
+        // them at least one push further.
         let followers: HashSet<&str> = pushes.iter().flat_map(|p| &p.followers).copied().collect();
-        let mut moves: HashMap<&str, i64> = grown
-            .keys()
+        let mut moves: HashMap<&str, i64> = pushes
+            .iter()
+            .flat_map(|p| &p.leaders)
+            .chain(changes.keys())
             .filter(|id| !followers.contains(*id))
             .map(|id| (*id, 0))
             .collect();
         for _ in 0..=by_id.len() {
             let mut settled = true;
             for push in &pushes {
-                let furthest = push.leaders.iter().filter_map(|id| moves.get(id)).max();
+                let furthest = if push.leaders.is_empty() {
+                    Some(0)
+                } else {
+                    let led = push.leaders.iter().filter_map(|id| moves.get(id));
+                    led.max().copied()
+                };
                 let Some(by) = furthest.map(|us| us + push.more_us) else {
                     continue;
                 };
@@ -215,6 +242,9 @@ impl Project {
                 }
             }
             if settled {
+                for (id, change) in changes {
+                    *moves.entry(id).or_insert(0) += change.start_us;
+                }
                 return Ok(moves);
             }
         }
@@ -340,8 +370,62 @@ impl Project {
     }
 }
 
+/// How far the start and the end of a changed clip move, for [`Project::ripple`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stretch<'a> {
+    /// The clip whose place it keeps, by its id: the picture a sound stays in sync with (#278),
+    /// or the clip itself.
+    pub with: &'a str,
+    /// How much later than that place it starts: less than 0 is earlier, and 0 for every clip
+    /// that keeps its own place.
+    pub start_us: i64,
+    /// How much later than that place it ends: what a clip grows that keeps its own place.
+    pub end_us: i64,
+}
+
+/// The clip whose place the clip `id` keeps ([`Stretch::with`]), by its id.
+fn place_of<'a>(id: &'a str, changes: &HashMap<&'a str, Stretch<'a>>) -> &'a str {
+    changes.get(id).map_or(id, |change| change.with)
+}
+
+/// Clips that follow each other on a layer and keep the same place: one clip, or the parts of a
+/// split sound that stay in sync with one picture ([`Stretch::with`]). Reversed, the parts change
+/// their order, so they never push each other.
+struct Run<'a> {
+    /// The first of them: they all move as it does.
+    id: &'a str,
+    start_us: i64,
+    end_us: i64,
+    /// How much later the first of them starts then.
+    later_us: i64,
+    /// How much later the last of them ends then.
+    grown_us: i64,
+}
+
+impl<'a> Run<'a> {
+    /// `clips` are at least one.
+    fn new(clips: &'a [Arc<Clip>], changes: &HashMap<&'a str, Stretch<'a>>) -> Self {
+        let start_us = clips[0].start_us;
+        let end_us = clips[clips.len() - 1].end_us();
+        let change = |c: &Clip| {
+            let change = changes.get(c.id.as_str());
+            change.map_or((0, 0), |change| (change.start_us, change.end_us))
+        };
+        let starts = clips.iter().map(|c| c.start_us + change(c).0).min();
+        let ends = clips.iter().map(|c| c.end_us() + change(c).1).max();
+        Self {
+            id: &clips[0].id,
+            start_us,
+            end_us,
+            later_us: starts.map_or(0, |us| us - start_us),
+            grown_us: ends.map_or(0, |us| us - end_us),
+        }
+    }
+}
+
 /// One step of [`Project::ripple`]: every one of `followers` moves at least as far as the
-/// furthest of `leaders`, and `more_us` further.
+/// furthest of `leaders`, and `more_us` further. Without leaders it is the start of the timeline
+/// that they follow, which stays.
 struct Push<'a> {
     leaders: Vec<&'a str>,
     followers: Vec<&'a str>,

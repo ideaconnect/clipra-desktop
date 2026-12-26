@@ -3,6 +3,7 @@
 //!
 //! Ported from the mobile `edit/ClipCommands.kt`.
 
+use std::cmp::Reverse;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
@@ -16,8 +17,8 @@ use crate::clip::{
 };
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
-use crate::edit::links::id_set;
-use crate::kotlin::coerce_in;
+use crate::edit::links::{Stretch, id_set};
+use crate::kotlin::{coerce_in, round_to_long};
 use crate::project::{CaptionOptions, MediaKind, Project, Transcript, Word};
 use crate::speed_curve::SpeedCurve;
 
@@ -1080,8 +1081,14 @@ impl EditCommand for SetSpeed {
 ///    move once, with everything linked to them (`Project::ripple`). One [`SetSpeed`] after the
 ///    other is not enough: when the clips are on two layers, a linked pair behind them moves once
 ///    for each, or is pulled onto a clip that has not got shorter yet.
-/// 3. The captions said in the clips go where their words play now (`captions_said_in`).
-/// 4. A clip that changes or moves on a locked layer refuses the whole edit with
+/// 3. A sound and its picture that play in sync and get the same speed stay in sync, also after a
+///    J or an L cut (#278, `sounds_in_sync`): the picture keeps its place and the sound moves,
+///    earlier or later. It starts earlier in the gap in front of it, and only for what is missing
+///    there the picture waits. Where this would refuse the edit, the sounds keep their starts.
+/// 4. When no clip gets longer or shorter and no sound has to move (Reverse, mostly), every clip
+///    stays where it is, also one that v1.1.0 left on top of another.
+/// 5. The captions said in the clips go where their words play now (`captions_said_in`).
+/// 6. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -1117,37 +1124,191 @@ impl EditCommand for SetSpeeds {
                 });
             }
         }
-        let grown = changed
+        // Every clip keeps its own place (#277), or the sounds keep their pictures' (#278).
+        let alone: HashMap<&str, Stretch> = changed
             .iter()
-            .map(|(id, c)| (*id, c.duration_us - by_id[id].duration_us))
-            .collect();
-        let moves = project.ripple(&grown)?;
-        let new_start = |c: &Clip| c.start_us + moves.get(c.id.as_str()).copied().unwrap_or(0);
-        for clip in changed.values_mut() {
-            clip.start_us = new_start(clip);
-        }
-        let said_in = captions_said_in(project, &by_id, &changed);
-        let placed: Vec<Clip> = project
-            .layers
-            .iter()
-            .flat_map(|l| &l.clips)
-            .filter_map(|clip| {
-                let id = clip.id.as_str();
-                if let Some(changed) = changed.get(id) {
-                    Some(changed.clone())
-                } else if let Some(source) = said_in.get(id) {
-                    Some(retimed(clip, by_id[source], &changed[source]))
-                } else {
-                    let start_us = new_start(clip);
-                    (start_us != clip.start_us).then(|| Clip {
-                        start_us,
-                        ..Clip::clone(clip)
-                    })
-                }
+            .map(|(&id, clip)| {
+                let stretch = Stretch {
+                    with: id,
+                    start_us: 0,
+                    end_us: clip.duration_us - by_id[id].duration_us,
+                };
+                (id, stretch)
             })
             .collect();
-        project.clone().place_clips(&placed)
+        let in_sync = sounds_in_sync(project, &by_id, &changed);
+        if !in_sync.is_empty() {
+            let mut together = alone.clone();
+            together.extend(in_sync);
+            if let Ok(edited) = with_speeds(project, &by_id, changed.clone(), &together) {
+                return Ok(edited);
+            }
+        }
+        with_speeds(project, &by_id, changed, &alone)
     }
+}
+
+/// `project` with the clips of `changed`, which have their new speeds already, as long as
+/// `stretches` makes them. Every clip goes where [`Project::ripple`] moves it, and a caption where
+/// its words play.
+fn with_speeds<'a>(
+    project: &'a Project,
+    by_id: &HashMap<&'a str, &'a Clip>,
+    mut changed: HashMap<&'a str, Clip>,
+    stretches: &HashMap<&'a str, Stretch<'a>>,
+) -> Result<Project, EditRejected> {
+    // Nothing moves then, and a clip on top of another is no reason to refuse the edit.
+    let in_place = stretches
+        .values()
+        .all(|stretch| stretch.start_us == 0 && stretch.end_us == 0);
+    let moves = if in_place {
+        HashMap::new()
+    } else {
+        project.ripple(stretches)?
+    };
+    let new_start = |c: &Clip| c.start_us + moves.get(c.id.as_str()).copied().unwrap_or(0);
+    for (id, clip) in &mut changed {
+        let stretch = &stretches[id];
+        clip.start_us = new_start(clip);
+        clip.duration_us = by_id[id].duration_us + stretch.end_us - stretch.start_us;
+    }
+    let said_in = captions_said_in(project, by_id, &changed);
+    let mut edited = project.clone();
+    if in_place {
+        for clip in changed.values() {
+            edited = edited.replace_clip(clip);
+        }
+    }
+    let placed: Vec<Clip> = project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .filter_map(|clip| {
+            let id = clip.id.as_str();
+            if let Some(changed) = changed.get(id) {
+                (!in_place).then(|| changed.clone())
+            } else if let Some(source) = said_in.get(id) {
+                Some(retimed(clip, by_id[source], &changed[source]))
+            } else {
+                let start_us = new_start(clip);
+                (start_us != clip.start_us).then(|| Clip {
+                    start_us,
+                    ..Clip::clone(clip)
+                })
+            }
+        })
+        .collect();
+    edited.place_clips(&placed)
+}
+
+/// The sounds of `changed` that play in sync with a picture linked to them and get the same speed
+/// as it, with how they stay in sync (#278, [`stretch_in_sync`]). A sound under several such
+/// pictures goes with the one it plays under longest.
+fn sounds_in_sync<'a>(
+    project: &'a Project,
+    by_id: &HashMap<&'a str, &'a Clip>,
+    changed: &HashMap<&'a str, Clip>,
+) -> HashMap<&'a str, Stretch<'a>> {
+    let mut in_sync = HashMap::new();
+    for (&id, sound) in changed {
+        if sound.r#type != ClipType::Audio {
+            continue;
+        }
+        let was = by_id[id];
+        let longest = project
+            .linked_partners(id)
+            .iter()
+            .filter_map(|partner| {
+                let picture = by_id.get(partner.as_str()).copied()?;
+                let new_picture = changed.get(partner.as_str())?;
+                let together_us =
+                    picture.end_us().min(was.end_us()) - picture.start_us.max(was.start_us);
+                let stretch = stretch_in_sync(picture, new_picture, was, sound)?;
+                (together_us > 0).then_some((together_us, stretch))
+            })
+            .min_by_key(|(together_us, _)| Reverse(*together_us));
+        if let Some((_, stretch)) = longest {
+            in_sync.insert(id, stretch);
+        }
+    }
+    in_sync
+}
+
+/// How far apart a picture and its sound may play a moment and still count as in sync: more than
+/// roundings make, and less than anybody notices.
+const IN_SYNC_US: i64 = 1_000;
+
+/// How `sound` stretches to `new_sound` and stays in sync with `picture`, which gets to
+/// `new_picture` (#278); `None` when they are not in sync before, or get two speeds.
+///
+/// The sound starts where it plays what the picture plays then. At a constant speed that is
+/// counted in media from the start of the picture. The start is rounded up and the end to the
+/// nearest microsecond, so two sounds that touched never need a microsecond more than there is,
+/// which would part their pictures, and a sound still ends with its picture. A ramp runs over each
+/// clip's own length, so only one moment can be in sync: the out point they share, or else the
+/// later of their in points.
+fn stretch_in_sync<'a>(
+    picture: &'a Clip,
+    new_picture: &Clip,
+    sound: &Clip,
+    new_sound: &Clip,
+) -> Option<Stretch<'a>> {
+    let (seen, heard) = (picture.source.as_ref()?, sound.source.as_ref()?);
+    let speed = &new_sound.speed;
+    if picture.r#type != ClipType::Video
+        || seen.media_id != heard.media_id
+        || !same_speed(&new_picture.speed, speed)
+    {
+        return None;
+    }
+    let moment = if seen.out_point_us == heard.out_point_us {
+        seen.out_point_us
+    } else {
+        seen.in_point_us.max(heard.in_point_us)
+    };
+    let apart = |picture: &Clip, sound: &Clip| {
+        Some(picture.timeline_at(moment)? - sound.timeline_at(moment)?)
+    };
+    if apart(picture, sound)?.abs() > IN_SYNC_US {
+        return None;
+    }
+    // Where the sound starts and ends, from the start of the picture.
+    let (from, to) = (
+        sound.start_us - picture.start_us,
+        sound.end_us() - picture.start_us,
+    );
+    // Neither has moved yet, so this is how much later the sound has to play.
+    let later = apart(new_picture, new_sound)?;
+    let (new_from, new_to) = if speed.ramp.is_some() {
+        (from + later, from + later + new_sound.duration_us)
+    } else {
+        let ahead = if speed.reverse {
+            seen.out_point_us - heard.out_point_us
+        } else {
+            heard.in_point_us - seen.in_point_us
+        };
+        let span = heard.out_point_us - heard.in_point_us;
+        (
+            (ahead as f64 / speed.rate).ceil() as i64,
+            round_to_long((ahead + span) as f64 / speed.rate),
+        )
+    };
+    Some(Stretch {
+        with: &picture.id,
+        start_us: new_from - from,
+        end_us: new_to.max(new_from + MIN_CLIP_US) - to,
+    })
+}
+
+/// Whether `a` and `b` play media at the same speed: the same constant one or the same ramp, the
+/// same way round. Two clips play their own parts of a ramp, in steps for their own lengths.
+fn same_speed(a: &Speed, b: &Speed) -> bool {
+    a.reverse == b.reverse
+        && a.ramp == b.ramp
+        && match (SpeedCurve::points(a), SpeedCurve::points(b)) {
+            (None, None) => a.rate == b.rate,
+            (a, b) => a == b,
+        }
 }
 
 /// The speed `clip` gets when it is set to `speed`, and the clip's length at it.
