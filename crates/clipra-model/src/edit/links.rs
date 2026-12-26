@@ -107,9 +107,10 @@ impl Project {
     /// that is not in the result stays. Each move is the smallest one that keeps these rules:
     ///
     /// 1. On a layer, from its first changed clip on, a clip moves at least as far as the clip in
-    ///    front of it, plus what that one grows: the gap between them never gets smaller. A clip
-    ///    that lies on top of the one in front is not behind it: only its links move it. When it
-    ///    changes too, nothing says where it belongs, and the edit is refused.
+    ///    front of it, plus what that one grows: the gap between them never gets smaller, except
+    ///    for a clip that gives way (below). A clip that lies on top of the one in front is not
+    ///    behind it: only its links move it. When it changes too, nothing says where it belongs,
+    ///    and the edit is refused.
     /// 2. Linked clips, as far as the links reach, move together, by the largest of their moves.
     ///    A changed clip among them parts them: what it grows goes between the clips behind it
     ///    ([`plays_after`]) and the others.
@@ -118,16 +119,31 @@ impl Project {
     ///
     /// A sound that stays in sync with its picture ([`Stretch::with`], #278) moves with that one,
     /// and by [`Stretch::start_us`] besides. So it is where its picture is for rule 2, and does
-    /// not part the clips itself. To start earlier it uses the gap in front of it, the one thing
-    /// that makes a gap smaller. What is missing there, down to 0 s for the first clip of a
-    /// layer, rule 1 adds to its move: its picture waits for it, with everything linked to it.
+    /// not part the clips itself. To start earlier it uses the gap in front of it. What is missing
+    /// there, down to 0 s for the first clip of a layer, rule 1 adds to its move: its picture
+    /// waits for it, with everything linked to it. When it starts later, that comes off its move
+    /// only when its picture is led: otherwise it would pull the picture forward.
+    ///
+    /// With `give_way`, a gap on another layer doesn't hold a picture back (#283). A picture
+    /// ([`is_scene`]) is led when a changed clip is in front of it on its own layer: that layer
+    /// says where it goes. The clips that rule 2 moves with it give way: they give up the gap in
+    /// front of them, and only must not land on the clip there ([`Self::giving_way`]).
     pub(crate) fn ripple<'a>(
         &'a self,
         changes: &HashMap<&'a str, Stretch<'a>>,
+        give_way: bool,
     ) -> Result<HashMap<&'a str, i64>, EditRejected> {
-        // Rule 1. `behind` are the clips it moves, in their layers' order.
+        let by_id = self.clips_by_id();
+        let chains = self.linked_parts(changes, &by_id);
+        let led = self.behind_a_change(changes);
+        let giving_way = if give_way {
+            self.giving_way(&chains, &led)
+        } else {
+            HashSet::new()
+        };
+        // Rule 1. `pushed` are the clips it moves.
         let mut pushes: Vec<Push> = Vec::new();
-        let mut behind: Vec<&str> = Vec::new();
+        let mut pushed: HashSet<&str> = HashSet::new();
         for layer in &self.layers {
             let unchanged = |c: &&Arc<Clip>| !changes.contains_key(c.id.as_str());
             let first = layer.clips.iter().take_while(unchanged).count();
@@ -152,58 +168,43 @@ impl Project {
                 // enough room there has to wait.
                 if i > 0 || (gap_us >= 0 && missing_us > 0) {
                     let grown_us = in_front.as_ref().map_or(0, |front| front.grown_us);
+                    let more_us = if i > 0 && giving_way.contains(run.id) {
+                        grown_us - gap_us - run.later_us
+                    } else if led.contains(place_of(run.id, changes)) {
+                        grown_us - run.later_us.max(0) + missing_us
+                    } else {
+                        grown_us + missing_us
+                    };
                     pushes.push(Push {
                         leaders: in_front.iter().map(|front| front.id).collect(),
                         followers: vec![run.id],
-                        more_us: grown_us - run.later_us.max(0) + missing_us,
+                        more_us,
                     });
-                    behind.push(run.id);
+                    pushed.insert(run.id);
                 }
                 in_front = Some(run);
             }
         }
         // Rules 2 and 3, for every chain of links with a clip that rule 1 moves.
-        let by_id = self.clips_by_id();
-        let pushed: HashSet<&str> = behind.iter().copied().collect();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for id in behind {
-            if seen.contains(id) {
-                continue;
-            }
-            let mut chain: Vec<&Clip> = vec![by_id[id]];
-            let linked = self.linked_chain(id);
-            chain.extend(linked.iter().filter_map(|id| by_id.get(id.as_str())));
-            seen.extend(chain.iter().map(|c| c.id.as_str()));
-            let changed: Vec<&Clip> = chain
-                .iter()
-                .copied()
-                .filter(|c| changes.contains_key(c.id.as_str()) && place_of(&c.id, changes) == c.id)
-                .collect();
-            // The parts of the chain: the clips behind the same changed ones.
-            let mut parts: BTreeMap<Vec<bool>, Vec<&str>> = BTreeMap::new();
-            for clip in &chain {
-                let at = by_id[place_of(&clip.id, changes)];
-                let place = changed.iter().map(|c| plays_after(at, c)).collect();
-                parts.entry(place).or_default().push(&clip.id);
-            }
+        for parts in &chains {
             let mut leading: Vec<&str> = Vec::new();
             let mut left: Vec<&str> = Vec::new();
-            for part in parts.into_values() {
-                let leaders: Vec<&str> = part
-                    .iter()
-                    .copied()
-                    .filter(|id| pushed.contains(id))
-                    .collect();
+            for part in parts {
+                let ids = part.iter().map(|c| c.id.as_str());
+                let leaders: Vec<&str> = ids.clone().filter(|id| pushed.contains(id)).collect();
                 if leaders.is_empty() {
-                    left.extend(part.iter().filter(|id| !changes.contains_key(*id)));
+                    left.extend(ids.filter(|id| !changes.contains_key(id)));
                 } else {
                     leading.extend(&leaders);
                     pushes.push(Push {
                         leaders,
-                        followers: part,
+                        followers: ids.collect(),
                         more_us: 0,
                     });
                 }
+            }
+            if leading.is_empty() {
+                continue;
             }
             pushes.push(Push {
                 leaders: leading,
@@ -228,8 +229,8 @@ impl Project {
                 let furthest = if push.leaders.is_empty() {
                     Some(0)
                 } else {
-                    let led = push.leaders.iter().filter_map(|id| moves.get(id));
-                    led.max().copied()
+                    let known = push.leaders.iter().filter_map(|id| moves.get(id));
+                    known.max().copied()
                 };
                 let Some(by) = furthest.map(|us| us + push.more_us) else {
                     continue;
@@ -251,6 +252,81 @@ impl Project {
         // Links that cross around a clip that gets longer push each other on without end: no
         // places keep the rules.
         rejected(Reason::Overlap)
+    }
+
+    /// Every chain of linked clips in its parts: the clips behind the same changed ones, which
+    /// rule 2 of [`Self::ripple`] moves together. Clips without links are in none.
+    fn linked_parts<'a>(
+        &'a self,
+        changes: &HashMap<&'a str, Stretch<'a>>,
+        by_id: &HashMap<&'a str, &'a Clip>,
+    ) -> Vec<Vec<Vec<&'a Clip>>> {
+        let mut chains = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for id in self.links.iter().flat_map(|g| &g.clip_ids) {
+            let Some(&clip) = by_id.get(id.as_str()) else {
+                continue;
+            };
+            if seen.contains(clip.id.as_str()) {
+                continue;
+            }
+            let mut chain: Vec<&Clip> = vec![clip];
+            let linked = self.linked_chain(id);
+            chain.extend(linked.iter().filter_map(|id| by_id.get(id.as_str())));
+            seen.extend(chain.iter().map(|c| c.id.as_str()));
+            let changed: Vec<&Clip> = chain
+                .iter()
+                .copied()
+                .filter(|c| changes.contains_key(c.id.as_str()) && place_of(&c.id, changes) == c.id)
+                .collect();
+            let mut parts: BTreeMap<Vec<bool>, Vec<&Clip>> = BTreeMap::new();
+            for clip in chain {
+                let at = by_id[place_of(&clip.id, changes)];
+                let place = changed.iter().map(|c| plays_after(at, c)).collect();
+                parts.entry(place).or_default().push(clip);
+            }
+            chains.push(parts.into_values().collect());
+        }
+        chains
+    }
+
+    /// The clips with one of `changes` in front of them on their own layer, at any distance.
+    fn behind_a_change<'a>(&'a self, changes: &HashMap<&'a str, Stretch<'a>>) -> HashSet<&'a str> {
+        self.layers
+            .iter()
+            .flat_map(|layer| {
+                let unchanged = |c: &&Arc<Clip>| !changes.contains_key(c.id.as_str());
+                layer.clips.iter().skip_while(unchanged).skip(1)
+            })
+            .map(|c| c.id.as_str())
+            .collect()
+    }
+
+    /// The clips that give up the gap in front of them in [`Self::ripple`] (#283): those in one
+    /// part of `chains` with a picture that is `led`, whatever they are and whether they change or
+    /// not. A picture gives way only to one on a lower layer.
+    fn giving_way<'a>(
+        &self,
+        chains: &[Vec<Vec<&'a Clip>>],
+        led: &HashSet<&str>,
+    ) -> HashSet<&'a str> {
+        let layers = self.layers.iter().enumerate();
+        let layer_of: HashMap<&str, usize> = layers
+            .flat_map(|(i, layer)| layer.clips.iter().map(move |c| (c.id.as_str(), i)))
+            .collect();
+        let on = |clip: &Clip| layer_of[clip.id.as_str()];
+        let mut giving_way = HashSet::new();
+        for part in chains.iter().flatten() {
+            let leading = part
+                .iter()
+                .filter(|c| is_scene(c) && led.contains(c.id.as_str()));
+            let Some(lowest) = leading.map(|c| on(c)).min() else {
+                continue;
+            };
+            let gives_way = |c: &&&'a Clip| !is_scene(c) || on(c) > lowest;
+            giving_way.extend(part.iter().filter(gives_way).map(|c| c.id.as_str()));
+        }
+        giving_way
     }
 
     /// Shifts `clip_ids` by `delta_us` on their own layers, refusing overlaps and locked layers.
@@ -436,6 +512,15 @@ struct Push<'a> {
 /// (its middle is there, the rule a split goes by, #147).
 fn plays_after(clip: &Clip, other: &Clip) -> bool {
     clip.start_us > other.start_us && clip.start_us + clip.end_us() >= 2 * other.end_us()
+}
+
+/// Whether `clip` is a scene of its own: a video, a photo or a text card. The sounds, titles and
+/// captions linked to it go where it goes (#283).
+pub(crate) fn is_scene(clip: &Clip) -> bool {
+    matches!(
+        clip.r#type,
+        ClipType::Video | ClipType::Photo | ClipType::TextCard
+    )
 }
 
 /// A set of ids, as the Kotlin `Set<String>` the link helpers take.

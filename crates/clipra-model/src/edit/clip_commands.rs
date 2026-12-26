@@ -3,6 +3,7 @@
 //!
 //! Ported from the mobile `edit/ClipCommands.kt`.
 
+use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
@@ -17,7 +18,7 @@ use crate::clip::{
 };
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
-use crate::edit::links::{Stretch, id_set};
+use crate::edit::links::{Stretch, id_set, is_scene};
 use crate::kotlin::{coerce_in, round_to_long};
 use crate::project::{CaptionOptions, MediaKind, Project, Transcript, Word};
 use crate::speed_curve::SpeedCurve;
@@ -62,7 +63,9 @@ pub enum Edge {
 
 impl Clip {
     /// The clip cut down to what plays from `from_us` to `to_us` of it (offsets from its start):
-    /// its media and its window of a speed ramp (#22), forwards or reversed. Stills have no media
+    /// its media and its window of a speed ramp (#22), forwards or reversed. A part that plays to
+    /// the end of the clip ends with the clip's own media: length times speed can be a microsecond
+    /// off it, which would part the clips behind it at the next speed (#283). Stills have no media
     /// to cut.
     pub(crate) fn played(&self, from_us: i64, to_us: i64) -> Clip {
         let mut clip = self.clone();
@@ -75,7 +78,13 @@ impl Clip {
         }
         let span = media.out_point_us - media.in_point_us;
         let from = SpeedCurve::forward_offset(&self.speed, span, from_us);
-        let to = SpeedCurve::forward_offset(&self.speed, span, to_us);
+        // A clip kept at the least length can be longer than its media: a part past the end of that
+        // has none of it.
+        let to = if to_us == self.duration_us && from < span {
+            span
+        } else {
+            SpeedCurve::forward_offset(&self.speed, span, to_us)
+        };
         let cut = if self.speed.reverse {
             MediaRef {
                 in_point_us: media.out_point_us - to,
@@ -1085,10 +1094,16 @@ impl EditCommand for SetSpeed {
 ///    J or an L cut (#278, `sounds_in_sync`): the picture keeps its place and the sound moves,
 ///    earlier or later. It starts earlier in the gap in front of it, and only for what is missing
 ///    there the picture waits. Where this would refuse the edit, the sounds keep their starts.
-/// 4. When no clip gets longer or shorter and no sound has to move (Reverse, mostly), every clip
-///    stays where it is, also one that v1.1.0 left on top of another.
-/// 5. The captions said in the clips go where their words play now (`captions_said_in`).
-/// 6. A clip that changes or moves on a locked layer refuses the whole edit with
+/// 4. A gap in front of a clip doesn't hold back a picture that moves with it and is behind a
+///    changed clip on its own layer (#283): the clip gives up that gap, so pictures that touch stay
+///    so. Where this would refuse the edit, the gap stays.
+/// 5. Reverse alone keeps every clip's length and moves no picture (#283). A sound still moves to
+///    stay in sync, with whatever is behind it, but when a picture would have to move for that,
+///    every clip stays where it is, also one that v1.1.0 left on top of another. Only where the
+///    captions have no place then, a picture waits for its sound after all.
+/// 6. The captions said in the clips go where their words play now: with the sounds that change,
+///    or with the pictures where that would refuse the edit (`pictures_first`).
+/// 7. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -1136,26 +1151,67 @@ impl EditCommand for SetSpeeds {
                 (id, stretch)
             })
             .collect();
+        let turned = changed
+            .iter()
+            .all(|(id, clip)| only_turned(by_id[id], &clip.speed));
+        // The clip each caption goes with. The second map puts those over a changed picture on it, and
+        // leaves the others as in the first. Few changes need it, and it takes a while in a long talk.
+        let by_sound = captions_said_in(project, &by_id, &changed, false);
+        let by_picture = LazyCell::new(|| {
+            let mut said_in = by_sound.clone();
+            said_in.extend(captions_said_in(project, &by_id, &changed, true));
+            said_in
+        });
+        let first = turned && pictures_first(&by_id, &by_sound, |id| by_picture[id]);
+        let edited = |stretches: &HashMap<_, _>, give_way: bool| {
+            let said_by = |picture: bool| {
+                let said_in = if picture { &*by_picture } else { &by_sound };
+                let changed = changed.clone();
+                with_speeds(project, &by_id, changed, said_in, stretches, give_way)
+            };
+            said_by(first).or_else(|refused| said_by(!first).map_err(|_| refused))
+        };
         let in_sync = sounds_in_sync(project, &by_id, &changed);
+        let mut waits = None;
         if !in_sync.is_empty() {
             let mut together = alone.clone();
             together.extend(in_sync);
-            if let Ok(edited) = with_speeds(project, &by_id, changed.clone(), &together) {
-                return Ok(edited);
+            for give_way in [true, false] {
+                let Ok(synced) = edited(&together, give_way) else {
+                    continue;
+                };
+                // Reverse alone moves no picture (#283).
+                if !turned || pictures_stay(project, &synced) {
+                    return Ok(synced);
+                }
+                waits = waits.or(Some(synced));
             }
         }
-        with_speeds(project, &by_id, changed, &alone)
+        // A gap that is given up (#283) is no reason to refuse the edit. Nor is a caption without a
+        // place where nothing moves: then a picture waits for its sound at Reverse too.
+        edited(&alone, true)
+            .or_else(|_| edited(&alone, false))
+            .or_else(|refused| waits.ok_or(refused))
     }
 }
 
+/// Whether every picture of `before` still starts where it did.
+fn pictures_stay(before: &Project, after: &Project) -> bool {
+    let after = after.clips_by_id();
+    let mut clips = before.layers.iter().flat_map(|l| &l.clips);
+    clips.all(|c| !is_scene(c) || after[c.id.as_str()].start_us == c.start_us)
+}
+
 /// `project` with the clips of `changed`, which have their new speeds already, as long as
-/// `stretches` makes them. Every clip goes where [`Project::ripple`] moves it, and a caption where
-/// its words play.
+/// `stretches` makes them. Every clip goes where [`Project::ripple`] moves it (with `give_way`), and
+/// a caption where the clip that `said_in` names for it plays its words.
 fn with_speeds<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
     mut changed: HashMap<&'a str, Clip>,
+    said_in: &HashMap<&'a str, &'a str>,
     stretches: &HashMap<&'a str, Stretch<'a>>,
+    give_way: bool,
 ) -> Result<Project, EditRejected> {
     // Nothing moves then, and a clip on top of another is no reason to refuse the edit.
     let in_place = stretches
@@ -1164,7 +1220,7 @@ fn with_speeds<'a>(
     let moves = if in_place {
         HashMap::new()
     } else {
-        project.ripple(stretches)?
+        project.ripple(stretches, give_way)?
     };
     let new_start = |c: &Clip| c.start_us + moves.get(c.id.as_str()).copied().unwrap_or(0);
     for (id, clip) in &mut changed {
@@ -1172,7 +1228,6 @@ fn with_speeds<'a>(
         clip.start_us = new_start(clip);
         clip.duration_us = by_id[id].duration_us + stretch.end_us - stretch.start_us;
     }
-    let said_in = captions_said_in(project, by_id, &changed);
     let mut edited = project.clone();
     if in_place {
         for clip in changed.values() {
@@ -1246,7 +1301,7 @@ const IN_SYNC_US: i64 = 1_000;
 /// nearest microsecond, so two sounds that touched never need a microsecond more than there is,
 /// which would part their pictures, and a sound still ends with its picture. A ramp runs over each
 /// clip's own length, so only one moment can be in sync: the out point they share, or else the
-/// later of their in points.
+/// later of their in points. A sound that is only turned round keeps its length.
 fn stretch_in_sync<'a>(
     picture: &'a Clip,
     new_picture: &Clip,
@@ -1293,11 +1348,26 @@ fn stretch_in_sync<'a>(
             round_to_long((ahead + span) as f64 / speed.rate),
         )
     };
+    let start_us = new_from - from;
+    let end_us = if only_turned(sound, speed) {
+        start_us
+    } else {
+        new_to.max(new_from + MIN_CLIP_US) - to
+    };
     Some(Stretch {
         with: &picture.id,
-        start_us: new_from - from,
-        end_us: new_to.max(new_from + MIN_CLIP_US) - to,
+        start_us,
+        end_us,
     })
+}
+
+/// Whether `speed` is the one `clip` has, the same way round or the other one (Reverse).
+fn only_turned(clip: &Clip, speed: &Speed) -> bool {
+    let turned = Speed {
+        reverse: speed.reverse,
+        ..clip.speed.clone()
+    };
+    turned == *speed
 }
 
 /// Whether `a` and `b` play media at the same speed: the same constant one or the same ramp, the
@@ -1311,7 +1381,8 @@ fn same_speed(a: &Speed, b: &Speed) -> bool {
         }
 }
 
-/// The speed `clip` gets when it is set to `speed`, and the clip's length at it.
+/// The speed `clip` gets when it is set to `speed`, and the clip's length at it. A clip that is
+/// only turned round keeps its length: after a split that can be a microsecond off its media's.
 fn fresh_speed(clip: &Clip, speed: &Speed) -> Result<(Speed, i64), EditRejected> {
     // Only moving pictures and sound have a speed.
     let Some(media) = clip
@@ -1343,19 +1414,46 @@ fn fresh_speed(clip: &Clip, speed: &Speed) -> Result<(Speed, i64), EditRejected>
     } else {
         speed.clone()
     };
-    let duration_us = SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US);
+    let duration_us = if only_turned(clip, &fresh) {
+        clip.duration_us
+    } else {
+        SpeedCurve::timeline_duration(&fresh, span).max(MIN_CLIP_US)
+    };
     Ok((fresh, duration_us))
+}
+
+/// Whether the captions of clips that are only turned round go with their pictures first, and with
+/// the sounds of `by_sound` only where that would refuse the edit (#283). `by_picture` tells the
+/// clip a caption goes with then ([`captions_said_in`]). It makes a difference only where a sound is
+/// not in sync with its picture afterwards.
+///
+/// At any other change the sounds come first, as they are what is heard. A caption made before a J
+/// or L cut can be longer than its trimmed sound, though. Turned round with it, it would stick out
+/// of its scene at the other end, over the captions there. The picture holds all of it, and the way
+/// back forwards finds it where it was.
+fn pictures_first<'a>(
+    by_id: &HashMap<&'a str, &'a Clip>,
+    by_sound: &HashMap<&'a str, &'a str>,
+    by_picture: impl Fn(&str) -> &'a str,
+) -> bool {
+    by_sound.iter().any(|(id, source)| {
+        let (caption, sound) = (by_id[id], by_id[source]);
+        let sticks_out = caption.start_us < sound.start_us || caption.end_us() > sound.end_us();
+        sticks_out && by_picture(id) != *source
+    })
 }
 
 /// The clip of `changed` that each caption linked to one of them is said in, by the caption's id
 /// (#148): the clip's detached sound that the caption plays over, when that changes too, else the
-/// clip itself. When the clip has a detached sound that keeps its speed (after a J or L cut), a
-/// caption that plays over no changed sound is left out: it stays with that sound. A caption over
-/// two changed clips goes with the first of them, by layer and time.
+/// clip itself. With `by_picture` only the pictures count, and a caption over none of them is left
+/// out. When the clip has a detached sound that keeps its speed (after a J or L cut), a caption that
+/// plays over no changed sound is left out: it stays with that sound. A caption over two changed
+/// clips goes with the first of them, by layer and time.
 fn captions_said_in<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
     changed: &HashMap<&'a str, Clip>,
+    by_picture: bool,
 ) -> HashMap<&'a str, &'a str> {
     let mut said_in: HashMap<&str, &str> = HashMap::new();
     for clip in project.layers.iter().flat_map(|l| &l.clips) {
@@ -1380,7 +1478,12 @@ fn captions_said_in<'a>(
             }
             let own = Some(&**clip).filter(|c| kept.is_empty() && c.overlaps(caption));
             let sound = changing.iter().copied().find(|c| c.overlaps(caption));
-            if let Some(source) = sound.or(own) {
+            let source = if by_picture {
+                own.filter(|c| is_scene(c))
+            } else {
+                sound.or(own)
+            };
+            if let Some(source) = source {
                 said_in.insert(&caption.id, &source.id);
             }
         }
@@ -1388,13 +1491,20 @@ fn captions_said_in<'a>(
     said_in
 }
 
-/// `caption` with every word where `after` plays the media `before` played under it (#148).
+/// `caption` with every word where `after` plays the media `before` played under it (#148). What is
+/// inside the clip stays inside: the clip's length times its speed can be a microsecond off its
+/// media, and that microsecond would be on top of the next clip's caption (#283).
 fn retimed(caption: &Clip, before: &Clip, after: &Clip) -> Clip {
     let moved = |at_us: i64| -> i64 {
-        before
+        let to_us = before
             .media_time_at(at_us - before.start_us)
             .and_then(|media| after.timeline_at(media))
-            .unwrap_or(at_us)
+            .unwrap_or(at_us);
+        if (before.start_us..=before.end_us()).contains(&at_us) {
+            to_us.clamp(after.start_us, after.end_us())
+        } else {
+            to_us
+        }
     };
     let a = moved(caption.start_us);
     let b = moved(caption.end_us());
