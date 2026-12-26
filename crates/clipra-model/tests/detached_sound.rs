@@ -2138,6 +2138,27 @@ fn a_scene_with_its_sound_in_it_leaves_no_gap_behind_it() {
     }
 }
 
+/// "m" keeps its speed. The changed clip is in front of "c" all the same.
+#[test]
+fn a_faster_scene_leads_the_ones_further_behind_too() {
+    let project = sound_inside().replace_clip(&sound("b", "m1", 0.0, 4.8));
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("m", 2.5, 10.5),
+            ("c", 10.5, 15.5),
+            ("b", 0.0, 2.4),
+            ("d", 10.5, 15.5),
+        ],
+        spans(&at_speed_with_cut(
+            &project,
+            (13.0, 10.5),
+            &["a", "b"],
+            rate(2.0)
+        ))
+    );
+}
+
 /// Without room for its lead, "d" stops behind "b", and "c" waits for it.
 #[test]
 fn a_sound_that_gives_way_does_not_land_on_the_one_in_front() {
@@ -2251,24 +2272,28 @@ fn speeds_tried_in_turn_leave_no_trace_with_a_gap_between_the_sounds() {
     }
 }
 
-/// With "c" at 2.5 s, its title "t" would land on "u", which nothing links to it.
+/// Closer to "a", the title "t" of "c" would land on "u", which nothing links to it: the gap
+/// stays. A sound in sync with "c" stays so.
 #[test]
 fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
-    let project = timeline(
-        vec![
+    let scenes = |from_s: f64, u_end_s: f64| {
+        timeline(
             vec![
-                picture("a", "m1", 0.0, 5.0),
-                playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+                vec![
+                    picture("a", "m1", 0.0, 5.0),
+                    playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
+                ],
+                vec![
+                    sound("b", "m1", 0.0, 4.4),
+                    playing("d", ClipType::Audio, "m2", 4.6, 10.0, from_s),
+                ],
+                vec![title("u", 1.0, u_end_s), title("t", 5.0, 6.0)],
             ],
-            vec![
-                sound("b", "m1", 0.0, 4.4),
-                playing("d", ClipType::Audio, "m2", 4.6, 10.0, 0.6),
-            ],
-            vec![title("u", 1.0, 2.55), title("t", 5.0, 6.0)],
-        ],
-        &[&["a", "b"], &["c", "d"], &["c", "t"]],
-    );
-    let fast = at_speed(&project, &["a", "b", "c", "d"], rate(2.0));
+            &[&["a", "b"], &["c", "d"], &["c", "t"]],
+        )
+    };
+    let picked = ["a", "b", "c", "d"];
+    let fast = at_speed(&scenes(0.6, 2.55), &picked, rate(2.0));
     assert_eq!(
         vec![
             ("a", 0.0, 2.5),
@@ -2281,6 +2306,18 @@ fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
         spans(&fast)
     );
     assert_in_sync(&fast, "c", "d", 3 * SEC);
+    // 0.2 s off its picture, "d" keeps its own place.
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.8, 5.3),
+            ("b", 0.0, 2.2),
+            ("d", 2.4, 5.1),
+            ("u", 1.0, 2.7),
+            ("t", 2.8, 3.8),
+        ],
+        spans(&at_speed(&scenes(0.8, 2.7), &picked, rate(2.0)))
+    );
 }
 
 /// "o" and "q" lie over two scenes of three. Both "c" and "q" are behind a changed clip.
@@ -2750,9 +2787,8 @@ fn a_part_past_the_end_of_a_short_clips_media_is_not_turned_round() {
     let short = timeline(vec![vec![picture("a", "m1", 0.0, 0.1)]], &[]);
     let fast = at_speed(&short, &["a"], rate(4.0));
     assert_eq!(MIN_CLIP_US, clip(&fast, "a").duration_us);
-    let cut = CutTimeRanges::new(vec![28_000..=30_000])
-        .apply(&fast)
-        .unwrap();
+    let range = 28_000..=30_000;
+    let cut = CutTimeRanges::new(vec![range]).apply(&fast).unwrap();
     let media = media(&cut);
     assert_eq!(2, media.len());
     assert!(media.iter().all(|(from, to)| from < to), "{media:?}");
