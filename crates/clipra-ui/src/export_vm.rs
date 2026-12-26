@@ -1545,17 +1545,13 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_open_video(|| {
         with_ui(|ui| {
             let path = ui.window.global::<ExportState>().get_saved_path();
-            if let Err(e) = clipra_platform::open_file(Path::new(path.as_str())) {
-                log::warn!("can't open the video: {e}");
-            }
+            crate::links::open_file(ui, Path::new(path.as_str()));
         })
     });
     state.on_show_in_folder(|| {
         with_ui(|ui| {
             let path = ui.window.global::<ExportState>().get_saved_path();
-            if let Err(e) = clipra_platform::show_in_folder(Path::new(path.as_str())) {
-                log::warn!("can't show the video: {e}");
-            }
+            crate::links::show_in_folder(ui, Path::new(path.as_str()));
         })
     });
     state.on_status_clicked(|| on(|x, ui| x.status_clicked(ui)));
