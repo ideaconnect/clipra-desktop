@@ -27,7 +27,8 @@ enum Outcome {
 }
 
 impl EditorVm {
-    /// Makes the proxies the project's videos need, each checked once per session.
+    /// Makes the proxies the project's videos need, each checked once per session, once its
+    /// original is there.
     pub(crate) fn request_proxies(&mut self, ui: &Rc<Ui>) {
         let mode = ui.ctx.settings.borrow().proxies;
         if mode == ProxyMode::Off {
@@ -35,13 +36,14 @@ impl EditorVm {
         }
         let project = self.project();
         for asset in project.media.iter().filter(|a| a.kind == MediaKind::Video) {
-            if !self.proxies_checked.insert(asset.id.clone()) {
+            if self.proxies_checked.contains(&asset.id) {
                 continue;
             }
             let out = ui.ctx.cache.proxy(&asset.id);
             let Some(source) = DesktopResolver::original(asset) else {
                 continue;
             };
+            self.proxies_checked.insert(asset.id.clone());
             if out.is_file() {
                 continue;
             }

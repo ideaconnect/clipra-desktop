@@ -93,14 +93,17 @@ impl ReversedSounds {
     }
 
     /// Queues the reversed sound of every reversed clip in `project` that has none yet; the
-    /// preview picks each one up when it is written (`MediaCache::voice_version`). One that
-    /// couldn't be made in this run of the app is not asked for again (the export tries again).
+    /// preview picks each one up when it is written (`MediaCache::voice_version`). Without a
+    /// file to read there is nothing to queue. One that couldn't be made in this run of the app
+    /// is not asked for again while its sound is read from the same file (the export tries
+    /// again).
     pub fn request_all(jobs: &Jobs, project: &Arc<Project>, cache: &MediaCache) {
         for clip in clips(project) {
-            let Some(file) = Self::file_of(project, clip, cache) else {
+            let Some((file, Some(sound))) = Self::files_of(project, clip, cache) else {
                 continue;
             };
-            if file.is_file() || failed_sounds().lock().unwrap().contains(&file) {
+            let tried = (file.clone(), sound);
+            if file.is_file() || failed_sounds().lock().unwrap().contains(&tried) {
                 continue;
             }
             let (project, clip, cache) = (project.clone(), clip.clone(), cache.clone());
@@ -108,8 +111,10 @@ impl ReversedSounds {
                 format!("reversed sound {}", file.display()),
                 Priority::Background,
                 move || {
-                    if !Self::prepare(&project, &clip, &cache) {
-                        failed_sounds().lock().unwrap().insert(file);
+                    // A sound that is gone by now was not tried: it is read again once
+                    // it is back.
+                    if !Self::prepare(&project, &clip, &cache) && tried.1.is_file() {
+                        failed_sounds().lock().unwrap().insert(tried);
                     }
                 },
             );
@@ -163,15 +168,21 @@ impl ReversedSounds {
         }
     }
 
-    /// The file `clip`'s reversed sound goes to, if it needs one.
-    fn file_of(project: &Project, clip: &Clip, cache: &MediaCache) -> Option<PathBuf> {
+    /// The file `clip`'s reversed sound goes to, if it needs one, and the file it is made from,
+    /// `None` while there is none to read.
+    fn files_of(
+        project: &Project,
+        clip: &Clip,
+        cache: &MediaCache,
+    ) -> Option<(PathBuf, Option<PathBuf>)> {
         let (asset, voice) = Self::sound_of(project, clip, cache)?;
         let media = clip.source.as_ref()?;
-        Some(cache.reversed_sound(
+        let file = cache.reversed_sound(
             &Self::key(asset, voice.as_deref()),
             media.in_point_us,
             media.out_point_us,
-        ))
+        );
+        Some((file, voice.or_else(|| original_sound(asset, cache))))
     }
 
     /// The asset whose sound `clip` reverses, and the cleaned voice it plays, if any.
@@ -205,9 +216,10 @@ impl ReversedSounds {
     }
 }
 
-/// Reversed sounds that couldn't be made in this run of the app, by file.
-fn failed_sounds() -> &'static Mutex<HashSet<PathBuf>> {
-    static FAILED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// Reversed sounds that couldn't be made in this run of the app: the file to make and the
+/// sound tried.
+fn failed_sounds() -> &'static Mutex<HashSet<(PathBuf, PathBuf)>> {
+    static FAILED: OnceLock<Mutex<HashSet<(PathBuf, PathBuf)>>> = OnceLock::new();
     FAILED.get_or_init(Mutex::default)
 }
 
