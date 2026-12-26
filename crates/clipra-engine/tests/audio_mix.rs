@@ -363,3 +363,18 @@ fn a_reversed_ramp_is_in_step() {
     let clip = clip_at(speed, in_us, span_us);
     assert_in_step("reversed", &clip, &backwards, 0, 45.0);
 }
+
+/// A file is heard to its end: what Sonic kept back plays when no more comes, a third of a second
+/// at 0.1x.
+#[test]
+fn a_ramp_plays_its_file_to_the_end() {
+    let tone = made("ramps-end.wav", |t| sine(110.0, 0.3, t));
+    let speed = Speed {
+        custom: Some(vec![1.0, 0.5, 0.1]),
+        ..ramp(SpeedCurve::CUSTOM)
+    };
+    let clip = clip_at(speed, (MADE_S - 5) * SEC, 5 * SEC);
+    let heard = heard(&clip, &tone, 0, 480);
+    let silent = heard.iter().rev().take_while(|s| s.abs() < 0.001).count();
+    assert!(silent < 50 * 48, "silent for the last {} ms", silent / 48);
+}

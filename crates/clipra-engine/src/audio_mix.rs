@@ -498,3 +498,65 @@ fn in_point(clip: &RenderClip) -> i64 {
         _ => 0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bullet over 5 s of media: 50 steps, from 1x down to 0.1x at 1.2 s and up again from 3.8 s.
+    fn bullet() -> RampSound {
+        let mut clip = RenderClip::new("c", 0, 0, RenderSource::audio(PathBuf::new(), 0));
+        clip.source_span_us = 5_000_000;
+        clip.speed.ramp = Some("bullet".into());
+        clip.speed.ramp_steps = 50;
+        RampSound::new(&clip, 0)
+    }
+
+    /// The speed the step at `media_ms` gets, against its own, when the sound comes to it
+    /// `late_ms` behind its picture.
+    fn steered(ramp: &mut RampSound, media_ms: i64, late_ms: i64) -> f64 {
+        let (speed, span_us) = (&ramp.speed, ramp.source_span_us);
+        let own = SpeedCurve::media_speed_at(speed, span_us, media_ms * 1000);
+        let shown_us = SpeedCurve::timeline_offset(speed, span_us, media_ms * 1000);
+        ramp.made = ((shown_us + late_ms * 1000) * 48 / 1000) as usize;
+        ramp.start_step(media_ms as usize * 48);
+        f64::from(ramp.sonic.speed()) / own
+    }
+
+    #[test]
+    fn a_step_makes_good_what_the_sound_is_off_by() {
+        let mut ramp = bullet();
+        // A step on the way down, and the last one, which ends with the media.
+        for media_ms in [500, 4900] {
+            assert_eq!(steered(&mut ramp, media_ms, 0) as f32, 1.0, "{media_ms}");
+            assert!(steered(&mut ramp, media_ms, 10) > 1.05, "{media_ms}");
+            assert!(steered(&mut ramp, media_ms, -10) < 0.95, "{media_ms}");
+        }
+        // The long one at 0.1x takes 26 s: 10 ms are too little to leave its speed for.
+        assert_eq!(steered(&mut ramp, 1200, 10) as f32, 1.0);
+        assert!(steered(&mut ramp, 1200, 100) > 1.003);
+    }
+
+    /// Sonic crawls near 0 and skips the sound far above 4x, so a step that is short for what it
+    /// has to make good leaves the rest to the next.
+    #[test]
+    fn a_step_plays_at_half_to_double_its_speed() {
+        let mut ramp = bullet();
+        assert!((steered(&mut ramp, 500, 100_000) - 2.0).abs() < 1e-6);
+        assert!((steered(&mut ramp, 500, -400) - 0.5).abs() < 1e-6);
+    }
+
+    /// The steps at 0.1x are one, up to 3.8 s, and the last one has no change after it.
+    #[test]
+    fn a_step_ends_where_the_speed_changes() {
+        let mut ramp = bullet();
+        for (media_ms, change_ms) in [(0, Some(100)), (1250, Some(3800)), (4950, None)] {
+            ramp.start_step(media_ms * 48);
+            assert_eq!(
+                ramp.change,
+                change_ms.map(|ms: usize| ms * 48),
+                "{media_ms}"
+            );
+        }
+    }
+}
