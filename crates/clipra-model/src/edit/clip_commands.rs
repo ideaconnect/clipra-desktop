@@ -1099,7 +1099,8 @@ impl EditCommand for SetSpeed {
 ///    so. Where this would refuse the edit, the gap stays.
 /// 5. Reverse alone keeps every clip's length and moves no picture (#283). A sound still moves to
 ///    stay in sync, with whatever is behind it, but when a picture would have to move for that,
-///    every clip stays where it is, also one that v1.1.0 left on top of another.
+///    every clip stays where it is, also one that v1.1.0 left on top of another. Only where the
+///    captions have no place then, a picture waits for its sound after all.
 /// 6. The captions said in the clips go where their words play now: with the sounds that change,
 ///    or with the pictures where that would refuse the edit (`pictures_first`).
 /// 7. A clip that changes or moves on a locked layer refuses the whole edit with
@@ -1153,10 +1154,14 @@ impl EditCommand for SetSpeeds {
         let turned = changed
             .iter()
             .all(|(id, clip)| only_turned(by_id[id], &clip.speed));
-        // The clip each caption goes with. Few changes need the second map, and it takes a while in a
-        // long talk.
+        // The clip each caption goes with. The second map puts those over a changed picture on it, and
+        // leaves the others as in the first. Few changes need it, and it takes a while in a long talk.
         let by_sound = captions_said_in(project, &by_id, &changed, false);
-        let by_picture = LazyCell::new(|| captions_said_in(project, &by_id, &changed, true));
+        let by_picture = LazyCell::new(|| {
+            let mut said_in = by_sound.clone();
+            said_in.extend(captions_said_in(project, &by_id, &changed, true));
+            said_in
+        });
         let first = turned && pictures_first(&by_id, &by_sound, |id| by_picture[id]);
         let edited = |stretches: &HashMap<_, _>, give_way: bool| {
             let said_by = |picture: bool| {
@@ -1167,20 +1172,26 @@ impl EditCommand for SetSpeeds {
             said_by(first).or_else(|refused| said_by(!first).map_err(|_| refused))
         };
         let in_sync = sounds_in_sync(project, &by_id, &changed);
+        let mut waits = None;
         if !in_sync.is_empty() {
             let mut together = alone.clone();
             together.extend(in_sync);
-            // Reverse alone moves no picture (#283).
-            let synced = [true, false]
-                .into_iter()
-                .filter_map(|give_way| edited(&together, give_way).ok())
-                .find(|edited| !turned || pictures_stay(project, edited));
-            if let Some(synced) = synced {
-                return Ok(synced);
+            for give_way in [true, false] {
+                let Ok(synced) = edited(&together, give_way) else {
+                    continue;
+                };
+                // Reverse alone moves no picture (#283).
+                if !turned || pictures_stay(project, &synced) {
+                    return Ok(synced);
+                }
+                waits = waits.or(Some(synced));
             }
         }
-        // A gap that is given up (#283) is no reason to refuse the edit.
-        edited(&alone, true).or_else(|_| edited(&alone, false))
+        // A gap that is given up (#283) is no reason to refuse the edit. Nor is a caption without a
+        // place where nothing moves: then a picture waits for its sound at Reverse too.
+        edited(&alone, true)
+            .or_else(|_| edited(&alone, false))
+            .or_else(|refused| waits.ok_or(refused))
     }
 }
 
@@ -1434,10 +1445,10 @@ fn pictures_first<'a>(
 
 /// The clip of `changed` that each caption linked to one of them is said in, by the caption's id
 /// (#148): the clip's detached sound that the caption plays over, when that changes too, else the
-/// clip itself. With `by_picture` the clip itself goes before its sound. When the clip has a
-/// detached sound that keeps its speed (after a J or L cut), a caption that plays over no changed
-/// sound is left out: it stays with that sound. A caption over two changed clips goes with the
-/// first of them, by layer and time.
+/// clip itself. With `by_picture` only the pictures count, and a caption over none of them is left
+/// out. When the clip has a detached sound that keeps its speed (after a J or L cut), a caption that
+/// plays over no changed sound is left out: it stays with that sound. A caption over two changed
+/// clips goes with the first of them, by layer and time.
 fn captions_said_in<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
@@ -1468,7 +1479,7 @@ fn captions_said_in<'a>(
             let own = Some(&**clip).filter(|c| kept.is_empty() && c.overlaps(caption));
             let sound = changing.iter().copied().find(|c| c.overlaps(caption));
             let source = if by_picture {
-                own.or(sound)
+                own.filter(|c| is_scene(c))
             } else {
                 sound.or(own)
             };
