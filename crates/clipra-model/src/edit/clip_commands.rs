@@ -3,6 +3,7 @@
 //!
 //! Ported from the mobile `edit/ClipCommands.kt`.
 
+use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
@@ -1100,7 +1101,7 @@ impl EditCommand for SetSpeed {
 ///    stay in sync, with whatever is behind it, but when a picture would have to move for that,
 ///    every clip stays where it is, also one that v1.1.0 left on top of another.
 /// 6. The captions said in the clips go where their words play now: with the sounds that change,
-///    or with the pictures where that would refuse the edit (`caption_sources`).
+///    or with the pictures where that would refuse the edit (`pictures_first`).
 /// 7. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
@@ -1152,14 +1153,18 @@ impl EditCommand for SetSpeeds {
         let turned = changed
             .iter()
             .all(|(id, clip)| only_turned(by_id[id], &clip.speed));
-        let said_in = caption_sources(project, &by_id, &changed, turned);
+        // The clip each caption goes with. Few changes need the second map, and it takes a while in a
+        // long talk.
+        let by_sound = captions_said_in(project, &by_id, &changed, false);
+        let by_picture = LazyCell::new(|| captions_said_in(project, &by_id, &changed, true));
+        let first = turned && pictures_first(&by_id, &by_sound, |id| by_picture[id]);
         let edited = |stretches: &HashMap<_, _>, give_way: bool| {
-            let said = |said_in: &HashMap<_, _>| {
+            let said_by = |picture: bool| {
+                let said_in = if picture { &*by_picture } else { &by_sound };
                 let changed = changed.clone();
                 with_speeds(project, &by_id, changed, said_in, stretches, give_way)
             };
-            let [first, second] = &said_in;
-            said(first).or_else(|refused| said(second).map_err(|_| refused))
+            said_by(first).or_else(|refused| said_by(!first).map_err(|_| refused))
         };
         let in_sync = sounds_in_sync(project, &by_id, &changed);
         if !in_sync.is_empty() {
@@ -1406,32 +1411,25 @@ fn fresh_speed(clip: &Clip, speed: &Speed) -> Result<(Speed, i64), EditRejected>
     Ok((fresh, duration_us))
 }
 
-/// The two ways to place the captions of a speed change ([`captions_said_in`]), the first choice
-/// first: with the sounds that change, or with their pictures (#283). They differ only where a
-/// sound is not in sync with its picture afterwards.
+/// Whether the captions of clips that are only turned round go with their pictures first, and with
+/// the sounds of `by_sound` only where that would refuse the edit (#283). `by_picture` tells the
+/// clip a caption goes with then ([`captions_said_in`]). It makes a difference only where a sound is
+/// not in sync with its picture afterwards.
 ///
-/// The sounds come first, as they are what is heard. A caption made before a J or L cut can be
-/// longer than its trimmed sound, though. When the clips are only `turned` round, it would stick
-/// out of its scene at the other end, over the captions there. So the pictures come first then:
-/// they hold all of it, and the way back forwards finds it where it was.
-fn caption_sources<'a>(
-    project: &'a Project,
+/// At any other change the sounds come first, as they are what is heard. A caption made before a J
+/// or L cut can be longer than its trimmed sound, though. Turned round with it, it would stick out
+/// of its scene at the other end, over the captions there. The picture holds all of it, and the way
+/// back forwards finds it where it was.
+fn pictures_first<'a>(
     by_id: &HashMap<&'a str, &'a Clip>,
-    changed: &HashMap<&'a str, Clip>,
-    turned: bool,
-) -> [HashMap<&'a str, &'a str>; 2] {
-    let by_sound = captions_said_in(project, by_id, changed, false);
-    let by_picture = captions_said_in(project, by_id, changed, true);
-    let sticks_out = by_sound.iter().any(|(id, source)| {
+    by_sound: &HashMap<&'a str, &'a str>,
+    by_picture: impl Fn(&str) -> &'a str,
+) -> bool {
+    by_sound.iter().any(|(id, source)| {
         let (caption, sound) = (by_id[id], by_id[source]);
-        by_picture[id] != *source
-            && (caption.start_us < sound.start_us || caption.end_us() > sound.end_us())
-    });
-    if turned && sticks_out {
-        [by_picture, by_sound]
-    } else {
-        [by_sound, by_picture]
-    }
+        let sticks_out = caption.start_us < sound.start_us || caption.end_us() > sound.end_us();
+        sticks_out && by_picture(id) != *source
+    })
 }
 
 /// The clip of `changed` that each caption linked to one of them is said in, by the caption's id
