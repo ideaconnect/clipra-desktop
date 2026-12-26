@@ -163,7 +163,8 @@ pub struct Speed {
     /// A Custom ramp's speeds, start to end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<Vec<f32>>,
-    /// The part of the ramp the clip plays, in fractions of it (#22).
+    /// The part of the ramp the clip plays, in fractions of it (#22). It can start below 0 and end
+    /// above 1, where the ramp goes on at its first and last speed (#282).
     #[serde(default, rename = "rampFrom")]
     pub ramp_from: f32,
     #[serde(default = "one_f32", rename = "rampTo")]
