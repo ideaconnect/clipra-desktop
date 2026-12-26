@@ -12,6 +12,7 @@ use clipra_audio::Sonic;
 use clipra_media::{
     AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind,
 };
+use clipra_model::Speed;
 use clipra_model::speed_curve::SpeedCurve;
 
 use crate::render::clip_gain::ClipGain;
@@ -108,16 +109,28 @@ impl AudioSource {
                 }
             }
         }
-        // Drop what is owed, then fill.
-        let mut skip = vec![0f32; self.owed.min(sonic.frames_available() * CHANNELS)];
-        let skipped = sonic.read_output_into(&mut skip);
-        self.owed -= skipped.min(self.owed);
-        let n = sonic.read_output_into(out);
-        out[n..].fill(0.0);
-        if !self.ended {
-            self.owed += out.len() - n;
+        play(sonic, &mut self.owed, self.ended, out)
+    }
+
+    /// Like [`AudioSource::read_at`], at the speeds of a ramp.
+    fn read_ramp(&mut self, out: &mut [f32], ramp: &mut RampSound) -> usize {
+        let wanted = out.len() + self.owed;
+        while ramp.sonic.samples_available() < wanted && !self.ended {
+            if self.buffer.is_empty() {
+                match self.next_chunk() {
+                    Ok(chunk) => self.buffer.extend(chunk.samples),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.ended = true;
+                        ramp.sonic.flush();
+                        break;
+                    }
+                }
+            }
+            let taken = ramp.queue(self.buffer.make_contiguous());
+            self.buffer.drain(..taken);
         }
-        n
+        play(&mut ramp.sonic, &mut self.owed, self.ended, out)
     }
 
     /// Fills `out` (interleaved stereo) with the next samples; silence where none are ready.
@@ -142,6 +155,109 @@ impl AudioSource {
             self.owed += out.len() - n;
         }
         n
+    }
+}
+
+/// Fills `out` with the sound Sonic has ready, after dropping what is `owed` (see
+/// [`AudioSource`]); silence where there is none. Returns how many samples were real sound.
+fn play(sonic: &mut Sonic, owed: &mut usize, ended: bool, out: &mut [f32]) -> usize {
+    let mut skip = vec![0f32; (*owed).min(sonic.samples_available())];
+    let skipped = sonic.read_output_into(&mut skip);
+    *owed -= skipped.min(*owed);
+    let n = sonic.read_output_into(out);
+    out[n..].fill(0.0);
+    if !ended {
+        *owed += out.len() - n;
+    }
+    n
+}
+
+/// A clip's speed ramp on its way through Sonic, kept in step with the picture (#290). Sonic
+/// turns whole pitch periods and keeps some media back until more comes, so no step of a ramp
+/// sounds for exactly as long as it shows. This counts the media Sonic got and the sound it made,
+/// gives it the media only up to the next change of the speed, and picks each step's speed so
+/// that the step ends on time, whatever the steps before it were off by.
+struct RampSound {
+    sonic: Sonic,
+    speed: Speed,
+    source_span_us: i64,
+    /// Where the sound starts: how much of its media the clip has played there
+    /// (`played_offset_at`), and how far into the clip that is on the timeline.
+    media_from_us: i64,
+    clip_from_us: i64,
+    /// Media frames given to Sonic.
+    queued: usize,
+    /// Frames of sound Sonic made of them.
+    made: usize,
+    /// The media frame from which on the next speed holds; `None` after the last change.
+    change: Option<usize>,
+}
+
+impl RampSound {
+    /// The sound of `clip` from `from_us` (timeline time) on.
+    fn new(clip: &RenderClip, from_us: i64) -> Self {
+        let mut ramp = Self {
+            sonic: Sonic::new(SAMPLE_RATE, CHANNELS),
+            speed: clip.speed.clone(),
+            source_span_us: clip.source_span_us,
+            media_from_us: clip.played_offset_at(from_us),
+            clip_from_us: from_us - clip.start_us,
+            queued: 0,
+            made: 0,
+            change: None,
+        };
+        ramp.start_step(0);
+        ramp
+    }
+
+    /// Gives Sonic the media of this step that is in `samples`, and returns how many of them it
+    /// took. The next step starts once Sonic has played this one.
+    fn queue(&mut self, samples: &[f32]) -> usize {
+        let mut frames = samples.len() / CHANNELS;
+        if let Some(change) = self.change {
+            // With what Sonic keeps back on top, or it would never play up to the change.
+            let until = change + self.sonic.max_pending_input_frames();
+            frames = frames.min(until.saturating_sub(self.queued));
+        }
+        let taken = frames * CHANNELS;
+        let ready = self.sonic.frames_available();
+        self.sonic.queue_input(&samples[..taken]);
+        self.queued += frames;
+        self.made += self.sonic.frames_available() - ready;
+        let played = self.queued - self.sonic.pending_input_frames();
+        if self.change.is_some_and(|change| played >= change) {
+            self.start_step(played);
+        }
+        taken
+    }
+
+    /// Sets the speed from the media frame `played` on: the media left up to the next change, in
+    /// the time left until the picture is there.
+    fn start_step(&mut self, played: usize) {
+        let (speed, span_us) = (&self.speed, self.source_span_us);
+        let speed_at = |us| SpeedCurve::media_speed_at(speed, span_us, us);
+        let next_us = |us| SpeedCurve::next_speed_change_us(speed, span_us, us);
+        let rate = SAMPLE_RATE as i64;
+
+        let at_us = self.media_from_us + (played as i64 * 1_000_000 + rate / 2) / rate;
+        let own = speed_at(at_us);
+        // Steps of the same speed side by side are one.
+        let change_us = std::iter::successors(next_us(at_us), |us| next_us(*us))
+            .find(|us| speed_at(*us) != own);
+        self.change =
+            change_us.map(|us| (((us - self.media_from_us) * rate + 999_999) / 1_000_000) as usize);
+
+        // The last step ends with the clip's media.
+        let end_us = change_us.unwrap_or(span_us);
+        let media_us = (end_us - at_us) as f64;
+        let shown_us = SpeedCurve::timeline_offset(speed, span_us, end_us) - self.clip_from_us;
+        let left_us = shown_us as f64 - self.made as f64 * 1e6 / rate as f64;
+        let on_time = (media_us / left_us.max(1.0)).clamp(0.5 * own, 2.0 * own);
+        // A step that is on time as it is keeps its own speed: at 1x Sonic then copies it. So does
+        // what comes after the clip's media.
+        let keep = media_us <= 0.0 || (on_time - own).abs() <= 0.001 * own;
+        self.sonic
+            .set_speed(if keep { own } else { on_time } as f32);
     }
 }
 
@@ -202,7 +318,7 @@ pub struct PreviewMixer {
     /// frame's sound at a time, often no whole number of microseconds, and what is cut off each
     /// would add up (#290).
     mixed: i64,
-    playing: HashMap<String, (AudioSource, ClipGain, i64)>,
+    playing: HashMap<String, (AudioSource, Option<RampSound>, ClipGain, i64)>,
     scratch: Vec<f32>,
 }
 
@@ -284,12 +400,17 @@ impl PreviewMixer {
                     .with_normalize_db(clip.audio.normalize_db())
                     .with_ducks(clip.ducks.clone());
                     gain.configure(SAMPLE_RATE as i32);
+                    let ramp = clip
+                        .speed
+                        .ramp
+                        .is_some()
+                        .then(|| RampSound::new(clip, from));
                     self.playing
                         .entry(clip.id.clone())
-                        .or_insert((source, gain, from))
+                        .or_insert((source, ramp, gain, from))
                 }
             };
-            let (source, gain, next_us) = entry;
+            let (source, ramp, gain, next_us) = entry;
             // Where in this block the clip starts and ends.
             let first = (((*next_us).max(start) - start) * SAMPLE_RATE as i64 / 1_000_000) as usize;
             // A clip that goes on past the block fills it: `end` is a whole microsecond, and
@@ -304,10 +425,10 @@ impl PreviewMixer {
                 continue;
             }
             self.scratch.resize((last - first) * CHANNELS, 0.0);
-            let block_start = start + first as i64 * 1_000_000 / SAMPLE_RATE as i64;
-            let media = clip.played_offset_at(block_start);
-            let speed = SpeedCurve::media_speed_at(&clip.speed, clip.source_span_us, media) as f32;
-            source.read_at(&mut self.scratch, speed);
+            match ramp {
+                Some(ramp) => source.read_ramp(&mut self.scratch, ramp),
+                None => source.read_at(&mut self.scratch, clip.speed.rate as f32),
+            };
             for (i, frame) in self
                 .scratch
                 .as_chunks_mut::<CHANNELS>()
