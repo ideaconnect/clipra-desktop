@@ -29,7 +29,7 @@ mod common;
 
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use clipra_engine::audio_mix::PreviewMixer;
@@ -37,6 +37,7 @@ use clipra_engine::cache::MediaCache;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
 use clipra_engine::frame_builder::clip_read;
 use clipra_engine::import::{file_uri, inspect};
+use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
 use clipra_engine::render::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
@@ -511,6 +512,100 @@ fn a_stretch_past_the_sound_starts_with_silence() {
             "left {k}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project with one reversed clip of `asset`'s sound, from `FROM_US` to `TO_US`.
+fn one_reversed_sound(r#type: ClipType, asset: &MediaAsset) -> Arc<Project> {
+    let clip = reversed_clip("clip", r#type, asset, FROM_US, TO_US);
+    Arc::new(project_of(vec![asset.clone()], vec![vec![clip]]))
+}
+
+/// Asks for `project`'s reversed sounds as an edit does, and makes them. Returns how many
+/// were queued; `meanwhile` runs while they wait for the only worker.
+fn ask_for_sounds(project: &Arc<Project>, cache: &MediaCache, meanwhile: impl FnOnce()) -> usize {
+    let jobs = Jobs::new(1);
+    let (hold, held) = mpsc::channel::<()>();
+    jobs.add("hold", Priority::Now, move || {
+        held.recv().ok();
+    });
+    ReversedSounds::request_all(&jobs, project, cache);
+    let queued = jobs.pending() - 1;
+    meanwhile();
+    hold.send(()).unwrap();
+    jobs.wait_idle();
+    queued
+}
+
+/// The ramp's asset while its file is elsewhere.
+fn missing(asset: &MediaAsset, dir: &Path) -> MediaAsset {
+    MediaAsset {
+        uri: file_uri(&dir.join("gone.wav")),
+        ..asset.clone()
+    }
+}
+
+#[test]
+fn a_missing_reversed_sound_is_not_asked_for() {
+    let dir = folder("missing");
+    let cache = MediaCache::new(dir.join("cache"));
+    let asset = missing(&ramp(&dir), &dir);
+    let project = one_reversed_sound(ClipType::Audio, &asset);
+    assert_eq!(ask_for_sounds(&project, &cache, || {}), 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_missing_reversed_sound_is_made_after_a_relink() {
+    let dir = folder("relinked");
+    let cache = MediaCache::new(dir.join("cache"));
+    let asset = ramp(&dir);
+    let project = one_reversed_sound(ClipType::Audio, &missing(&asset, &dir));
+    ask_for_sounds(&project, &cache, || {});
+
+    // Found again, under the same id.
+    let project = one_reversed_sound(ClipType::Audio, &asset);
+    ask_for_sounds(&project, &cache, || {});
+    assert!(cache.reversed_sound(&asset.id, FROM_US, TO_US).is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_file_without_sound_is_read_again_only_from_another_place() {
+    let dir = folder("silent");
+    let cache = MediaCache::new(dir.join("cache"));
+    // It says it has sound, and has none.
+    let video = |name: &str| {
+        let file = dir.join(name);
+        std::fs::copy(frame_numbers(), &file).unwrap();
+        MediaAsset {
+            duration_us: DURATION_US,
+            has_audio: true,
+            ..MediaAsset::new("silent", file_uri(&file), MediaKind::Video)
+        }
+    };
+    let project = one_reversed_sound(ClipType::Video, &video("silent.mp4"));
+    assert_eq!(ask_for_sounds(&project, &cache, || {}), 1);
+    assert_eq!(ask_for_sounds(&project, &cache, || {}), 0);
+
+    let project = one_reversed_sound(ClipType::Video, &video("moved.mp4"));
+    assert_eq!(ask_for_sounds(&project, &cache, || {}), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_reversed_sound_gone_before_it_is_read_is_made_once_it_is_back() {
+    let dir = folder("unplugged");
+    let cache = MediaCache::new(dir.join("cache"));
+    let asset = ramp(&dir);
+    let project = one_reversed_sound(ClipType::Audio, &asset);
+    let file = dir.join("ramp.wav");
+    ask_for_sounds(&project, &cache, || std::fs::remove_file(&file).unwrap());
+    assert!(!cache.reversed_sound(&asset.id, FROM_US, TO_US).is_file());
+
+    ramp(&dir);
+    ask_for_sounds(&project, &cache, || {});
+    assert!(cache.reversed_sound(&asset.id, FROM_US, TO_US).is_file());
     std::fs::remove_dir_all(&dir).ok();
 }
 
