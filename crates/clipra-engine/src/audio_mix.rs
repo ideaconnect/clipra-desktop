@@ -196,8 +196,12 @@ fn decode(
 pub struct PreviewMixer {
     blocking: bool,
     timeline: Arc<RenderTimeline>,
-    /// The timeline time of the next sample to mix.
-    time_us: i64,
+    /// The timeline time the mixer started at.
+    from_us: i64,
+    /// Frames mixed since then. The time is counted from them: the export asks for a video
+    /// frame's sound at a time, often no whole number of microseconds, and what is cut off each
+    /// would add up (#290).
+    mixed: i64,
     playing: HashMap<String, (AudioSource, ClipGain, i64)>,
     scratch: Vec<f32>,
 }
@@ -207,7 +211,8 @@ impl PreviewMixer {
         Self {
             blocking: false,
             timeline,
-            time_us,
+            from_us: time_us,
+            mixed: 0,
             playing: HashMap::new(),
             scratch: Vec::new(),
         }
@@ -224,19 +229,22 @@ impl PreviewMixer {
     /// Restarts at `time_us`, on a possibly changed timeline.
     pub fn seek(&mut self, timeline: Arc<RenderTimeline>, time_us: i64) {
         self.timeline = timeline;
-        self.time_us = time_us;
+        self.from_us = time_us;
+        self.mixed = 0;
         self.playing.clear();
     }
 
+    /// The timeline time of the next sample to mix.
     pub fn time_us(&self) -> i64 {
-        self.time_us
+        self.from_us + self.mixed * 1_000_000 / SAMPLE_RATE as i64
     }
 
     /// The next `frames` of sound (interleaved stereo).
     pub fn mix(&mut self, frames: usize) -> Vec<f32> {
         let mut out = vec![0f32; frames * CHANNELS];
-        let start = self.time_us;
-        let end = start + frames as i64 * 1_000_000 / SAMPLE_RATE as i64;
+        let start = self.time_us();
+        self.mixed += frames as i64;
+        let end = self.time_us();
         let timeline = self.timeline.clone();
         let mut wanted = Vec::new();
         for layer in timeline.layers.iter().filter(|l| !l.muted) {
@@ -284,8 +292,13 @@ impl PreviewMixer {
             let (source, gain, next_us) = entry;
             // Where in this block the clip starts and ends.
             let first = (((*next_us).max(start) - start) * SAMPLE_RATE as i64 / 1_000_000) as usize;
-            let last =
-                (((clip.end_us().min(end)) - start) * SAMPLE_RATE as i64 / 1_000_000) as usize;
+            // A clip that goes on past the block fills it: `end` is a whole microsecond, and
+            // counted back from it the block's last frame can be missing.
+            let last = if clip.end_us() >= end {
+                frames
+            } else {
+                ((clip.end_us() - start) * SAMPLE_RATE as i64 / 1_000_000) as usize
+            };
             let (first, last) = (first.min(frames), last.min(frames));
             if last <= first {
                 continue;
@@ -314,7 +327,6 @@ impl PreviewMixer {
         for s in &mut out {
             *s = s.clamp(-1.0, 1.0);
         }
-        self.time_us = end;
         out
     }
 }
