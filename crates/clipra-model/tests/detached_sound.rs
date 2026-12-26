@@ -3159,6 +3159,64 @@ fn a_caption_over_no_picture_goes_with_its_sound_at_reverse() {
     );
 }
 
+/// The captions of "a" go with their picture, since one sticks out of its sound. "d" keeps its speed,
+/// so those of "c" stay with it.
+#[test]
+fn captions_stay_with_a_sound_that_is_not_reversed() {
+    let project = captioned_interview();
+    let back = at_speed(&project, &["a", "b", "c"], reversed());
+    assert_eq!(
+        spans(&uncaptioned(project.clone())),
+        spans(&uncaptioned(back.clone()))
+    );
+    assert_eq!(
+        vec![
+            ("a-2", 0.0, 3.0),
+            ("a-1", 3.0, 5.0),
+            ("c-1", 5.0, 7.0),
+            ("c-2", 7.0, 10.0),
+            ("e-1", 10.0, 12.0),
+            ("e-2", 12.0, 15.0),
+        ],
+        caption_spans(&back)
+    );
+}
+
+/// The pictures move anyway when another scene gets a new speed, so the reversed one stays in sync.
+#[test]
+fn a_scene_reversed_while_another_gets_faster_stays_in_sync() {
+    let project = without(&interview(0.5), "title");
+    let speeds = [
+        ("a", 2.0, false),
+        ("b", 2.0, false),
+        ("c", 1.0, true),
+        ("d", 1.0, true),
+    ]
+    .map(|(id, rate, reverse)| {
+        (
+            id.to_string(),
+            Speed {
+                rate,
+                reverse,
+                ..Speed::default()
+            },
+        )
+    });
+    let edited = apply_and_check_inverse(SetSpeeds::new(speeds.to_vec()), &project);
+    assert_eq!(
+        vec![
+            ("a", 0.0, 2.5),
+            ("c", 2.5, 7.5),
+            ("e", 8.0, 13.0),
+            ("b", 0.0, 2.25),
+            ("d", 2.5, 8.0),
+            ("f", 8.0, 13.0),
+        ],
+        spans(&edited)
+    );
+    assert_in_sync(&edited, "c", "d", 3 * SEC);
+}
+
 /// At 1.5x the lengths of "a" and "c" times their speed are not their media: a caption that ends with
 /// its clip must not end a microsecond behind it.
 #[test]
