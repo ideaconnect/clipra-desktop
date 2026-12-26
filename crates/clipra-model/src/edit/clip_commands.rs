@@ -1542,9 +1542,9 @@ fn in_one_scene(a: &Clip, b: &Clip, pictures: &[&Clip]) -> bool {
 /// A link group can hold several scenes (#287). A caption is said in the one whose picture or sound
 /// plays most of it, and no clip of another scene takes it along, though with a J cut the next
 /// scene's sound starts under it. Of two that play as much of it a sound comes first, then the
-/// changed clip. A sound that changes without its picture takes no captions along while the group
-/// holds another sound that keeps its speed: nothing tells whether they were made on the sound or on
-/// the picture.
+/// changed clip. While the group holds a sound that keeps its speed, a sound leaves the captions that
+/// its picture is linked with too to that picture: their places don't tell which of the two they were
+/// made on.
 fn captions_said_in<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
@@ -1575,14 +1575,25 @@ fn captions_said_in<'a>(
             .collect();
         let (changing, keeping): (Vec<&Clip>, Vec<&Clip>) = sounds.iter().partition(|c| changes(c));
         let heard: Vec<&Clip> = changing.into_iter().filter(|c| in_scene(c)).collect();
-        // Never for a picture: only a sound is in one scene with one.
-        let has_picture = pictures.iter().any(|c| in_scene(c));
-        let kept = keeping.iter().any(|c| has_picture || in_scene(c));
+        let own_sound_keeps = keeping.iter().any(|c| in_scene(c));
+        // None for a picture: only a sound is in one scene with one.
+        let own_pictures: Vec<&Clip> = pictures
+            .iter()
+            .copied()
+            .filter(|c| !keeping.is_empty() && in_scene(c))
+            .collect();
+        let leaves = |caption: &Clip| {
+            own_sound_keeps
+                || project.links.iter().any(|g| {
+                    g.clip_ids.contains(&caption.id)
+                        && own_pictures.iter().any(|p| g.clip_ids.contains(&p.id))
+                })
+        };
         for caption in of(ClipType::Caption) {
             if said_in.contains_key(caption.id.as_str()) {
                 continue;
             }
-            let own = Some(&**clip).filter(|c| !kept && c.overlaps(caption));
+            let own = Some(&**clip).filter(|c| c.overlaps(caption) && !leaves(caption));
             let source = if by_picture {
                 own.filter(|c| is_scene(c))
             } else {

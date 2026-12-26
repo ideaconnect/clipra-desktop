@@ -3906,20 +3906,31 @@ const ON_PICTURES: [(&str, &[f64]); 2] = [("a", &[0.0, 2.0, 5.0]), ("c", &[5.0, 
 /// The second scene is cut from the file of the first one, or from another file.
 const SECOND_FILE: [&str; 2] = ["m1", "m2"];
 
-/// Each of `picks` at each of `speeds` puts every clip of `project` in the same place when they are
-/// all in one link group.
-fn assert_same_in_one_group(project: &Project, picks: &[&[&str]], speeds: &[Speed], what: &str) {
-    let grouped = in_one_group(project.clone());
+/// Each of `picks` at each of `speeds` puts every clip of `project` in the same place when its clips
+/// are linked as in `linked`.
+fn assert_same_when_linked(
+    project: &Project,
+    linked: &Project,
+    picks: &[&[&str]],
+    speeds: &[Speed],
+    what: &str,
+) {
     for (picked, speed) in picks
         .iter()
         .flat_map(|p| speeds.iter().map(move |s| (p, s)))
     {
         assert_eq!(
             spans(&at_speed(project, picked, speed.clone())),
-            spans(&at_speed(&grouped, picked, speed.clone())),
+            spans(&at_speed(linked, picked, speed.clone())),
             "{what}: {picked:?} at {speed:?}"
         );
     }
+}
+
+/// [`assert_same_when_linked`] with every clip in one link group.
+fn assert_same_in_one_group(project: &Project, picks: &[&[&str]], speeds: &[Speed], what: &str) {
+    let grouped = in_one_group(project.clone());
+    assert_same_when_linked(project, &grouped, picks, speeds, what);
 }
 
 #[test]
@@ -4002,7 +4013,7 @@ fn linked_music_takes_no_captions_along() {
     assert_same_in_one_group(&project, &picks, &[reversed()], "with music");
 }
 
-/// Nothing tells whether the captions were made on "c" or on "d".
+/// "c" is linked with the captions too, so "d" leaves them with it.
 #[test]
 fn a_sound_alone_leaves_the_captions_of_several_scenes() {
     for second in SECOND_FILE {
@@ -4141,4 +4152,42 @@ fn a_sound_under_two_pictures_belongs_to_both() {
             second,
         );
     }
+}
+
+/// [`two_scenes`] with captions made on the sounds, and Link on the two pictures: each of `picks` puts
+/// every clip where it goes without the Link. The pictures and sounds are in one link group then, and
+/// the captions of each sound stay in a group with that sound alone.
+fn assert_same_when_joined(sounds_s: (f64, f64), picks: &[&[&str]]) {
+    let captions: [(&str, &[f64]); 2] = [
+        ("b", &[0.0, 2.0, sounds_s.0]),
+        ("d", &[sounds_s.1, 7.0, 10.0]),
+    ];
+    for second in SECOND_FILE {
+        let project = captioned(two_scenes(second, sounds_s), &captions);
+        let joined = LinkClips::new("a", "c").apply(&project).unwrap();
+        let speeds = [reversed(), rate(2.0), ramp("hero")];
+        assert_same_when_linked(&project, &joined, picks, &speeds, second);
+    }
+}
+
+#[test]
+fn captions_of_a_sound_go_with_it_when_link_joins_two_scenes() {
+    assert_same_when_joined(
+        (5.0, 5.0),
+        &[&["c", "d"], &["c"], &["a", "b"], &["a", "b", "c", "d"]],
+    );
+}
+
+#[test]
+fn captions_of_a_sound_go_with_it_when_link_joins_two_scenes_after_a_j_cut() {
+    assert_same_when_joined(
+        (4.5, 4.5),
+        &[&["c", "d"], &["a", "b"], &["a", "b", "c", "d"]],
+    );
+}
+
+/// "c" is not linked with the captions of "d", so they can only go with "d".
+#[test]
+fn a_sound_alone_takes_the_captions_along_that_only_it_is_linked_with() {
+    assert_same_when_joined((4.5, 4.5), &[&["d"]]);
 }
