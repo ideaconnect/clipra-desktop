@@ -2276,7 +2276,7 @@ fn speeds_tried_in_turn_leave_no_trace_with_a_gap_between_the_sounds() {
 /// stays. A sound in sync with "c" stays so.
 #[test]
 fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
-    let scenes = |from_s: f64, u_end_s: f64| {
+    let scenes = |[first, second]: [&str; 2], u_end_s: f64| {
         timeline(
             vec![
                 vec![
@@ -2284,8 +2284,8 @@ fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
                     playing("c", ClipType::Video, "m2", 5.0, 10.0, 1.0),
                 ],
                 vec![
-                    sound("b", "m1", 0.0, 4.4),
-                    playing("d", ClipType::Audio, "m2", 4.6, 10.0, from_s),
+                    sound("b", first, 0.0, 4.4),
+                    playing("d", ClipType::Audio, second, 4.6, 10.0, 0.6),
                 ],
                 vec![title("u", 1.0, u_end_s), title("t", 5.0, 6.0)],
             ],
@@ -2293,7 +2293,7 @@ fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
         )
     };
     let picked = ["a", "b", "c", "d"];
-    let fast = at_speed(&scenes(0.6, 2.55), &picked, rate(2.0));
+    let fast = at_speed(&scenes(["m1", "m2"], 2.55), &picked, rate(2.0));
     assert_eq!(
         vec![
             ("a", 0.0, 2.5),
@@ -2306,7 +2306,7 @@ fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
         spans(&fast)
     );
     assert_in_sync(&fast, "c", "d", 3 * SEC);
-    // 0.2 s off its picture, "d" keeps its own place.
+    // Of another media, no sound is in sync, and "d" keeps its own place.
     assert_eq!(
         vec![
             ("a", 0.0, 2.5),
@@ -2316,7 +2316,7 @@ fn a_gap_stays_where_giving_it_up_would_refuse_the_speed() {
             ("u", 1.0, 2.7),
             ("t", 2.8, 3.8),
         ],
-        spans(&at_speed(&scenes(0.8, 2.7), &picked, rate(2.0)))
+        spans(&at_speed(&scenes(["m3", "m3"], 2.7), &picked, rate(2.0)))
     );
 }
 
