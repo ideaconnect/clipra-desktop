@@ -4214,14 +4214,19 @@ fn a_sound_alone_takes_the_captions_of_a_single_scene_along() {
     let scene = timeline(
         vec![
             vec![picture("a", "m1", 0.0, 5.0)],
-            vec![sound("b", "m1", 0.0, 5.0)],
+            vec![sound("b", "m1", 0.0, 4.5)],
         ],
         &[],
     );
-    let project = in_one_group(captioned(scene, &[("a", &[0.0, 2.0, 5.0])]));
+    let project = in_one_group(captioned(scene, &[("a", &[0.0, 2.0, 4.5])]));
     assert_eq!(
-        vec![("a-1", 0.0, 1.0), ("a-2", 1.0, 2.5)],
-        caption_spans(&at_speed(&project, &["b"], rate(2.0)))
+        vec![
+            ("a", 0.0, 5.0),
+            ("b", 0.0, 2.25),
+            ("a-1", 0.0, 1.0),
+            ("a-2", 1.0, 2.25),
+        ],
+        spans(&at_speed(&project, &["b"], rate(2.0)))
     );
 }
 
