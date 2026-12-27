@@ -2,7 +2,8 @@
 //! waveforms, analysis, transcription. Higher priority runs first; a job whose key is already
 //! queued or running is not added twice. A job can take turns with others ([`Turn`]): one whose
 //! turn is full stays in the queue, holding no worker, until a job of that turn ends (#89). A
-//! queued job can be taken out again ([`Jobs::remove`]).
+//! queued job can be taken out again ([`Jobs::remove`]). A job can be followed by something that
+//! runs once its key is free ([`Jobs::add_then`]).
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
@@ -39,7 +40,9 @@ impl Turn {
     }
 }
 
-type Work = Box<dyn FnOnce() + Send>;
+/// A job's work; it gives what follows it once its key is free ([`Jobs::add_then`]).
+type Work = Box<dyn FnOnce() -> Option<Then> + Send>;
+type Then = Box<dyn FnOnce() + Send>;
 
 struct Job {
     priority: Priority,
@@ -158,6 +161,23 @@ impl Jobs {
         self.add_in_turns(key, priority, Vec::new(), work)
     }
 
+    /// Adds a job whose `then` gets what `work` gave, on the same worker, once the key is free:
+    /// what it starts can add the key again. It isn't called when the work panics or the job is
+    /// taken out. `false` if one with the same key is already queued or running.
+    pub fn add_then<T: Send + 'static>(
+        &self,
+        key: impl Into<String>,
+        priority: Priority,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(T) + Send + 'static,
+    ) -> bool {
+        let work: Work = Box::new(move || {
+            let got = work();
+            Some(Box::new(move || then(got)))
+        });
+        self.queue(key.into(), priority, Vec::new(), work)
+    }
+
     /// Adds a job that runs only while each of `turns` has room ([`Turn`]); until then it stays
     /// queued, holding no worker. `false` if one with the same key is already queued or running.
     pub fn add_in_turns(
@@ -167,7 +187,15 @@ impl Jobs {
         turns: Vec<Turn>,
         work: impl FnOnce() + Send + 'static,
     ) -> bool {
-        let key = key.into();
+        let work: Work = Box::new(move || {
+            work();
+            None
+        });
+        self.queue(key.into(), priority, turns, work)
+    }
+
+    /// Queues `work` under `key` unless the key is taken.
+    fn queue(&self, key: String, priority: Priority, turns: Vec<Turn>, work: Work) -> bool {
         let (lock, cv) = &*self.state;
         let mut s = lock.lock().unwrap();
         if !s.keys.insert(key.clone()) {
@@ -180,7 +208,7 @@ impl Jobs {
             order,
             key,
             turns,
-            work: Box::new(work),
+            work,
         });
         // All: `wait_idle` waits on the same condition as the workers.
         cv.notify_all();
@@ -224,7 +252,8 @@ impl Jobs {
         s.queue.len() + s.waiting.len() + s.running
     }
 
-    /// Waits until every job added so far is done (tests, quitting).
+    /// Waits until every job added so far is done; only tests call it. It doesn't wait for
+    /// what follows one ([`Jobs::add_then`]).
     pub fn wait_idle(&self) {
         let (lock, cv) = &*self.state;
         let s = lock.lock().unwrap();
@@ -261,6 +290,13 @@ fn work(state: &Arc<(Mutex<State>, Condvar)>) {
         let mut s = lock.lock().unwrap();
         s.end(&key, &turns);
         cv.notify_all();
+        drop(s);
+        // Caught apart from the work: a panic here must not end the worker either.
+        if let Ok(Some(then)) = result
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(then)).is_err()
+        {
+            log::error!("what follows job {key} failed");
+        }
     }
 }
 
@@ -393,6 +429,66 @@ mod tests {
         jobs.wait_idle();
         assert_eq!(Ok("d"), runs.try_recv());
         assert_eq!(0, jobs.pending());
+    }
+
+    /// #294: what follows a job gets what its work gave, once the key is free: it can add the
+    /// same key again.
+    #[test]
+    fn what_follows_a_job_can_add_its_key_again() {
+        let jobs = Arc::new(Jobs::new(1));
+        let (ran, runs) = mpsc::channel();
+        let pool = jobs.clone();
+        assert!(jobs.add_then(
+            "a",
+            Priority::Now,
+            || 7,
+            move |got| {
+                let added = pool.add("a", Priority::Now, || {});
+                // Before the report, so the pool is never dropped on its own worker.
+                drop(pool);
+                ran.send((got, added)).unwrap();
+            },
+        ));
+        assert_eq!(Ok((7, true)), runs.recv_timeout(WAIT));
+    }
+
+    /// A job that panics and one taken out of the queue are followed by nothing.
+    #[test]
+    fn nothing_follows_a_job_that_panics_or_is_taken_out() {
+        let jobs = Jobs::new(1);
+        let (ran, runs) = mpsc::channel();
+        // Hold the only worker until the last job is queued and one is taken out.
+        let gate = Gate::default();
+        let g = gate.clone();
+        assert!(jobs.add("gate", Priority::Now, move || g.wait()));
+        let follows = |name: &'static str| {
+            let ran = ran.clone();
+            move |()| ran.send(name).unwrap()
+        };
+        let panics = || panic!("the work fails");
+        assert!(jobs.add_then("panics", Priority::Now, panics, follows("panics")));
+        assert!(jobs.add_then("removed", Priority::Now, || {}, follows("removed")));
+        assert!(jobs.add_then("later", Priority::Background, || {}, follows("later")));
+        assert!(
+            !jobs.add_then("later", Priority::Now, || {}, follows("duplicate")),
+            "a duplicate key is not added"
+        );
+        assert!(jobs.remove("removed"));
+        gate.open();
+        // The first report: the jobs before it were followed by nothing.
+        assert_eq!(Ok("later"), runs.recv_timeout(WAIT));
+        assert!(jobs.add("panics", Priority::Now, || {}));
+    }
+
+    /// A panic in what follows a job leaves its worker: the next job runs.
+    #[test]
+    fn a_panic_in_what_follows_a_job_leaves_the_worker() {
+        let jobs = Jobs::new(1);
+        let (ran, runs) = mpsc::channel();
+        let fails = |()| panic!("what follows fails");
+        assert!(jobs.add_then("a", Priority::Now, || {}, fails));
+        assert!(jobs.add("b", Priority::Background, move || ran.send("b").unwrap()));
+        assert_eq!(Ok("b"), runs.recv_timeout(WAIT));
     }
 
     /// A turn with a limit of 2 runs two of its jobs at once, never three.

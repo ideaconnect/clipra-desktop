@@ -28,8 +28,9 @@ enum Outcome {
 
 impl EditorVm {
     /// Makes the proxies the project's videos need, each checked once while the project is
-    /// open, once its original is there; again when the check was stopped, or the original was
-    /// gone by the time it failed.
+    /// open, once its original is there. A check that was stopped (its project closed) is made
+    /// again as it ends, by the project open then; one whose original was gone by the time it
+    /// failed, at the next edit.
     pub(crate) fn request_proxies(&mut self, ui: &Rc<Ui>) {
         let mode = ui.ctx.settings.borrow().proxies;
         if mode == ProxyMode::Off {
@@ -51,18 +52,24 @@ impl EditorVm {
             self.proxies_making.insert(asset.id.clone());
             let id = asset.id.clone();
             let (gpu, hw, cancel) = (ui.ctx.gpu.clone(), ui.ctx.hw.clone(), self.cancel.clone());
-            ui.ctx
-                .jobs
-                .add(format!("proxy {id}"), Priority::Background, move || {
+            ui.ctx.jobs.add_then(
+                format!("proxy {id}"),
+                Priority::Background,
+                move || {
                     let outcome = check_and_make(&source, &out, mode, &gpu, hw.as_deref(), &cancel);
                     let again = not_tried(&outcome, &source, cancel.load(Ordering::Relaxed));
+                    (outcome, again)
+                },
+                move |(outcome, again)| {
                     post(move |_| {
                         with_editor(|e, ui| {
                             e.proxies_making.remove(&id);
-                            // The next edit asks again. Not from here: a stopped job may
-                            // still hold its key, and `Jobs::add` would drop the request.
+                            // Asked for again before the copies are, so they wait for the
+                            // proxy (#294). The job's key is free by now (`Jobs::add_then`),
+                            // so a stopped job can't have the request dropped.
                             if again {
                                 e.proxies_checked.remove(&id);
+                                e.request_proxies(ui);
                             }
                             match outcome {
                                 // Reversed clips' copies (#229) waited for the proxy.
@@ -76,7 +83,8 @@ impl EditorVm {
                             e.refresh_header(ui);
                         })
                     });
-                });
+                },
+            );
         }
         self.refresh_header(ui);
     }
