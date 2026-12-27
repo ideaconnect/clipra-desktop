@@ -27,7 +27,8 @@ use crate::speed_curve::SpeedCurve;
 pub const MIN_CLIP_US: i64 = 33_334;
 
 /// How far past its media's start or end a trim can come out and still mean that end: a speed
-/// rounds by microseconds, and the `f32` window of a ramp by some tenths of a millisecond.
+/// rounds by microseconds, and the `f32` window of a ramp by some tenths of a millisecond. Also
+/// how far apart the media of two clips in step can be ([`plays_in_step`]).
 const ROUNDING_US: i64 = 1_000;
 
 /// A random id for clips, layers and link groups: a version 4 UUID, as the mobile app makes
@@ -1139,6 +1140,9 @@ impl EditCommand for SetSpeeds {
     fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
         let by_id = project.clips_by_id();
         let mut changed: HashMap<&str, Clip> = HashMap::new();
+        // Whether the change is Reverse alone, by the clips given: a clip in step with one of
+        // them takes its speed, a rounding off its own.
+        let mut turned = true;
         for (id, speed) in &self.speeds {
             let (layer, clip) = project.clip_with_layer(id)?;
             layer.require_unlocked()?;
@@ -1146,6 +1150,7 @@ impl EditCommand for SetSpeeds {
                 continue;
             }
             let (speed, duration_us) = fresh_speed(clip, speed)?;
+            turned &= only_turned(clip, &speed);
             // A detached sound (#41), or the video it came from, keeps in step at the same speed.
             for piece in std::iter::once(clip).chain(project.in_step(clip)) {
                 project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
@@ -1168,9 +1173,6 @@ impl EditCommand for SetSpeeds {
                 (id, stretch)
             })
             .collect();
-        let turned = changed
-            .iter()
-            .all(|(id, clip)| only_turned(by_id[id], &clip.speed));
         // The clip each caption goes with. The second map puts those over a changed picture on it, and
         // leaves the others as in the first. Few changes need it, and it takes a while in a long talk.
         let by_sound = captions_said_in(project, &by_id, &changed, false);
@@ -1370,6 +1372,15 @@ fn stretch_in_sync<'a>(
     {
         return None;
     }
+    // Two clips in step stay so: placed by its media, the sound would start a rounding off.
+    if plays_in_step(picture, sound) {
+        let stretch = Stretch {
+            with: &picture.id,
+            start_us: 0,
+            end_us: new_picture.duration_us - picture.duration_us,
+        };
+        return Some((stretch, speed.clone()));
+    }
     // One moment tells: the out point they share, or else the later of their in points. Two clips
     // with a ramp each over its own length, as up to v1.1.0, can be in sync there and nowhere else.
     // The next ramp puts them right.
@@ -1436,6 +1447,31 @@ fn only_turned(clip: &Clip, speed: &Speed) -> bool {
         ..clip.speed.clone()
     };
     turned == *speed
+}
+
+/// Whether `a` and `b` are in step, as a picture and its detached sound are: the same start and
+/// length, and the same media at the same speed. A length times a speed is rounded, so a trim back
+/// and a split can leave their media some microseconds apart, and their parts of a ramp in the
+/// last digits (#298): up to [`ROUNDING_US`] and a thousandth of the ramp count as the same.
+pub(crate) fn plays_in_step(a: &Clip, b: &Clip) -> bool {
+    let (Some(of_a), Some(of_b)) = (&a.source, &b.source) else {
+        return false;
+    };
+    let near = |a: i64, b: i64| (a - b).abs() <= ROUNDING_US;
+    let near_on_ramp = |a: f32, b: f32| (a - b).abs() <= 0.001;
+    let at_the_part_of_b = Speed {
+        ramp_from: b.speed.ramp_from,
+        ramp_to: b.speed.ramp_to,
+        ..a.speed.clone()
+    };
+    a.start_us == b.start_us
+        && a.duration_us == b.duration_us
+        && of_a.media_id == of_b.media_id
+        && near(of_a.in_point_us, of_b.in_point_us)
+        && near(of_a.out_point_us, of_b.out_point_us)
+        && at_the_part_of_b == b.speed
+        && near_on_ramp(a.speed.ramp_from, b.speed.ramp_from)
+        && near_on_ramp(a.speed.ramp_to, b.speed.ramp_to)
 }
 
 /// Whether `a` and `b` play media at the same speed: the same constant one or the same ramp, the
