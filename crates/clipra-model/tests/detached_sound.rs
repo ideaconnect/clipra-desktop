@@ -4173,8 +4173,8 @@ fn a_voice_over_in_parts_takes_its_captions_along() {
     );
 }
 
-/// The voice-over "v" is linked with the picture it is spoken over, which is from another file. That
-/// makes it no sound of the picture: its own captions still go with it.
+/// The voice-over "v" is linked with the picture it is spoken over, which is from another file. Its
+/// transcript has the words of its captions, so they go with it (#296).
 #[test]
 fn a_voice_over_under_a_picture_takes_its_captions_along() {
     let project = timeline(
@@ -4185,10 +4185,10 @@ fn a_voice_over_under_a_picture_takes_its_captions_along() {
         &[&["a", "b"], &["c", "v"]],
     );
     assert_same_in_one_group(
-        &captioned(
+        &transcribed(captioned(
             project,
             &[("a", &[0.0, 2.0, 5.0]), ("v", &[5.0, 7.0, 10.0])],
-        ),
+        )),
         &[&["v"], &["c", "v"], &["a", "b"]],
         &[reversed(), rate(2.0)],
         "voice-over",
@@ -4679,4 +4679,367 @@ fn a_title_in_a_pause_goes_with_the_nearest_scene() {
         &[rate(2.0), rate(0.5)],
         "a title in a pause",
     );
+}
+
+// Whose a caption is: the clip's whose transcript has its words. Its place tells only where no
+// transcript does, and music says nothing by its place beside a video (#296).
+
+/// `project`, all of it at 1x, with the transcripts that Auto captions keeps: "a" says the words of the
+/// captions "a-1", "a-2" and so on.
+fn transcribed(mut project: Project) -> Project {
+    let clips = || project.layers.iter().flat_map(|l| &l.clips);
+    let transcript = |clip: &Arc<Clip>| {
+        let to_media_us = clip.source.as_ref()?.in_point_us - clip.start_us;
+        let made_on_it = format!("{}-", clip.id);
+        let words: Vec<Word> = clips()
+            .filter(|c| c.id.starts_with(&made_on_it))
+            .flat_map(|c| {
+                let words = c.caption.iter().flat_map(|spec| &spec.words);
+                words.map(|w| Word {
+                    start_us: c.start_us + w.start_us + to_media_us,
+                    end_us: c.start_us + w.end_us + to_media_us,
+                    ..w.clone()
+                })
+            })
+            .collect();
+        (!words.is_empty()).then(|| Transcript::new(&clip.id, "en", words))
+    };
+    let transcripts: Vec<Transcript> = clips().filter_map(transcript).collect();
+    project.transcripts = shared(transcripts);
+    project
+}
+
+/// `project` with music from a file of its own, 0-10 s, on L1 below everything or on the top layer.
+fn with_music(mut project: Project, lowest: bool) -> Project {
+    let layer = Layer {
+        clips: shared([sound("music", "m9", 0.0, 10.0)]),
+        ..Layer::new("music")
+    };
+    let at = if lowest { 0 } else { project.layers.len() };
+    project.layers.insert(at, layer);
+    project
+}
+
+/// The captions of `scenes` are where they are with the music not linked when each of `picks` changes
+/// along with the music, and where they were when the music changes alone.
+fn assert_music_takes_no_captions(scenes: &Project, picks: &[&[&str]], what: &str) {
+    for lowest in [true, false] {
+        let project = with_music(in_one_group(scenes.clone()), lowest);
+        let linked = in_one_group(project.clone());
+        for speed in [reversed(), rate(2.0), rate(0.5)] {
+            for picked in picks {
+                assert_eq!(
+                    caption_spans(&at_speed(&project, picked, speed.clone())),
+                    caption_spans(&at_speed(&linked, picked, speed.clone())),
+                    "{what}, music on L1 {lowest}: {picked:?} at {speed:?}"
+                );
+            }
+            assert_eq!(
+                caption_spans(&linked),
+                caption_spans(&at_speed(&linked, &["music"], speed.clone())),
+                "{what}, music on L1 {lowest}: the music alone at {speed:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn linked_music_that_changes_too_takes_no_captions_along() {
+    let picks: [&[&str]; 2] = [&["a", "b", "c", "d", "music"], &["c", "d", "music"]];
+    for second in SECOND_FILE {
+        let scenes = captioned(two_scenes(second, (5.0, 5.0)), &ON_PICTURES);
+        assert_music_takes_no_captions(&scenes, &picks, second);
+        for lowest in [true, false] {
+            let linked = in_one_group(with_music(scenes.clone(), lowest));
+            assert_eq!(
+                vec![
+                    ("a-2", 0.0, 3.0),
+                    ("a-1", 3.0, 5.0),
+                    ("c-2", 5.0, 8.0),
+                    ("c-1", 8.0, 10.0),
+                ],
+                caption_spans(&at_speed(&linked, picks[0], reversed())),
+                "{second}, music on L1 {lowest}"
+            );
+        }
+    }
+}
+
+/// The scenes have their sounds still in them, so no sound but the music is linked.
+#[test]
+fn linked_music_takes_no_captions_from_pictures_with_their_sounds() {
+    for second in SECOND_FILE {
+        let mut scenes = two_scenes(second, (5.0, 5.0));
+        scenes.layers.pop();
+        scenes.links.clear();
+        assert_music_takes_no_captions(
+            &captioned(scenes, &ON_PICTURES),
+            &[&["a", "c", "music"], &["c", "music"]],
+            second,
+        );
+    }
+}
+
+/// Two photos are no videos: any sound can say the captions by its place, the music too. The
+/// transcript of the voice-over tells that they are its own.
+#[test]
+fn a_voice_over_with_music_over_photos_keeps_its_captions() {
+    let photo = |id: &str, start_s: f64| Clip {
+        r#type: ClipType::Photo,
+        ..picture(id, "photo", start_s, start_s + 5.0)
+    };
+    let voice_over = timeline(
+        vec![
+            vec![photo("p1", 0.0), photo("p2", 5.0)],
+            vec![sound("v", "m3", 0.5, 9.5)],
+        ],
+        &[],
+    );
+    let project = transcribed(captioned(voice_over, &[("v", &[0.5, 4.0, 9.5])]));
+    for lowest in [true, false] {
+        let linked = in_one_group(with_music(project.clone(), lowest));
+        for (speed, captions) in [
+            (reversed(), vec![("v-2", 0.5, 6.0), ("v-1", 6.0, 9.5)]),
+            (rate(2.0), vec![("v-1", 0.5, 2.25), ("v-2", 2.25, 5.0)]),
+        ] {
+            assert_eq!(
+                captions,
+                caption_spans(&at_speed(&linked, &["v", "music"], speed.clone())),
+                "music on L1 {lowest}: {speed:?}"
+            );
+            assert_eq!(
+                caption_spans(&linked),
+                caption_spans(&at_speed(&linked, &["music"], speed.clone())),
+                "music on L1 {lowest}: the music alone at {speed:?}"
+            );
+        }
+    }
+}
+
+/// "a" with its sound "b", then "c", from another file, with the voice-over "v" from a third one over
+/// it, to 9.5 s. "c" has its sound still in it, or the detached sound "d". The clips have the
+/// `captions` and their transcripts.
+fn voice_over(detached: bool, from_s: f64, captions: &[(&str, &[f64])]) -> Project {
+    let mut project = two_scenes("m2", (5.0, 5.0));
+    if !detached {
+        project = without(&project, "d");
+        project.links.pop();
+    }
+    let voice = playing("v", ClipType::Audio, "m3", from_s, 9.5, 20.0);
+    let project = with_link(with_layer(project, "voice", [voice]), "voice", &["c", "v"]);
+    transcribed(captioned(project, captions))
+}
+
+/// The captions of [`voice_over`] where only "a" and the voice-over have some.
+const ON_VOICE: [(&str, &[f64]); 2] = [("a", &[0.0, 2.0, 5.0]), ("v", &[5.5, 7.0, 9.5])];
+
+/// `project` as it is linked, and with every clip in one link group.
+fn both_ways(project: Project) -> [(&'static str, Project); 2] {
+    let grouped = in_one_group(project.clone());
+    [("scene by scene", project), ("one group", grouped)]
+}
+
+/// The captions made on `source_id` with their starts and ends in seconds.
+fn captions_of<'a>(project: &'a Project, source_id: &str) -> Vec<(&'a str, f64, f64)> {
+    let made_on_it = format!("{source_id}-");
+    let mut spans = caption_spans(project);
+    spans.retain(|(id, ..)| id.starts_with(&made_on_it));
+    spans
+}
+
+/// How much later than the voice-over each of its captions starts, and how long it is.
+fn on_the_voice_over(project: &Project) -> Vec<(i64, i64)> {
+    let voice_us = clip(project, "v").start_us;
+    let captions = captions_of(project, "v").into_iter();
+    captions
+        .map(|(id, ..)| clip(project, id))
+        .map(|c| (c.start_us - voice_us, c.duration_us))
+        .collect()
+}
+
+/// "c" and "d" at each of `speeds`: the voice-over and its captions stay.
+fn assert_the_voice_over_stays(project: &Project, speeds: &[Speed], what: &str) {
+    for speed in speeds {
+        let edited = at_speed(project, &["c", "d"], speed.clone());
+        assert_eq!(clip(project, "v"), clip(&edited, "v"), "{what}: {speed:?}");
+        assert_eq!(
+            captions_of(project, "v"),
+            captions_of(&edited, "v"),
+            "{what}: {speed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_voice_over_with_a_transcript_takes_its_captions_along() {
+    for detached in [false, true] {
+        let with_scene: &[&str] = if detached {
+            &["c", "d", "v"]
+        } else {
+            &["c", "v"]
+        };
+        for (linked, project) in both_ways(voice_over(detached, 5.5, &ON_VOICE)) {
+            for (speed, captions) in [
+                (reversed(), [("v-2", 5.5, 8.0), ("v-1", 8.0, 9.5)]),
+                (rate(2.0), [("v-1", 5.5, 6.25), ("v-2", 6.25, 7.5)]),
+            ] {
+                for picked in [&["v"], with_scene] {
+                    assert_eq!(
+                        captions.to_vec(),
+                        captions_of(&at_speed(&project, picked, speed.clone()), "v"),
+                        "{linked}, detached {detached}: {picked:?} at {speed:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scene_that_changes_alone_leaves_the_captions_of_its_voice_over() {
+    for (linked, project) in both_ways(voice_over(true, 5.5, &ON_VOICE)) {
+        assert_the_voice_over_stays(&project, &[reversed(), rate(2.0)], linked);
+    }
+    for (linked, project) in both_ways(voice_over(false, 5.5, &ON_VOICE)) {
+        for speed in [reversed(), rate(2.0)] {
+            let edited = at_speed(&project, &["c"], speed.clone());
+            assert_eq!(
+                caption_spans(&project),
+                caption_spans(&edited),
+                "{linked}, the sound in \"c\": {speed:?}"
+            );
+        }
+    }
+}
+
+/// The voice-over talks while "c" does, each with captions on a layer of its own.
+#[test]
+fn of_two_that_talk_at_once_each_keeps_its_captions() {
+    let on_scenes: [(&str, &[f64]); 2] = [("a", &[0.0, 2.0, 5.0]), ("c", &[5.0, 6.8, 10.0])];
+    let mut project = voice_over(true, 5.5, &on_scenes);
+    project.layers.last_mut().unwrap().id = "captions of the scenes".into();
+    let project = transcribed(captioned(project, &[("v", &[5.5, 7.3, 9.5])]));
+    for (linked, project) in both_ways(project) {
+        for (speed, of_the_scene, of_the_voice) in [
+            (
+                reversed(),
+                [("c-2", 5.0, 8.2), ("c-1", 8.2, 10.0)],
+                [("v-2", 5.5, 7.7), ("v-1", 7.7, 9.5)],
+            ),
+            (
+                rate(2.0),
+                [("c-1", 5.0, 5.9), ("c-2", 5.9, 7.5)],
+                [("v-1", 5.5, 6.4), ("v-2", 6.4, 7.5)],
+            ),
+        ] {
+            let what = format!("{linked}: {speed:?}");
+            let scene = at_speed(&project, &["c", "d"], speed.clone());
+            assert_eq!(of_the_scene.to_vec(), captions_of(&scene, "c"), "{what}");
+            assert_eq!(
+                captions_of(&project, "v"),
+                captions_of(&scene, "v"),
+                "{what}"
+            );
+            let voice = at_speed(&project, &["v"], speed.clone());
+            assert_eq!(
+                captions_of(&project, "c"),
+                captions_of(&voice, "c"),
+                "{what}"
+            );
+            assert_eq!(of_the_voice.to_vec(), captions_of(&voice, "v"), "{what}");
+        }
+    }
+}
+
+/// "v" runs from the middle of "a" to the middle of "c". It moves with one of them, and its captions
+/// with it, though the pictures play as much of them.
+#[test]
+fn a_voice_over_across_a_cut_keeps_its_captions() {
+    let project = timeline(
+        vec![
+            vec![picture("a", "m1", 0.0, 5.0), picture("c", "m2", 5.0, 10.0)],
+            vec![playing("v", ClipType::Audio, "m3", 3.0, 8.0, 20.0)],
+        ],
+        &[&["a", "c", "v"]],
+    );
+    let project = transcribed(captioned(project, &[("v", &[3.0, 4.5, 6.5, 8.0])]));
+    for (linked, project) in both_ways(project) {
+        for (picked, speed) in [["a"].as_slice(), &["c"], &["a", "c"]]
+            .into_iter()
+            .flat_map(|picked| [reversed(), rate(2.0), rate(0.5)].map(|s| (picked, s)))
+        {
+            let edited = at_speed(&project, picked, speed.clone());
+            assert_eq!(
+                on_the_voice_over(&project),
+                on_the_voice_over(&edited),
+                "{linked}: {picked:?} at {speed:?}"
+            );
+        }
+    }
+}
+
+/// The first word of "v" began 0.2 s before the clip does, and its caption starts with the clip.
+#[test]
+fn a_voice_over_that_starts_inside_a_word_keeps_its_captions() {
+    let mut project = in_one_group(voice_over(true, 5.5, &ON_VOICE));
+    let of_the_voice = project.transcripts.iter_mut().find(|t| t.clip_id == "v");
+    Arc::make_mut(of_the_voice.unwrap()).words[0].start_us -= 200_000;
+    assert_the_voice_over_stays(&project, &[reversed(), rate(2.0)], "a cut word");
+}
+
+/// Reversed, a word starts on the timeline where it ends in the file.
+#[test]
+fn a_voice_over_at_a_speed_of_its_own_keeps_its_captions() {
+    let project = in_one_group(voice_over(true, 5.5, &ON_VOICE));
+    let backwards_and_fast = Speed {
+        reverse: true,
+        ..rate(1.7)
+    };
+    for own in [reversed(), rate(1.7), backwards_and_fast, ramp("hero")] {
+        let project = at_speed(&project, &["v"], own.clone());
+        let what = format!("the voice-over at {own:?}");
+        assert_the_voice_over_stays(&project, &[reversed(), rate(2.0)], &what);
+    }
+}
+
+/// The last word of "a" ends where "v" starts. "c" was trimmed at its start, to 5 s of its file, and its
+/// transcript still has the word that ended there and the one before it.
+#[test]
+fn a_word_that_ends_where_a_caption_starts_says_nothing() {
+    let captions: [(&str, &[f64]); 2] = [("a", &[0.0, 2.0, 5.0]), ("v", &[5.0, 7.0, 9.5])];
+    let mut project = voice_over(true, 5.0, &captions);
+    let trimmed = [(4_000_000, 4_500_000), (4_500_000, 5_000_000)];
+    let words = trimmed.map(|(from, to)| Word::new("trimmed", from, to));
+    let of_c = Transcript::new("c", "en", words.to_vec());
+    project.transcripts.push(Arc::new(of_c));
+    let project = in_one_group(project);
+    let speeds = [reversed(), rate(2.0)];
+    assert_the_voice_over_stays(&project, &speeds, "with \"c\" trimmed");
+    for (picked, speed) in [["a", "b"].as_slice(), &["a", "b", "c", "d"]]
+        .into_iter()
+        .flat_map(|picked| speeds.clone().map(|speed| (picked, speed)))
+    {
+        let edited = at_speed(&project, picked, speed.clone());
+        assert_eq!(
+            on_the_voice_over(&project),
+            on_the_voice_over(&edited),
+            "{picked:?} at {speed:?}"
+        );
+    }
+}
+
+/// Every speed rounds the captions to a microsecond once more, and the words only once.
+#[test]
+fn a_voice_over_keeps_its_captions_after_several_speeds() {
+    let captions: [(&str, &[f64]); 2] = [
+        ("a", &[0.0, 2.0, 5.0]),
+        ("v", &[5.5, 6.123457, 7.234569, 9.5]),
+    ];
+    let project = in_one_group(voice_over(true, 5.5, &captions));
+    for (first, second) in [(1.1, 1.3), (1.3, 0.7), (1.7, 1.2), (3.0, 1.1), (3.0, 1.0)] {
+        let once = at_speed(&project, &["v"], rate(first));
+        let twice = at_speed(&once, &["v"], rate(second));
+        let what = format!("{first}x, then {second}x");
+        assert_the_voice_over_stays(&twice, &[reversed(), rate(2.0)], &what);
+    }
 }

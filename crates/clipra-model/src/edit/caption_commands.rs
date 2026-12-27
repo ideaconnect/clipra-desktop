@@ -1,13 +1,13 @@
 //! Caption commands (#45, #46). Ported from the mobile `edit/CaptionCommands.kt`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::caption_text::CaptionText;
 use crate::captions::{CaptionPosition, CaptionSegments, CaptionSpec, CaptionStyle};
 use crate::clip::{Clip, ClipType};
 use crate::edit::caption_translation::ShowCaptionLanguage;
-use crate::edit::clip_commands::MIN_CLIP_US;
+use crate::edit::clip_commands::{IN_SYNC_US, MIN_CLIP_US};
 use crate::edit::edit_command::{EditCommand, EditRejected, NewId, Reason, rejected};
 use crate::kotlin::coerce_in;
 use crate::project::{Layer, LinkGroup, Project, Word, WordKind, shared};
@@ -240,6 +240,45 @@ impl EditCommand for CreateCaptions {
         } else {
             ShowCaptionLanguage::new("").apply(&edited)
         }
+    }
+}
+
+/// When every clip says the words of its transcript, which tells whose a caption is (#296):
+/// [`CreateCaptions`] makes none without a transcript, and starts each with a word of it.
+pub(crate) struct SpokenWords<'a> {
+    /// The starts of the words on the timeline, the earliest first, by the clip's id.
+    starts: HashMap<&'a str, Vec<i64>>,
+}
+
+impl<'a> SpokenWords<'a> {
+    /// The words of all transcripts of `project`, whose clips are `by_id`.
+    pub(crate) fn new(project: &Project, by_id: &HashMap<&'a str, &'a Clip>) -> Self {
+        let mut starts: HashMap<&str, Vec<i64>> = HashMap::new();
+        for transcript in &project.transcripts {
+            let Some(clip) = by_id.get(transcript.clip_id.as_str()) else {
+                continue;
+            };
+            let words = transcript.words.iter();
+            let played = words.filter_map(|w| CreateCaptions::timeline_word(clip, w));
+            let starts = starts.entry(&clip.id).or_default();
+            starts.extend(played.map(|w| w.start_us));
+        }
+        for starts in starts.values_mut() {
+            starts.sort_unstable();
+        }
+        Self { starts }
+    }
+
+    /// Whether `clip` says `caption`: one of its words starts where the first word of the caption
+    /// does, give or take the roundings of a few speed changes ([`IN_SYNC_US`]).
+    pub(crate) fn says(&self, clip: &Clip, caption: &Clip) -> bool {
+        let first = caption.caption.as_ref().and_then(|c| c.words.first());
+        let Some((starts, word)) = self.starts.get(clip.id.as_str()).zip(first) else {
+            return false;
+        };
+        let at_us = caption.start_us + word.start_us;
+        let next = starts.partition_point(|us| *us < at_us - IN_SYNC_US);
+        starts.get(next).is_some_and(|us| *us <= at_us + IN_SYNC_US)
     }
 }
 

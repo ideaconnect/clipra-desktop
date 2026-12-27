@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
+use crate::edit::caption_commands::SpokenWords;
 use crate::edit::clip_commands::{media_of, together_us};
 use crate::edit::edit_command::{EditRejected, Reason, rejected};
 use crate::project::{Layer, LinkGroup, Project};
@@ -137,10 +138,11 @@ impl Project {
     pub(crate) fn ripple<'a>(
         &'a self,
         changes: &HashMap<&'a str, Stretch<'a>>,
+        spoken: &SpokenWords,
         give_way: bool,
     ) -> Result<HashMap<&'a str, i64>, EditRejected> {
         let by_id = self.clips_by_id();
-        let scenes = self.linked_parts(changes, &by_id);
+        let scenes = self.linked_parts(changes, &by_id, spoken);
         let led = self.behind_a_change(changes);
         let giving_way = if give_way {
             self.giving_way(&scenes, &led)
@@ -269,6 +271,7 @@ impl Project {
         &'a self,
         changes: &HashMap<&'a str, Stretch<'a>>,
         by_id: &HashMap<&'a str, &'a Clip>,
+        spoken: &SpokenWords,
     ) -> Vec<Vec<Vec<&'a Clip>>> {
         let mut in_parts = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -289,7 +292,7 @@ impl Project {
             let scenes = if chain.iter().any(|c| on_top.contains(c.id.as_str())) {
                 vec![chain]
             } else {
-                scenes(chain, &layer_of, at)
+                scenes(chain, &layer_of, spoken, at)
             };
             for scene in scenes {
                 let changed: Vec<&Clip> = scene
@@ -555,12 +558,14 @@ struct Push<'a> {
 /// Every picture ([`is_scene`]) of the lowest layer that has one is a scene, or without any picture
 /// every sound of the lowest layer: a recording cut in parts. The other clips are in the scene they
 /// play with longest, or the nearest one when they play with none. A sound looks among the pictures
-/// of its own file that it plays with first. A caption goes with the sound or picture that plays most
-/// of it, and with the sound when both play as much (#287). `at` tells the clip whose place a clip
-/// keeps: a sound that stays in sync with its picture counts where that one is.
+/// of its own file that it plays with first. A caption goes with the clip whose transcript has its
+/// words, as `spoken` tells (#296), or else with the sound or picture that plays most of it, and with
+/// the sound when both play as much (#287). `at` tells the clip whose place a clip keeps: a sound that
+/// stays in sync with its picture counts where that one is.
 fn scenes<'a>(
     chain: Vec<&'a Clip>,
     layer_of: &HashMap<&str, usize>,
+    spoken: &SpokenWords,
     at: impl Fn(&Clip) -> &'a Clip,
 ) -> Vec<Vec<&'a Clip>> {
     let is_sound = |c: &Clip| c.r#type == ClipType::Audio;
@@ -590,8 +595,10 @@ fn scenes<'a>(
     let mut scenes = vec![Vec::new(); firsts.len()];
     for &clip in &chain {
         let with = if clip.r#type == ClipType::Caption {
+            let speaker = chain.iter().find(|c| spoken.says(c, clip));
             let most = |c: &&&Clip| Reverse(together_us(c, clip));
-            sources.iter().min_by_key(most).copied().unwrap_or(clip)
+            let said_by = speaker.or_else(|| sources.iter().min_by_key(most));
+            said_by.copied().unwrap_or(clip)
         } else {
             clip
         };
