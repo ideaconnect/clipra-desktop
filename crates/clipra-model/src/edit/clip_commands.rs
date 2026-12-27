@@ -16,6 +16,7 @@ use crate::clip::{
     Animation, AudioSettings, BlendMode, Clip, ClipType, Keyframed, MediaRef, Speed, Transform,
     VoiceCleanup,
 };
+use crate::edit::caption_commands::SpokenWords;
 use crate::edit::edit_command::{EditCommand, EditRejected, LayerTarget, NewId, Reason, rejected};
 use crate::edit::layer_commands::AddClip;
 use crate::edit::links::{Stretch, id_set, is_scene};
@@ -1130,7 +1131,8 @@ impl EditCommand for SetSpeed {
 ///    picture waits for its sound after all.
 /// 6. The captions said in the clips go where their words play now: with the sounds that change,
 ///    or with the pictures where that would refuse the edit (`pictures_first`). When a link group
-///    holds several scenes, each goes with the one that plays most of it (#287,
+///    holds several scenes, a voice-over or music, each goes with the clip whose transcript has its
+///    words (#296), or without one with the scene that plays most of it (#287,
 ///    `captions_said_in`). What of a caption is outside its sound goes with the picture the sound
 ///    is and stays in sync with (`retimed`).
 /// 7. A clip that changes or moves on a locked layer refuses the whole edit with
@@ -1187,10 +1189,11 @@ impl EditCommand for SetSpeeds {
             .collect();
         // The clip each caption goes with. The second map puts those over a changed picture on it, and
         // leaves the others as in the first. Few changes need it, and it takes a while in a long talk.
-        let by_sound = captions_said_in(project, &by_id, &changed, false);
+        let spoken = SpokenWords::new(project, &by_id);
+        let by_sound = captions_said_in(project, &by_id, &spoken, &changed, false);
         let by_picture = LazyCell::new(|| {
             let mut said_in = by_sound.clone();
-            said_in.extend(captions_said_in(project, &by_id, &changed, true));
+            said_in.extend(captions_said_in(project, &by_id, &spoken, &changed, true));
             said_in
         });
         let first = turned && pictures_first(&by_id, &by_sound, |id| by_picture[id]);
@@ -1198,7 +1201,9 @@ impl EditCommand for SetSpeeds {
             let said_by = |picture: bool| {
                 let said_in = if picture { &*by_picture } else { &by_sound };
                 let changed = changed.clone();
-                with_speeds(project, &by_id, changed, said_in, stretches, give_way)
+                with_speeds(
+                    project, &by_id, &spoken, changed, said_in, stretches, give_way,
+                )
             };
             said_by(first).or_else(|refused| said_by(!first).map_err(|_| refused))
         };
@@ -1244,6 +1249,7 @@ fn pictures_stay(before: &Project, after: &Project) -> bool {
 fn with_speeds<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
+    spoken: &SpokenWords,
     mut changed: HashMap<&'a str, Clip>,
     said_in: &HashMap<&'a str, &'a str>,
     stretches: &HashMap<&'a str, Stretch<'a>>,
@@ -1256,7 +1262,7 @@ fn with_speeds<'a>(
     let moves = if in_place {
         HashMap::new()
     } else {
-        project.ripple(stretches, give_way)?
+        project.ripple(stretches, spoken, give_way)?
     };
     let new_start = |c: &Clip| c.start_us + moves.get(c.id.as_str()).copied().unwrap_or(0);
     for (id, clip) in &mut changed {
@@ -1336,7 +1342,7 @@ fn sounds_in_sync<'a>(
 
 /// How far apart a picture and its sound may play a moment and still count as in sync: more than
 /// roundings make, and less than anybody notices.
-const IN_SYNC_US: i64 = 1_000;
+pub(crate) const IN_SYNC_US: i64 = 1_000;
 
 /// Whether `a` and `b` play `media_us` of their media at the same time.
 fn in_sync_at(media_us: i64, a: &Clip, b: &Clip) -> bool {
@@ -1597,15 +1603,18 @@ fn in_one_scene(a: &Clip, b: &Clip, pictures: &[&Clip]) -> bool {
 /// out. When the clip has a detached sound that keeps its speed (after a J or L cut), a caption that
 /// plays over no changed sound is left out: it stays with that sound.
 ///
-/// A link group can hold several scenes (#287). A caption is said in the one whose picture or sound
-/// plays most of it, and no clip of another scene takes it along, though with a J cut the next
-/// scene's sound starts under it. Of two that play as much of it a sound comes first, then the
-/// changed clip. While the group holds a sound that keeps its speed, a sound leaves the captions that
-/// its picture is linked with too to that picture: their places don't tell which of the two they were
-/// made on.
+/// A link group can hold several scenes (#287), a voice-over and music. A caption is said in the scene
+/// of the linked clip whose transcript has its words, as `spoken` tells (#296), and no other clip takes
+/// it along. Where no transcript has them, it is the scene whose picture or sound plays most of it,
+/// though with a J cut the next scene's sound starts under it. Of two that play as much of it a sound
+/// comes first, then the changed clip. Beside a video, a sound from a file of its own doesn't count
+/// then: it can be music. While the group holds a sound that keeps its speed, a sound leaves the
+/// captions that its picture is linked with too to that picture, unless it has their words: their
+/// places don't tell which of the two they were made on.
 fn captions_said_in<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
+    spoken: &SpokenWords,
     changed: &HashMap<&'a str, Clip>,
     by_picture: bool,
 ) -> HashMap<&'a str, &'a str> {
@@ -1622,14 +1631,15 @@ fn captions_said_in<'a>(
         let of = |r#type| linked.iter().copied().filter(move |c| c.r#type == r#type);
         let pictures: Vec<&Clip> = of(ClipType::Video).collect();
         let in_scene = |c: &Clip| in_one_scene(c, clip, &pictures);
-        // Music can be linked too, and it plays under every caption.
-        let said: HashSet<_> = pictures
-            .iter()
-            .chain([&&**clip])
-            .map(|c| media_of(c))
-            .collect();
+        // Music can be linked too, and it plays under every caption: beside a video, the place of a
+        // sound from a file of its own says nothing (#296).
+        let files: HashSet<_> = if pictures.is_empty() {
+            HashSet::from([media_of(clip)])
+        } else {
+            pictures.iter().map(|c| media_of(c)).collect()
+        };
         let sounds: Vec<&Clip> = of(ClipType::Audio)
-            .filter(|c| said.contains(&media_of(c)))
+            .filter(|c| files.contains(&media_of(c)))
             .collect();
         let (changing, keeping): (Vec<&Clip>, Vec<&Clip>) = sounds.iter().partition(|c| changes(c));
         let heard: Vec<&Clip> = changing.into_iter().filter(|c| in_scene(c)).collect();
@@ -1640,18 +1650,21 @@ fn captions_said_in<'a>(
             .copied()
             .filter(|c| !keeping.is_empty() && in_scene(c))
             .collect();
-        let leaves = |caption: &Clip| {
+        let leaves = |caption: &Clip, speaker: Option<&Clip>| {
             own_sound_keeps
-                || project.links.iter().any(|g| {
-                    g.clip_ids.contains(&caption.id)
-                        && own_pictures.iter().any(|p| g.clip_ids.contains(&p.id))
-                })
+                || speaker.is_none_or(|c| c.id != clip.id)
+                    && project.links.iter().any(|g| {
+                        g.clip_ids.contains(&caption.id)
+                            && own_pictures.iter().any(|p| g.clip_ids.contains(&p.id))
+                    })
         };
         for caption in of(ClipType::Caption) {
             if said_in.contains_key(caption.id.as_str()) {
                 continue;
             }
-            let own = Some(&**clip).filter(|c| c.overlaps(caption) && !leaves(caption));
+            // The words tell whose it is. Only the captions that the clip plays are looked up.
+            let speaker = LazyCell::new(|| spoken.speaker(caption, &linked));
+            let own = Some(&**clip).filter(|c| c.overlaps(caption) && !leaves(caption, *speaker));
             let source = if by_picture {
                 own.filter(|c| is_scene(c))
             } else {
@@ -1660,12 +1673,12 @@ fn captions_said_in<'a>(
             let Some(source) = source else {
                 continue;
             };
-            // The sounds come first, as they are what is heard.
-            let most = sounds
-                .iter()
-                .chain(&pictures)
-                .min_by_key(|c| Reverse(together_us(c, caption)));
-            if most.is_some_and(|c| c.id == clip.id || in_scene(c)) {
+            // Without the words its place tells, and the sounds come first, as they are what is heard.
+            let said_by = speaker.or_else(|| {
+                let sources = sounds.iter().chain(&pictures).copied();
+                sources.min_by_key(|c| Reverse(together_us(c, caption)))
+            });
+            if said_by.is_some_and(|c| c.id == clip.id || in_scene(c)) {
                 said_in.insert(&caption.id, &source.id);
             }
         }
