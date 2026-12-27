@@ -2,20 +2,27 @@
 
 use std::path::PathBuf;
 
-use clipra_media::{AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind};
+use clipra_media::{
+    AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind,
+};
 
-#[test]
-fn a_44k_mono_tone_becomes_48k_stereo() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/tone-440-44k.m4a");
-    let mut demuxer = Demuxer::open(&path).unwrap();
+/// Opens a file of `tests/media` and finds its sound.
+fn open(name: &str) -> (Demuxer, usize) {
+    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+    let demuxer = Demuxer::open(&media.join(name)).unwrap();
     let stream = demuxer.best_stream(StreamKind::Audio).unwrap();
-    assert_eq!(demuxer.stream_info(stream).sample_rate, 44_100);
+    (demuxer, stream)
+}
+
+/// Every chunk of a file's sound.
+fn chunks((mut demuxer, stream): (Demuxer, usize)) -> Vec<AudioChunk> {
     let mut decoder = AudioDecoder::new(&demuxer, stream).unwrap();
-    let mut samples = Vec::new();
+    let mut chunks = Vec::new();
     let mut eof = false;
     loop {
         if !eof {
             match demuxer.read().unwrap() {
+                Some(p) if p.stream_index() != stream => continue,
                 Some(p) => decoder.send(Some(&p)).unwrap(),
                 None => {
                     decoder.send(None).unwrap();
@@ -24,12 +31,22 @@ fn a_44k_mono_tone_becomes_48k_stereo() {
             }
         }
         match decoder.receive() {
-            Ok(Some(chunk)) => samples.extend_from_slice(&chunk.samples),
+            Ok(Some(chunk)) => chunks.push(chunk),
             Ok(None) => {}
-            Err(MediaError::Eof) => break,
+            Err(MediaError::Eof) => return chunks,
             Err(e) => panic!("{e}"),
         }
     }
+}
+
+#[test]
+fn a_44k_mono_tone_becomes_48k_stereo() {
+    let (demuxer, stream) = open("tone-440-44k.m4a");
+    assert_eq!(demuxer.stream_info(stream).sample_rate, 44_100);
+    let samples: Vec<f32> = chunks((demuxer, stream))
+        .into_iter()
+        .flat_map(|chunk| chunk.samples)
+        .collect();
     let frames = samples.len() / CHANNELS;
     // One second, give or take the encoder's priming and padding.
     assert!(
@@ -50,4 +67,51 @@ fn a_44k_mono_tone_becomes_48k_stereo() {
         (crossings as f64 - expected).abs() < 4.0,
         "{crossings} crossings, expected {expected}"
     );
+}
+
+/// A sound file's times start with its first sound, whatever the container counts from: before an
+/// MP3's padding, with cover art or without, or 5 s (#305).
+#[test]
+fn the_times_of_a_sound_file_start_with_its_sound() {
+    for name in [
+        "tone-32k.mp3",
+        "bursts-16k.mp3",
+        "bursts-cover.mp3",
+        "bursts-from-5s.ogg",
+        "tone-440-44k.m4a",
+    ] {
+        let first = chunks(open(name))[0].pts_us;
+        // Two roundings to a microsecond.
+        assert!(first.abs() <= 1, "{name} starts at {first} us");
+    }
+    // Beside a picture a sound can start later.
+    assert_eq!(chunks(open("tone-late.mp4"))[0].pts_us, 278_667);
+}
+
+/// A seek takes the times that packets and chunks are given with (#305).
+#[test]
+fn a_seek_in_a_sound_file_counts_from_its_sound() {
+    let (mut demuxer, stream) = open("bursts-from-5s.ogg");
+    demuxer.seek(stream, 1_500_000).unwrap();
+    let packet = demuxer.read().unwrap().unwrap();
+    let at_us = demuxer.packet_time_us(&packet).unwrap();
+    // It lands where a page of the file begins, one a second.
+    assert!((900_000..=1_500_000).contains(&at_us), "at {at_us} us");
+}
+
+/// Each chunk starts where the one before it ended, at any rate: the resampler's part of a chunk
+/// that comes out with the next one is counted (#305).
+#[test]
+fn chunks_follow_each_other() {
+    for name in ["tone-32k.mp3", "bursts-16k.mp3", "tone-440-44k.m4a"] {
+        for pair in chunks(open(name)).windows(2) {
+            let gap = pair[1].pts_us - (pair[0].pts_us + pair[0].duration_us());
+            // A frame is 21 us.
+            assert!(
+                gap.abs() <= 25,
+                "{name}: {gap} us before {}",
+                pair[1].pts_us
+            );
+        }
+    }
 }

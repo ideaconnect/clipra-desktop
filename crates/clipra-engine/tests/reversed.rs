@@ -536,6 +536,21 @@ fn a_stretch_from_inside_ends_with_its_first_sound() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A reversed MP3 ends with the file's first sound, not with the encoder's padding (#305).
+#[test]
+fn a_reversed_mp3_ends_with_its_first_sound() {
+    let dir = folder("mp3");
+    let out = dir.join("reversed.wav");
+    let file = media("../media").join("tone-32k.mp3");
+    assert!(reverse_sound(&file, 0, 300_000, &out).unwrap());
+    let (_, samples) = read_wav(&out);
+    let last_5_ms = &samples[samples.len() - 480..];
+    let peak = last_5_ms.iter().map(|s| s.unsigned_abs()).max().unwrap();
+    // The tone's is 0.3 of full scale.
+    assert!(peak > 8_000, "ends at {peak}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A project with one reversed clip of `asset`'s sound, from `FROM_US` to `TO_US`.
 fn one_reversed_sound(r#type: ClipType, asset: &MediaAsset) -> Arc<Project> {
     let clip = reversed_clip("clip", r#type, asset, FROM_US, TO_US);

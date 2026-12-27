@@ -165,7 +165,6 @@ fn write_proxy(
                 Some(p) if p.stream_index() == vs => decoder.send(Some(&p))?,
                 Some(p) if Some(p.stream_index()) == audio_stream => {
                     if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
-                        start.packet(demuxer.packet_time_us(&p));
                         dec.send(Some(&p))?;
                         encode_sound(dec, enc, &mut start)?;
                         while let Ok(Some(packet)) = enc.receive() {

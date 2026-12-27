@@ -817,10 +817,23 @@ mod tests {
     fn the_waveform_of_a_late_sound_is_late() {
         // 0.3 s in.
         assert_eq!(tone_slices("tone-late.mp4").0, 15);
-        // An MP3's first chunk is 25 ms in, for the encoder's padding, which is no late start.
+        // An MP3's times count from before the encoder's padding (#305), which is no late start.
         let (first, slices) = tone_slices("tone-32k.mp3");
         assert_eq!(first, 0);
         assert!(slices >= 99, "a hole after {slices} slices");
+    }
+
+    /// A sound file whose own times start at 5 s is drawn from its first sound on (#305).
+    #[test]
+    fn the_waveform_of_a_sound_file_starts_with_its_sound() {
+        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        let wave = waveform(&cache, "m", &media("bursts-from-5s.ogg"));
+        let wave = wave.unwrap().unwrap().0;
+        cache.clear().unwrap();
+        // 2 s, with a burst at its beginning.
+        assert!(wave[0] > 40, "the first slice is {}", wave[0]);
+        assert!(wave.len() <= 101, "{} slices", wave.len());
     }
 
     #[test]

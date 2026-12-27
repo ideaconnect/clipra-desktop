@@ -126,12 +126,17 @@ fn double_speed_keeps_the_pitch_and_halves_the_length() {
     );
 }
 
+/// Where a sound made for a test goes.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch/audio-mix");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
 /// Writes a sound for a test, `at` giving its samples by their time in seconds: AAC when `name`
 /// ends in `.m4a`, else WAV.
 fn made(name: &str, at: impl Fn(f64) -> f64) -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch/audio-mix");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(name);
+    let file = scratch(name);
     let samples: Vec<f32> = (0..MADE_S * 48_000)
         .map(|i| at(i as f64 / 48_000.0) as f32)
         .collect();
@@ -344,8 +349,8 @@ fn a_sound_that_starts_late_in_its_file_is_heard_late() {
     }
 }
 
-/// An MP3 starts with the clip too. Its first chunk is 25 ms in, for the encoder's padding, which is
-/// no late start, and at a low bitrate a frame has parts in the ones before it.
+/// An MP3 starts with the clip too. The encoder's padding before its first sound is no late start
+/// (#305), and at a low bitrate a frame has parts in the ones before it.
 #[test]
 fn a_clip_of_an_mp3_starts_whole() {
     let file = tone().with_file_name("tone-32k.mp3");
@@ -354,6 +359,72 @@ fn a_clip_of_an_mp3_starts_whole() {
         let heard = heard(&clip, &file, 0, 480);
         assert_eq!(whole_after_ms(&heard), 0, "from {in_us}");
         assert_eq!(whole_after_ms(&heard[240..]), 0, "from {in_us}, 5 ms on");
+    }
+}
+
+/// A sound file is heard at the same time from any place in it as from its beginning, whatever its
+/// own times start with (#305): an MP3's padding, with cover art or without, or 5 s.
+#[test]
+fn a_sound_file_is_on_time_from_any_place_in_it() {
+    for name in ["bursts-16k.mp3", "bursts-cover.mp3", "bursts-from-5s.ogg"] {
+        let file = tone().with_file_name(name);
+        for in_us in [0, 60_000, 250_000, 700_000, 1_100_000] {
+            let clip = clip_at(Speed::default(), in_us, 1_900_000 - in_us);
+            let late = late_ms(&clip, &heard(&clip, &file, 0, 480), 0);
+            assert!(!late.is_empty());
+            assert!(
+                late.iter().all(|ms| ms.abs() < 0.3),
+                "{name} from {in_us}: {late:.2?} ms late"
+            );
+        }
+    }
+}
+
+/// A WMA decoder gives nothing for the first packet. That is a late start and no padding, so the
+/// sound is as late from the file's beginning as from inside it (#305).
+#[test]
+fn a_wma_is_as_late_from_its_beginning_as_from_inside() {
+    let file = tone().with_file_name("bursts.wma");
+    let last = |in_us: i64| {
+        let clip = clip_at(Speed::default(), in_us, 1_900_000 - in_us);
+        let late = late_ms(&clip, &heard(&clip, &file, 0, 480), 0);
+        *late.last().unwrap()
+    };
+    let (beginning, inside) = (last(0), last(700_000));
+    assert!(
+        (beginning - inside).abs() < 1.5,
+        "{beginning:.1} ms late from the beginning, {inside:.1} from inside"
+    );
+}
+
+/// At another rate than the mixer's the resampler holds back a few frames of every chunk. A split
+/// clip doesn't repeat them (#305).
+#[test]
+fn a_split_clip_at_44k_goes_on_without_a_step() {
+    let wav = scratch("split-44k.wav");
+    let mut writer = WavWriter::create(&wav, 44_100).unwrap();
+    let samples: Vec<f32> = (0..2 * 44_100)
+        .map(|i| sine(440.0, 0.3, i as f64 / 44_100.0) as f32)
+        .collect();
+    writer.write_samples(&samples).unwrap();
+    writer.finish().unwrap();
+    for file in [wav, tone().with_file_name("tone-32k.mp3")] {
+        let whole = heard(&clip_at(Speed::default(), 0, 1_900_000), &file, 0, 480);
+        for in_us in (0..50).map(|i| 500_000 + i * 1_000) {
+            let part = heard(&clip_at(Speed::default(), in_us, SEC / 2), &file, 0, 480);
+            let next = &whole[48_000 + (in_us * 48 / 1000) as usize..];
+            // Repeated, 16 frames of the tone differ by up to 0.28. One frame off is 0.017.
+            let differs = part[48_000..]
+                .iter()
+                .zip(next)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                differs < 0.02,
+                "{} from {in_us}: {differs} off",
+                file.display()
+            );
+        }
     }
 }
 

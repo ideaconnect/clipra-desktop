@@ -98,7 +98,6 @@ impl SoundReader {
                 continue;
             }
             let at_us = self.demuxer.packet_time_us(&packet);
-            self.start.packet(at_us);
             let sent = self.decoder.send(Some(&packet));
             // A damaged packet before the start is none of this sound.
             return if at_us.is_none_or(|us| us >= self.from_us) {
@@ -163,8 +162,6 @@ impl Iterator for SoundReader {
 /// than its picture, and is then heard later as well.
 pub(crate) struct LateStart {
     from_us: i64,
-    /// The time of the first packet.
-    packets_from_us: Option<i64>,
     started: bool,
 }
 
@@ -173,23 +170,14 @@ impl LateStart {
     pub(crate) fn new(from_us: i64) -> Self {
         Self {
             from_us,
-            packets_from_us: None,
             started: false,
         }
     }
 
-    /// Takes note of a packet that goes to the decoder, by its time.
-    pub(crate) fn packet(&mut self, at_us: Option<i64>) {
-        self.packets_from_us = self.packets_from_us.or(at_us);
-    }
-
-    /// The silence before the chunk at `pts_us`; none but before the first. An MP3 doesn't start
-    /// late, though its first chunk is 25 ms in: that much of its first packet is the encoder's
-    /// padding.
+    /// The silence before the chunk at `pts_us`; none but before the first.
     pub(crate) fn silence_before(&mut self, pts_us: i64) -> Silence {
         let first = !std::mem::replace(&mut self.started, true);
-        let late = self.packets_from_us.is_some_and(|us| us > 0);
-        if first && late && pts_us > self.from_us + ON_TIME_US {
+        if first && pts_us > self.from_us + ON_TIME_US {
             Silence::between(self.from_us, pts_us)
         } else {
             Silence::default()
@@ -292,8 +280,6 @@ pub(crate) mod tests {
     #[test]
     fn only_the_first_chunk_has_silence_before_it() {
         let mut start = LateStart::new(0);
-        start.packet(Some(300_000));
-        start.packet(Some(321_000));
         assert_eq!(
             start.silence_before(300_000).next().unwrap().frames(),
             14_400
