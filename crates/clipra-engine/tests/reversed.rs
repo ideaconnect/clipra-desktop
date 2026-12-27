@@ -41,7 +41,7 @@ use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
 use clipra_engine::render::{Picture, RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
-use clipra_engine::reversed::{ReversedSounds, ReversedVideos, wav_header};
+use clipra_engine::reversed::{ReversedSounds, ReversedVideos, reverse_sound, wav_header};
 use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::sound_prep;
 use clipra_engine::source::{Kept, Playback, VideoSource};
@@ -512,6 +512,26 @@ fn a_stretch_past_the_sound_starts_with_silence() {
             ramp_at(start - k),
             "left {k}"
         );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A clip from inside its file ends with the first sound of its stretch, not with silence: right
+/// after a seek an AAC or MP3 decoder gives nothing, or only a part (#303).
+#[test]
+fn a_stretch_from_inside_ends_with_its_first_sound() {
+    let dir = folder("inside");
+    let out = dir.join("reversed.wav");
+    for name in ["tone-late.mp4", "tone-32k.mp3"] {
+        let file = media("../media").join(name);
+        for from_us in (0..10).map(|i| 400_000 + i * 7_000) {
+            assert!(reverse_sound(&file, from_us, from_us + 300_000, &out).unwrap());
+            let (_, samples) = read_wav(&out);
+            let last_5_ms = &samples[samples.len() - 480..];
+            let peak = last_5_ms.iter().map(|s| s.unsigned_abs()).max().unwrap();
+            // The tone's is 0.3 of full scale.
+            assert!(peak > 8_000, "{name} from {from_us}: ends at {peak}");
+        }
     }
     std::fs::remove_dir_all(&dir).ok();
 }
