@@ -1,12 +1,17 @@
 //! A proxy is a smaller H.264 copy with the same length, frame rate and sound.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use clipra_engine::audio_mix::PreviewMixer;
 use clipra_engine::proxy::{ProxyMode, make_proxy, needs_proxy};
+use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_gpu::{SharedDevice, VideoCodecOps};
-use clipra_media::{DecodeSupport, Demuxer, HwDevice, StreamKind, VaapiDecode};
+use clipra_media::{
+    DecodeSupport, Demuxer, HwDevice, StreamKind, VaapiDecode, VideoCodecKind, VideoEncoder,
+    VideoEncoderConfig,
+};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -14,16 +19,62 @@ fn media(name: &str) -> PathBuf {
         .join(name)
 }
 
-#[test]
-fn makes_a_smaller_copy_with_sound() {
+/// Makes the proxy of `source`, a 320x240 video at 30 fps, 120 px on the short side (the real ones
+/// are 1080p). `None`, with a message, only without a GPU or an H.264 encoder that opens.
+fn small_proxy(name: &str, source: &Path) -> Option<PathBuf> {
     let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
         Ok(g) => Arc::new(g),
-        Err(e) => return eprintln!("no GPU to test on: {e}"),
+        Err(e) => {
+            eprintln!("no GPU to test on: {e}");
+            return None;
+        }
     };
     let hw = HwDevice::vulkan(gpu.clone()).ok();
-    let out = std::env::temp_dir().join(format!("clipra-proxy-{}.mp4", std::process::id()));
-    // A 320x240 source with a 120 px proxy (the real ones are 1080p), from a file with sound:
-    // the small clip has none, so mux the tone in with ffmpeg first.
+    let config = VideoEncoderConfig {
+        codec: VideoCodecKind::H264,
+        width: 160,
+        height: 120,
+        fps: 30,
+        bitrate: 8_000_000,
+        gop: 30,
+    };
+    if let Err(e) = VideoEncoder::open(config, hw.as_ref()) {
+        eprintln!("no H.264 encoder here: {e}");
+        return None;
+    }
+    let out = std::env::temp_dir().join(format!("clipra-proxy-{name}-{}.mp4", std::process::id()));
+    let stop = AtomicBool::new(false);
+    let encoder = make_proxy(&gpu, hw.as_ref(), source, &out, 120, &stop).unwrap();
+    println!("proxy made with {encoder}");
+    Some(out)
+}
+
+/// Sound that starts after its file's picture does so in the proxy too, which the preview plays
+/// (#303).
+#[test]
+fn a_late_sound_is_late_in_the_proxy() {
+    let Some(proxy) = small_proxy("late", &media("tone-late.mp4")) else {
+        return;
+    };
+    let clip = RenderClip::new("c", 0, 1_000_000, RenderSource::audio(proxy.clone(), 0));
+    let timeline = RenderTimeline {
+        width: 160,
+        height: 120,
+        frame_rate: 30,
+        duration_us: 1_000_000,
+        background: 0,
+        blurred_fill: false,
+        layers: vec![RenderLayer::new(vec![clip])],
+    };
+    let heard = PreviewMixer::for_export(Arc::new(timeline), 0).mix(48_000);
+    let first = heard.iter().position(|s| s.abs() > 0.05).expect("the tone") / 2;
+    assert!(first.abs_diff(14_400) < 96, "heard at {} ms", first / 48);
+    std::fs::remove_file(proxy).ok();
+}
+
+#[test]
+fn makes_a_smaller_copy_with_sound() {
+    // The small clip has no sound, so mux the tone in with ffmpeg first.
     let with_sound =
         std::env::temp_dir().join(format!("clipra-proxy-src-{}.mp4", std::process::id()));
     let status = std::process::Command::new("ffmpeg")
@@ -37,18 +88,9 @@ fn makes_a_smaller_copy_with_sound() {
     if !status.is_ok_and(|s| s.success()) {
         return eprintln!("no ffmpeg CLI to prepare the source");
     }
-    let encoder = match make_proxy(
-        &gpu,
-        hw.as_ref(),
-        &with_sound,
-        &out,
-        120,
-        &AtomicBool::new(false),
-    ) {
-        Ok(e) => e,
-        Err(e) => return eprintln!("no H.264 encoder here: {e}"),
+    let Some(out) = small_proxy("copy", &with_sound) else {
+        return;
     };
-    println!("proxy made with {encoder}");
     let demuxer = Demuxer::open(&out).unwrap();
     let v = demuxer.stream_info(demuxer.best_stream(StreamKind::Video).unwrap());
     assert_eq!((v.width, v.height), (160, 120));

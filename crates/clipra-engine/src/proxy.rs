@@ -15,6 +15,7 @@ use clipra_media::{
 };
 
 use crate::encode_frame::EncodeBridge;
+use crate::sound_reader::LateStart;
 use crate::video_import::FrameImporter;
 
 /// The Proxies setting (spec section 3).
@@ -150,6 +151,7 @@ fn write_proxy(
     });
     let view = target.create_view(&Default::default());
 
+    let mut start = LateStart::new(0);
     let mut eof = false;
     let mut next_index = 0i64;
     loop {
@@ -163,10 +165,9 @@ fn write_proxy(
                 Some(p) if p.stream_index() == vs => decoder.send(Some(&p))?,
                 Some(p) if Some(p.stream_index()) == audio_stream => {
                     if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
+                        start.packet(demuxer.packet_time_us(&p));
                         dec.send(Some(&p))?;
-                        while let Ok(Some(chunk)) = dec.receive() {
-                            enc.push(&chunk.samples)?;
-                        }
+                        encode_sound(dec, enc, &mut start)?;
                         while let Ok(Some(packet)) = enc.receive() {
                             muxer.write(a_index.unwrap(), packet)?;
                         }
@@ -230,9 +231,7 @@ fn write_proxy(
     }
     if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
         dec.send(None)?;
-        while let Ok(Some(chunk)) = dec.receive() {
-            enc.push(&chunk.samples)?;
-        }
+        encode_sound(dec, enc, &mut start)?;
         enc.finish()?;
         loop {
             match enc.receive() {
@@ -245,6 +244,22 @@ fn write_proxy(
     muxer.finish()?;
     std::fs::rename(&tmp, out)?;
     Ok(video_out.name)
+}
+
+/// Gives `enc` what `dec` has decoded, with silence before a sound that starts after its picture:
+/// a proxy's own sound starts with it.
+fn encode_sound(
+    dec: &mut AudioDecoder,
+    enc: &mut AudioEncoder,
+    start: &mut LateStart,
+) -> Result<(), MediaError> {
+    while let Ok(Some(chunk)) = dec.receive() {
+        for silent in start.silence_before(chunk.pts_us) {
+            enc.push(&silent.samples)?;
+        }
+        enc.push(&chunk.samples)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

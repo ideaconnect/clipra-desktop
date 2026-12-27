@@ -1,8 +1,9 @@
 //! The media cache (docs/architecture.md, section 6): proxies, thumbnails, filmstrips, waveforms
 //! and analysis, keyed by media id, always rebuildable. The layout is the mobile `MediaCache`,
-//! but for the `-2` in the names of thumbnails, filmstrip frames and the pickers' stills: 1.1.0
-//! and older wrote them without it and read HDR videos without tone mapping (#270), so theirs
-//! are made again.
+//! but for the `-2` in some names: 1.1.0 and older wrote those files without it and wrong, so
+//! theirs are made again. Thumbnails, filmstrip frames and the pickers' stills of HDR videos had
+//! no tone mapping (#270); waveforms, speech and beats were early where a file's sound starts
+//! after its picture (#303). A voice mix's waveform was right and keeps its name.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,11 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use clipra_gpu::nv12::{Primaries, Transfer};
 use clipra_media::{
-    AudioDecoder, CHANNELS, Demuxer, Frame, MediaError, RgbaImage, SAMPLE_RATE, StreamKind,
-    VideoDecoder, fit, hdr_to_rgba64, read_photo, to_rgba,
+    CHANNELS, Demuxer, Frame, MediaError, RgbaImage, SAMPLE_RATE, StreamKind, VideoDecoder, fit,
+    hdr_to_rgba64, read_photo, to_rgba,
 };
 use clipra_model::{HdrSignal, HdrTransfer, MediaKind, ToneMapping, VoiceCleanup, VoiceEngine};
 
+use crate::sound_reader::SoundReader;
 use crate::video_import::yuv_color;
 
 /// Thumbnails fit a 320 px box (mobile `THUMBNAIL_SIZE`).
@@ -134,6 +136,15 @@ impl MediaCache {
     pub fn waveform(&self, media_id: &str) -> PathBuf {
         self.root
             .join("waveforms")
+            .join(format!("{media_id}-2.peaks"))
+    }
+
+    /// Where 1.1.0 and older kept [`waveform`](Self::waveform), which is never read: making the
+    /// new one deletes it. The same goes for [`old_speech`](Self::old_speech) and
+    /// [`old_beats`](Self::old_beats).
+    pub(crate) fn old_waveform(&self, media_id: &str) -> PathBuf {
+        self.root
+            .join("waveforms")
             .join(format!("{media_id}.peaks"))
     }
 
@@ -156,10 +167,22 @@ impl MediaCache {
     pub fn speech(&self, media_id: &str) -> PathBuf {
         self.root
             .join("analysis")
+            .join(format!("{media_id}-2.speech"))
+    }
+
+    pub(crate) fn old_speech(&self, media_id: &str) -> PathBuf {
+        self.root
+            .join("analysis")
             .join(format!("{media_id}.speech"))
     }
 
     pub fn beats(&self, media_id: &str) -> PathBuf {
+        self.root
+            .join("analysis")
+            .join(format!("{media_id}-2.beats"))
+    }
+
+    pub(crate) fn old_beats(&self, media_id: &str) -> PathBuf {
         self.root.join("analysis").join(format!("{media_id}.beats"))
     }
 
@@ -252,13 +275,19 @@ fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaE
 /// another name, if it is there.
 pub(crate) fn replace_jpeg(path: &Path, old: &Path, image: &RgbaImage) -> Result<(), MediaError> {
     write_jpeg(path, image)?;
+    remove_old(old);
+    Ok(())
+}
+
+/// Deletes `old`, what an older Clipra kept under another name, if it is there: once the new file
+/// is written.
+pub(crate) fn remove_old(old: &Path) {
     match std::fs::remove_file(old) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             log::warn!("{} stays in the cache: {e}", old.display());
         }
         _ => {}
     }
-    Ok(())
 }
 
 /// A video's frame scaled to `width` x `height`, RGBA. PQ and HLG frames are tone-mapped to SDR,
@@ -487,7 +516,8 @@ pub fn waveform(
     media_id: &str,
     path: &Path,
 ) -> Result<Option<Waveform>, MediaError> {
-    waveform_into(&cache.waveform(media_id), path)
+    let old = cache.old_waveform(media_id);
+    waveform_into(&cache.waveform(media_id), Some(&old), path)
 }
 
 /// The waveform of a voice `mix` (what a clip with voice cleanup or noise reduction plays,
@@ -495,48 +525,33 @@ pub fn waveform(
 /// (mobile `Waveforms.waveform(context, mix.path, durationUs, cache.voiceWaveform(mix))`); `None`
 /// without sound. Never the original's: [`waveform`] reads the media's own peaks first.
 pub fn voice_waveform(mix: &Path) -> Result<Option<Waveform>, MediaError> {
-    waveform_into(&MediaCache::voice_waveform(mix), mix)
+    waveform_into(&MediaCache::voice_waveform(mix), None, mix)
 }
 
-/// The waveform of the sound in `path`, read from `out` or made there.
-fn waveform_into(out: &Path, path: &Path) -> Result<Option<Waveform>, MediaError> {
+/// The waveform of the sound in `path`, read from `out` or made there; `old` is deleted once it is
+/// made.
+fn waveform_into(
+    out: &Path,
+    old: Option<&Path>,
+    path: &Path,
+) -> Result<Option<Waveform>, MediaError> {
     if let Ok(bytes) = std::fs::read(out) {
         return Ok(Some(Waveform(bytes)));
     }
-    let mut demuxer = Demuxer::open(path)?;
-    let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
+    let Some(reader) = SoundReader::open(path, 0, None)? else {
         return Ok(None);
     };
-    let mut decoder = AudioDecoder::new(&demuxer, stream)?;
     let per_bucket = (SAMPLE_RATE as i64 * WAVEFORM_BUCKET_US / 1_000_000) as usize;
     let (mut peaks, mut peak, mut count) = (Vec::new(), 0f32, 0usize);
-    let mut eof = false;
-    loop {
-        if !eof {
-            match demuxer.read()? {
-                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
-                Some(_) => continue,
-                None => {
-                    decoder.send(None)?;
-                    eof = true;
-                }
+    for chunk in reader {
+        for frame in chunk?.samples.as_chunks::<CHANNELS>().0 {
+            peak = frame.iter().fold(peak, |m, s| m.max(s.abs()));
+            count += 1;
+            if count == per_bucket {
+                peaks.push((peak.min(1.0) * 255.0).round() as u8);
+                peak = 0.0;
+                count = 0;
             }
-        }
-        match decoder.receive() {
-            Ok(Some(chunk)) => {
-                for frame in chunk.samples.as_chunks::<CHANNELS>().0 {
-                    peak = frame.iter().fold(peak, |m, s| m.max(s.abs()));
-                    count += 1;
-                    if count == per_bucket {
-                        peaks.push((peak.min(1.0) * 255.0).round() as u8);
-                        peak = 0.0;
-                        count = 0;
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(MediaError::Eof) => break,
-            Err(e) => return Err(e),
         }
     }
     if count > 0 {
@@ -544,6 +559,9 @@ fn waveform_into(out: &Path, path: &Path) -> Result<Option<Waveform>, MediaError
     }
     std::fs::create_dir_all(out.parent().expect("a cache folder"))?;
     std::fs::write(out, &peaks)?;
+    if let Some(old) = old {
+        remove_old(old);
+    }
     Ok(Some(Waveform(peaks)))
 }
 
@@ -779,6 +797,30 @@ mod tests {
         assert!(cache.size_bytes() > 0);
         cache.clear().unwrap();
         assert_eq!(cache.size_bytes(), 0);
+    }
+
+    /// The first slice of `name`'s waveform with a tone of 0.3 in it, and how many follow it
+    /// without a quiet one.
+    fn tone_slices(name: &str) -> (usize, usize) {
+        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        let wave = waveform(&cache, "m", &media(name)).unwrap().unwrap();
+        cache.clear().unwrap();
+        let loud = |peak: &u8| *peak > 38;
+        let first = wave.0.iter().position(loud).expect("a tone");
+        let slices = wave.0[first..].iter().take_while(|p| loud(p)).count();
+        (first, slices)
+    }
+
+    /// Sound that starts after its file's picture is drawn where the mixer plays it (#303).
+    #[test]
+    fn the_waveform_of_a_late_sound_is_late() {
+        // 0.3 s in.
+        assert_eq!(tone_slices("tone-late.mp4").0, 15);
+        // An MP3's first chunk is 25 ms in, for the encoder's padding, which is no late start.
+        let (first, slices) = tone_slices("tone-32k.mp3");
+        assert_eq!(first, 0);
+        assert!(slices >= 99, "a hole after {slices} slices");
     }
 
     #[test]
