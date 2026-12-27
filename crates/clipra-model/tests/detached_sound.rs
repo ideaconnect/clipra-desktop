@@ -2175,6 +2175,212 @@ fn a_ramp_trimmed_outwards_stays_in_sync() {
     }
 }
 
+/// 0.5x, 1.5x, 2x, 4x and every ramp, forwards and reversed.
+fn every_speed() -> Vec<Speed> {
+    let speeds = [0.5, 1.5, 2.0, 4.0].map(rate).into_iter();
+    speeds
+        .chain(RAMPS.map(ramp))
+        .flat_map(|speed| {
+            [false, true].map(|reverse| Speed {
+                reverse,
+                ..speed.clone()
+            })
+        })
+        .collect()
+}
+
+/// `clip_id` trimmed in by 10, 30 and 70 % at each edge, and the edge dragged back to `short_us`
+/// before where it was: each project, with what was trimmed.
+fn in_and_back(project: &Project, clip_id: &str, short_us: i64) -> Vec<(String, Project)> {
+    let whole = clip(project, clip_id);
+    let edges = [
+        (Edge::Start, whole.start_us, 1),
+        (Edge::End, whole.end_us(), -1),
+    ];
+    edges
+        .into_iter()
+        .flat_map(|(edge, old_us, inwards)| {
+            [10, 30, 70].map(|percent| {
+                let cut_us = old_us + inwards * whole.duration_us * percent / 100;
+                let trimmed = TrimClip::new(clip_id, edge, cut_us).apply(project).unwrap();
+                let back = TrimClip::new(clip_id, edge, old_us + inwards * short_us)
+                    .apply(&trimmed)
+                    .unwrap();
+                (format!("{edge:?} in by {percent} %"), back)
+            })
+        })
+        .collect()
+}
+
+/// Both clips of `pair` play at `speed`, from the same start and as long as each other.
+fn assert_both_at(project: &Project, pair: [&str; 2], speed: &Speed, what: &str) {
+    let [a, b] = pair.map(|id| clip(project, id));
+    assert_eq!((speed, speed), (&a.speed, &b.speed), "{what}");
+    assert_eq!(
+        (a.start_us, a.duration_us),
+        (b.start_us, b.duration_us),
+        "{what}"
+    );
+}
+
+/// A picture trimmed in and dragged back to where it was is in step with its sound again (#298),
+/// though its media can be some microseconds off the sound's then: a speed change of either one
+/// reaches both. Stopped 10 ms short of the old edge, it is a J or L cut.
+#[test]
+fn a_picture_trimmed_back_is_in_step_with_its_sound() {
+    for length_us in (5 * SEC..=5 * SEC + 7).chain([1_234_567, 9_876_543]) {
+        let mut whole = cut_apart(5.0, 10.0);
+        for id in ["c", "d"] {
+            let mut part = clip(&whole, id).clone();
+            part.duration_us = length_us;
+            let media = part.source.as_mut().unwrap();
+            media.out_point_us = media.in_point_us + length_us;
+            whole = whole.replace_clip(&part);
+        }
+        for speed in every_speed() {
+            let sped = at_speed(&whole, &["c", "d"], speed.clone());
+            for (trim, back) in in_and_back(&sped, "c", 0) {
+                let what = format!("{speed:?}, {length_us} us, {trim}");
+                for [first, second] in [["c", "d"], ["d", "c"]] {
+                    let slow = SetSpeed::new(first, rate(0.25)).apply(&back).unwrap();
+                    assert_both_at(&slow, ["c", "d"], &rate(0.25), &what);
+                    let fast = SetSpeed::new(second, rate(1.25)).apply(&slow).unwrap();
+                    assert_both_at(&fast, ["c", "d"], &rate(1.25), &what);
+                }
+            }
+            for (trim, short) in in_and_back(&sped, "c", 10_000) {
+                let slow = SetSpeed::new("c", rate(0.25)).apply(&short).unwrap();
+                let what = format!("{speed:?}, {length_us} us, {trim}, 10 ms short");
+                assert_eq!(clip(&sped, "d").speed, clip(&slow, "d").speed, "{what}");
+            }
+        }
+    }
+}
+
+/// Sounds that last as long as their picture, from the same start, and play something else: the
+/// other half of a ramp, the other way round, or another second of the file.
+#[test]
+fn a_sound_that_plays_something_else_is_not_in_step() {
+    let half = |ramp_from, ramp_to| Speed {
+        ramp_from,
+        ramp_to,
+        ..ramp("hero")
+    };
+    let back = |speed| Speed {
+        reverse: true,
+        ..speed
+    };
+    for (seen, heard, heard_from_us) in [
+        (half(0.0, 0.5), half(0.5, 1.0), 11 * SEC),
+        (ramp("bullet"), back(ramp("bullet")), 11 * SEC),
+        (rate(2.0), back(rate(2.0)), 11 * SEC),
+        (Speed::default(), Speed::default(), 12 * SEC),
+    ] {
+        let what = format!("{seen:?} and {heard:?} from {heard_from_us}");
+        let lasts_us = SpeedCurve::timeline_duration(&seen, 5 * SEC);
+        let heard_us = SpeedCurve::timeline_duration(&heard, 5 * SEC);
+        assert_eq!(lasts_us, heard_us, "{what}");
+        let mut project = cut_apart(5.0, 10.0);
+        for (id, speed, from_us) in [("c", &seen, 11 * SEC), ("d", &heard, heard_from_us)] {
+            let mut part = clip(&project, id).clone();
+            part.speed = speed.clone();
+            part.duration_us = lasts_us;
+            part.source = Some(MediaRef::new("m1", from_us, from_us + 5 * SEC));
+            project = project.replace_clip(&part);
+        }
+        let slow = SetSpeed::new("c", rate(0.25)).apply(&project).unwrap();
+        assert_eq!(heard, clip(&slow, "d").speed, "{what}");
+    }
+}
+
+/// Reverse still moves no picture (#283) after a picture was trimmed back: its sound takes its part
+/// of the ramp then, a rounding off the sound's own (#298).
+#[test]
+fn a_picture_trimmed_back_moves_no_other_one_at_reverse() {
+    let project = without(&interview(0.5), "title");
+    for name in RAMPS {
+        let all = ["a", "b", "c", "d", "e", "f"];
+        let ramped = change_each(&project, &all, |_| ramp(name));
+        for (trim, back) in in_and_back(&ramped, "e", 0) {
+            for clip_ids in [
+                &["c", "d", "e", "f"][..],
+                &["c", "d", "e"],
+                &["c", "d", "f"],
+            ] {
+                let what = format!("{name}, {trim}, reverse of {clip_ids:?}");
+                let reversed = change_each(&back, clip_ids, turned(true));
+                assert_eq!(spans(&back), spans(&reversed), "{what}");
+                for id in ["e", "f"] {
+                    assert!(clip(&reversed, id).speed.reverse, "{what}: {id}");
+                }
+            }
+        }
+    }
+}
+
+/// The parts of a J or L cut that start and end together are in step, though the split can leave
+/// their media 1 or 2 us apart (#298).
+#[test]
+fn the_parts_of_a_j_cut_are_in_step() {
+    for speed in every_speed() {
+        for (start_s, end_s) in [(4.5, 10.0), (5.0, 10.5)] {
+            let sped = at_speed(&cut_apart(start_s, end_s), &["c", "d"], speed.clone());
+            let picture = clip(&sped, "c");
+            // The sound sticks out of the left parts or of the right ones.
+            let pair = if (start_s < 5.0) != speed.reverse {
+                ["right", "right-2"]
+            } else {
+                ["c", "d"]
+            };
+            for tenth in 1..10 {
+                let at_us = picture.start_us + picture.duration_us * tenth / 10 + 7;
+                let (split, _) = split_at(&sped, &["c"], at_us);
+                let what = format!("{speed:?}, {start_s} to {end_s}, cut {tenth} of 10");
+                for changed in pair {
+                    let slow = SetSpeed::new(changed, rate(0.25)).apply(&split).unwrap();
+                    assert_both_at(&slow, pair, &rate(0.25), &what);
+                }
+            }
+        }
+    }
+}
+
+/// A freeze frame holds a picture trimmed back with its sound: the rest of the sound's layer waits
+/// (#298).
+#[test]
+fn a_freeze_frame_of_a_picture_trimmed_back_holds_what_follows_its_sound() {
+    for speed in every_speed() {
+        let mut sped = at_speed(&cut_apart(5.0, 10.0), &["c", "d"], speed.clone());
+        let after_us = clip(&sped, "d").end_us();
+        sped.layers[1].clips.push(Arc::new(music("song", after_us)));
+        for (trim, back) in in_and_back(&sped, "c", 0) {
+            let what = format!("{speed:?}, {trim}");
+            let picture = clip(&back, "c");
+            let middle_us = picture.start_us + picture.duration_us / 2;
+            let frozen = FreezeFrame::new("c", middle_us).apply(&back).expect(&what);
+            assert_eq!(after_us + 2 * SEC, clip(&frozen, "song").start_us, "{what}");
+        }
+    }
+}
+
+/// Two seconds are less than a thousandth of an hour's ramp. Reverse still counts the sound's part
+/// of it to the last digit, so what it led by plays at the other end, at that end's speed.
+#[test]
+fn a_short_lead_of_a_long_ramp_plays_at_its_other_end() {
+    let c = playing("c", ClipType::Video, "m1", 5.0, 3605.0, 10.0);
+    let d = playing("d", ClipType::Audio, "m1", 3.0, 3605.0, 8.0);
+    let project = timeline(vec![vec![c], vec![d]], &[&["c", "d"]]);
+    let ramped = at_speed(&project, &["c", "d"], ramp("flash_in"));
+    let back = change_each(&ramped, &["c", "d"], turned(true));
+    // How long the sound plays before its picture, and after it.
+    let beside = |project| {
+        let (c, d) = (clip(project, "c"), clip(project, "d"));
+        (c.start_us - d.start_us, d.end_us() - c.end_us())
+    };
+    assert_eq!((SEC / 2, 0), beside(&ramped));
+    assert_eq!((0, 2 * SEC), beside(&back));
+}
+
 /// Edit by text can leave a part shorter than the least length. Turned round, its sound gets no
 /// longer than it.
 #[test]
