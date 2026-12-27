@@ -72,6 +72,16 @@ fn first_sound(mut demuxer: Demuxer) -> i64 {
     }
 }
 
+/// The next packet of `stream`: whether it is a key frame, and its time.
+fn next_packet(demuxer: &mut Demuxer, stream: usize) -> (bool, Option<i64>) {
+    loop {
+        let packet = demuxer.read().unwrap().expect("a packet");
+        if packet.stream_index() == stream {
+            return (packet.is_key(), demuxer.packet_time_us(&packet));
+        }
+    }
+}
+
 /// Asserts that a time is `want`, give or take the rounding of two clocks.
 fn assert_at(what: &str, got: i64, want: i64) {
     assert!((got - want).abs() <= 2, "{what} at {got} us, not {want}");
@@ -111,19 +121,22 @@ fn a_seek_lands_on_the_key_frame_before_the_time() {
             (2_950_000, 2),
         ] {
             demuxer.seek(stream, at).unwrap();
-            let packet = loop {
-                let packet = demuxer.read().unwrap().expect("a picture");
-                if packet.stream_index() == stream {
-                    break packet;
-                }
-            };
-            assert!(packet.is_key(), "{name}: not a key frame after {at}");
+            let (key, key_us) = next_packet(&mut demuxer, stream);
+            assert!(key, "{name}: not a key frame after {at}");
             assert_at(
                 &format!("{name}: the key frame for {at}"),
-                demuxer.packet_time_us(&packet).unwrap(),
+                key_us.unwrap(),
                 picture_us + key_s * 1_000_000,
             );
         }
+        // The packets around 2.95 s are not given after a seek in the sound.
+        let sound = demuxer.best_stream(StreamKind::Audio).unwrap();
+        demuxer.seek(sound, 1_500_000).unwrap();
+        let sound_us = next_packet(&mut demuxer, sound).1.unwrap();
+        assert!(
+            (1_200_000..=1_500_000).contains(&sound_us),
+            "{name}: the sound from {sound_us} us on"
+        );
         while demuxer.read().unwrap().is_some() {}
         demuxer.seek(stream, 1_500_000).unwrap();
         // Nothing of the key frame's group is missing.
@@ -148,6 +161,15 @@ fn a_program_stream_shows_every_picture_at_its_time() {
         let stream = demuxer.best_stream(StreamKind::Video).unwrap();
         if let Some(at) = at {
             demuxer.seek(stream, at).unwrap();
+            let (key, key_us) = next_packet(&mut demuxer, stream);
+            assert!(key, "not a key frame after {at}");
+            let want = first as i64 * 1_000_000 / 30;
+            assert_at(
+                &format!("the key frame for {at}"),
+                key_us.expect("its time"),
+                want,
+            );
+            demuxer.seek(stream, at).unwrap();
         }
         let times = pictures(demuxer);
         assert_eq!(times.len(), 30 - first, "from {at:?} on: {times:?}");
@@ -163,7 +185,7 @@ fn a_program_stream_shows_every_picture_at_its_time() {
 fn a_late_file_is_as_long_as_it_plays() {
     for (name, length_us) in [
         ("late-100s.mkv", 3_000_000),
-        ("bursts-from-5s.ogg", 2_006_500),
+        ("bursts-from-5s.ogg", 2_000_000),
         ("bursts-from-100s.wma", 2_042_000),
         // These say how long they are.
         ("frame-numbers.mts", 3_021_333),
@@ -172,6 +194,6 @@ fn a_late_file_is_as_long_as_it_plays() {
     ] {
         let got = open(name).length_us();
         let off = got - length_us;
-        assert!(off.abs() <= 50_000, "{name} is {got} us long");
+        assert!(off.abs() <= 10_000, "{name} is {got} us long");
     }
 }
