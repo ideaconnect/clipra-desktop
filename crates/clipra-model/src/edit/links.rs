@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
 use crate::edit::caption_commands::SpokenWords;
-use crate::edit::clip_commands::{media_of, plays_in_step, together_us};
+use crate::edit::clip_commands::{media_of, over_middle, plays_in_step, together_us};
 use crate::edit::edit_command::{EditRejected, Reason, rejected};
 use crate::project::{Layer, LinkGroup, Project};
 
@@ -124,8 +124,8 @@ impl Project {
     /// and by [`Stretch::start_us`] besides. So it is where its picture is for rule 2, and does
     /// not part the clips itself. To start earlier it uses the gap in front of it. What is missing
     /// there, down to 0 s for the first clip of a layer, rule 1 adds to its move: its picture
-    /// waits for it, with everything linked to it. When it starts later, that comes off its move
-    /// only when its picture is led: otherwise it would pull the picture forward.
+    /// waits for it, with everything linked to it in its scene. When it starts later, that comes
+    /// off its move only when its picture is led: otherwise it would pull the picture forward.
     ///
     /// With `give_way`, a gap on another layer doesn't hold a picture back (#283). A picture
     /// ([`is_scene`]) is led when a changed clip is in front of it on its own layer: that layer
@@ -552,12 +552,14 @@ struct Push<'a> {
 /// one link group, and Link joins the groups of two scenes.
 ///
 /// Every picture ([`is_scene`]) of the lowest layer that has one is a scene, or without any picture
-/// every sound of the lowest layer: a recording cut in parts. The other clips are in the scene they
-/// play with longest, or the nearest one when they play with none. A sound looks among the pictures
-/// of its own file that it plays with first. A caption goes with the clip whose transcript has its
-/// words, as `spoken` tells (#296), or else with the sound or picture that plays most of it, and with
-/// the sound when both play as much (#287). `at` tells the clip whose place a clip keeps: a sound that
-/// stays in sync with its picture counts where that one is.
+/// every sound of the lowest layer: a recording cut in parts. The other clips are in the first scene
+/// whose middle they play over, so music under a whole talk keeps its start (#304). Over none, they
+/// are in the scene they play with longest, or else the nearest one. A sound from the file of a
+/// picture it plays with stays with that picture, and with several of them with the one it plays with
+/// longest. A caption goes with the clip whose transcript has its words, as `spoken` tells (#296), or
+/// else with the sound or picture that plays most of it, and with the sound when both play as much
+/// (#287). `at` tells the clip whose place a clip keeps: a sound that stays in sync with its picture
+/// counts where that one is.
 fn scenes<'a>(
     chain: Vec<&'a Clip>,
     layer_of: &HashMap<&str, usize>,
@@ -601,9 +603,12 @@ fn scenes<'a>(
         };
         let with = at(with);
         let nearest = |i: &usize| {
-            let us = together_us(firsts[*i], with);
-            let own = is_sound(with) && us > 0 && media_of(firsts[*i]) == media_of(with);
-            Reverse((own, us))
+            let first = firsts[*i];
+            let us = together_us(first, with);
+            let own = is_sound(with) && us > 0 && media_of(first) == media_of(with);
+            // Scenes whose middle it plays over rank the same, so the first of them counts.
+            let over = !own && over_middle(with, first);
+            Reverse((own, over, if over { 0 } else { us }))
         };
         let scene = (0..firsts.len()).min_by_key(nearest).unwrap_or(0);
         scenes[scene].push(clip);
