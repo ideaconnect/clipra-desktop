@@ -21,6 +21,16 @@ use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
 /// Decoded chunks queued ahead per source.
 const CHUNKS_AHEAD: usize = 16;
 
+/// How far before its start a source begins to decode. A decoder needs what came before to give
+/// a packet whole: the first one after a seek comes half faded in from AAC, or not at all (FFmpeg
+/// 9.0; up to 128 ms), Opus asks for 80 ms, and a frame of an MP3 at a low bitrate has parts in
+/// the five before it (130 ms).
+const PREROLL_US: i64 = 200_000;
+
+/// A first chunk this little after the start is on time: Matroska rounds times to milliseconds,
+/// so there one chunk can seem to begin up to 1 ms after the one before it ended.
+const ON_TIME_US: i64 = 1_000;
+
 /// One file's sound from a media time, decoded on its own thread.
 pub struct AudioSource {
     chunks: Receiver<AudioChunk>,
@@ -261,6 +271,20 @@ impl RampSound {
     }
 }
 
+/// Silence from `from_us` to `to_us` (media time), a second at a time: the sound of a long file can
+/// start hours in.
+fn silence(from_us: i64, to_us: i64) -> impl Iterator<Item = AudioChunk> {
+    let second = SAMPLE_RATE as i64;
+    let frames = (to_us - from_us) * second / 1_000_000;
+    (0..frames)
+        .step_by(SAMPLE_RATE as usize)
+        .map(move |at| AudioChunk {
+            pts_us: from_us + at * 1_000_000 / second,
+            samples: vec![0.0; (frames - at).min(second) as usize * CHANNELS],
+        })
+}
+
+/// Sends the sound of `stream` from `start_us` on: the first sample sent is the one heard there.
 fn decode(
     mut demuxer: Demuxer,
     stream: usize,
@@ -268,14 +292,24 @@ fn decode(
     tx: &SyncSender<AudioChunk>,
 ) -> Result<(), MediaError> {
     let mut decoder = AudioDecoder::new(&demuxer, stream)?;
-    if start_us > 0 {
-        demuxer.seek(stream, start_us)?;
+    if start_us > PREROLL_US {
+        demuxer.seek(stream, start_us - PREROLL_US)?;
     }
+    let mut first = true;
+    let mut packets_from_us = None;
     let mut eof = false;
     loop {
         if !eof {
             match demuxer.read()? {
-                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
+                Some(p) if p.stream_index() == stream => {
+                    let at_us = demuxer.packet_time_us(&p);
+                    packets_from_us = packets_from_us.or(at_us);
+                    let sent = decoder.send(Some(&p));
+                    // A damaged packet before the start is none of this sound.
+                    if at_us.is_none_or(|us| us >= start_us) {
+                        sent?;
+                    }
+                }
                 Some(_) => continue,
                 None => {
                     decoder.send(None)?;
@@ -290,16 +324,26 @@ fn decode(
                 Err(MediaError::Eof) => return Ok(()),
                 Err(e) => return Err(e),
             };
-            // Drop what comes before the start (seeks land on the packet before it).
+            // Drop what comes before the start, to the nearest frame: `pts_us` is rounded too.
             let end_us = chunk.pts_us + chunk.duration_us();
             if end_us <= start_us {
                 continue;
             }
             if chunk.pts_us < start_us {
-                let skip = ((start_us - chunk.pts_us) * SAMPLE_RATE as i64 / 1_000_000) as usize
-                    * CHANNELS;
+                let early = (start_us - chunk.pts_us) * SAMPLE_RATE as i64;
+                let skip = ((early + 500_000) / 1_000_000) as usize * CHANNELS;
                 chunk.samples.drain(..skip.min(chunk.samples.len()));
                 chunk.pts_us = start_us;
+            }
+            // The file's sound can start later than its picture. An MP3's doesn't, though its first
+            // chunk is 25 ms in: that much of its first packet is the encoder's padding.
+            let late = packets_from_us.is_some_and(|us| us > 0);
+            if std::mem::take(&mut first) && late && chunk.pts_us > start_us + ON_TIME_US {
+                for silent in silence(start_us, chunk.pts_us) {
+                    if tx.send(silent).is_err() {
+                        return Ok(());
+                    }
+                }
             }
             if tx.send(chunk).is_err() {
                 return Ok(());
@@ -544,6 +588,17 @@ mod tests {
         let mut ramp = bullet();
         assert!((steered(&mut ramp, 500, 100_000) - 2.0).abs() < 1e-6);
         assert!((steered(&mut ramp, 500, -400) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn silence_comes_in_pieces_and_fills_the_gap() {
+        let pieces: Vec<_> = silence(500_000, 3_000_000)
+            .map(|chunk| (chunk.pts_us, chunk.frames()))
+            .collect();
+        assert_eq!(
+            pieces,
+            [(500_000, 48_000), (1_500_000, 48_000), (2_500_000, 24_000)]
+        );
     }
 
     /// The steps at 0.1x are one, up to 3.8 s, and the last one has no change after it.

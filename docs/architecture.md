@@ -147,6 +147,7 @@ An export never overwrites a file the user did not pick in the Save dialog (#158
 ## 7. Audio (`clipra-audio`)
 
 - Decoded audio is resampled to 48 kHz stereo `f32`.
+- A clip's sound is decoded from 0.2 s before its start, as decoders give the first packets after a seek half faded in or not at all; what comes before the start is dropped. Sound that starts later than its file's picture has silence before it (`audio_mix::decode`, #290).
 - Per clip: `ClipGain` (volume, fades, normalization gain, limiter, ducking envelope), time stretch (Sonic port) for speed with pitch kept, spectral gate and voice cleanup results (cached).
 - A speed ramp plays through Sonic as one stream, and each step's speed is chosen so that the step ends when its picture does (`RampSound`, #290). A sound is then heard within 40 ms of its picture, and within 60 ms where the ramp plays at about 0.1x: there Sonic is up to 39 ms early at a constant speed too. The phone ends Sonic's stream at every step instead, which is as punctual but cuts the wave each time.
 - Per layer mute; layers summed; master limiter.

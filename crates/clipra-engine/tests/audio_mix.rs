@@ -259,6 +259,118 @@ fn blocks_of_any_length_lose_no_frame() {
     }
 }
 
+/// How many ms into the clip a held tone first reaches its full level of 0.3, looked at 5 ms at a
+/// time. `heard` starts at 0 on the timeline, the clip at 1 s.
+fn whole_after_ms(heard: &[f32]) -> usize {
+    let whole = |part: &[f32]| part.iter().any(|s| s.abs() > 0.27);
+    5 * heard[48_000..].chunks(240).position(whole).unwrap()
+}
+
+/// A clip that starts inside its file begins with the sound of that moment, at its full level. An
+/// AAC decoder gives the first packet after a seek half faded in, or not at all (#290).
+#[test]
+fn a_clip_from_inside_its_file_starts_whole_and_on_time() {
+    let tone = made("inside-tone.m4a", |t| sine(440.0, 0.3, t));
+    let bursts = made("inside-bursts.m4a", bursts);
+    // Close to the start of the file there is less to decode ahead of the clip.
+    for in_us in [60_000, 120_000, 5_060_000] {
+        let clip = clip_at(Speed::default(), in_us, 5 * SEC);
+        let late = late_ms(&clip, &heard(&clip, &bursts, 0, 480), 0);
+        assert!(
+            late.iter().all(|ms| ms.abs() < 1.0),
+            "from {in_us}: {late:.1?} ms late"
+        );
+        let heard = heard(&clip, &tone, 0, 480);
+        assert_eq!(whole_after_ms(&heard), 0, "from {in_us}");
+        assert_eq!(whole_after_ms(&heard[240..]), 0, "from {in_us}, 5 ms on");
+    }
+}
+
+/// The second part of a split clip goes on with the very next sample.
+#[test]
+fn a_split_clip_goes_on_without_a_step() {
+    for name in ["inside-tone.wav", "split-tone.m4a"] {
+        let tone = made(name, |t| sine(440.0, 0.3, t));
+        let whole = heard(&clip_at(Speed::default(), 0, 6 * SEC), &tone, 0, 480);
+        for in_us in (0..50).map(|i| 5 * SEC + i * 1_000) {
+            let part = heard(&clip_at(Speed::default(), in_us, SEC / 2), &tone, 0, 480);
+            let next = &whole[48_000 + (in_us * 48 / 1000) as usize..];
+            // A frame off, the tone differs by up to 0.017.
+            let differs = part[48_000..]
+                .iter()
+                .zip(next)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(differs < 0.005, "{name} from {in_us}: {differs} off");
+        }
+    }
+}
+
+/// A clip can start right after a damaged stretch of its file, which is decoded ahead of it.
+#[test]
+fn a_clip_after_a_damaged_stretch_is_heard() {
+    let file = made("damaged-tone.m4a", |t| sine(440.0, 0.3, t));
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 2;
+    for (i, byte) in bytes[middle..middle + 600].iter_mut().enumerate() {
+        *byte = (i * 37 + 11) as u8;
+    }
+    std::fs::write(&file, bytes).unwrap();
+    // Two or three packets of 21 ms are damaged, from where the tone breaks off.
+    let whole = heard(&clip_at(Speed::default(), 0, 20 * SEC), &file, 0, 480);
+    let good = whole[48_000..]
+        .chunks(240)
+        .take_while(|part| part.iter().any(|s| s.abs() > 0.27))
+        .count() as i64;
+    assert!(
+        (1_000..3_000).contains(&good),
+        "damaged after {good} x 5 ms"
+    );
+    let clip = clip_at(Speed::default(), good * 5_000 + 100_000, SEC);
+    assert_eq!(whole_after_ms(&heard(&clip, &file, 0, 480)), 0);
+}
+
+/// Sound that starts later than its file's picture is heard later as well: 0.3 s in this one.
+#[test]
+fn a_sound_that_starts_late_in_its_file_is_heard_late() {
+    let file = tone().with_file_name("tone-late.m4a");
+    // From before the sound, and from inside it.
+    for in_us in [0, 60_000, 350_000] {
+        let clip = clip_at(Speed::default(), in_us, SEC / 2);
+        let heard = heard(&clip, &file, 0, 480);
+        let first = heard.iter().position(|s| s.abs() > 0.05).unwrap();
+        let late_us = first as i64 * 1000 / 48 - (SEC + (300_000 - in_us).max(0));
+        assert!(late_us.abs() < 2_000, "from {in_us}: {late_us} us late");
+    }
+}
+
+/// An MP3 starts with the clip too. Its first chunk is 25 ms in, for the encoder's padding, which is
+/// no late start, and at a low bitrate a frame has parts in the ones before it.
+#[test]
+fn a_clip_of_an_mp3_starts_whole() {
+    let file = tone().with_file_name("tone-32k.mp3");
+    for in_us in (0..20).map(|i| i * 70_000) {
+        let clip = clip_at(Speed::default(), in_us, SEC / 2);
+        let heard = heard(&clip, &file, 0, 480);
+        assert_eq!(whole_after_ms(&heard), 0, "from {in_us}");
+        assert_eq!(whole_after_ms(&heard[240..]), 0, "from {in_us}, 5 ms on");
+    }
+}
+
+/// Matroska rounds times to milliseconds, so one chunk can seem to begin a little after the one
+/// before it ended. That is no silence: a clip split there would click.
+#[test]
+fn a_clip_has_no_hole_where_the_times_are_rounded() {
+    let file = tone().with_file_name("tone-ms.mkv");
+    // Three chunks of 21.3 ms, after which the rounding repeats.
+    for in_us in (0..192).map(|i| 300_000 + i * 333) {
+        let clip = clip_at(Speed::default(), in_us, SEC / 2);
+        let heard = heard(&clip, &file, 0, 480);
+        let zeros = heard[48_000..].iter().take_while(|s| **s == 0.0).count();
+        assert!(zeros <= 1, "from {in_us}: {zeros} frames of 0");
+    }
+}
+
 /// The mixer's own time is on time as well, so a clip far down the timeline starts where it should.
 #[test]
 fn the_time_is_counted_in_frames() {
