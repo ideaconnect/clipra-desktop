@@ -1917,6 +1917,17 @@ const CUTS: [(f64, f64); 6] = [
 
 /// `picture_id` and `sound_id` play all the media they share at the same time, to 5 us.
 fn assert_one_ramp(project: &Project, picture_id: &str, sound_id: &str, what: &str) {
+    assert_one_ramp_within(project, picture_id, sound_id, 5, what);
+}
+
+/// [`assert_one_ramp`], to `limit_us`.
+fn assert_one_ramp_within(
+    project: &Project,
+    picture_id: &str,
+    sound_id: &str,
+    limit_us: i64,
+    what: &str,
+) {
     let (picture, sound) = (clip(project, picture_id), clip(project, sound_id));
     let media = |clip: &Clip| {
         let media = clip.source.as_ref().unwrap();
@@ -1928,7 +1939,10 @@ fn assert_one_ramp(project: &Project, picture_id: &str, sound_id: &str, what: &s
     for i in 0..=40 {
         let at_us = from + (to - from) * i / 40;
         let off_us = picture.timeline_at(at_us).unwrap() - sound.timeline_at(at_us).unwrap();
-        assert!(off_us.abs() <= 5, "{what}: {off_us} us off at {at_us}");
+        assert!(
+            off_us.abs() <= limit_us,
+            "{what}: {off_us} us off at {at_us}"
+        );
     }
 }
 
@@ -2133,6 +2147,9 @@ fn a_part_of_a_ramp_stays_in_step() {
 /// with its sound (#291), from where it stood and back over what a trim inwards took.
 #[test]
 fn a_ramp_trimmed_outwards_stays_in_sync() {
+    // Media is rounded to a microsecond, half of one is 5 us on the timeline at 0.1x, and every
+    // clip here is trimmed twice.
+    const LIMIT_US: i64 = 10;
     for name in RAMPS {
         for reverse in [false, true] {
             let speed = Speed {
@@ -2164,10 +2181,10 @@ fn a_ramp_trimmed_outwards_stays_in_sync() {
                         let plays_us = SpeedCurve::timeline_duration(&c.speed, span_us);
                         let off_us = c.duration_us - plays_us;
                         assert!(
-                            off_us.abs() <= 5,
+                            off_us.abs() <= LIMIT_US,
                             "{what}: {off_us} us longer than its media"
                         );
-                        assert_one_ramp(&edited, "c", "d", &what);
+                        assert_one_ramp_within(&edited, "c", "d", LIMIT_US, &what);
                     }
                 }
             }
@@ -2359,6 +2376,253 @@ fn a_freeze_frame_of_a_picture_trimmed_back_holds_what_follows_its_sound() {
             let middle_us = picture.start_us + picture.duration_us / 2;
             let frozen = FreezeFrame::new("c", middle_us).apply(&back).expect(&what);
             assert_eq!(after_us + 2 * SEC, clip(&frozen, "song").start_us, "{what}");
+        }
+    }
+}
+
+/// Every ramp, forwards and reversed.
+fn every_ramp() -> Vec<Speed> {
+    let speeds = every_speed().into_iter();
+    speeds.filter(|speed| speed.ramp.is_some()).collect()
+}
+
+/// "c" and its sound "d" ([`cut_apart`]), both playing `media` of a file of `file_us`, from
+/// 1,000 s, so that there is room in front.
+fn in_a_file(media: MediaRef, file_us: i64) -> Project {
+    let mut project = cut_apart(5.0, 10.0);
+    project.media[0].duration_us = file_us;
+    for id in ["c", "d"] {
+        let mut part = clip(&project, id).clone();
+        part.start_us = 1_000 * SEC;
+        part.duration_us = media.out_point_us - media.in_point_us;
+        part.source = Some(media.clone());
+        project = project.replace_clip(&part);
+    }
+    project
+}
+
+/// Gives `check` every ramp, forwards and reversed, on a clip that plays its whole file with its
+/// sound detached: files of `seconds`, and of a length that rounds otherwise.
+fn for_whole_files(seconds: &[i64], check: impl Fn(&Project, &str)) {
+    for file_us in seconds.iter().flat_map(|s| [s * SEC, s * SEC + 23_757]) {
+        for speed in every_ramp() {
+            let file = in_a_file(MediaRef::new("m1", 0, file_us), file_us);
+            let sped = SetSpeed::new("c", speed.clone()).apply(&file).unwrap();
+            check(&sped, &format!("{speed:?}, {file_us} us"));
+        }
+    }
+}
+
+/// The edges of `clip`, where each is, and which way is inwards.
+fn edges(clip: &Clip) -> [(Edge, i64, i64); 2] {
+    [
+        (Edge::Start, clip.start_us, 1),
+        (Edge::End, clip.end_us(), -1),
+    ]
+}
+
+/// "c" after `trims`, one after the other.
+fn trimmed(project: &Project, trims: &[(Edge, i64)], what: &str) -> Project {
+    trims.iter().fold(project.clone(), |now, &(edge, to_us)| {
+        TrimClip::new("c", edge, to_us).apply(&now).expect(what)
+    })
+}
+
+/// `back` has "c" where `old` has it, playing the same media to 50 us.
+fn assert_back(old: &Project, back: &Project, what: &str) {
+    let (was, now) = (clip(old, "c"), clip(back, "c"));
+    assert_eq!(
+        (was.start_us, was.duration_us),
+        (now.start_us, now.duration_us),
+        "{what}"
+    );
+    let media = was.source.as_ref().unwrap();
+    let seen = now.source.as_ref().unwrap();
+    assert!(
+        (media.in_point_us - seen.in_point_us).abs() <= 50
+            && (media.out_point_us - seen.out_point_us).abs() <= 50,
+        "{what}: {media:?} vs {seen:?}"
+    );
+}
+
+/// [`assert_back`], and a speed change on the picture still takes its sound along.
+fn assert_back_in_step(old: &Project, back: &Project, what: &str) {
+    assert_back(old, back, what);
+    let slow = SetSpeed::new("c", rate(0.25)).apply(back).unwrap();
+    assert_eq!(rate(0.25), clip(&slow, "d").speed, "{what}");
+}
+
+/// "c" is as long as its media plays, and plays every moment when "d" does.
+fn assert_ramp_in_sync(project: &Project, what: &str) {
+    let (picture, sound) = (clip(project, "c"), clip(project, "d"));
+    let media = picture.source.as_ref().unwrap();
+    let span_us = media.out_point_us - media.in_point_us;
+    let off_us = picture.duration_us - SpeedCurve::timeline_duration(&picture.speed, span_us);
+    assert!(
+        off_us.abs() <= 5,
+        "{what}: {off_us} us longer than its media"
+    );
+    let from = picture.start_us.max(sound.start_us);
+    let to = picture.end_us().min(sound.end_us());
+    for at_us in (from..=to).step_by(100_000) {
+        let seen = picture.media_time_at(at_us - picture.start_us).unwrap();
+        let heard = sound.media_time_at(at_us - sound.start_us).unwrap();
+        assert!(
+            (seen - heard).abs() <= 10,
+            "{what} at {at_us}: {seen} vs {heard}"
+        );
+    }
+}
+
+/// The lengths a clip is cut down to: about one frame, and two seconds.
+const PIECES: [i64; 2] = [34_000, 2 * SEC];
+
+/// A long clip on a ramp cut down to about a frame and dragged back gets its media again (#301).
+#[test]
+fn a_long_clip_trimmed_to_a_sliver_gets_its_media_back() {
+    for_whole_files(&[20, 600, 3_600], |sped, file| {
+        let old = clip(sped, "c");
+        for (edge, old_us, inwards) in edges(old) {
+            for piece in PIECES {
+                let what = format!("{file}, {edge:?} in to {piece} us");
+                let cut_us = old_us + inwards * (old.duration_us - piece);
+                let back = trimmed(sped, &[(edge, cut_us), (edge, old_us)], &what);
+                assert_back_in_step(sped, &back, &what);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_long_clip_trimmed_to_a_piece_of_its_middle_gets_its_media_back() {
+    for_whole_files(&[20, 600, 3_600], |sped, file| {
+        let old = clip(sped, "c");
+        for percent in [30, 60] {
+            for piece in PIECES {
+                let what = format!("{file}, {piece} us from {percent} %");
+                let from_us = old.start_us + old.duration_us * percent / 100;
+                let trims = [
+                    (Edge::Start, from_us),
+                    (Edge::End, from_us + piece),
+                    (Edge::Start, old.start_us),
+                    (Edge::End, old.end_us()),
+                ];
+                assert_back_in_step(sped, &trimmed(sped, &trims, &what), &what);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_clip_trimmed_in_and_out_over_and_over_gets_its_media_back() {
+    for_whole_files(&[5, 20, 600], |sped, file| {
+        let old = clip(sped, "c");
+        for (edge, old_us, inwards) in edges(old) {
+            let what = format!("{file}, {edge:?} in and out");
+            let sliver_us = old_us + inwards * (old.duration_us - PIECES[0]);
+            let middle_us = old_us + inwards * old.duration_us / 2;
+            let mut trims = [(edge, sliver_us), (edge, middle_us)].repeat(5);
+            trims.extend([(edge, sliver_us), (edge, old_us)]);
+            assert_back_in_step(sped, &trimmed(sped, &trims, &what), &what);
+        }
+    });
+}
+
+/// A clip trimmed outwards to its whole file has a part of the ramp far past 0 and 1.
+#[test]
+fn a_clip_that_outgrew_its_ramp_gets_its_media_back() {
+    let file_us = 20 * SEC + 23_757;
+    let part = MediaRef::new("m1", 8 * SEC, 13 * SEC);
+    for speed in every_ramp() {
+        let project = in_a_file(part.clone(), file_us);
+        let ramped = SetSpeed::new("c", speed.clone()).apply(&project).unwrap();
+        // Where the file's ends play; a reversed clip plays its last moment first.
+        let mut ends = [0, file_us].map(|us| clip(&ramped, "c").timeline_at(us).unwrap());
+        ends.sort_unstable();
+        let what = format!("{speed:?}");
+        let trims = [(Edge::Start, ends[0]), (Edge::End, ends[1])];
+        let grown = trimmed(&ramped, &trims, &what);
+        let old = clip(&grown, "c");
+        let media = old.source.as_ref().unwrap();
+        assert!((0..=5).contains(&media.in_point_us), "{what}: {media:?}");
+        assert!(
+            (file_us - 5..=file_us).contains(&media.out_point_us),
+            "{what}: {media:?}"
+        );
+        for (edge, old_us, inwards) in edges(old) {
+            let what = format!("{speed:?}, {edge:?}");
+            let sliver_us = old_us + inwards * (old.duration_us - PIECES[0]);
+            let back = trimmed(&grown, &[(edge, sliver_us), (edge, old_us)], &what);
+            assert_back(&grown, &back, &what);
+            assert_ramp_in_sync(&back, &what);
+            assert_eq!(Some(&part), clip(&back, "d").source.as_ref(), "{what}");
+        }
+    }
+}
+
+/// A short piece at an end of its file, trimmed at that end and put back, can come out some
+/// microseconds past the file. The other edge still finds all the way back (#301).
+#[test]
+fn a_piece_at_an_end_of_its_file_gets_its_media_back() {
+    for_whole_files(&[20, 600, 3_600], |sped, file| {
+        let [start, end] = edges(clip(sped, "c"));
+        for ((far, far_us, _), (near, near_us, inwards)) in [(end, start), (start, end)] {
+            // Only some lengths meet the rounding.
+            for piece in [60_000, 61_237, 62_474, 63_711, 64_948] {
+                let what = format!("{file}, {piece} us at the {near:?}");
+                let cut_us = near_us + inwards * piece;
+                let trims = [
+                    (far, cut_us),
+                    (near, cut_us - inwards * PIECES[0]),
+                    (near, near_us),
+                    (far, far_us),
+                ];
+                assert_back_in_step(sped, &trimmed(sped, &trims, &what), &what);
+            }
+        }
+    });
+}
+
+/// An edge dragged a little past the file lands on its end, and the ramp stays over the file.
+#[test]
+fn a_drag_just_past_the_file_keeps_the_ramp_on_it() {
+    for file_us in [20 * SEC, 20 * SEC + 23_757] {
+        for speed in every_ramp() {
+            let media = MediaRef::new("m1", 0, file_us);
+            let file = in_a_file(media.clone(), file_us);
+            let sped = SetSpeed::new("c", speed.clone()).apply(&file).unwrap();
+            for (edge, old_us, inwards) in edges(clip(&sped, "c")) {
+                let what = format!("{speed:?}, {file_us} us, {edge:?}");
+                let dragged = trimmed(&sped, &[(edge, old_us - inwards * 20)], &what);
+                let picture = clip(&dragged, "c");
+                assert_eq!(Some(&media), picture.source.as_ref(), "{what}");
+                let (from, to) = (picture.speed.ramp_from, picture.speed.ramp_to);
+                assert!(
+                    from.abs() <= 1e-9 && (to - 1.0).abs() <= 1e-9,
+                    "{what}: {from} to {to}"
+                );
+            }
+        }
+    }
+}
+
+/// A sound that sticks out of its picture plays a part of the ramp below 0 or above 1. Put back
+/// where it is, an edge changes no digit of it: an undo step that does nothing would take Redo.
+#[test]
+fn an_edge_put_back_where_it_is_changes_nothing() {
+    for name in RAMPS {
+        for times in 1..=20 {
+            let by_s = f64::from(times) * 0.0137;
+            for (start_s, end_s) in [(5.0 - by_s, 10.0), (5.0, 10.0 + by_s)] {
+                let ramped = at_speed(&cut_apart(start_s, end_s), &["c", "d"], ramp(name));
+                for id in ["c", "d"] {
+                    for (edge, at_us, _) in edges(clip(&ramped, id)) {
+                        let put_back = TrimClip::new(id, edge, at_us).apply(&ramped).unwrap();
+                        let what = format!("{name}, {start_s} to {end_s}, {edge:?} of {id}");
+                        assert_eq!(ramped, put_back, "{what}");
+                    }
+                }
+            }
         }
     }
 }

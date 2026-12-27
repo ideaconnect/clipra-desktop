@@ -27,8 +27,9 @@ use crate::speed_curve::SpeedCurve;
 pub const MIN_CLIP_US: i64 = 33_334;
 
 /// How far past its media's start or end a trim can come out and still mean that end: a speed
-/// rounds by microseconds, and the `f32` window of a ramp by some tenths of a millisecond. Also
-/// how far apart the media of two clips in step can be ([`plays_in_step`]).
+/// and the window of a ramp round by microseconds. A window with only an `f32`'s digits, from a
+/// file saved before #301, can round by more than this. Also how far apart the media of two clips
+/// in step can be ([`plays_in_step`]).
 const ROUNDING_US: i64 = 1_000;
 
 /// A random id for clips, layers and link groups: a version 4 UUID, as the mobile app makes
@@ -588,8 +589,19 @@ impl EditCommand for TrimClip {
                 {
                     return rejected(Reason::OutOfRange);
                 }
-                media.in_point_us = media.in_point_us.max(0);
-                media.out_point_us = media.out_point_us.min(asset.duration_us);
+                // What is cut off the media leaves the clip's window of a ramp too (#301).
+                let span = media.out_point_us - media.in_point_us;
+                let head = (-media.in_point_us).max(0);
+                let tail = (media.out_point_us - asset.duration_us).max(0);
+                media.in_point_us += head;
+                media.out_point_us -= tail;
+                // A reversed clip plays its media from the end.
+                let (before, after) = if played.speed.reverse {
+                    (tail, head)
+                } else {
+                    (head, tail)
+                };
+                played.speed = SpeedCurve::window(&played.speed, span, before, span - after);
                 played.start_us = start;
                 played
             }
@@ -1458,7 +1470,7 @@ pub(crate) fn plays_in_step(a: &Clip, b: &Clip) -> bool {
         return false;
     };
     let near = |a: i64, b: i64| (a - b).abs() <= ROUNDING_US;
-    let near_on_ramp = |a: f32, b: f32| (a - b).abs() <= 0.001;
+    let near_on_ramp = |a: f64, b: f64| (a - b).abs() <= 0.001;
     let at_the_part_of_b = Speed {
         ramp_from: b.speed.ramp_from,
         ramp_to: b.speed.ramp_to,
