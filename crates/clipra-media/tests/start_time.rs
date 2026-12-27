@@ -6,7 +6,8 @@
 //! transport streams begins again at 0, which FFmpeg gives as a start below 0, and its picture
 //! starts first. Both hold the picture of `golden/frame-numbers.mp4`: 180 frames, 60 a second,
 //! with a key frame every second and B-frames. `late-100s.mkv` and `bursts-from-100s.wma` start at
-//! 100 s. Made with ffmpeg, from `golden/frame-numbers.mp4` and `media/bursts.wma`:
+//! 100 s, and `small-mpeg2.vob` is a program stream. Made with ffmpeg, from
+//! `golden/frame-numbers.mp4`, `media/bursts.wma` and `media/small-h264.mp4`:
 //!
 //! ```text
 //! ffmpeg -i frame-numbers.mp4 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
@@ -17,6 +18,8 @@
 //!     -output_ts_offset 95441 -f mpegts frame-numbers-wrap.mts
 //! ffmpeg -i frame-numbers.mp4 -c:v copy -output_ts_offset 100 -t 3 -bitexact late-100s.mkv
 //! ffmpeg -i bursts.wma -c copy -output_ts_offset 100 -bitexact bursts-from-100s.wma
+//! ffmpeg -i small-h264.mp4 -vf scale=160:120 -c:v mpeg2video -g 15 -sc_threshold 1000000000 -bf 2
+//!     -q:v 2 -bitexact -f vob small-mpeg2.vob
 //! ```
 
 use std::path::PathBuf;
@@ -125,6 +128,33 @@ fn a_seek_lands_on_the_key_frame_before_the_time() {
         demuxer.seek(stream, 1_500_000).unwrap();
         // Nothing of the key frame's group is missing.
         assert_eq!(pictures(demuxer).len(), 120, "{name}: from 1 s on");
+    }
+}
+
+/// A program stream (`.mpg`, `.vob`) has no list of its key frames either, and its packets are not
+/// cut where its pictures are: one that starts in the middle of a packet has no time in the file,
+/// nor has the first one FFmpeg gives after a seek (#306).
+#[test]
+fn a_program_stream_shows_every_picture_at_its_time() {
+    // 30 pictures, 30 a second, with key frames at 0, 0.5 and, without a time, 0.93 s.
+    for (at, first) in [
+        (None, 0),
+        (Some(960_000), 15),
+        (Some(500_000), 15),
+        (Some(490_000), 0),
+        (Some(0), 0),
+    ] {
+        let mut demuxer = open("small-mpeg2.vob");
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        if let Some(at) = at {
+            demuxer.seek(stream, at).unwrap();
+        }
+        let times = pictures(demuxer);
+        assert_eq!(times.len(), 30 - first, "from {at:?} on: {times:?}");
+        for (k, &time) in times.iter().enumerate() {
+            let want = (first + k) as i64 * 1_000_000 / 30;
+            assert_at(&format!("from {at:?} on: picture {k}"), time, want);
+        }
     }
 }
 

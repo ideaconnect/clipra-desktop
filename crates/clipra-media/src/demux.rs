@@ -1,5 +1,6 @@
 //! Opening media files and reading their packets.
 
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
@@ -125,6 +126,9 @@ pub struct Demuxer {
     /// below 0 too when its clock starts anew on the way (#306). It is the file's start, not each
     /// stream's: a sound that starts after its picture still does.
     origin_us: i64,
+    /// The packets that a seek read on its way to the time ([`Self::seek`]), given before the
+    /// file's next ones.
+    ahead: VecDeque<Packet>,
 }
 
 unsafe impl Send for Demuxer {}
@@ -138,7 +142,11 @@ impl Demuxer {
         check("open", unsafe {
             sys::avformat_open_input(&mut ctx, c_path.as_ptr(), ptr::null(), ptr::null_mut())
         })?;
-        let mut demuxer = Self { ctx, origin_us: 0 };
+        let mut demuxer = Self {
+            ctx,
+            origin_us: 0,
+            ahead: VecDeque::new(),
+        };
         check("find stream info", unsafe {
             sys::avformat_find_stream_info(ctx, ptr::null_mut())
         })?;
@@ -380,6 +388,14 @@ impl Demuxer {
 
     /// The next packet, or `None` at the end of the file. Its times count from the file's start.
     pub fn read(&mut self) -> Result<Option<Packet>, MediaError> {
+        match self.ahead.pop_front() {
+            Some(packet) => Ok(Some(packet)),
+            None => self.read_file(),
+        }
+    }
+
+    /// The file's next packet, with the file's start taken off its times.
+    fn read_file(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };
         let packet = Packet { ptr: pkt };
         let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
@@ -413,34 +429,33 @@ impl Demuxer {
     /// Seeks to the key frame at or before `time_us` in `stream`, a time as
     /// [`Self::packet_time_us`] gives it. Before the first key frame it is the file's start.
     pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
-        let at = self.in_stream(stream, time_us);
+        self.ahead.clear();
         // A transport or program stream has no list of its key frames: FFmpeg lands on whatever
         // packet is there, and a decoder shows nothing before the next key frame (#306).
         let listed = !matches!(self.format_name().as_str(), "mpegts" | "mpeg");
         if listed || self.stream_info(stream).kind != StreamKind::Video {
-            return self.land(stream, at);
+            return self.land(stream, time_us);
         }
-        let mut from = at;
+        let mut from_us = time_us;
         for back_us in KEY_FRAME_BACK_US {
-            from = self.in_stream(stream, time_us - back_us);
-            self.land(stream, from)?;
-            if let Some(key) = self.last_key(stream, at)? {
-                from = key;
-                break;
+            from_us = time_us - back_us;
+            self.land(stream, from_us)?;
+            if self.read_to(stream, time_us)? {
+                return Ok(());
             }
             // That was the whole file up to the time: its first picture is decoded a little before
             // it shows, so before 0.
-            if back_us > time_us + 1_000_000 {
+            if from_us < -1_000_000 {
                 break;
             }
         }
-        self.land(stream, from)
+        self.land(stream, from_us)
     }
 
-    /// FFmpeg's own seek: to the last packet of `stream` decoded by `at`, a time as
-    /// [`Self::read`] gives it; to a key frame where the file has a list of them.
-    fn land(&mut self, stream: usize, at: i64) -> Result<(), MediaError> {
-        let ts = at + self.in_stream(stream, self.origin_us);
+    /// FFmpeg's own seek: to a key frame at or before `time_us` where the file has a list of
+    /// them, else to the last packet of `stream` decoded by then.
+    fn land(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
+        let ts = self.in_stream(stream, time_us) + self.in_stream(stream, self.origin_us);
         // SAFETY: the context is open.
         check("seek", unsafe {
             sys::av_seek_frame(self.ctx, stream as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
@@ -448,24 +463,31 @@ impl Demuxer {
         Ok(())
     }
 
-    /// Reads on until `stream` is decoded past `at`, and gives the decoding time of the last key
-    /// frame on the way that shows by then.
-    fn last_key(&mut self, stream: usize, at: i64) -> Result<Option<i64>, MediaError> {
-        let mut key = None;
-        while let Some(packet) = self.read()? {
-            if packet.stream_index() != stream {
-                continue;
-            }
+    /// Reads on until `stream` is decoded past `time_us` and keeps what [`Self::read`] gives next:
+    /// the packets from the last key frame on that shows by then. False when there is none. They
+    /// are kept, not read again from there: right after a seek into a program stream FFmpeg gives
+    /// a key frame no time. One without a time is passed over.
+    fn read_to(&mut self, stream: usize, time_us: i64) -> Result<bool, MediaError> {
+        let at = self.in_stream(stream, time_us);
+        let mut ahead = VecDeque::new();
+        while let Some(packet) = self.read_file()? {
+            let ours = packet.stream_index() == stream;
             // SAFETY: the packet was just read.
-            let dts = unsafe { (*packet.ptr).dts };
-            if dts > at {
+            let past = ours && unsafe { (*packet.ptr).dts } > at;
+            let pts = packet.pts();
+            let key = ours && packet.is_key() && pts != sys::AV_NOPTS_VALUE && pts <= at;
+            if key {
+                ahead.clear();
+            }
+            if key || !ahead.is_empty() {
+                ahead.push_back(packet);
+            }
+            if past {
                 break;
             }
-            if packet.is_key() && packet.pts() <= at && dts != sys::AV_NOPTS_VALUE {
-                key = Some(dts);
-            }
         }
-        Ok(key)
+        self.ahead = ahead;
+        Ok(!self.ahead.is_empty())
     }
 
     /// `us` in the time base of `stream`.

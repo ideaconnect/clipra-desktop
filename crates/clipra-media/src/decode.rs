@@ -158,6 +158,10 @@ pub struct VideoDecoder {
     /// ...and the time of the last frame the GPU put out (the stream's time base): the software
     /// decoder's frames up to it came out already, so they are left out.
     skip_through: Option<i64>,
+    /// When the last frame put out ends (the stream's time base), when known: a program stream
+    /// gives a time only to the first picture that starts in a packet, and the next ones follow
+    /// it (#306).
+    next_pts: Option<i64>,
 }
 
 unsafe impl Send for VideoDecoder {}
@@ -378,6 +382,7 @@ impl VideoDecoder {
                 fallback,
                 replay: VecDeque::new(),
                 skip_through: None,
+                next_pts: None,
             })
         }
     }
@@ -434,8 +439,17 @@ impl VideoDecoder {
                 }
                 continue;
             }
-            let pts = unsafe { (*frame).best_effort_timestamp };
-            let pts = (pts != sys::AV_NOPTS_VALUE).then_some(pts);
+            // SAFETY: the frame was just decoded into, and nothing else refers to it yet.
+            let pts = unsafe {
+                let pts = &mut (*frame).best_effort_timestamp;
+                if *pts == sys::AV_NOPTS_VALUE
+                    && let Some(next) = self.next_pts
+                {
+                    *pts = next;
+                }
+                (*pts != sys::AV_NOPTS_VALUE).then_some(*pts)
+            };
+            self.next_pts = pts.map(|pts| pts + unsafe { (*frame).duration });
             if let Some(fallback) = &mut self.fallback {
                 fallback.put_out(pts);
             }
@@ -529,6 +543,7 @@ impl VideoDecoder {
         }
         self.replay.clear();
         self.skip_through = None;
+        self.next_pts = None;
         if let Some(fallback) = &mut self.fallback {
             fallback.restart();
         }
