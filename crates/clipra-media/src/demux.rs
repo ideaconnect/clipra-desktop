@@ -14,6 +14,9 @@ const KEY_FRAME_BACK_US: [i64; 7] = [
     0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000,
 ];
 
+/// A file whose times start this late may count its length from 0 ([`Demuxer::length_us`]).
+const LATE_US: i64 = 100_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
     Video,
@@ -158,6 +161,39 @@ impl Demuxer {
             .map(|s| s.duration_us)
             .max()
             .unwrap_or(0)
+    }
+
+    /// How long the file plays. Matroska, WebM, Opus and WMA files say when they end, not how long
+    /// they are, so in a file whose times start late the last packets tell (#306). It reads them:
+    /// seek before you read on.
+    pub fn length_us(&mut self) -> i64 {
+        let said = self.duration_us();
+        // SAFETY: the context is open.
+        let measured = unsafe { (*self.ctx).duration_estimation_method }
+            == sys::AVDurationEstimationMethod::AVFMT_DURATION_FROM_PTS;
+        if self.origin_us < LATE_US || measured {
+            return said;
+        }
+        // By the picture where there is one: files list its key frames, but seldom the sound's
+        // packets, and all of a Matroska file would be read to find the last ones.
+        let picture = self
+            .best_stream(StreamKind::Video)
+            .filter(|&i| !self.stream_info(i).attached_picture);
+        let Some(stream) = picture.or_else(|| self.best_stream(StreamKind::Audio)) else {
+            return said;
+        };
+        let mut end_us = 0;
+        if self.seek(stream, said).is_ok() {
+            while let Ok(Some(packet)) = self.read() {
+                // SAFETY: the packet was just read, from one of the file's streams.
+                let long_us = unsafe {
+                    let tb = (*self.stream(packet.stream_index())).time_base;
+                    sys::av_rescale_q((*packet.ptr).duration, tb, sys::AV_TIME_BASE_Q)
+                };
+                end_us = end_us.max(self.packet_time_us(&packet).unwrap_or(0) + long_us);
+            }
+        }
+        if end_us > 0 { end_us } else { said }
     }
 
     pub fn stream_count(&self) -> usize {

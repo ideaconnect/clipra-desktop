@@ -69,7 +69,7 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
         }
     }
     if kind != MediaKind::Photo {
-        asset.duration_us = demuxer.duration_us();
+        asset.duration_us = demuxer.length_us();
         asset.has_audio = audio.is_some();
     }
     if kind == MediaKind::Video {

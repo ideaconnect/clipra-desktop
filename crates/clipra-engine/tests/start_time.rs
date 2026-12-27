@@ -1,6 +1,6 @@
 //! Clips of files whose own times don't start at 0 (#306): a transport stream's start 1.4 s in, or
-//! below 0 when its clock begins again on the way. Each shows its first frame at 0 and its last at
-//! the end, played on, sought and reversed.
+//! below 0 when its clock begins again on the way, and a Matroska file's at 100 s. Each shows its
+//! first frame at 0 and its last at the end, played on, sought and reversed.
 //!
 //! The pictures are those of `golden/frame-numbers.mp4`, which write their number: 180 frames, 60
 //! a second, with a key frame every second (see `tests/reversed.rs`).
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clipra_engine::cache::{MediaCache, still, waveform};
+use clipra_engine::import::inspect;
 use clipra_engine::source::{Kept, Playback, VideoSource};
 use common::*;
 
@@ -90,6 +91,22 @@ fn a_clip_shows_the_picture_due() {
         for time_us in TIMES.into_iter().rev() {
             assert_due("reversed", &reversed, time_us);
         }
+    }
+}
+
+/// A file is imported as long as it plays, also when its container says when it ends.
+#[test]
+fn a_late_file_is_imported_at_its_length() {
+    for name in [
+        "late-100s.mkv",
+        "bursts-from-5s.ogg",
+        "bursts-from-100s.wma",
+    ] {
+        let length_us = inspect(&file(name)).unwrap().duration_us;
+        assert!(
+            (1_950_000..=3_050_000).contains(&length_us),
+            "{name}: {length_us} us"
+        );
     }
 }
 

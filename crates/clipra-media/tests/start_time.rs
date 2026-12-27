@@ -5,8 +5,8 @@
 //! starts 21 ms before its picture. `frame-numbers-wrap.mts` starts 1.3 s before the clock of
 //! transport streams begins again at 0, which FFmpeg gives as a start below 0, and its picture
 //! starts first. Both hold the picture of `golden/frame-numbers.mp4`: 180 frames, 60 a second,
-//! with a key frame every second and B-frames. Made with
-//! ffmpeg from `golden/frame-numbers.mp4`:
+//! with a key frame every second and B-frames. `late-100s.mkv` and `bursts-from-100s.wma` start at
+//! 100 s. Made with ffmpeg, from `golden/frame-numbers.mp4` and `media/bursts.wma`:
 //!
 //! ```text
 //! ffmpeg -i frame-numbers.mp4 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
@@ -15,6 +15,8 @@
 //! ffmpeg -i frame-numbers.mp4 -itsoffset 0.7 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
 //!     0.5*sin(2*PI*1000*t)\,0):s=48000:d=2.3" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 64k
 //!     -output_ts_offset 95441 -f mpegts frame-numbers-wrap.mts
+//! ffmpeg -i frame-numbers.mp4 -c:v copy -output_ts_offset 100 -t 3 -bitexact late-100s.mkv
+//! ffmpeg -i bursts.wma -c copy -output_ts_offset 100 -bitexact bursts-from-100s.wma
 //! ```
 
 use std::path::PathBuf;
@@ -123,5 +125,23 @@ fn a_seek_lands_on_the_key_frame_before_the_time() {
         demuxer.seek(stream, 1_500_000).unwrap();
         // Nothing of the key frame's group is missing.
         assert_eq!(pictures(demuxer).len(), 120, "{name}: from 1 s on");
+    }
+}
+
+/// Containers that say when they end, not how long they are, in files whose times start late.
+#[test]
+fn a_late_file_is_as_long_as_it_plays() {
+    for (name, length_us) in [
+        ("late-100s.mkv", 3_000_000),
+        ("bursts-from-5s.ogg", 2_006_500),
+        ("bursts-from-100s.wma", 2_042_000),
+        // These say how long they are.
+        ("frame-numbers.mts", 3_021_333),
+        ("frame-numbers-wrap.mts", 3_000_000),
+        ("small-h264.mp4", 1_000_000),
+    ] {
+        let got = open(name).length_us();
+        let off = got - length_us;
+        assert!(off.abs() <= 50_000, "{name} is {got} us long");
     }
 }
