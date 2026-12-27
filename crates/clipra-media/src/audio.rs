@@ -142,8 +142,8 @@ impl AudioDecoder {
                 / in_rate
                 + 32;
             // What the resampler held back of the frames before comes out first (16 samples at
-            // 44.1 kHz). Below 0 it has none yet.
-            let held_us = sys::swr_get_delay(self.swr, 1_000_000).max(0);
+            // 44.1 kHz).
+            let held_us = sys::swr_get_delay(self.swr, 1_000_000);
             let mut samples = vec![0f32; out_capacity as usize * CHANNELS];
             let out = samples.as_mut_ptr() as *mut u8;
             let converted = sys::swr_convert(
