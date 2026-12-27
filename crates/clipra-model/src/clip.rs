@@ -166,9 +166,9 @@ pub struct Speed {
     /// The part of the ramp the clip plays, in fractions of it (#22). It can start below 0 and end
     /// above 1, where the ramp goes on at its first and last speed (#282).
     #[serde(default, rename = "rampFrom")]
-    pub ramp_from: f32,
-    #[serde(default = "one_f32", rename = "rampTo")]
-    pub ramp_to: f32,
+    pub ramp_from: f64,
+    #[serde(default = "one_f64", rename = "rampTo")]
+    pub ramp_to: f64,
     /// How many even steps the whole ramp plays in (`SpeedCurve::steps_for`).
     #[serde(default = "default_ramp_steps", rename = "rampSteps")]
     pub ramp_steps: i32,

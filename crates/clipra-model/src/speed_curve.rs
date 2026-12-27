@@ -191,9 +191,12 @@ impl SpeedCurve {
         if speed.ramp.is_none() || source_span_us <= 0 {
             return speed.clone();
         }
-        let from = speed.ramp_from as f64;
-        let width = speed.ramp_to as f64 - from;
-        let at = |us: i64| (from + width * (us as f64 / source_span_us as f64)) as f32;
+        // Weighted, so that both ends come out exact: `from + width * part` can miss `to` in
+        // the last digit.
+        let at = |us: i64| {
+            let part = us as f64 / source_span_us as f64;
+            speed.ramp_from * (1.0 - part) + speed.ramp_to * part
+        };
         Speed {
             ramp_from: at(from_source_us),
             ramp_to: at(to_source_us),
@@ -239,8 +242,8 @@ impl SpeedCurve {
             ramp_to,
             ..speed.clone()
         };
-        let scale = source_span_us as f64 / (to as f64 - from as f64);
-        let part_us = round_to_long((ramp_to as f64 - ramp_from as f64) * scale);
+        let scale = source_span_us as f64 / (to - from);
+        let part_us = round_to_long((ramp_to - ramp_from) * scale);
         let mut steps = Self::steps(&part, part_us);
         if before {
             steps.reverse();
@@ -258,8 +261,8 @@ impl SpeedCurve {
     /// before the ramp and what is after it is one step each: in steps of a tenth of a second, an
     /// hour of sound under a short scene would have tens of thousands (#282).
     fn steps(speed: &Speed, source_span_us: i64) -> Vec<Step> {
-        let from = speed.ramp_from as f64;
-        let to = speed.ramp_to as f64;
+        let from = speed.ramp_from;
+        let to = speed.ramp_to;
         if source_span_us <= 0 || to <= from {
             return Vec::new();
         }
