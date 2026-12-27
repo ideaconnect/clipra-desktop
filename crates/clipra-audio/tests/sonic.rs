@@ -610,6 +610,46 @@ fn speed_can_change_between_segments_like_media3() {
 }
 
 #[test]
+fn a_speed_change_takes_hold_at_once() {
+    // Near 1x Sonic turns one period of the hum and then copies its next 49 periods, 0.6 s, as
+    // they are. The new speed must not wait for the rest of that copy (#290).
+    let hum = tone(80.0, 48000, 28_800, 2);
+    let (before, after) = hum.split_at(2 * 4_800);
+    let mut sonic = sonic(48000, 2, 0.98);
+    let mut out = Vec::new();
+    sonic.queue_input(before);
+    sonic.read_output(&mut out);
+    let kept = sonic.pending_input_frames();
+    out.clear();
+
+    sonic.set_speed(0.25);
+    sonic.queue_input(after);
+    sonic.read_output(&mut out);
+
+    let played = kept + after.len() / 2 - sonic.pending_input_frames();
+    assert_close(
+        (out.len() / 2) as f64,
+        played as f64 / 0.25,
+        0.01,
+        "frames of sound after the change",
+    );
+}
+
+#[test]
+fn pending_input_stays_below_two_longest_periods() {
+    for speed in [0.1, 0.98, 1.0, 1.02, 4.0] {
+        let mut sonic = sonic(48000, 2, speed);
+        let mut most = 0;
+        for chunk in tone(80.0, 48000, 48000, 2).chunks(2 * 7) {
+            sonic.queue_input(chunk);
+            most = most.max(sonic.pending_input_frames());
+        }
+        let limit = sonic.max_pending_input_frames();
+        assert!(most <= limit, "{speed}x: {most} pending, at most {limit}");
+    }
+}
+
+#[test]
 fn pitch_and_rate_can_change_mid_stream() {
     let input = tone(440.0, 48000, 48000, 2);
     let mut sonic = Sonic::new(48000, 2);

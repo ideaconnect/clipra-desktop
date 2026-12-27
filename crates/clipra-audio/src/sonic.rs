@@ -55,10 +55,15 @@ const MINIMUM_SLOWDOWN_RATE: f32 = 0.99999;
 /// | `pending_input_frames` | `getPendingInputBytes` (in frames, not bytes) |
 ///
 /// Media3 fixes speed, pitch and rate when it builds a `Sonic`. Here they can be changed at any
-/// time and apply to the input processed after the change. To change speed the way Media3's
-/// `SpeedChangingAudioProcessor` does (so a speed ramp sounds as on mobile), end the stream at
-/// the change: [`flush`](Self::flush), read the output, set the new speed, then
-/// [`reset`](Self::reset) and queue the rest.
+/// time and apply to the input processed after the change, the
+/// [`pending_input_frames`](Self::pending_input_frames) included.
+///
+/// Media3's `SpeedChangingAudioProcessor` changes speed by ending the stream at the change:
+/// [`flush`](Self::flush), read the output, set the new speed, then [`reset`](Self::reset) and
+/// queue the rest. Every change is then a cut in the wave, and a ramp has dozens. On the desktop a
+/// speed ramp differs from the phone here on purpose (#290): the engine changes the speed inside
+/// one stream, so the wave stays whole, and keeps the sound in step with the picture by choosing
+/// each step's speed (`RampSound` in `clipra-engine`'s `audio_mix.rs`).
 #[derive(Clone)]
 pub struct Sonic {
     input_sample_rate: u32,
@@ -187,6 +192,10 @@ impl Sonic {
 
     /// Sets the speed factor (Media3's `speed`); the mobile app changes speed with pitch 1.
     ///
+    /// Near 1x Sonic inserts or drops one pitch period and then copies a long stretch as it is
+    /// (0.6 s of an 80 Hz hum at 0.98x). What is left of that stretch when the speed changes is
+    /// played at the new speed.
+    ///
     /// # Panics
     ///
     /// If `speed` is not a positive finite number.
@@ -195,7 +204,10 @@ impl Sonic {
             speed > 0.0 && speed.is_finite(),
             "speed must be positive, got {speed}"
         );
-        self.speed = speed;
+        if self.speed != speed {
+            self.speed = speed;
+            self.remaining_input_to_copy_frame_count = 0;
+        }
     }
 
     /// Sets the pitch factor (Media3's `pitch`).
@@ -250,6 +262,13 @@ impl Sonic {
     #[must_use]
     pub fn pending_input_frames(&self) -> usize {
         self.input_frame_count
+    }
+
+    /// The most frames that can be [pending](Self::pending_input_frames): with one more, Sonic has
+    /// the two longest pitch periods it needs to go on.
+    #[must_use]
+    pub fn max_pending_input_frames(&self) -> usize {
+        self.max_required_frame_count - 1
     }
 
     /// Output frames ready to read.
