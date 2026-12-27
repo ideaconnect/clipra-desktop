@@ -5115,6 +5115,200 @@ fn linked_music_holds_no_scene_back() {
     assert_same_when_linked(&project, &linked, &picks, &speeds, "linked the other way");
 }
 
+// What plays over several scenes of one link group goes with the first scene whose middle it plays
+// over (#304).
+
+/// Three scenes of `lengths_s` seconds, each linked on its own: the pictures "a", "c" and "e", from
+/// a file each, and their sounds "b", "d" and "f".
+fn scenes_of(lengths_s: [f64; 3]) -> Project {
+    let [first, second, third] = lengths_s;
+    let (one, two, end) = (first, first + second, first + second + third);
+    timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, one),
+                picture("c", "m2", one, two),
+                picture("e", "m3", two, end),
+            ],
+            vec![
+                sound("b", "m1", 0.0, one),
+                sound("d", "m2", one, two),
+                sound("f", "m3", two, end),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    )
+}
+
+/// Each of [`scenes_of`] with its sound.
+const EACH_SCENE: [&[&str]; 3] = [&["a", "b"], &["c", "d"], &["e", "f"]];
+
+/// 12 s of scenes with the longest one in the middle, last and first.
+const UNEVEN: [[f64; 3]; 3] = [[3.0, 6.0, 3.0], [3.0, 3.0, 6.0], [6.0, 3.0, 3.0]];
+
+/// `project` with "over" from `start_s` to `end_s` on a layer above it: a title, a sound from a
+/// file of its own, or a small picture.
+fn with_over(project: &Project, start_s: f64, end_s: f64) -> [(&'static str, Project); 3] {
+    [
+        ("a title", title("over", start_s, end_s)),
+        ("a sound", sound("over", "m4", start_s, end_s)),
+        ("a small picture", picture("over", "m4", start_s, end_s)),
+    ]
+    .map(|(what, clip)| (what, with_layer(project.clone(), "over", [clip])))
+}
+
+#[test]
+fn what_plays_over_the_whole_talk_keeps_its_start() {
+    let speeds = [rate(2.0), rate(0.5)];
+    for lengths in UNEVEN {
+        let scenes = scenes_of(lengths);
+        let mut music_below = scenes.clone();
+        let music = Layer {
+            clips: shared([sound("over", "m4", 0.0, 12.0)]),
+            ..Layer::new("music")
+        };
+        music_below.layers.insert(0, music);
+        let above = with_over(&scenes, 0.0, 12.0);
+        for (what, project) in above.into_iter().chain([("music on L1", music_below)]) {
+            let what = format!("{what} over {lengths:?}");
+            assert_same_in_one_group(&project, &EACH_SCENE, &speeds, &what);
+            let linked = in_one_group(project);
+            for picked in EACH_SCENE {
+                for speed in &speeds {
+                    let edited = at_speed(&linked, picked, speed.clone());
+                    let start_us = clip(&edited, "over").start_us;
+                    assert_eq!(0, start_us, "{what}: {picked:?} at {speed:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_voice_over_through_the_whole_talk_stays_with_its_captions() {
+    for lengths in UNEVEN {
+        let voice = sound("v", "m4", 0.0, 12.0);
+        let talk = with_layer(scenes_of(lengths), "voice", [voice]);
+        let captioned = captioned(talk, &[("v", &[0.0, 2.0, 5.0, 8.0, 12.0])]);
+        let project = in_one_group(transcribed(captioned));
+        for picked in EACH_SCENE {
+            for speed in [rate(2.0), rate(0.5)] {
+                let what = format!("{lengths:?}: {picked:?} at {speed:?}");
+                let edited = at_speed(&project, picked, speed);
+                assert_eq!(clip(&project, "v"), clip(&edited, "v"), "{what}");
+                assert_eq!(
+                    captions_of(&project, "v"),
+                    captions_of(&edited, "v"),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// It starts a little before "c" and ends a little after it.
+#[test]
+fn what_runs_on_into_both_neighbours_goes_with_the_scene_between() {
+    for (what, project) in with_over(&scenes_of([4.0; 3]), 3.5, 8.5) {
+        let linked = with_link(project.clone(), "over", &["c", "over"]);
+        let speeds = [rate(2.0), rate(0.5)];
+        assert_same_when_linked(&linked, &in_one_group(project), &EACH_SCENE, &speeds, what);
+    }
+}
+
+/// It plays longest with "c", but over the middle of "a" alone.
+#[test]
+fn what_plays_over_one_middle_goes_with_that_scene() {
+    for (what, project) in with_over(&scenes_of([2.0, 10.0, 3.0]), 0.5, 6.0) {
+        assert_same_in_one_group(&project, &EACH_SCENE, &[rate(2.0), rate(0.5)], what);
+    }
+}
+
+/// The title plays over the middles of "c" and "e", and longest with "e".
+#[test]
+fn of_two_middles_the_first_one_counts() {
+    let project = with_layer(
+        scenes_of([4.0, 3.0, 6.0]),
+        "titles",
+        [title("over", 3.0, 13.0)],
+    );
+    let linked = with_link(project.clone(), "over", &["c", "over"]);
+    let speeds = [rate(2.0), rate(0.5)];
+    assert_same_when_linked(
+        &linked,
+        &in_one_group(project),
+        &EACH_SCENE,
+        &speeds,
+        "a title",
+    );
+}
+
+/// "d" is in sync with "c" and starts so long before it that it plays over the middle of "a".
+#[test]
+fn a_sound_goes_with_its_own_file_before_a_middle() {
+    let project = timeline(
+        vec![
+            vec![
+                playing("a", ClipType::Video, "m1", 0.0, 4.0, 0.0),
+                playing("c", ClipType::Video, "m2", 4.0, 8.0, 10.0),
+                playing("e", ClipType::Video, "m3", 8.0, 12.0, 20.0),
+            ],
+            vec![playing("d", ClipType::Audio, "m2", 1.0, 5.5, 7.0)],
+        ],
+        &[],
+    );
+    let linked = with_link(project.clone(), "its", &["c", "d"]);
+    assert_same_when_linked(
+        &linked,
+        &in_one_group(project),
+        &[&["a"]],
+        &[rate(0.5)],
+        "a long lead",
+    );
+}
+
+/// All from one file: "d" plays over the middle of "a" too, and longer with "c".
+#[test]
+fn a_middle_does_not_choose_among_the_pictures_of_a_sounds_file() {
+    let project = timeline(
+        vec![
+            vec![
+                playing("a", ClipType::Video, "m1", 0.0, 5.0, 0.0),
+                playing("c", ClipType::Video, "m1", 5.0, 8.0, 15.0),
+                playing("e", ClipType::Video, "m1", 8.0, 11.0, 30.0),
+            ],
+            vec![
+                playing("b", ClipType::Audio, "m1", 0.0, 2.4, 0.0),
+                playing("d", ClipType::Audio, "m1", 2.4, 8.0, 12.4),
+                playing("f", ClipType::Audio, "m1", 8.0, 11.0, 30.0),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    );
+    assert_same_in_one_group(&project, &[&["a", "b"]], &[rate(0.5)], "one file");
+}
+
+#[test]
+fn music_over_a_recording_holds_no_part_back() {
+    let recording = timeline(
+        vec![
+            vec![
+                playing("s1", ClipType::Audio, "m1", 0.0, 3.0, 0.0),
+                playing("s2", ClipType::Audio, "m1", 3.0, 6.0, 4.0),
+                playing("s3", ClipType::Audio, "m1", 6.0, 12.0, 8.0),
+            ],
+            vec![sound("music", "m4", 0.0, 12.0)],
+        ],
+        &[],
+    );
+    assert_same_in_one_group(
+        &recording,
+        &[&["s1"], &["s2"], &["s3"]],
+        &[rate(2.0), rate(0.5)],
+        "music over a recording",
+    );
+}
+
 /// Most of the title plays after "c", so it doesn't wait for what "c" grows. It goes where "c" goes.
 #[test]
 fn a_title_that_runs_on_goes_with_its_scene() {
