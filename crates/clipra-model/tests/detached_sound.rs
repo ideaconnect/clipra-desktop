@@ -1386,14 +1386,18 @@ fn a_caption_goes_with_the_sound_of_its_own_part_of_a_talk() {
     );
 }
 
-/// Slower, "p2" pushes "p3" away, and "p1" with it, as they are linked: onto "p2". The talk has
-/// no captions, so nothing but the end check refuses this.
+/// Slower, "p2" pushes "p3" away, and "x" with it, as they are linked: onto "y", which is linked with
+/// nothing. There are no captions, so nothing but the end check refuses this.
 #[test]
 fn a_slower_clip_never_ends_up_on_top_of_a_linked_one() {
-    let refused = SetSpeed::new("p2", rate(0.25))
-        .apply(&talk(false, false))
-        .unwrap_err();
-    assert_eq!(Reason::Overlap, refused.reason);
+    let project = timeline(
+        vec![
+            vec![picture("p2", "m1", 0.0, 3.0), picture("p3", "m2", 3.0, 6.0)],
+            vec![title("x", 4.0, 5.0), title("y", 6.0, 9.0)],
+        ],
+        &[&["p3", "x"]],
+    );
+    assert_eq!(Reason::Overlap, refusal(&project, &["p2"], rate(0.5)));
 }
 
 /// [`talk`] as v1.1.0 could save it, with "p2" at 0.25x: "p3" was pushed away, and "p1" with it, as
@@ -1427,6 +1431,42 @@ fn talk_saved_on_top() -> Project {
 fn a_talk_saved_with_a_part_on_top_goes_back_in_order() {
     let back = apply_and_check_inverse(SetSpeed::new("p2", rate(1.0)), &talk_saved_on_top());
     assert_eq!(spans(&talk(false, false)), spans(&back));
+}
+
+/// "p1" and "p2" both lie on "p3", which v1.1.0 slowed to 0.25x between two linked pairs: "p2" right
+/// behind "p1", which it doesn't touch.
+#[test]
+fn a_part_on_top_behind_another_one_goes_back_in_order_too() {
+    let part = |n: i32, start_s: f64| {
+        let from_s = f64::from(n) * 4.0;
+        let id = format!("p{n}");
+        playing(&id, ClipType::Video, "m1", start_s, start_s + 3.0, from_s)
+    };
+    let slow = Clip {
+        duration_us: 12 * SEC,
+        speed: rate(0.25),
+        ..part(3, 6.0)
+    };
+    let saved = timeline(
+        vec![vec![
+            slow,
+            part(1, 9.0),
+            part(2, 12.0),
+            part(4, 18.0),
+            part(5, 21.0),
+        ]],
+        &[&["p1", "p5"], &["p2", "p4"]],
+    );
+    assert_eq!(
+        vec![
+            ("p1", 0.0, 3.0),
+            ("p2", 3.0, 6.0),
+            ("p3", 6.0, 9.0),
+            ("p4", 9.0, 12.0),
+            ("p5", 12.0, 15.0),
+        ],
+        spans(&at_speed(&saved, &["p3"], rate(1.0)))
+    );
 }
 
 /// "p1" lies on "p2" and changes with it: nothing says any more that it belongs in front. Without
@@ -1787,7 +1827,7 @@ fn a_scene_changed_one_clip_at_a_time_goes_back_at_1x() {
 /// Where staying in sync would refuse the speed, the sound keeps its start instead.
 #[test]
 fn a_speed_is_not_refused_to_keep_a_sound_in_sync() {
-    // Everything in one link group: "s1" would wait with "p2", which waits for "s2" behind "s1".
+    // "s2" has no room in front of it, so "p2" waits. "p1" and "s1" are another scene, and stay.
     let talk = timeline(
         vec![
             vec![
@@ -1804,7 +1844,7 @@ fn a_speed_is_not_refused_to_keep_a_sound_in_sync() {
     assert_eq!(
         vec![
             ("p1", 0.0, 3.0),
-            ("p2", 3.0, 9.0),
+            ("p2", 3.5, 9.5),
             ("s1", 0.0, 2.5),
             ("s2", 2.5, 9.5),
         ],
@@ -4005,6 +4045,8 @@ fn captions_in_one_link_group_go_with_their_own_scene() {
 fn a_slower_last_scene_leaves_the_captions_in_front_of_it() {
     for second in SECOND_FILE {
         let project = in_one_group(captioned(two_scenes(second, (4.5, 4.5)), &ON_PICTURES));
+        let slow = at_speed(&project, &["c", "d"], rate(0.5));
+        assert_eq!(5_500_000, clip(&slow, "c").start_us, "{second}");
         assert_eq!(
             vec![
                 ("a-1", 0.0, 2.0),
@@ -4012,7 +4054,7 @@ fn a_slower_last_scene_leaves_the_captions_in_front_of_it() {
                 ("c-1", 5.5, 9.5),
                 ("c-2", 9.5, 15.5),
             ],
-            caption_spans(&at_speed(&project, &["c", "d"], rate(0.5))),
+            caption_spans(&slow),
             "{second}"
         );
     }
@@ -4293,4 +4335,348 @@ fn a_short_sound_under_two_pictures_of_its_file_keeps_its_caption() {
     let fast = at_speed(&project, &["a"], rate(2.0));
     assert_eq!(3 * SEC, clip(&fast, "a").end_us());
     assert_eq!(vec![("a-1", 1.4, 2.5)], caption_spans(&fast));
+}
+
+// Several scenes in one link group: at a new speed each moves on its own, as when it is linked alone
+// (#293).
+
+/// Three scenes, each linked on its own: the pictures "a", "c" and "e", 4 s each, and their sounds "b",
+/// "d" and "f", which meet `later_s` after the pictures do. The scenes are cut from `files`.
+fn three_scenes(files: [&str; 3], later_s: f64) -> Project {
+    let (one, two) = (4.0 + later_s, 8.0 + later_s);
+    let [first, second, third] = files;
+    timeline(
+        vec![
+            vec![
+                playing("a", ClipType::Video, first, 0.0, 4.0, 0.0),
+                playing("c", ClipType::Video, second, 4.0, 8.0, 10.0),
+                playing("e", ClipType::Video, third, 8.0, 12.0, 20.0),
+            ],
+            vec![
+                playing("b", ClipType::Audio, first, 0.0, one, 0.0),
+                playing("d", ClipType::Audio, second, one, two, 10.0 + later_s),
+                playing("f", ClipType::Audio, third, two, 12.0, 20.0 + later_s),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    )
+}
+
+/// The scenes are cut from one file, or from a file each.
+const FILES: [[&str; 3]; 2] = [["m1", "m1", "m1"], ["m1", "m2", "m3"]];
+
+/// `project` with one more layer that holds `clips`.
+fn with_layer(mut project: Project, id: &str, clips: impl IntoIterator<Item = Clip>) -> Project {
+    project.layers.push(Layer {
+        clips: shared(clips),
+        ..Layer::new(id)
+    });
+    project
+}
+
+/// `project` with one more link group.
+fn with_link(project: Project, id: &str, clip_ids: &[&str]) -> Project {
+    let group = LinkGroup {
+        id: id.into(),
+        clip_ids: clip_ids.iter().map(|id| id.to_string()).collect(),
+    };
+    let links = project.links.iter().cloned().chain([Arc::new(group)]);
+    Project {
+        links: links.collect(),
+        ..project
+    }
+}
+
+/// "p1" stays, and "p3" follows without a gap.
+#[test]
+fn the_middle_part_of_a_take_changes_its_speed() {
+    for (speed, end_s) in [(2.0, 4.5), (0.5, 9.0), (0.25, 15.0)] {
+        assert_eq!(
+            vec![
+                ("p1", 0.0, 3.0),
+                ("p2", 3.0, end_s),
+                ("p3", end_s, end_s + 3.0),
+            ],
+            spans(&at_speed(&talk(false, false), &["p2"], rate(speed)))
+        );
+    }
+}
+
+#[test]
+fn a_scene_of_one_link_group_changes_as_when_linked_on_its_own() {
+    let speeds = [rate(2.0), rate(1.5), rate(0.5), ramp("hero"), reversed()];
+    let scenes: [&[&str]; 5] = [
+        &["a", "b"],
+        &["c", "d"],
+        &["e", "f"],
+        &["a", "b", "e", "f"],
+        &["a", "b", "c", "d", "e", "f"],
+    ];
+    let pictures: [&[&str]; 3] = [&["a"], &["c"], &["e"]];
+    let sounds: [&[&str]; 3] = [&["b"], &["d"], &["f"]];
+    for (files, later_s) in FILES
+        .into_iter()
+        .flat_map(|files| [0.0, -0.5, 0.5].map(|later_s| (files, later_s)))
+    {
+        let what = format!("{files:?}, sounds {later_s} s later");
+        let project = three_scenes(files, later_s);
+        let (one, two) = (4.0 + later_s, 8.0 + later_s);
+        let on_sounds: [(&str, &[f64]); 3] = [
+            ("b", &[0.0, 2.0, one]),
+            ("d", &[one, 6.0, two]),
+            ("f", &[two, 10.0, 12.0]),
+        ];
+        assert_same_in_one_group(&project, &scenes, &speeds, &what);
+        let captioned = captioned(project.clone(), &on_sounds);
+        assert_same_in_one_group(&captioned, &scenes, &speeds, &format!("{what}, captions"));
+        assert_same_in_one_group(&project, &pictures, &[rate(0.5)], &what);
+        assert_same_in_one_group(&project, &sounds, &[rate(0.5)], &what);
+    }
+}
+
+/// The captions of "f" stay in a group with "f" alone.
+#[test]
+fn scenes_joined_by_link_change_as_without_it() {
+    let picks: [&[&str]; 3] = [&["a", "b"], &["c", "d"], &["c", "d", "e", "f"]];
+    for (files, later_s) in FILES
+        .into_iter()
+        .flat_map(|files| [0.0, -0.5].map(|later_s| (files, later_s)))
+    {
+        let on_f: [(&str, &[f64]); 1] = [("f", &[8.0 + later_s, 10.0, 12.0])];
+        let project = captioned(three_scenes(files, later_s), &on_f);
+        for (x, y) in [("a", "c"), ("c", "e"), ("a", "e")] {
+            let joined = LinkClips::new(x, y).apply(&project).unwrap();
+            assert_same_when_linked(
+                &project,
+                &joined,
+                &picks,
+                &[rate(2.0), rate(0.5)],
+                &format!("{files:?}, sounds {later_s} s later, {x} with {y}"),
+            );
+        }
+    }
+}
+
+/// "f-1" is said before the picture "e" starts, all of it under "c": it still goes with "f".
+#[test]
+fn a_caption_under_the_scene_in_front_goes_with_its_sound() {
+    let on_sounds: [(&str, &[f64]); 3] = [
+        ("b", &[0.0, 3.0]),
+        ("d", &[3.0, 7.0]),
+        ("f", &[7.0, 8.0, 12.0]),
+    ];
+    for files in FILES {
+        assert_same_in_one_group(
+            &captioned(three_scenes(files, -1.0), &on_sounds),
+            &[&["a", "b"], &["c", "d"]],
+            &[rate(2.0), rate(0.5)],
+            &format!("{files:?}"),
+        );
+    }
+}
+
+/// The B-roll over "e" is no scene of its own, though its layer holds more pictures than the talk's.
+#[test]
+fn what_plays_over_a_scene_goes_with_it() {
+    let over = [
+        ("r1", 8.5, 9.5),
+        ("r2", 9.5, 10.5),
+        ("r3", 10.5, 11.0),
+        ("r4", 11.0, 11.5),
+    ]
+    .map(|(id, start_s, end_s)| picture(id, "m4", start_s, end_s));
+    let project = with_layer(three_scenes(FILES[1], 0.5), "B-roll", over);
+    let project = with_layer(project, "titles", [title("title", 8.0, 9.0)]);
+    let project = with_link(project, "over", &["e", "r1", "r2", "r3", "r4", "title"]);
+    assert_same_in_one_group(
+        &project,
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+        &[rate(2.0), rate(0.5)],
+        "B-roll and a title",
+    );
+    let slow = at_speed(&in_one_group(project), &["c", "d"], rate(0.5));
+    assert_eq!(12_500_000, clip(&slow, "title").start_us);
+}
+
+/// A recording without a picture, cut in three: every sound is a scene.
+#[test]
+fn the_middle_part_of_a_recording_changes_its_speed() {
+    let recording = timeline(
+        vec![vec![
+            playing("s1", ClipType::Audio, "m1", 0.0, 3.0, 0.0),
+            playing("s2", ClipType::Audio, "m1", 3.0, 6.0, 4.0),
+            playing("s3", ClipType::Audio, "m1", 6.0, 9.0, 8.0),
+        ]],
+        &[],
+    );
+    let captions: [(&str, &[f64]); 3] = [
+        ("s1", &[0.0, 1.0, 3.0]),
+        ("s2", &[3.0, 4.0, 6.0]),
+        ("s3", &[6.0, 7.0, 9.0]),
+    ];
+    assert_same_in_one_group(
+        &captioned(recording, &captions),
+        &[&["s1"], &["s2"], &["s3"]],
+        &[rate(2.0), rate(0.5)],
+        "a recording",
+    );
+}
+
+/// "b" is the sound of "a", and plays longer under "c".
+#[test]
+fn a_sound_that_runs_on_stays_with_the_picture_of_its_file() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 4.0),
+                picture("c", "m2", 4.0, 10.0),
+                picture("e", "m3", 10.0, 14.0),
+            ],
+            vec![sound("b", "m1", 0.0, 10.0)],
+        ],
+        &[&["a", "b"]],
+    );
+    assert_same_in_one_group(
+        &project,
+        &[&["a"], &["c"]],
+        &[rate(0.5)],
+        "a sound that runs on",
+    );
+}
+
+/// The voice is from the file of "a", but plays under "e": it goes with "e".
+#[test]
+fn a_voice_over_goes_with_the_scene_it_plays_over() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 4.0),
+                picture("c", "m2", 4.0, 8.0),
+                picture("e", "m3", 8.0, 12.0),
+            ],
+            vec![playing("voice", ClipType::Audio, "m1", 9.0, 11.0, 20.0)],
+        ],
+        &[&["e", "voice"]],
+    );
+    assert_same_in_one_group(
+        &project,
+        &[&["a"], &["c"]],
+        &[rate(2.0), rate(0.5)],
+        "a voice-over",
+    );
+}
+
+/// "d" starts so long before its picture "c" that it plays longer under "a", from the same file. It
+/// stays in sync with "c", so it is where "c" is, and its captions too.
+#[test]
+fn a_sound_with_a_lead_longer_than_its_picture_goes_with_it() {
+    let project = timeline(
+        vec![
+            vec![
+                playing("a", ClipType::Video, "m1", 0.0, 5.0, 0.0),
+                playing("c", ClipType::Video, "m1", 5.0, 8.0, 15.0),
+                playing("e", ClipType::Video, "m1", 8.0, 11.0, 30.0),
+            ],
+            vec![
+                playing("b", ClipType::Audio, "m1", 0.0, 1.0, 0.0),
+                playing("d", ClipType::Audio, "m1", 1.0, 8.0, 11.0),
+                playing("f", ClipType::Audio, "m1", 8.0, 11.0, 30.0),
+            ],
+        ],
+        &[&["a", "b"], &["c", "d"], &["e", "f"]],
+    );
+    let picks: [&[&str]; 2] = [&["c", "d"], &["a", "b", "c", "d", "e", "f"]];
+    let speeds = [rate(2.0), rate(0.5)];
+    assert_same_in_one_group(&project, &picks, &speeds, "a long lead");
+    let captioned = captioned(project, &[("d", &[1.0, 3.0, 8.0])]);
+    assert_same_in_one_group(&captioned, &picks, &speeds, "a long lead, captions");
+}
+
+/// The photos are the scenes, and the voices say whose the captions are.
+#[test]
+fn captions_go_with_the_voices_over_photos() {
+    let photo = |id: &str, start_s: f64| Clip {
+        r#type: ClipType::Photo,
+        ..picture(id, "photo", start_s, start_s + 4.0)
+    };
+    let project = timeline(
+        vec![
+            vec![photo("p1", 0.0), photo("p2", 4.0), photo("p3", 8.0)],
+            vec![
+                sound("v1", "m1", 0.0, 3.0),
+                sound("v2", "m2", 3.0, 7.0),
+                sound("v3", "m3", 7.0, 12.0),
+            ],
+        ],
+        &[&["p1", "v1"], &["p2", "v2"], &["p3", "v3"]],
+    );
+    let captions: [(&str, &[f64]); 3] = [
+        ("v1", &[0.0, 3.0]),
+        ("v2", &[3.0, 4.0, 7.0]),
+        ("v3", &[7.0, 8.0, 12.0]),
+    ];
+    assert_same_in_one_group(
+        &captioned(project, &captions),
+        &[&["v1"], &["v2"]],
+        &[rate(0.5)],
+        "voices over photos",
+    );
+}
+
+/// Music plays under every caption, and none goes with it. It plays as long with every scene, and goes
+/// with the first of them, whatever the order of the links.
+#[test]
+fn linked_music_holds_no_scene_back() {
+    let mut pictures = three_scenes(FILES[1], 0.0);
+    pictures.layers.pop();
+    pictures.links.clear();
+    let captions: [(&str, &[f64]); 3] = [
+        ("a", &[0.0, 4.0]),
+        ("c", &[4.0, 8.0]),
+        ("e", &[8.0, 10.0, 12.0]),
+    ];
+    let music = sound("music", "m9", 0.0, 12.0);
+    let project = with_layer(captioned(pictures, &captions), "music", [music]);
+    let picks: [&[&str]; 3] = [&["a"], &["c"], &["e"]];
+    let speeds = [rate(2.0), rate(0.5)];
+    assert_same_in_one_group(&project, &picks, &speeds, "with music");
+    let mut linked = in_one_group(project.clone());
+    Arc::make_mut(&mut linked.links[0]).clip_ids.reverse();
+    assert_same_when_linked(&project, &linked, &picks, &speeds, "linked the other way");
+}
+
+/// Most of the title plays after "c", so it doesn't wait for what "c" grows. It goes where "c" goes.
+#[test]
+fn a_title_that_runs_on_goes_with_its_scene() {
+    let titled = with_layer(
+        three_scenes(FILES[1], 0.0),
+        "titles",
+        [title("title", 7.0, 9.5)],
+    );
+    let project = with_link(titled, "title", &["c", "title"]);
+    let slow = at_speed(&project, &["a", "b", "c", "d"], rate(0.5));
+    assert_eq!(8 * SEC, clip(&slow, "c").start_us);
+    assert_eq!(11 * SEC, clip(&slow, "title").start_us);
+}
+
+/// The title plays in the pause between "c" and "e", nearer to "e".
+#[test]
+fn a_title_in_a_pause_goes_with_the_nearest_scene() {
+    let project = timeline(
+        vec![
+            vec![
+                picture("a", "m1", 0.0, 4.0),
+                picture("c", "m2", 4.0, 8.0),
+                picture("e", "m3", 10.0, 14.0),
+            ],
+            vec![title("title", 9.0, 9.8)],
+        ],
+        &[&["e", "title"]],
+    );
+    assert_same_in_one_group(
+        &project,
+        &[&["a"], &["c"]],
+        &[rate(2.0), rate(0.5)],
+        "a title in a pause",
+    );
 }
