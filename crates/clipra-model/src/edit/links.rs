@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
-use crate::edit::clip_commands::{media_of, together_us};
+use crate::edit::clip_commands::{media_of, plays_in_step, together_us};
 use crate::edit::edit_command::{EditRejected, Reason, rejected};
 use crate::project::{Layer, LinkGroup, Project};
 
@@ -73,11 +73,11 @@ impl Project {
     }
 
     /// `clip`'s detached sound, or the video a detached sound came from (#41): linked partners
-    /// of the same media that play in step with it (same start, length, media span and speed). A
-    /// speed change keeps them in step. Trims don't change what plays when, so a partner trimmed
-    /// apart (a J or L cut) stays in sync but no longer counts as in step: it keeps its speed when
-    /// `clip` alone changes, and stays in sync when both change at once
-    /// ([`crate::edit::SetSpeeds`], #278).
+    /// that play in step with it ([`plays_in_step`]: same start and length, and the same media at
+    /// the same speed, to what a trim back and a split round). A speed change keeps them in step.
+    /// Trims don't change what plays when, so a partner trimmed apart (a J or L cut) stays in sync
+    /// but no longer counts as in step: it keeps its speed when `clip` alone changes, and stays in
+    /// sync when both change at once ([`crate::edit::SetSpeeds`], #278).
     pub(crate) fn in_step(&self, clip: &Clip) -> Vec<&Clip> {
         let linked = id_set(&self.linked_partners(&clip.id));
         self.layers
@@ -86,11 +86,7 @@ impl Project {
             .map(|c| &**c)
             .filter(|it| {
                 (it.r#type == ClipType::Audio || it.r#type == ClipType::Video)
-                    && it.source.is_some()
-                    && it.source == clip.source
-                    && it.start_us == clip.start_us
-                    && it.duration_us == clip.duration_us
-                    && it.speed == clip.speed
+                    && plays_in_step(it, clip)
                     && linked.contains(&it.id)
             })
             .collect()
