@@ -3,10 +3,12 @@
 //!
 //! Ported from the mobile `edit/Links.kt`.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::clip::{Clip, ClipType};
+use crate::edit::clip_commands::{media_of, together_us};
 use crate::edit::edit_command::{EditRejected, Reason, rejected};
 use crate::project::{Layer, LinkGroup, Project};
 
@@ -111,11 +113,15 @@ impl Project {
     ///    for a clip that gives way (below). A clip that lies on top of the one in front is not
     ///    behind it: only its links move it. When it changes too, nothing says where it belongs,
     ///    and the edit is refused.
-    /// 2. Linked clips, as far as the links reach, move together, by the largest of their moves.
-    ///    A changed clip among them parts them: what it grows goes between the clips behind it
-    ///    ([`plays_after`]) and the others.
-    /// 3. A clip that neither rule moves goes with the clips linked to it when it is unchanged,
-    ///    and keeps its start when it is changed.
+    /// 2. The linked clips of one scene, as far as the links reach, move together, by the largest of
+    ///    their moves. A changed clip among them parts them: what it grows goes between the clips
+    ///    behind it ([`plays_after`]) and the others.
+    /// 3. A clip that neither rule moves goes with the linked clips of its scene when it is
+    ///    unchanged, and keeps its start when it is changed.
+    ///
+    /// A scene is a picture with the linked clips that play with it, or a sound with them where no
+    /// picture is linked ([`scenes`]). One link group can hold several (#293): each moves on its own,
+    /// as if it were linked alone.
     ///
     /// A sound that stays in sync with its picture ([`Stretch::with`], #278) moves with that one,
     /// and by [`Stretch::start_us`] besides. So it is where its picture is for rule 2, and does
@@ -134,10 +140,10 @@ impl Project {
         give_way: bool,
     ) -> Result<HashMap<&'a str, i64>, EditRejected> {
         let by_id = self.clips_by_id();
-        let chains = self.linked_parts(changes, &by_id);
+        let scenes = self.linked_parts(changes, &by_id);
         let led = self.behind_a_change(changes);
         let giving_way = if give_way {
-            self.giving_way(&chains, &led)
+            self.giving_way(&scenes, &led)
         } else {
             HashSet::new()
         };
@@ -185,8 +191,8 @@ impl Project {
                 in_front = Some(run);
             }
         }
-        // Rules 2 and 3, for every chain of links with a clip that rule 1 moves.
-        for parts in &chains {
+        // Rules 2 and 3, for every scene of linked clips with one that rule 1 moves.
+        for parts in &scenes {
             let mut leading: Vec<&str> = Vec::new();
             let mut left: Vec<&str> = Vec::new();
             for part in parts {
@@ -254,15 +260,21 @@ impl Project {
         rejected(Reason::Overlap)
     }
 
-    /// Every chain of linked clips in its parts: the clips behind the same changed ones, which
-    /// rule 2 of [`Self::ripple`] moves together. Clips without links are in none.
+    /// Every scene of linked clips ([`scenes`]) in its parts: the clips behind the same changed
+    /// ones, which rule 2 of [`Self::ripple`] moves together. Clips without links are in none.
+    ///
+    /// Linked clips stay one scene when one of them lies on top of another clip of its layer, as
+    /// v1.1.0 could leave it: only the links put it right again.
     fn linked_parts<'a>(
         &'a self,
         changes: &HashMap<&'a str, Stretch<'a>>,
         by_id: &HashMap<&'a str, &'a Clip>,
     ) -> Vec<Vec<Vec<&'a Clip>>> {
-        let mut chains = Vec::new();
+        let mut in_parts = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
+        let layer_of = self.layer_of();
+        let on_top = self.on_top();
+        let at = |c: &Clip| by_id[place_of(&c.id, changes)];
         for id in self.links.iter().flat_map(|g| &g.clip_ids) {
             let Some(&clip) = by_id.get(id.as_str()) else {
                 continue;
@@ -274,20 +286,52 @@ impl Project {
             let linked = self.linked_chain(id);
             chain.extend(linked.iter().filter_map(|id| by_id.get(id.as_str())));
             seen.extend(chain.iter().map(|c| c.id.as_str()));
-            let changed: Vec<&Clip> = chain
-                .iter()
-                .copied()
-                .filter(|c| changes.contains_key(c.id.as_str()) && place_of(&c.id, changes) == c.id)
-                .collect();
-            let mut parts: BTreeMap<Vec<bool>, Vec<&Clip>> = BTreeMap::new();
-            for clip in chain {
-                let at = by_id[place_of(&clip.id, changes)];
-                let place = changed.iter().map(|c| plays_after(at, c)).collect();
-                parts.entry(place).or_default().push(clip);
+            let scenes = if chain.iter().any(|c| on_top.contains(c.id.as_str())) {
+                vec![chain]
+            } else {
+                scenes(chain, &layer_of, at)
+            };
+            for scene in scenes {
+                let changed: Vec<&Clip> = scene
+                    .iter()
+                    .copied()
+                    .filter(|c| changes.contains_key(c.id.as_str()) && at(c).id == c.id)
+                    .collect();
+                let mut parts: BTreeMap<Vec<bool>, Vec<&Clip>> = BTreeMap::new();
+                for clip in scene {
+                    let place = changed.iter().map(|c| plays_after(at(clip), c)).collect();
+                    parts.entry(place).or_default().push(clip);
+                }
+                in_parts.push(parts.into_values().collect());
             }
-            chains.push(parts.into_values().collect());
         }
-        chains
+        in_parts
+    }
+
+    /// The layer of every clip by the clip's id, counted from L1 up.
+    fn layer_of(&self) -> HashMap<&str, usize> {
+        let layers = self.layers.iter().enumerate();
+        layers
+            .flat_map(|(i, layer)| layer.clips.iter().map(move |c| (c.id.as_str(), i)))
+            .collect()
+    }
+
+    /// The clips that lie on top of another one of their layer, and those they lie on.
+    fn on_top(&self) -> HashSet<&str> {
+        let mut on_top = HashSet::new();
+        for layer in &self.layers {
+            // The clip that ends last so far: one can lie on it with others between them.
+            let mut last: Option<&Clip> = None;
+            for clip in &layer.clips {
+                if let Some(under) = last.filter(|c| c.overlaps(clip)) {
+                    on_top.extend([under.id.as_str(), clip.id.as_str()]);
+                }
+                if last.is_none_or(|c| c.end_us() < clip.end_us()) {
+                    last = Some(clip);
+                }
+            }
+        }
+        on_top
     }
 
     /// The clips with one of `changes` in front of them on their own layer, at any distance.
@@ -303,20 +347,17 @@ impl Project {
     }
 
     /// The clips that give up the gap in front of them in [`Self::ripple`] (#283): those in one
-    /// part of `chains` with a picture that is `led`, whatever they are and whether they change or
+    /// part of `scenes` with a picture that is `led`, whatever they are and whether they change or
     /// not. A picture gives way only to one on a lower layer.
     fn giving_way<'a>(
         &self,
-        chains: &[Vec<Vec<&'a Clip>>],
+        scenes: &[Vec<Vec<&'a Clip>>],
         led: &HashSet<&str>,
     ) -> HashSet<&'a str> {
-        let layers = self.layers.iter().enumerate();
-        let layer_of: HashMap<&str, usize> = layers
-            .flat_map(|(i, layer)| layer.clips.iter().map(move |c| (c.id.as_str(), i)))
-            .collect();
+        let layer_of = self.layer_of();
         let on = |clip: &Clip| layer_of[clip.id.as_str()];
         let mut giving_way = HashSet::new();
-        for part in chains.iter().flatten() {
+        for part in scenes.iter().flatten() {
             let leading = part
                 .iter()
                 .filter(|c| is_scene(c) && led.contains(c.id.as_str()));
@@ -506,6 +547,64 @@ struct Push<'a> {
     leaders: Vec<&'a str>,
     followers: Vec<&'a str>,
     more_us: i64,
+}
+
+/// The linked clips `chain` by scene (#293). Edit by text up to v1.1.0 left all parts of a take in
+/// one link group, and Link joins the groups of two scenes.
+///
+/// Every picture ([`is_scene`]) of the lowest layer that has one is a scene, or without any picture
+/// every sound of the lowest layer: a recording cut in parts. The other clips are in the scene they
+/// play with longest, or the nearest one when they play with none. A sound looks among the pictures
+/// of its own file that it plays with first. A caption goes with the sound or picture that plays most
+/// of it, and with the sound when both play as much (#287). `at` tells the clip whose place a clip
+/// keeps: a sound that stays in sync with its picture counts where that one is.
+fn scenes<'a>(
+    chain: Vec<&'a Clip>,
+    layer_of: &HashMap<&str, usize>,
+    at: impl Fn(&Clip) -> &'a Clip,
+) -> Vec<Vec<&'a Clip>> {
+    let is_sound = |c: &Clip| c.r#type == ClipType::Audio;
+    let on_the_lowest_layer = |is_one: &dyn Fn(&Clip) -> bool| -> Vec<&Clip> {
+        let clips = chain.iter().copied().filter(|c| is_one(c));
+        let layer = |c: &Clip| layer_of[c.id.as_str()];
+        let lowest = clips.clone().map(layer).min();
+        clips.filter(|c| Some(layer(c)) == lowest).collect()
+    };
+    let mut firsts = on_the_lowest_layer(&is_scene);
+    if firsts.is_empty() {
+        firsts = on_the_lowest_layer(&is_sound);
+    }
+    if firsts.len() < 2 {
+        return vec![chain];
+    }
+    firsts.sort_by_key(|c| c.start_us);
+    // Music plays under every caption, and says nothing about whose they are.
+    let videos = chain.iter().filter(|c| c.r#type == ClipType::Video);
+    let files: HashSet<_> = videos.map(|c| media_of(c)).collect();
+    let speaks = |c: &Clip| is_sound(c) && (files.is_empty() || files.contains(&media_of(c)));
+    let sounds = chain.iter().filter(|c| speaks(c));
+    let sources: Vec<&Clip> = sounds
+        .chain(chain.iter().filter(|c| is_scene(c)))
+        .copied()
+        .collect();
+    let mut scenes = vec![Vec::new(); firsts.len()];
+    for &clip in &chain {
+        let with = if clip.r#type == ClipType::Caption {
+            let most = |c: &&&Clip| Reverse(together_us(c, clip));
+            sources.iter().min_by_key(most).copied().unwrap_or(clip)
+        } else {
+            clip
+        };
+        let with = at(with);
+        let nearest = |i: &usize| {
+            let us = together_us(firsts[*i], with);
+            let own = is_sound(with) && us > 0 && media_of(firsts[*i]) == media_of(with);
+            Reverse((own, us))
+        };
+        let scene = (0..firsts.len()).min_by_key(nearest).unwrap_or(0);
+        scenes[scene].push(clip);
+    }
+    scenes
 }
 
 /// Whether `clip` is behind `other`: it starts after `other` does and plays mostly after its end

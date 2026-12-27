@@ -1066,8 +1066,8 @@ impl EditCommand for SetTranscripts {
 
 /// Plays a clip at `speed` (#22): a constant speed or a ramp, forwards or reversed, with its
 /// pitch kept. The clip's length follows from its media, and the clips after it on its layer
-/// (with everything linked to them, as far as the links reach, #208) move to keep their places
-/// after it. It is [`SetSpeeds`] with one clip.
+/// (with everything linked to them in their scenes, #208, #293) move to keep their places after it.
+/// It is [`SetSpeeds`] with one clip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetSpeed {
     pub clip_id: String,
@@ -1097,9 +1097,9 @@ impl EditCommand for SetSpeed {
 ///    given (its detached sound, or the video it came from) changes with it; when it is given too,
 ///    or an id is given twice, the first speed counts.
 /// 2. Every clip gets its new speed and length before anything moves. Then the clips behind them
-///    move once, with everything linked to them (`Project::ripple`). One [`SetSpeed`] after the
-///    other is not enough: when the clips are on two layers, a linked pair behind them moves once
-///    for each, or is pulled onto a clip that has not got shorter yet.
+///    move once, with everything linked to them in their scenes (`Project::ripple`, #293). One
+///    [`SetSpeed`] after the other is not enough: when the clips are on two layers, a linked pair
+///    behind them moves once for each, or is pulled onto a clip that has not got shorter yet.
 /// 3. A sound and its picture that play in sync and get the same speed stay in sync, also after a
 ///    J or an L cut (#278, `sounds_in_sync`): the picture keeps its place and the sound moves,
 ///    earlier or later. It starts earlier in the gap in front of it, and only for what is missing
@@ -1512,12 +1512,12 @@ fn pictures_first<'a>(
 }
 
 /// The file a clip plays.
-fn media_of(clip: &Clip) -> Option<&str> {
+pub(crate) fn media_of(clip: &Clip) -> Option<&str> {
     clip.source.as_ref().map(|s| s.media_id.as_str())
 }
 
 /// How long two clips play at the same time; below 0 when they don't.
-fn together_us(a: &Clip, b: &Clip) -> i64 {
+pub(crate) fn together_us(a: &Clip, b: &Clip) -> i64 {
     a.end_us().min(b.end_us()) - a.start_us.max(b.start_us)
 }
 
