@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 
 pub use clipra_audio::Beats;
 use clipra_audio::{BeatDetector, LoudnessMeter, SpeechDetector};
-use clipra_media::{AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind};
+use clipra_media::{CHANNELS, MediaError, SAMPLE_RATE};
 use clipra_model::{Clip, ClipType, MediaAsset, Project};
 
-use crate::cache::MediaCache;
+use crate::cache::{MediaCache, remove_old};
 use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
+use crate::sound_reader::SoundReader;
 
 /// Decodes the sound of `path` from `from_us` to `to_us` (media time; `None` for the end) and
 /// hands it over in stereo 48 kHz blocks. `Ok(false)` when there is no sound.
@@ -25,51 +26,13 @@ fn decode(
     to_us: Option<i64>,
     mut add: impl FnMut(&[f32]),
 ) -> Result<bool, MediaError> {
-    let mut demuxer = Demuxer::open(path)?;
-    let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
+    let Some(reader) = SoundReader::open(path, from_us, to_us)? else {
         return Ok(false);
     };
-    let mut decoder = AudioDecoder::new(&demuxer, stream)?;
-    if from_us > 0 {
-        demuxer.seek(stream, from_us)?;
+    for chunk in reader {
+        add(&chunk?.samples);
     }
-    let mut eof = false;
-    loop {
-        if !eof {
-            match demuxer.read()? {
-                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
-                Some(_) => continue,
-                None => {
-                    decoder.send(None)?;
-                    eof = true;
-                }
-            }
-        }
-        match decoder.receive() {
-            Ok(Some(chunk)) => {
-                let start = chunk.pts_us;
-                let end = start + chunk.duration_us();
-                if end <= from_us {
-                    continue;
-                }
-                if to_us.is_some_and(|t| start >= t) {
-                    return Ok(true);
-                }
-                let frames = chunk.frames();
-                let rate = SAMPLE_RATE as i64;
-                let first = ((from_us - start).max(0) * rate / 1_000_000) as usize;
-                let last = to_us.map_or(frames, |t| {
-                    (((t - start) * rate / 1_000_000) as usize).min(frames)
-                });
-                if last > first {
-                    add(&chunk.samples[first * CHANNELS..last * CHANNELS]);
-                }
-            }
-            Ok(None) => {}
-            Err(MediaError::Eof) => return Ok(true),
-            Err(e) => return Err(e),
-        }
-    }
+    Ok(true)
 }
 
 fn mono(stereo: &[f32]) -> Vec<f32> {
@@ -101,7 +64,6 @@ pub fn speech(
     media_id: &str,
     path: &Path,
 ) -> Result<Option<Vec<RangeInclusive<i64>>>, MediaError> {
-    let file = cache.speech(media_id);
     if let Some(found) = cached_speech(cache, media_id) {
         return Ok(Some(found));
     }
@@ -119,7 +81,8 @@ pub fn speech(
         .iter()
         .map(|r| format!("{} {}", r.start(), r.end()))
         .collect();
-    write(&file, &text.join("\n"))?;
+    write(&cache.speech(media_id), &text.join("\n"))?;
+    remove_old(&cache.old_speech(media_id));
     Ok(Some(found))
 }
 
@@ -150,6 +113,7 @@ pub fn beats(cache: &MediaCache, media_id: &str, path: &Path) -> Result<Option<B
     let mut lines = vec![found.bpm.to_string()];
     lines.extend(found.times_us.iter().map(|t| t.to_string()));
     write(&cache.beats(media_id), &lines.join("\n"))?;
+    remove_old(&cache.old_beats(media_id));
     Ok(Some(found))
 }
 
@@ -359,12 +323,41 @@ impl SoundAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::sound_reader::tests::{assert_late, assert_whole, media};
+
+    /// What the detectors and the loudness meter get of the media at `path`, as mono.
+    fn heard(path: &Path, from_us: i64, to_us: Option<i64>) -> Vec<f32> {
+        let mut heard = Vec::new();
+        assert!(decode(path, from_us, to_us, |block| heard.extend(mono(block))).unwrap());
+        heard
+    }
+
+    /// Sound that starts after its file's picture is found where the mixer plays it (#303).
+    #[test]
+    fn a_late_sound_is_analysed_where_it_is() {
+        for from_us in [0, 60_000] {
+            let heard = heard(&media("tone-late.mp4"), from_us, None);
+            assert_late("the analysis", &heard, from_us);
+        }
+    }
+
+    #[test]
+    fn an_mp3_is_analysed_from_its_first_sound() {
+        assert_whole("the analysis", &heard(&media("tone-32k.mp3"), 0, None));
+    }
+
+    #[test]
+    fn a_clip_from_inside_is_analysed_whole() {
+        for from_us in (0..20).map(|i| 400_000 + i * 7_000) {
+            let heard = heard(&media("tone-late.mp4"), from_us, Some(from_us + 300_000));
+            assert!(heard.len().abs_diff(14_400) <= 1, "{} frames", heard.len());
+            assert_whole(&format!("the analysis from {from_us}"), &heard);
+        }
+    }
 
     #[test]
     fn the_tone_is_loud_and_steady_and_cached() {
-        let tone =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/tone-440-44k.m4a");
+        let tone = media("tone-440-44k.m4a");
         // A sine of amplitude 1/8 on both channels: mean square 1/128 per channel, summed over the
         // two (BS.1770), K-weighting about 0 dB at 440 Hz: -0.691 + 10 log10(2/128) = -18.75 LUFS.
         let (lufs, peak) = loudness(&tone, 0, 1_000_000).unwrap().unwrap();

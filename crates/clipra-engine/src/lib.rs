@@ -28,6 +28,7 @@ pub mod session;
 pub mod settings;
 pub mod sound_analysis;
 pub mod sound_prep;
+mod sound_reader;
 pub mod source;
 pub mod stabilize;
 pub mod stills;

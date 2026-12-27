@@ -333,7 +333,7 @@ fn a_clip_after_a_damaged_stretch_is_heard() {
 /// Sound that starts later than its file's picture is heard later as well: 0.3 s in this one.
 #[test]
 fn a_sound_that_starts_late_in_its_file_is_heard_late() {
-    let file = tone().with_file_name("tone-late.m4a");
+    let file = tone().with_file_name("tone-late.mp4");
     // From before the sound, and from inside it.
     for in_us in [0, 60_000, 350_000] {
         let clip = clip_at(Speed::default(), in_us, SEC / 2);
