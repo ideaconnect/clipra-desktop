@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use clipra_audio::Resampler;
 use clipra_audio::deep_filter::SampleSource;
-use clipra_media::{AudioDecoder, CHANNELS, Demuxer, MediaError, StreamKind};
+use clipra_media::{CHANNELS, MediaError};
 use clipra_ml::whisper::{
     self, AUTO, Detection, LanguageChoice, LoadOptions, SAMPLE_RATE, TranscribeOptions, Whisper,
     WhisperError, WordTiming,
@@ -25,6 +25,7 @@ use clipra_model::{Clip, Fillers, MediaAsset, Project, Transcript, Word, WordKin
 
 use crate::cache::MediaCache;
 use crate::resolver::DesktopResolver;
+use crate::sound_reader::SoundReader;
 use crate::voice_cleaner::played;
 
 const ENGLISH: &str = "en";
@@ -382,106 +383,40 @@ fn quietest_cut(chunk: &[f32]) -> usize {
 /// A clip's sound from `from_us` to `to_us` of its media, as mono 48 kHz, decoded as it is
 /// read (mobile `MonoAudio`).
 struct ClipSound {
-    demuxer: Demuxer,
-    decoder: AudioDecoder,
-    stream: usize,
-    from_us: i64,
-    to_us: i64,
+    reader: SoundReader,
     pending: Vec<f32>,
     at: usize,
-    eof: bool,
-    ended: bool,
     error: Option<MediaError>,
 }
 
 impl ClipSound {
     /// The sound of the media at `path`, or `None` when it has none.
     fn open(path: &Path, from_us: i64, to_us: i64) -> Result<Option<Self>, MediaError> {
-        let mut demuxer = Demuxer::open(path)?;
-        let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
-            return Ok(None);
-        };
-        let decoder = AudioDecoder::new(&demuxer, stream)?;
-        if from_us > 0 {
-            demuxer.seek(stream, from_us)?;
-        }
-        Ok(Some(Self {
-            demuxer,
-            decoder,
-            stream,
-            from_us,
-            to_us,
+        let reader = SoundReader::open(path, from_us, Some(to_us))?;
+        Ok(reader.map(|reader| Self {
+            reader,
             pending: Vec::new(),
             at: 0,
-            eof: false,
-            ended: false,
             error: None,
         }))
-    }
-
-    /// Decodes until there are samples to read; false at the end.
-    fn fill(&mut self) -> Result<bool, MediaError> {
-        self.pending.clear();
-        self.at = 0;
-        while !self.ended {
-            if !self.eof {
-                match self.demuxer.read()? {
-                    Some(p) if p.stream_index() == self.stream => self.decoder.send(Some(&p))?,
-                    Some(_) => continue,
-                    None => {
-                        self.decoder.send(None)?;
-                        self.eof = true;
-                    }
-                }
-            }
-            match self.decoder.receive() {
-                Ok(Some(chunk)) => {
-                    let start = chunk.pts_us;
-                    let end = start + chunk.duration_us();
-                    if end <= self.from_us {
-                        continue;
-                    }
-                    if start >= self.to_us {
-                        self.ended = true;
-                        break;
-                    }
-                    let frames = chunk.frames();
-                    let rate = i64::from(clipra_media::SAMPLE_RATE);
-                    let first = ((self.from_us - start).max(0) * rate / 1_000_000) as usize;
-                    let last =
-                        (((self.to_us - start) * rate / 1_000_000).max(0) as usize).min(frames);
-                    if last > first {
-                        self.pending.extend(
-                            chunk.samples[first * CHANNELS..last * CHANNELS]
-                                .as_chunks::<CHANNELS>()
-                                .0
-                                .iter()
-                                .map(|[l, r]| 0.5 * (l + r)),
-                        );
-                        return Ok(true);
-                    }
-                }
-                Ok(None) => {}
-                Err(MediaError::Eof) => self.ended = true,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(false)
     }
 }
 
 impl SampleSource for ClipSound {
     fn read(&mut self, buffer: &mut [f32]) -> Option<usize> {
-        if self.at >= self.pending.len() {
-            match self.fill() {
-                Ok(true) => {}
-                Ok(false) => return None,
+        while self.at >= self.pending.len() {
+            let chunk = match self.reader.next()? {
+                Ok(chunk) => chunk,
                 Err(e) => {
                     self.error = Some(e);
-                    self.ended = true;
                     return None;
                 }
-            }
+            };
+            let frames = chunk.samples.as_chunks::<CHANNELS>().0;
+            self.pending.clear();
+            self.pending
+                .extend(frames.iter().map(|[l, r]| 0.5 * (l + r)));
+            self.at = 0;
         }
         let n = buffer.len().min(self.pending.len() - self.at);
         buffer[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
@@ -493,7 +428,49 @@ impl SampleSource for ClipSound {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound_reader::tests::{assert_late, assert_whole, media};
     use std::sync::Arc;
+
+    /// What captions hear of the media at `path` from `from_us` to `to_us`.
+    fn heard(path: &Path, from_us: i64, to_us: i64) -> Vec<f32> {
+        let mut sound = ClipSound::open(path, from_us, to_us).unwrap().unwrap();
+        let mut heard = Vec::new();
+        let mut buffer = [0f32; 4_096];
+        while let Some(n) = sound.read(&mut buffer) {
+            heard.extend_from_slice(&buffer[..n]);
+        }
+        assert!(sound.error.is_none(), "{:?}", sound.error);
+        heard
+    }
+
+    /// Sound that starts after its file's picture is heard where the mixer plays it (#303).
+    #[test]
+    fn captions_hear_a_late_sound_where_it_is() {
+        for from_us in [0, 60_000] {
+            let heard = heard(&media("tone-late.mp4"), from_us, 1_200_000);
+            assert_late("captions", &heard, from_us);
+        }
+    }
+
+    /// Whisper makes words of silence, so it gets none.
+    #[test]
+    fn captions_hear_nothing_of_a_clip_that_ends_before_the_sound() {
+        assert!(heard(&media("tone-late.mp4"), 0, 250_000).is_empty());
+    }
+
+    #[test]
+    fn captions_hear_an_mp3_from_its_first_sound() {
+        assert_whole("captions", &heard(&media("tone-32k.mp3"), 0, 2_000_000));
+    }
+
+    #[test]
+    fn captions_hear_a_clip_from_inside_whole() {
+        for from_us in (0..20).map(|i| 400_000 + i * 7_000) {
+            let heard = heard(&media("tone-late.mp4"), from_us, from_us + 300_000);
+            assert!(heard.len().abs_diff(14_400) <= 1, "{} frames", heard.len());
+            assert_whole(&format!("captions from {from_us}"), &heard);
+        }
+    }
 
     #[test]
     fn a_full_chunk_is_cut_in_its_quietest_half_second_near_the_end() {

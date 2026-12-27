@@ -6,12 +6,12 @@ use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clipra_engine::cache::MediaCache;
+use clipra_engine::cache::{MediaCache, waveform};
 use clipra_engine::import::file_uri;
 use clipra_engine::jobs::Jobs;
 use clipra_engine::render::{MediaResolver, ProjectRender};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
-use clipra_engine::sound_analysis::{SoundAnalyzer, cached_beats, cached_speech};
+use clipra_engine::sound_analysis::{SoundAnalyzer, beats, cached_beats, cached_speech, speech};
 use clipra_engine::wav::WavWriter;
 use clipra_model::{
     AudioSettings, Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project,
@@ -151,6 +151,46 @@ fn beats_line_up_with_the_kicks() {
     }
     assert_eq!(Some(&beats), cached_beats(&s.cache, &s.asset.id).as_ref());
     assert_eq!(Some(beats), s.analyzer.beats(&s.asset));
+}
+
+/// 1.1.0 and older found the sound of some files too early (#303): what they kept is not read, and
+/// goes once it is made again.
+#[test]
+fn what_an_older_clipra_found_is_made_again() {
+    let s = set_up("old", &spoken(4));
+    let file = s.dir.join("old.wav");
+    // Where 1.1.0 kept them, with what no 4 s of sound give.
+    let old = [
+        ("waveforms/old.peaks", "loud"),
+        ("analysis/old.speech", "7000000 8000000"),
+        ("analysis/old.beats", "99\n7000000"),
+    ]
+    .map(|(name, text)| {
+        let path = s.cache.root().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    });
+    assert_eq!(cached_speech(&s.cache, "old"), None);
+    assert_eq!(cached_beats(&s.cache, "old"), None);
+
+    let found = || {
+        (
+            waveform(&s.cache, "old", &file).unwrap().unwrap(),
+            speech(&s.cache, "old", &file).unwrap().unwrap(),
+            beats(&s.cache, "old", &file).unwrap().unwrap(),
+        )
+    };
+    let made = found();
+    assert_eq!(made.0.0.len(), 200);
+    assert!((made.1[0].start() - 1_000_000).abs() <= 100_000, "{made:?}");
+    assert_ne!(made.2.bpm, 99.0);
+    for path in &old {
+        assert!(!path.exists(), "{} is still there", path.display());
+    }
+    // Made once: found without the media from now on.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(found(), made);
 }
 
 /// Auto-duck under speech (TabletAudio board): once music asks for it, the other clips' speech
