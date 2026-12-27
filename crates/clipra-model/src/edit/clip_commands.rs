@@ -1563,6 +1563,12 @@ pub(crate) fn together_us(a: &Clip, b: &Clip) -> i64 {
     a.end_us().min(b.end_us()) - a.start_us.max(b.start_us)
 }
 
+/// Whether `a` plays over the middle of `b`.
+pub(crate) fn over_middle(a: &Clip, b: &Clip) -> bool {
+    let middle_twice = b.start_us + b.end_us();
+    2 * a.start_us <= middle_twice && middle_twice <= 2 * a.end_us()
+}
+
 /// Whether `a` and `b` are a picture and a sound of one scene (#287), whichever is which: they play
 /// the same media, and one plays over the middle of the other, or none of the other `pictures` of
 /// that media is as near to the sound. The lead of a J cut under the scene in front is no reason.
@@ -1571,10 +1577,6 @@ fn in_one_scene(a: &Clip, b: &Clip, pictures: &[&Clip]) -> bool {
         (ClipType::Video, ClipType::Audio) => (a, b),
         (ClipType::Audio, ClipType::Video) => (b, a),
         _ => return false,
-    };
-    let over_middle = |a: &Clip, b: &Clip| {
-        let middle_twice = b.start_us + b.end_us();
-        2 * a.start_us <= middle_twice && middle_twice <= 2 * a.end_us()
     };
     let mut others = pictures
         .iter()
