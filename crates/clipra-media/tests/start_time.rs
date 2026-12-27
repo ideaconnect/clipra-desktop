@@ -1,0 +1,127 @@
+//! Every file's times start at 0, whatever its container counts from (#306), and a seek takes
+//! those times and lands on a key frame.
+//!
+//! `frame-numbers.mts` counts from 1.4 s, as every transport stream FFmpeg writes, and its sound
+//! starts 21 ms before its picture. `frame-numbers-wrap.mts` starts 1.3 s before the clock of
+//! transport streams begins again at 0, which FFmpeg gives as a start below 0, and its picture
+//! starts first. Both hold the picture of `golden/frame-numbers.mp4`: 180 frames, 60 a second,
+//! with a key frame every second and B-frames. Made with
+//! ffmpeg from `golden/frame-numbers.mp4`:
+//!
+//! ```text
+//! ffmpeg -i frame-numbers.mp4 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
+//!     0.5*sin(2*PI*1000*t)\,0):s=48000:d=3" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 64k
+//!     -f mpegts frame-numbers.mts
+//! ffmpeg -i frame-numbers.mp4 -itsoffset 0.7 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
+//!     0.5*sin(2*PI*1000*t)\,0):s=48000:d=2.3" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 64k
+//!     -output_ts_offset 95441 -f mpegts frame-numbers-wrap.mts
+//! ```
+
+use std::path::PathBuf;
+
+use clipra_media::{AudioDecoder, Demuxer, MediaError, StreamKind, VideoDecoder};
+
+/// Each file, and when its picture and its sound start.
+const FILES: [(&str, i64, i64); 2] = [
+    ("frame-numbers.mts", 21_333, 0),
+    ("frame-numbers-wrap.mts", 0, 678_667),
+];
+
+fn open(name: &str) -> Demuxer {
+    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+    Demuxer::open(&media.join(name)).unwrap()
+}
+
+/// The times of a file's pictures, decoded from where `demuxer` is, in order.
+fn pictures(mut demuxer: Demuxer) -> Vec<i64> {
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
+    let mut times = Vec::new();
+    loop {
+        match decoder.receive() {
+            Ok(Some(frame)) => times.push(frame.pts_us().unwrap()),
+            Ok(None) => loop {
+                match demuxer.read().unwrap() {
+                    Some(packet) if packet.stream_index() != stream => {}
+                    packet => break decoder.send(packet.as_ref()).unwrap(),
+                }
+            },
+            Err(MediaError::Eof) => return times,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// When a file's first sound is heard.
+fn first_sound(mut demuxer: Demuxer) -> i64 {
+    let stream = demuxer.best_stream(StreamKind::Audio).unwrap();
+    let mut decoder = AudioDecoder::new(&demuxer, stream).unwrap();
+    loop {
+        if let Some(chunk) = decoder.receive().unwrap() {
+            return chunk.pts_us;
+        }
+        let packet = demuxer.read().unwrap().expect("a sound");
+        if packet.stream_index() == stream {
+            decoder.send(Some(&packet)).unwrap();
+        }
+    }
+}
+
+/// Asserts that a time is `want`, give or take the rounding of two clocks.
+fn assert_at(what: &str, got: i64, want: i64) {
+    assert!((got - want).abs() <= 2, "{what} at {got} us, not {want}");
+}
+
+#[test]
+fn the_times_start_at_0_and_the_sound_keeps_its_place() {
+    for (name, picture_us, sound_us) in FILES {
+        let times = pictures(open(name));
+        assert_eq!(times.len(), 180, "{name}");
+        for (k, &at) in times.iter().enumerate() {
+            let want = picture_us + k as i64 * 1_000_000 / 60;
+            assert_at(&format!("{name}: picture {k}"), at, want);
+        }
+        assert_at(
+            &format!("{name}: the sound"),
+            first_sound(open(name)),
+            sound_us,
+        );
+    }
+}
+
+/// A transport stream has no list of its key frames: a seek finds the one that shows at the time,
+/// so that decoding from there gives the picture due (#306).
+#[test]
+fn a_seek_lands_on_the_key_frame_before_the_time() {
+    for (name, picture_us, _) in FILES {
+        let mut demuxer = open(name);
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        // Backwards through the file, and from its end: nothing is left of the seek before.
+        for (at, key_s) in [
+            (2_950_000, 2),
+            (1_500_000, 1),
+            (1_030_000, 1),
+            (990_000, 0),
+            (0, 0),
+            (2_950_000, 2),
+        ] {
+            demuxer.seek(stream, at).unwrap();
+            let packet = loop {
+                let packet = demuxer.read().unwrap().expect("a picture");
+                if packet.stream_index() == stream {
+                    break packet;
+                }
+            };
+            assert!(packet.is_key(), "{name}: not a key frame after {at}");
+            assert_at(
+                &format!("{name}: the key frame for {at}"),
+                demuxer.packet_time_us(&packet).unwrap(),
+                picture_us + key_s * 1_000_000,
+            );
+        }
+        while demuxer.read().unwrap().is_some() {}
+        demuxer.seek(stream, 1_500_000).unwrap();
+        // Nothing of the key frame's group is missing.
+        assert_eq!(pictures(demuxer).len(), 120, "{name}: from 1 s on");
+    }
+}

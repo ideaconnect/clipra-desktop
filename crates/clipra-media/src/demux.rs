@@ -8,6 +8,12 @@ use crate::error::{MediaError, check};
 use crate::frame::ColorInfo;
 use crate::sys;
 
+/// How far before a time its key frame is looked for in a file that has no list of them: from
+/// each of these on, until one is found. Key frames are seldom more than 10 s apart.
+const KEY_FRAME_BACK_US: [i64; 7] = [
+    0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
     Video,
@@ -110,11 +116,12 @@ impl Drop for Packet {
 /// An open media file.
 pub struct Demuxer {
     pub(crate) ctx: *mut sys::AVFormatContext,
-    /// What the file's own times say at its beginning, taken off every time given and put back on
-    /// for a seek, so that a sound file starts at 0. An MP3 counts from before the encoder's
-    /// padding, which is never heard, and a recorded stream can count from anywhere (#305). 0 for
-    /// a file with a picture, whose times stay as they are (#306).
-    pub(crate) origin_us: i64,
+    /// What the file's own times say at its beginning, taken off each packet's times as it is
+    /// read and put back on for a seek, so that every file starts at 0. An MP3 counts from before
+    /// the encoder's padding, which is never heard (#305), and a transport stream from anywhere,
+    /// below 0 too when its clock starts anew on the way (#306). It is the file's start, not each
+    /// stream's: a sound that starts after its picture still does.
+    origin_us: i64,
 }
 
 unsafe impl Send for Demuxer {}
@@ -132,13 +139,9 @@ impl Demuxer {
         check("find stream info", unsafe {
             sys::avformat_find_stream_info(ctx, ptr::null_mut())
         })?;
-        // Cover art is no picture: the file is imported as a sound.
-        let picture = demuxer
-            .best_stream(StreamKind::Video)
-            .is_some_and(|i| !demuxer.stream_info(i).attached_picture);
         // SAFETY: the context is open.
         let start_us = unsafe { (*ctx).start_time };
-        if !picture && start_us != sys::AV_NOPTS_VALUE {
+        if start_us != sys::AV_NOPTS_VALUE {
             demuxer.origin_us = start_us;
         }
         Ok(demuxer)
@@ -339,7 +342,7 @@ impl Demuxer {
         }
     }
 
-    /// The next packet, or `None` at the end of the file.
+    /// The next packet, or `None` at the end of the file. Its times count from the file's start.
     pub fn read(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };
         let packet = Packet { ptr: pkt };
@@ -348,30 +351,91 @@ impl Demuxer {
             return Ok(None);
         }
         check("read", r)?;
+        let start = self.in_stream(packet.stream_index(), self.origin_us);
+        // SAFETY: the packet was just read, and nothing else refers to it yet.
+        unsafe {
+            for time in [&mut (*pkt).pts, &mut (*pkt).dts] {
+                if *time != sys::AV_NOPTS_VALUE {
+                    *time -= start;
+                }
+            }
+        }
         Ok(Some(packet))
     }
 
-    /// When `packet` shows, in microseconds of its stream (from the start of a sound file);
-    /// `None` when the file doesn't say.
+    /// When `packet` shows, in microseconds from the start of the file; `None` when the file
+    /// doesn't say.
     pub fn packet_time_us(&self, packet: &Packet) -> Option<i64> {
         let pts = unsafe { (*packet.ptr).pts };
         if pts == sys::AV_NOPTS_VALUE {
             return None;
         }
         let tb = unsafe { (*self.stream(packet.stream_index())).time_base };
-        Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) } - self.origin_us)
+        Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) })
     }
 
     /// Seeks to the key frame at or before `time_us` in `stream`, a time as
-    /// [`Self::packet_time_us`] gives it.
+    /// [`Self::packet_time_us`] gives it. Before the first key frame it is the file's start.
     pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
-        let tb = unsafe { (*self.stream(stream)).time_base };
-        let file_us = time_us + self.origin_us;
-        let ts = unsafe { sys::av_rescale_q(file_us, sys::AV_TIME_BASE_Q, tb) };
+        let at = self.in_stream(stream, time_us);
+        // A transport or program stream has no list of its key frames: FFmpeg lands on whatever
+        // packet is there, and a decoder shows nothing before the next key frame (#306).
+        let listed = !matches!(self.format_name().as_str(), "mpegts" | "mpeg");
+        if listed || self.stream_info(stream).kind != StreamKind::Video {
+            return self.land(stream, at);
+        }
+        let mut from = at;
+        for back_us in KEY_FRAME_BACK_US {
+            from = self.in_stream(stream, time_us - back_us);
+            self.land(stream, from)?;
+            if let Some(key) = self.last_key(stream, at)? {
+                from = key;
+                break;
+            }
+            // That was the whole file up to the time: its first picture is decoded a little before
+            // it shows, so before 0.
+            if back_us > time_us + 1_000_000 {
+                break;
+            }
+        }
+        self.land(stream, from)
+    }
+
+    /// FFmpeg's own seek: to the last packet of `stream` decoded by `at`, a time as
+    /// [`Self::read`] gives it; to a key frame where the file has a list of them.
+    fn land(&mut self, stream: usize, at: i64) -> Result<(), MediaError> {
+        let ts = at + self.in_stream(stream, self.origin_us);
+        // SAFETY: the context is open.
         check("seek", unsafe {
             sys::av_seek_frame(self.ctx, stream as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
         })?;
         Ok(())
+    }
+
+    /// Reads on until `stream` is decoded past `at`, and gives the decoding time of the last key
+    /// frame on the way that shows by then.
+    fn last_key(&mut self, stream: usize, at: i64) -> Result<Option<i64>, MediaError> {
+        let mut key = None;
+        while let Some(packet) = self.read()? {
+            if packet.stream_index() != stream {
+                continue;
+            }
+            // SAFETY: the packet was just read.
+            let dts = unsafe { (*packet.ptr).dts };
+            if dts > at {
+                break;
+            }
+            if packet.is_key() && packet.pts() <= at && dts != sys::AV_NOPTS_VALUE {
+                key = Some(dts);
+            }
+        }
+        Ok(key)
+    }
+
+    /// `us` in the time base of `stream`.
+    fn in_stream(&self, stream: usize, us: i64) -> i64 {
+        // SAFETY: the stream lives as long as the demuxer.
+        unsafe { sys::av_rescale_q(us, sys::AV_TIME_BASE_Q, (*self.stream(stream)).time_base) }
     }
 }
 

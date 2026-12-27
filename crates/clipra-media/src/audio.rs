@@ -13,7 +13,7 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
 /// Decoded audio: `samples` holds `frames() * CHANNELS` interleaved values starting at
-/// `pts_us` (stream time; from its first sound in a sound file).
+/// `pts_us`, counted from the start of the file as a packet's times are.
 #[derive(Clone, Debug, Default)]
 pub struct AudioChunk {
     pub pts_us: i64,
@@ -38,8 +38,6 @@ pub struct AudioDecoder {
     time_base: sys::AVRational,
     /// Where the next converted sample lands, when the decoder gives no timestamp.
     next_pts_us: Option<i64>,
-    /// The demuxer's, taken off the decoder's times as well.
-    origin_us: i64,
     /// A mono source: resampled as mono, then copied to both sides at full level, as on mobile
     /// (swresample's mono-to-stereo puts each side 3 dB down).
     mono: bool,
@@ -69,7 +67,6 @@ impl AudioDecoder {
                 frame: sys::av_frame_alloc(),
                 time_base: (*st).time_base,
                 next_pts_us: None,
-                origin_us: demuxer.origin_us,
                 mono: false,
             };
             check(
@@ -167,9 +164,7 @@ impl AudioDecoder {
             }
             samples.truncate(converted as usize * CHANNELS);
             let pts_us = if pts != sys::AV_NOPTS_VALUE {
-                sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q)
-                    - self.origin_us
-                    - held_us
+                sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q) - held_us
             } else {
                 self.next_pts_us.unwrap_or(0)
             };

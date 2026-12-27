@@ -88,8 +88,8 @@ fn the_times_of_a_sound_file_start_with_its_sound() {
     assert_eq!(chunks(open("tone-late.mp4"))[0].pts_us, 278_667);
 }
 
-/// Beside a picture a sound's time is only right together with the picture's. Both count from 1.4 s
-/// in this file, as a camera's do, and the sound starts 21 ms before the picture (#306).
+/// Beside a picture a sound's time is only right together with the picture's. Both count from the
+/// start of the file, 1.4 s in its own times, and the sound starts 21 ms before the picture (#306).
 #[test]
 fn a_sound_keeps_its_place_beside_a_picture() {
     let sound_us = chunks(open("tone-from-1s.mts"))[0].pts_us;
@@ -105,8 +105,9 @@ fn a_sound_keeps_its_place_beside_a_picture() {
             break frame;
         }
     };
-    let ahead_us = picture.pts_us().unwrap() - sound_us;
-    assert!((ahead_us - 21_333).abs() <= 2, "{ahead_us} us ahead");
+    let picture_us = picture.pts_us().unwrap();
+    assert_eq!(sound_us, 0);
+    assert!((picture_us - 21_333).abs() <= 2, "{picture_us} us ahead");
 }
 
 /// A seek takes the times that packets and chunks are given with (#305).
