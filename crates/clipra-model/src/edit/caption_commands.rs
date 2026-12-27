@@ -243,42 +243,46 @@ impl EditCommand for CreateCaptions {
     }
 }
 
-/// When every clip says the words of its transcript, which tells whose a caption is (#296):
-/// [`CreateCaptions`] makes none without a transcript, and starts each with a word of it.
+/// When the clips say the words of their transcripts, which tells whose a caption is (#296):
+/// [`CreateCaptions`] makes none without a transcript, and every word of a caption is one of it.
 pub(crate) struct SpokenWords<'a> {
-    /// The starts of the words on the timeline, the earliest first, by the clip's id.
-    starts: HashMap<&'a str, Vec<i64>>,
+    /// The start of every word on the timeline, the earliest first, with the id of its clip.
+    starts: Vec<(i64, &'a str)>,
 }
 
 impl<'a> SpokenWords<'a> {
     /// The words of all transcripts of `project`, whose clips are `by_id`.
     pub(crate) fn new(project: &Project, by_id: &HashMap<&'a str, &'a Clip>) -> Self {
-        let mut starts: HashMap<&str, Vec<i64>> = HashMap::new();
+        let mut starts: Vec<(i64, &str)> = Vec::new();
         for transcript in &project.transcripts {
             let Some(clip) = by_id.get(transcript.clip_id.as_str()) else {
                 continue;
             };
             let words = transcript.words.iter();
             let played = words.filter_map(|w| CreateCaptions::timeline_word(clip, w));
-            let starts = starts.entry(&clip.id).or_default();
-            starts.extend(played.map(|w| w.start_us));
+            starts.extend(played.map(|w| (w.start_us, clip.id.as_str())));
         }
-        for starts in starts.values_mut() {
-            starts.sort_unstable();
-        }
+        starts.sort_unstable();
         Self { starts }
     }
 
-    /// Whether `clip` says `caption`: one of its words starts where the first word of the caption
-    /// does, give or take the roundings of a few speed changes ([`IN_SYNC_US`]).
-    pub(crate) fn says(&self, clip: &Clip, caption: &Clip) -> bool {
-        let first = caption.caption.as_ref().and_then(|c| c.words.first());
-        let Some((starts, word)) = self.starts.get(clip.id.as_str()).zip(first) else {
-            return false;
-        };
-        let at_us = caption.start_us + word.start_us;
-        let next = starts.partition_point(|us| *us < at_us - IN_SYNC_US);
-        starts.get(next).is_some_and(|us| *us <= at_us + IN_SYNC_US)
+    /// The clip of `clips` that says `caption`: one of its words starts where the first word of the
+    /// caption does, give or take the roundings of a few speed changes ([`IN_SYNC_US`]). Where none
+    /// has that word, as when the clip was trimmed after its captions were made, the next one tells.
+    pub(crate) fn speaker<'c>(&self, caption: &Clip, clips: &[&'c Clip]) -> Option<&'c Clip> {
+        let words = caption.caption.iter().flat_map(|c| &c.words);
+        let mut starts = words.map(|w| caption.start_us + w.start_us);
+        starts.find_map(|at_us| {
+            let near = self.starting_at(at_us);
+            let says = |c: &&&Clip| near.iter().any(|(_, id)| *id == c.id);
+            clips.iter().find(says).copied()
+        })
+    }
+
+    /// The words that start at `at_us`, to [`IN_SYNC_US`].
+    fn starting_at(&self, at_us: i64) -> &[(i64, &'a str)] {
+        let before = |by_us: i64| self.starts.partition_point(|(us, _)| *us < at_us + by_us);
+        &self.starts[before(-IN_SYNC_US)..before(IN_SYNC_US + 1)]
     }
 }
 

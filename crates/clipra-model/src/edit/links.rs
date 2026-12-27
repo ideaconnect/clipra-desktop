@@ -595,10 +595,11 @@ fn scenes<'a>(
     let mut scenes = vec![Vec::new(); firsts.len()];
     for &clip in &chain {
         let with = if clip.r#type == ClipType::Caption {
-            let speaker = chain.iter().find(|c| spoken.says(c, clip));
-            let most = |c: &&&Clip| Reverse(together_us(c, clip));
-            let said_by = speaker.or_else(|| sources.iter().min_by_key(most));
-            said_by.copied().unwrap_or(clip)
+            let most = |c: &&Clip| Reverse(together_us(c, clip));
+            let said_by = spoken.speaker(clip, &chain);
+            said_by
+                .or_else(|| sources.iter().copied().min_by_key(most))
+                .unwrap_or(clip)
         } else {
             clip
         };

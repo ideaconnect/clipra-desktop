@@ -4978,10 +4978,21 @@ fn a_voice_over_across_a_cut_keeps_its_captions() {
     }
 }
 
+/// `project` with one long word in every caption, so that no other word of it tells whose it is.
+fn one_word_each(mut project: Project) -> Project {
+    for clip in project.layers.iter_mut().flat_map(|l| &mut l.clips) {
+        let clip = Arc::make_mut(clip);
+        if let Some(spec) = &mut clip.caption {
+            spec.words = vec![Word::new("x", 0, clip.duration_us)];
+        }
+    }
+    transcribed(project)
+}
+
 /// The first word of "v" began 0.2 s before the clip does, and its caption starts with the clip.
 #[test]
 fn a_voice_over_that_starts_inside_a_word_keeps_its_captions() {
-    let mut project = in_one_group(voice_over(true, 5.5, &ON_VOICE));
+    let mut project = in_one_group(one_word_each(voice_over(true, 5.5, &ON_VOICE)));
     let of_the_voice = project.transcripts.iter_mut().find(|t| t.clip_id == "v");
     Arc::make_mut(of_the_voice.unwrap()).words[0].start_us -= 200_000;
     assert_the_voice_over_stays(&project, &[reversed(), rate(2.0)], "a cut word");
@@ -4990,7 +5001,7 @@ fn a_voice_over_that_starts_inside_a_word_keeps_its_captions() {
 /// Reversed, a word starts on the timeline where it ends in the file.
 #[test]
 fn a_voice_over_at_a_speed_of_its_own_keeps_its_captions() {
-    let project = in_one_group(voice_over(true, 5.5, &ON_VOICE));
+    let project = in_one_group(one_word_each(voice_over(true, 5.5, &ON_VOICE)));
     let backwards_and_fast = Speed {
         reverse: true,
         ..rate(1.7)
@@ -5035,11 +5046,53 @@ fn a_voice_over_keeps_its_captions_after_several_speeds() {
         ("a", &[0.0, 2.0, 5.0]),
         ("v", &[5.5, 6.123457, 7.234569, 9.5]),
     ];
-    let project = in_one_group(voice_over(true, 5.5, &captions));
+    let project = in_one_group(one_word_each(voice_over(true, 5.5, &captions)));
     for (first, second) in [(1.1, 1.3), (1.3, 0.7), (1.7, 1.2), (3.0, 1.1), (3.0, 1.0)] {
         let once = at_speed(&project, &["v"], rate(first));
         let twice = at_speed(&once, &["v"], rate(second));
         let what = format!("{first}x, then {second}x");
         assert_the_voice_over_stays(&twice, &[reversed(), rate(2.0)], &what);
+    }
+}
+
+/// The start of "v" is trimmed by 0.3 s after its captions were made, inside the first word of "v-1".
+/// The second one still tells whose the caption is, though "c" plays more of it than "v" does.
+#[test]
+fn a_voice_over_trimmed_at_its_start_keeps_its_captions() {
+    let project = voice_over(true, 5.5, &ON_VOICE);
+    let trim = TrimClip::new("v", Edge::Start, 5_800_000);
+    for (linked, project) in both_ways(trim.apply(&project).unwrap()) {
+        for (speed, captions) in [
+            (rate(2.0), [("v-1", 5.65, 6.4), ("v-2", 6.4, 7.65)]),
+            (reversed(), [("v-2", 5.8, 8.3), ("v-1", 8.3, 9.8)]),
+        ] {
+            assert_eq!(
+                captions.to_vec(),
+                captions_of(&at_speed(&project, &["v"], speed.clone()), "v"),
+                "{linked}: {speed:?}"
+            );
+        }
+        assert_the_voice_over_stays(&project, &[reversed(), rate(2.0)], linked);
+    }
+}
+
+/// "c" is linked with the captions of "d" too. The transcript tells which of the two they were made on.
+#[test]
+fn a_sound_alone_takes_the_captions_along_that_have_its_words() {
+    let on_sounds: [(&str, &[f64]); 2] = [("b", &[0.0, 2.0, 4.5]), ("d", &[4.5, 7.0, 10.0])];
+    for second in SECOND_FILE {
+        let scenes = two_scenes(second, (4.5, 4.5));
+        let project = in_one_group(transcribed(captioned(scenes.clone(), &on_sounds)));
+        assert_eq!(
+            vec![("d-1", 4.5, 5.75), ("d-2", 5.75, 7.25)],
+            captions_of(&at_speed(&project, &["d"], rate(2.0)), "d"),
+            "{second}, made on the sounds"
+        );
+        let project = in_one_group(transcribed(captioned(scenes, &ON_PICTURES)));
+        assert_eq!(
+            caption_spans(&project),
+            caption_spans(&at_speed(&project, &["d"], rate(2.0))),
+            "{second}, made on the pictures"
+        );
     }
 }

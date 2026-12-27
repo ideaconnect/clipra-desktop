@@ -1561,8 +1561,8 @@ fn in_one_scene(a: &Clip, b: &Clip, pictures: &[&Clip]) -> bool {
 /// though with a J cut the next scene's sound starts under it. Of two that play as much of it a sound
 /// comes first, then the changed clip. Beside a video, a sound from a file of its own doesn't count
 /// then: it can be music. While the group holds a sound that keeps its speed, a sound leaves the
-/// captions that its picture is linked with too to that picture: their places don't tell which of the
-/// two they were made on.
+/// captions that its picture is linked with too to that picture, unless it has their words: their
+/// places don't tell which of the two they were made on.
 fn captions_said_in<'a>(
     project: &'a Project,
     by_id: &HashMap<&'a str, &'a Clip>,
@@ -1602,18 +1602,21 @@ fn captions_said_in<'a>(
             .copied()
             .filter(|c| !keeping.is_empty() && in_scene(c))
             .collect();
-        let leaves = |caption: &Clip| {
+        let leaves = |caption: &Clip, speaker: Option<&Clip>| {
             own_sound_keeps
-                || project.links.iter().any(|g| {
-                    g.clip_ids.contains(&caption.id)
-                        && own_pictures.iter().any(|p| g.clip_ids.contains(&p.id))
-                })
+                || speaker.is_none_or(|c| c.id != clip.id)
+                    && project.links.iter().any(|g| {
+                        g.clip_ids.contains(&caption.id)
+                            && own_pictures.iter().any(|p| g.clip_ids.contains(&p.id))
+                    })
         };
         for caption in of(ClipType::Caption) {
             if said_in.contains_key(caption.id.as_str()) {
                 continue;
             }
-            let own = Some(&**clip).filter(|c| c.overlaps(caption) && !leaves(caption));
+            // The words tell whose it is. Only the captions that the clip plays are looked up.
+            let speaker = LazyCell::new(|| spoken.speaker(caption, &linked));
+            let own = Some(&**clip).filter(|c| c.overlaps(caption) && !leaves(caption, *speaker));
             let source = if by_picture {
                 own.filter(|c| is_scene(c))
             } else {
@@ -1622,11 +1625,9 @@ fn captions_said_in<'a>(
             let Some(source) = source else {
                 continue;
             };
-            // The words tell whose it is. Without them its place does, and the sounds come first, as
-            // they are what is heard.
-            let speaker = linked.iter().find(|c| spoken.says(c, caption));
+            // Without the words its place tells, and the sounds come first, as they are what is heard.
             let said_by = speaker.or_else(|| {
-                let sources = sounds.iter().chain(&pictures);
+                let sources = sounds.iter().chain(&pictures).copied();
                 sources.min_by_key(|c| Reverse(together_us(c, caption)))
             });
             if said_by.is_some_and(|c| c.id == clip.id || in_scene(c)) {
