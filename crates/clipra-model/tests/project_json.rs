@@ -224,6 +224,28 @@ fn a_freeze_frames_part_round_trips_and_other_clips_write_none() {
     }
 }
 
+/// The mobile test: a ramp's window is kept with its digits, and a file saved before it had them
+/// opens (#301).
+#[test]
+fn a_ramps_window_is_kept_and_one_with_fewer_digits_opens() {
+    let hero = Speed {
+        ramp: Some("hero".into()),
+        ..Speed::default()
+    };
+    let ramped = SetSpeed::new("c1", hero).apply(&lisbon()).unwrap();
+    let trimmed = TrimClip::new("c1", Edge::Start, 1_000_000)
+        .apply(&ramped)
+        .unwrap();
+    let json = ProjectJson::new();
+
+    assert_eq!(trimmed, json.decode(&json.encode(&trimmed)).unwrap());
+
+    // As Clipra wrote it while the window was kept in f32.
+    let older = r#"{"version":1,"id":"p1","name":"x","layers":[{"id":"L1","clips":[{"id":"c1","type":"Video","startUs":0,"durationUs":34000,"speed":{"ramp":"hero","rampFrom":0.9983153}}]}]}"#;
+    let older = json.decode(older).unwrap();
+    assert_eq!(older.layers[0].clips[0].speed.ramp_from, 0.9983153);
+}
+
 #[test]
 fn migrations_run_in_order_up_to_the_current_version() {
     let migrating = ProjectJson::with_migrations(vec![rename_title]);
