@@ -381,6 +381,18 @@ fn the_time_is_counted_in_frames() {
     assert_eq!(mixer.time_us(), 10 * SEC);
 }
 
+/// A seek starts over at the new time, however much was mixed before it.
+#[test]
+fn a_seek_starts_the_time_over() {
+    let empty = || Arc::new(timeline(vec![]));
+    let mut mixer = PreviewMixer::for_export(empty(), 0);
+    mixer.mix(800);
+    mixer.seek(empty(), 3 * SEC);
+    assert_eq!(mixer.time_us(), 3 * SEC);
+    mixer.mix(480);
+    assert_eq!(mixer.time_us(), 3 * SEC + 10_000);
+}
+
 fn ramp(name: &str) -> Speed {
     Speed {
         ramp: Some(name.into()),
@@ -405,7 +417,7 @@ fn assert_in_step(what: &str, clip: &Clip, file: &Path, from_us: i64, most_ms: f
 }
 
 /// The sound of a ramp stays in step with its picture (#290). What is left is Sonic's own: at a
-/// constant 0.1x, the slowest there is, a burst is heard up to 39 ms early too.
+/// constant 0.1x, the slowest there is, a burst in silence is heard up to 41 ms early too.
 #[test]
 fn a_ramps_sound_is_heard_where_its_picture_shows() {
     for file in ["ramps-bursts.wav", "ramps-bursts.m4a"] {
