@@ -110,6 +110,11 @@ impl Drop for Packet {
 /// An open media file.
 pub struct Demuxer {
     pub(crate) ctx: *mut sys::AVFormatContext,
+    /// What the file's own times say at its beginning, taken off every time given and put back on
+    /// for a seek, so that a sound file starts at 0. An MP3 counts from before the encoder's
+    /// padding, which is never heard, and a recorded stream can count from anywhere (#305). 0 for
+    /// a file with a picture, whose times stay as they are (#306).
+    pub(crate) origin_us: i64,
 }
 
 unsafe impl Send for Demuxer {}
@@ -123,10 +128,19 @@ impl Demuxer {
         check("open", unsafe {
             sys::avformat_open_input(&mut ctx, c_path.as_ptr(), ptr::null(), ptr::null_mut())
         })?;
-        let demuxer = Self { ctx };
+        let mut demuxer = Self { ctx, origin_us: 0 };
         check("find stream info", unsafe {
             sys::avformat_find_stream_info(ctx, ptr::null_mut())
         })?;
+        // Cover art is no picture: the file is imported as a sound.
+        let picture = demuxer
+            .best_stream(StreamKind::Video)
+            .is_some_and(|i| !demuxer.stream_info(i).attached_picture);
+        // SAFETY: the context is open.
+        let start_us = unsafe { (*ctx).start_time };
+        if !picture && start_us != sys::AV_NOPTS_VALUE {
+            demuxer.origin_us = start_us;
+        }
         Ok(demuxer)
     }
 
@@ -337,20 +351,23 @@ impl Demuxer {
         Ok(Some(packet))
     }
 
-    /// When `packet` shows, in microseconds of its stream; `None` when the file doesn't say.
+    /// When `packet` shows, in microseconds of its stream (from the start of a sound file);
+    /// `None` when the file doesn't say.
     pub fn packet_time_us(&self, packet: &Packet) -> Option<i64> {
         let pts = unsafe { (*packet.ptr).pts };
         if pts == sys::AV_NOPTS_VALUE {
             return None;
         }
         let tb = unsafe { (*self.stream(packet.stream_index())).time_base };
-        Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) })
+        Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) } - self.origin_us)
     }
 
-    /// Seeks to the key frame at or before `time_us` in `stream`.
+    /// Seeks to the key frame at or before `time_us` in `stream`, a time as
+    /// [`Self::packet_time_us`] gives it.
     pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
         let tb = unsafe { (*self.stream(stream)).time_base };
-        let ts = unsafe { sys::av_rescale_q(time_us, sys::AV_TIME_BASE_Q, tb) };
+        let file_us = time_us + self.origin_us;
+        let ts = unsafe { sys::av_rescale_q(file_us, sys::AV_TIME_BASE_Q, tb) };
         check("seek", unsafe {
             sys::av_seek_frame(self.ctx, stream as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
         })?;

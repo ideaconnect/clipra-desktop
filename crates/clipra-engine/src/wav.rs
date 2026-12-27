@@ -290,6 +290,7 @@ pub fn write_mono(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound_reader::tests::{assert_whole, media};
 
     #[test]
     fn writes_and_reads_back_mono_16_bit() {
@@ -312,6 +313,18 @@ mod tests {
         // FFmpeg reads it as the same sound.
         let demuxer = Demuxer::open(&file).unwrap();
         assert!(demuxer.best_stream(StreamKind::Audio).is_some());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The WAV that voice cleanup starts from begins with an MP3's first sound, not with the
+    /// encoder's padding (#305).
+    #[test]
+    fn an_mp3_is_written_from_its_first_sound() {
+        let dir = std::env::temp_dir().join(format!("clipra-mono-{}", crate::library::new_id()));
+        let target = dir.join("tone.wav");
+        let file = media("tone-32k.mp3");
+        assert!(write_mono(&file, 0, None, 0, &target, &mut |_| {}, &|| false).unwrap());
+        assert_whole("the WAV", &WavReader::read_all(&target).unwrap());
         std::fs::remove_dir_all(dir).ok();
     }
 

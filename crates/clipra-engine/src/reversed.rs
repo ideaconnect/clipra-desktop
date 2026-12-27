@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use clipra_gpu::SharedDevice;
 use clipra_media::{
-    AudioDecoder, CHANNELS, Demuxer, HwDevice, MediaError, Muxer, SAMPLE_RATE, StreamKind,
-    VideoCodecKind, VideoEncoder, VideoEncoderConfig,
+    CHANNELS, Demuxer, HwDevice, MediaError, Muxer, SAMPLE_RATE, StreamKind, VideoCodecKind,
+    VideoEncoder, VideoEncoderConfig,
 };
 use clipra_model::{Clip, ClipType, MediaAsset, Project, Speed};
 
@@ -37,6 +37,7 @@ use crate::proxy::{PROXY_SHORT_SIDE, proxy_size};
 use crate::render::project_render::MediaResolver;
 use crate::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use crate::resolver::DesktopResolver;
+use crate::sound_reader::SoundReader;
 use crate::source::{GpuFrameRef, VideoSource};
 use crate::timeline_compositor::TimelineCompositor;
 use crate::video_import::FrameImporter;
@@ -272,61 +273,38 @@ fn write_reversed(
     forward: &Path,
     part: &Path,
 ) -> Result<bool, MediaError> {
-    let mut demuxer = Demuxer::open(source)?;
-    let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
+    let Some(mut reader) = SoundReader::open(source, from_us, Some(to_us))? else {
         return Ok(false);
     };
-    let mut decoder = AudioDecoder::new(&demuxer, stream)?;
-    if from_us > 0 {
-        demuxer.seek(stream, from_us)?;
-    }
     let rate = SAMPLE_RATE as f64;
     let frame_bytes = CHANNELS * 2;
     let mut pcm = BufWriter::with_capacity(BUFFER, File::create(forward)?);
     let mut first_us: Option<i64> = None;
     let mut frames = 0usize;
     let mut bytes = Vec::new();
-    let mut eof = false;
-    'decode: loop {
-        if !eof {
-            match demuxer.read()? {
-                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
-                Some(_) => continue,
-                None => {
-                    decoder.send(None)?;
-                    eof = true;
-                }
-            }
+    // Trimmed here, to the frames inside the stretch: it is their last one that comes first.
+    while let Some(chunk) = reader.decoded()? {
+        if chunk.pts_us >= to_us {
+            break;
         }
-        loop {
-            let chunk = match decoder.receive() {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => break,
-                Err(MediaError::Eof) => break 'decode,
-                Err(e) => return Err(e),
-            };
-            if chunk.pts_us >= to_us {
-                break 'decode;
-            }
-            let count = chunk.frames();
-            let frame_at = |us: i64| {
-                let frame = ((us - chunk.pts_us) as f64 * rate / 1e6).ceil();
-                frame.clamp(0.0, count as f64) as usize
-            };
-            let (first, last) = (frame_at(from_us), frame_at(to_us));
-            if last <= first {
-                continue;
-            }
-            if first_us.is_none() {
-                first_us = Some(chunk.pts_us + first as i64 * 1_000_000 / SAMPLE_RATE as i64);
-            }
-            bytes.clear();
-            for &sample in &chunk.samples[first * CHANNELS..last * CHANNELS] {
-                bytes.extend_from_slice(&to_pcm16(sample).to_le_bytes());
-            }
-            pcm.write_all(&bytes)?;
-            frames += last - first;
+        let count = chunk.frames();
+        let frame_at = |us: i64| {
+            let frame = ((us - chunk.pts_us) as f64 * rate / 1e6).ceil();
+            frame.clamp(0.0, count as f64) as usize
+        };
+        let (first, last) = (frame_at(from_us), frame_at(to_us));
+        if last <= first {
+            continue;
         }
+        if first_us.is_none() {
+            first_us = Some(chunk.pts_us + first as i64 * 1_000_000 / SAMPLE_RATE as i64);
+        }
+        bytes.clear();
+        for &sample in &chunk.samples[first * CHANNELS..last * CHANNELS] {
+            bytes.extend_from_slice(&to_pcm16(sample).to_le_bytes());
+        }
+        pcm.write_all(&bytes)?;
+        frames += last - first;
     }
     pcm.flush()?;
     drop(pcm);
