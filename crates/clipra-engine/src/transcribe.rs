@@ -428,7 +428,8 @@ impl SampleSource for ClipSound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound_reader::tests::{assert_late, assert_whole, media};
+    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::tests::{assert_late, assert_same_end, assert_whole, media, speech};
     use std::sync::Arc;
 
     /// What captions hear of the media at `path` from `from_us` to `to_us`.
@@ -450,6 +451,21 @@ mod tests {
             let heard = heard(&media("tone-late.mp4"), from_us, 1_200_000);
             assert_late("captions", &heard, from_us);
         }
+    }
+
+    /// After a gap in the sound too (#307).
+    #[test]
+    fn captions_hear_what_follows_a_gap_where_it_is() {
+        let heard = heard(&media("bursts-gap.mp4"), 0, 2_900_000);
+        assert_bursts("captions", &heard, &GAP_MS);
+    }
+
+    #[test]
+    fn captions_hear_a_damaged_sound_to_its_end() {
+        let (whole, damaged) = speech();
+        let heard_of = |file| heard(file, 0, 10_000_000);
+        assert_same_end("captions", &heard_of(&damaged), &heard_of(&whole));
+        std::fs::remove_file(damaged).ok();
     }
 
     /// Whisper makes words of silence, so it gets none.
