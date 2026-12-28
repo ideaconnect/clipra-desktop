@@ -427,7 +427,8 @@ impl Demuxer {
     }
 
     /// Seeks to the key frame at or before `time_us` in `stream`, a time as
-    /// [`Self::packet_time_us`] gives it. Before the first key frame it is the file's start.
+    /// [`Self::packet_time_us`] gives it. Before the first key frame it is the file's start, or
+    /// that key frame where FFmpeg finds none before the time.
     pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
         self.ahead.clear();
         // A transport or program stream has no list of its key frames: FFmpeg lands on whatever
@@ -457,9 +458,13 @@ impl Demuxer {
     fn land(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
         let ts = self.in_stream(stream, time_us) + self.in_stream(stream, self.origin_us);
         // SAFETY: the context is open.
-        check("seek", unsafe {
-            sys::av_seek_frame(self.ctx, stream as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
-        })?;
+        let seek = |flags| unsafe { sys::av_seek_frame(self.ctx, stream as i32, ts, flags) };
+        // An AVI or MP4 cut out of a longer one can start with pictures that need a key frame
+        // before them: FFmpeg then finds none before the time, and the file's first one is it
+        // (#323).
+        if seek(sys::AVSEEK_FLAG_BACKWARD) < 0 {
+            check("seek", seek(0))?;
+        }
         Ok(())
     }
 

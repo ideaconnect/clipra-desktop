@@ -21,6 +21,27 @@
 //! ffmpeg -i small-h264.mp4 -vf scale=160:120 -c:v mpeg2video -g 15 -sc_threshold 1000000000 -bf 2
 //!     -q:v 2 -bitexact -f vob small-mpeg2.vob
 //! ```
+//!
+//! An AVI says only when its packets are decoded (#323). `frame-numbers.avi` is the first 121
+//! pictures, so it ends with a key frame, 2 s in. `frame-numbers-cut.avi` is cut out 0.5 s in: its
+//! first key frame shows later than its first pictures, which need one before them.
+//! `frame-numbers-refresh.mp4` has few whole key frames (#327), `frame-numbers-refresh-end.mp4`
+//! ends two pictures after its last listed one, and `frame-numbers-refresh-none.mp4` is two
+//! pictures of the first from a recovery point on, which give a decoder nothing; all three are for
+//! the engine's tests.
+//!
+//! ```text
+//! ffmpeg -r 60 -i frame-numbers.mp4 -c:v copy -bitexact -frames:v 121 frame-numbers.avi
+//! ffmpeg -r 60 -i frame-numbers.mp4 -ss 0.5 -c:v copy -copyinkf -bitexact frame-numbers-cut.avi
+//! ffmpeg -i frame-numbers.mp4 -c:v libx264 -crf 12
+//!     -x264-params "keyint=30:intra-refresh=1:bframes=0" -pix_fmt yuv420p -bitexact
+//!     frame-numbers-refresh.mp4
+//! ffmpeg -i frame-numbers.mp4 -c:v libx264 -crf 12
+//!     -x264-params "keyint=30:intra-refresh=1:bframes=0" -pix_fmt yuv420p -bitexact
+//!     -frames:v 161 frame-numbers-refresh-end.mp4
+//! ffmpeg -ss 1.04 -i frame-numbers-refresh.mp4 -c copy -bitexact -frames:v 2
+//!     frame-numbers-refresh-none.mp4
+//! ```
 
 use std::path::PathBuf;
 
@@ -195,5 +216,51 @@ fn a_late_file_is_as_long_as_it_plays() {
         let got = open(name).length_us();
         let off = got - length_us;
         assert!(off.abs() <= 10_000, "{name} is {got} us long");
+    }
+}
+
+/// An AVI says only when its packets are decoded. The last picture shows then too when it is all a
+/// decoder is given: this file ends with a key frame, 2 s in (#323).
+#[test]
+fn a_last_picture_without_a_time_shows_when_it_is_decoded() {
+    let mut demuxer = open("frame-numbers.avi");
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
+    // First a picture from the start, whose time says nothing of the last one's.
+    let first = loop {
+        match decoder.receive().unwrap() {
+            Some(frame) => break frame.pts_us(),
+            None => decoder.send(demuxer.read().unwrap().as_ref()).unwrap(),
+        }
+    };
+    assert_at("the first picture", first.expect("its time"), 33_333);
+    demuxer.seek(stream, 2_010_000).unwrap();
+    decoder.flush();
+    let mut times = Vec::new();
+    loop {
+        match decoder.receive() {
+            Ok(Some(frame)) => times.push(frame.pts_us()),
+            Ok(None) => decoder.send(demuxer.read().unwrap().as_ref()).unwrap(),
+            Err(MediaError::Eof) => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(times.len(), 1, "{times:?}");
+    assert_at("the last picture", times[0].expect("its time"), 2_000_000);
+}
+
+/// A file cut out of a longer one can start with pictures that need a key frame before them: before
+/// its first key frame a seek lands on that one, not on an error (#323).
+#[test]
+fn a_seek_before_the_first_key_frame_lands_on_it() {
+    for at in [0, 300_000, 700_000] {
+        let mut demuxer = open("frame-numbers-cut.avi");
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        demuxer.seek(stream, at).unwrap();
+        assert!(next_packet(&mut demuxer, stream).0, "not a key frame");
+        demuxer.seek(stream, at).unwrap();
+        let times = pictures(demuxer);
+        assert_eq!(times.len(), 120, "from {at} on");
+        assert_at(&format!("from {at} on"), times[0], 500_000);
     }
 }

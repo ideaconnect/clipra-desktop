@@ -160,7 +160,8 @@ pub struct VideoDecoder {
     skip_through: Option<i64>,
     /// When the last frame put out ends (the stream's time base), when known: a program stream
     /// gives a time only to the first picture that starts in a packet, and the next ones follow
-    /// it (#306).
+    /// it (#306). Until a frame is out, after opening or a flush, the decoding time of the
+    /// first packet sent (#323).
     next_pts: Option<i64>,
 }
 
@@ -397,6 +398,15 @@ impl VideoDecoder {
 
     /// Sends a packet, or `None` to drain the decoder at the end of the stream.
     pub fn send(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
+        // Should the first picture from here have no time, as the last one of an AVI, it shows
+        // when its packet is decoded (#323).
+        if self.next_pts.is_none()
+            && let Some(packet) = packet
+        {
+            // SAFETY: ptr is a valid packet for the packet's life.
+            let dts = unsafe { (*packet.ptr).dts };
+            self.next_pts = (dts != sys::AV_NOPTS_VALUE).then_some(dts);
+        }
         if !self.replay.is_empty() {
             // After a fallback: behind the packets the software decoder hasn't taken yet.
             self.replay
