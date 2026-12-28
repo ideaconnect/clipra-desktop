@@ -27,7 +27,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
 use clipra_gpu::SharedDevice;
-use clipra_media::{Demuxer, Frame, HwDevice, MediaError, Packet, VideoDecoder};
+use clipra_media::{Demuxer, Frame, HwDevice, MediaError, VideoDecoder};
 
 use crate::source::{Command, Shared};
 use crate::video_import::{FrameImporter, GpuFrame};
@@ -91,9 +91,6 @@ impl Kept {
     }
 }
 
-/// How far before a time a seek may go to find the key frame at or before it.
-const SEEK_BACK_US: i64 = 10_000_000;
-
 /// What one pass over a stretch of the file gave.
 enum Pass {
     /// The frames at or before the time, oldest first (the file's first frame when none is).
@@ -102,6 +99,13 @@ enum Pass {
     Nothing,
     /// A seek or a stop came meanwhile.
     Interrupted,
+}
+
+/// Where to start next, when decoding from `from` gave nothing up to the time asked for and the
+/// first picture from there shows at `shows`: twice that far before `from`, by at least 200 ms,
+/// as reading forwards goes back.
+fn further_back(from: i64, shows: i64) -> i64 {
+    (from - (2 * (shows - from)).max(200_000)).max(0)
 }
 
 /// The decode thread of a source reading its file back to front.
@@ -206,18 +210,11 @@ impl Reader<'_> {
     /// Decodes from the key frame at or before `target` up to the first frame after it, and
     /// keeps the last slots' worth of frames at or before it. `handed`: frames from after the
     /// target went out already, so a file that has nothing before them is played to its start.
+    /// While the first picture from there shows after the target, or none comes, it starts again
+    /// further back.
     fn pass(&mut self, target: i64, handed: bool, generation: u64) -> Result<Pass, MediaError> {
-        self.decoder.flush();
-        let (mut eof, key_us) = match self.seek_key(target)? {
-            Some((packet, key_us)) => {
-                self.decoder.send(Some(&packet))?;
-                (false, key_us)
-            }
-            None => {
-                self.decoder.send(None)?;
-                (true, i64::MIN)
-            }
-        };
+        let mut from = target;
+        let (mut eof, mut key_us) = self.start(from)?;
         let mut frames: VecDeque<GpuFrame> = VecDeque::new();
         loop {
             if !self.current(generation) {
@@ -239,13 +236,15 @@ impl Reader<'_> {
                     Ok(Some(f)) => f,
                     Ok(None) => break,
                     // At the end of the file the last frame kept holds.
-                    Err(MediaError::Eof) => {
-                        return Ok(if frames.is_empty() {
-                            Pass::Nothing
-                        } else {
-                            Pass::Kept(frames)
-                        });
+                    Err(MediaError::Eof) if !frames.is_empty() => return Ok(Pass::Kept(frames)),
+                    // No picture came at all: a file can end before the decoder has recovered
+                    // from its last key frame (#327). Go back further here too.
+                    Err(MediaError::Eof) if from > 0 => {
+                        from = further_back(from, target);
+                        (eof, key_us) = self.start(from)?;
+                        break;
                     }
+                    Err(MediaError::Eof) => return Ok(Pass::Nothing),
                     Err(e) => return Err(e),
                 };
                 self.shared.0.lock().unwrap().decoded += 1;
@@ -259,6 +258,15 @@ impl Reader<'_> {
                 if time > target {
                     if !frames.is_empty() {
                         return Ok(Pass::Kept(frames));
+                    }
+                    // The pictures due come from an earlier key frame: a file can list a key
+                    // frame by when it is decoded, which is before it shows (#323), and a decoder
+                    // holds back what it has not recovered yet (#327). Go back further, as
+                    // reading forwards does.
+                    if from > 0 {
+                        from = further_back(from, time);
+                        (eof, key_us) = self.start(from)?;
+                        break;
                     }
                     if handed {
                         return Ok(Pass::Nothing);
@@ -277,31 +285,25 @@ impl Reader<'_> {
         }
     }
 
-    /// Seeks to the key frame at or before `target` and reads its packet, with its time; `None`
-    /// past the file's end. A time a little before a key frame can land on it, rounded to the
-    /// stream's time base, so a seek that comes out after the target goes back further, up to
-    /// the file's start.
-    fn seek_key(&mut self, target: i64) -> Result<Option<(Packet, i64)>, MediaError> {
-        let mut back = 0i64;
+    /// Starts decoding at the key frame at or before `from`, or the file's first one. Gives
+    /// whether the file ends before a packet comes from there, and when that packet shows
+    /// (`i64::MIN` when the file doesn't say).
+    fn start(&mut self, from: i64) -> Result<(bool, i64), MediaError> {
+        self.decoder.flush();
+        self.demuxer.seek(self.stream, from.max(0))?;
         loop {
-            let at = (target - back).max(0);
-            // Before the file's first key frame, some files refuse to seek; their start is
-            // there.
-            if self.demuxer.seek(self.stream, at).is_err() {
-                self.demuxer.seek(self.stream, 0)?;
-            }
-            let packet = loop {
-                match self.demuxer.read()? {
-                    Some(p) if p.stream_index() == self.stream => break p,
-                    Some(_) => continue,
-                    None => return Ok(None),
+            match self.demuxer.read()? {
+                Some(packet) if packet.stream_index() == self.stream => {
+                    self.decoder.send(Some(&packet))?;
+                    let key_us = self.demuxer.packet_time_us(&packet);
+                    return Ok((false, key_us.unwrap_or(i64::MIN)));
                 }
-            };
-            let key_us = self.demuxer.packet_time_us(&packet).unwrap_or(i64::MIN);
-            if key_us <= target || at == 0 || back > SEEK_BACK_US {
-                return Ok(Some((packet, key_us)));
+                Some(_) => {}
+                None => {
+                    self.decoder.send(None)?;
+                    return Ok((true, i64::MIN));
+                }
             }
-            back = if back == 0 { 1_000 } else { back * 4 };
         }
     }
 
