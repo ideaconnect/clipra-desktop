@@ -2441,6 +2441,36 @@ fn none_in_the_text_inspector_leaves_a_chip_its_keyboard() {
     assert_eq!(focused_label(&app), "Typewriter");
 }
 
+/// With several clips selected, the tabbed inspector and the Text inspector each say how many,
+/// once, and say nothing of it with one (#261, #314).
+#[test]
+fn both_inspectors_say_how_many_clips_are_selected() {
+    let (app, _) = window();
+    editor_sample(&app);
+    let notes = |count: &str| {
+        let note =
+            format!("{count} selected. A change here goes to each of them that has the setting.");
+        ElementHandle::find_by_accessible_label(&app, &note).count()
+    };
+    for (inspector, name) in [
+        (LibraryInspector::None, "Inspector"),
+        (LibraryInspector::Text, "Text"),
+    ] {
+        app.global::<LibraryState>().set_inspector(inspector);
+        app.global::<InspectorState>().set_selected_count(1);
+        settle(&app);
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, name)
+                .any(|e| e.accessible_role() == Some(AccessibleRole::Groupbox)),
+            "{name} is shown"
+        );
+        assert_eq!(notes("1 clip"), 0, "{name}");
+        app.global::<InspectorState>().set_selected_count(5);
+        settle(&app);
+        assert_eq!(notes("5 clips"), 1, "{name}");
+    }
+}
+
 /// What a screen reader says about the controls whose state matters: toggles say whether they
 /// are on, tabs and choices which one is selected, sliders their value, clips their details.
 #[test]

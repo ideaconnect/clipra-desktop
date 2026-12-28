@@ -3,7 +3,9 @@
 
 mod inspector;
 
-pub(crate) use inspector::{animation_lengths, parse_number, with_animation_length};
+#[cfg(test)]
+pub(crate) use inspector::texts_of;
+pub(crate) use inspector::{animation_lengths, command, parse_number};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;

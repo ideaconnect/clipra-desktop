@@ -3,6 +3,10 @@
 //! Add text and the templates add text at the playhead; with a text clip selected, a template
 //! gives it its look, the effects change it, and the inspector edits its words, font,
 //! alignment, colours, size, weight and animations.
+//!
+//! With several clips selected (#314) a template, an effect or a change of look in the inspector
+//! goes to every selected text (`EditorVm::text_targets`) as one undo step, and In and Out go as
+//! in the Animate tab. The words and Save as template stay with the text shown.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -12,15 +16,14 @@ use std::time::Duration;
 use clipra_engine::tiles::{Tile, text_tile};
 use clipra_model::animations::Animations;
 use clipra_model::{
-    AddText, Animation, ApplyTextTemplate, Background, Clip, ClipType, SetAnimation, SetText,
-    TextAlign, TextColors, TextEffects, TextFonts, TextSpec, TextTemplate, TextTemplates,
-    random_id,
+    AddText, ApplyTextTemplate, Background, Clip, ClipType, EditCommand, SetText, TextAlign,
+    TextColors, TextEffects, TextFonts, TextSpec, TextTemplate, TextTemplates, random_id,
 };
 use slint::{Color, ComponentHandle, SharedString};
 
 use super::tenths;
 use crate::app::Ui;
-use crate::editor::{EditorVm, animation_lengths, update_rows, with_animation_length, with_editor};
+use crate::editor::{EditorVm, animation_lengths, command, update_rows, with_editor};
 use crate::tr::{locale, tr, trf};
 use crate::{LibraryState, TemplateView, TextClipView, TileView};
 
@@ -373,6 +376,86 @@ fn text_tiles(
     }
 }
 
+/// The commands that change the look of `targets` (the text shown first), each keeping its other
+/// values (#314). `draft`, the words being typed, goes into the text shown only. None for a text
+/// the change leaves as it is.
+fn look_commands(
+    targets: &[Clip],
+    draft: Option<&str>,
+    change: impl Fn(&Clip, &mut TextSpec),
+) -> Vec<Box<dyn EditCommand>> {
+    targets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, clip)| {
+            let old = clip.text.as_ref()?;
+            let mut spec = old.clone();
+            if let Some(words) = draft.filter(|_| i == 0) {
+                spec.text = words.to_string();
+            }
+            change(clip, &mut spec);
+            if spec == *old {
+                return None;
+            }
+            command(SetText::new(clip.id.clone(), spec))
+        })
+        .collect()
+}
+
+/// The next alignment of the text shown, for all of them.
+fn align_commands(targets: &[Clip], draft: Option<&str>) -> Vec<Box<dyn EditCommand>> {
+    let Some(shown) = targets.first().and_then(|c| c.text.as_ref()) else {
+        return Vec::new();
+    };
+    let align = match shown.align {
+        TextAlign::Start => TextAlign::Center,
+        TextAlign::Center => TextAlign::End,
+        TextAlign::End => TextAlign::Start,
+    };
+    look_commands(targets, draft, |_, s| s.align = align)
+}
+
+/// A card colour makes a title a card (`SetText`), so one picked on a card goes to the cards
+/// only; picked on a title it makes cards of them all. No card goes to all.
+fn card_color_commands(
+    targets: &[Clip],
+    draft: Option<&str>,
+    color: Option<i64>,
+) -> Vec<Box<dyn EditCommand>> {
+    let title_shown = targets.first().is_some_and(|c| c.r#type == ClipType::Text);
+    look_commands(targets, draft, |clip, s| {
+        if color.is_none() || title_shown || clip.r#type == ClipType::TextCard {
+            s.background = color;
+        }
+    })
+}
+
+/// `changes`, after the words being typed have gone into the text shown, so that both are one
+/// undo step.
+fn with_words(
+    targets: &[Clip],
+    draft: Option<&str>,
+    changes: Vec<Box<dyn EditCommand>>,
+) -> Vec<Box<dyn EditCommand>> {
+    let mut commands = look_commands(targets, draft, |_, _| {});
+    commands.extend(changes);
+    commands
+}
+
+/// `template` for every text in `targets`, each keeping its words and its kind. The words being
+/// typed go into the text shown first, so the template keeps them.
+fn template_commands(
+    targets: &[Clip],
+    draft: Option<&str>,
+    template: &TextTemplate,
+) -> Vec<Box<dyn EditCommand>> {
+    let templates = targets
+        .iter()
+        .filter_map(|c| command(ApplyTextTemplate::new(c.id.clone(), template.clone())))
+        .collect();
+    with_words(targets, draft, templates)
+}
+
 impl EditorVm {
     /// The selected clip if it is text (a text card or text over the video).
     fn text_clip(&self) -> Option<Clip> {
@@ -550,40 +633,40 @@ impl EditorVm {
         }
     }
 
-    /// Changes the selected text's look, with the words typed into it (mobile `setSpec`).
-    fn set_spec(&mut self, ui: &Rc<Ui>, change: impl FnOnce(&mut TextSpec)) {
-        let Some(clip) = self.text_clip() else { return };
-        let Some(old) = clip.text.clone() else { return };
-        let mut spec = old.clone();
-        if let Some(draft) = self.library.text.words.draft_of(&clip.id) {
-            spec.text = draft.to_string();
+    /// Makes what `commands` gives for the selected texts (the one shown first) and the words
+    /// being typed into the one shown, as one undo step. When it is refused (a text on a locked
+    /// layer), those words still land in their clip, as they would have a moment later. Whether
+    /// the change was made.
+    fn edit_texts(
+        &mut self,
+        ui: &Rc<Ui>,
+        commands: impl FnOnce(&[Clip], Option<&str>) -> Vec<Box<dyn EditCommand>>,
+    ) -> bool {
+        let targets = self.text_targets();
+        let Some(shown) = targets.first() else {
+            return false;
+        };
+        let commands = commands(&targets, self.library.text.words.draft_of(&shown.id));
+        let typed = self.library.text.words.commit();
+        let made = self.edit_all(ui, commands);
+        if !made && let Some((id, words)) = typed {
+            self.set_words(ui, &id, &words);
         }
-        self.library.text.words.commit();
-        change(&mut spec);
-        if spec != old {
-            self.edit(ui, SetText::new(clip.id, spec));
-        }
+        made
     }
 
-    fn set_text_animation(&mut self, ui: &Rc<Ui>, change: impl FnOnce(&mut Animation)) {
-        let Some(clip) = self.text_clip() else { return };
-        let mut animation = clip.animation.clone().unwrap_or_default();
-        change(&mut animation);
-        if clip.animation.clone().unwrap_or_default() != animation {
-            let animation = (!animation.is_empty()).then_some(animation);
-            self.edit(ui, SetAnimation::new(clip.id, animation));
-        }
+    /// Changes the look of every selected text, with the words typed into the one shown (mobile
+    /// `setSpec`).
+    fn set_spec(&mut self, ui: &Rc<Ui>, change: impl Fn(&mut TextSpec)) {
+        self.edit_texts(ui, |targets, draft| {
+            look_commands(targets, draft, |_, spec| change(spec))
+        });
     }
 
-    /// A length typed for the animation in, or out (`out`); a typo puts the length back.
-    fn text_animation_length(&mut self, ui: &Rc<Ui>, out: bool, text: &str) {
-        let Some(clip) = self.text_clip() else { return };
-        match with_animation_length(&clip, out, text) {
-            Some(animation) if Some(&animation) != clip.animation.as_ref() => {
-                self.edit(ui, SetAnimation::new(clip.id, Some(animation)));
-            }
-            _ => self.refresh_library(ui),
-        }
+    fn set_card_color(&mut self, ui: &Rc<Ui>, color: Option<i64>) {
+        self.edit_texts(ui, |targets, draft| {
+            card_color_commands(targets, draft, color)
+        });
     }
 
     /// Adds `words` in `template`'s look at the playhead and selects it.
@@ -603,7 +686,8 @@ impl EditorVm {
         self.add_text_as(ui, &tr("Your text"), title);
     }
 
-    /// A template: given to the selected text, keeping its words, or new text in its look.
+    /// A template: given to every selected text, each keeping its words, or new text in its
+    /// look.
     fn template_clicked(&mut self, ui: &Rc<Ui>, index: i32) {
         let templates = self
             .library
@@ -612,11 +696,12 @@ impl EditorVm {
         let Some(template) = usize::try_from(index).ok().and_then(|i| templates.get(i)) else {
             return;
         };
-        match self.text_clip() {
-            Some(clip) => {
-                self.edit(ui, ApplyTextTemplate::new(clip.id, template.clone()));
-            }
-            None => self.add_text_as(ui, &sample(template), template),
+        if self.text_clip().is_some() {
+            self.edit_texts(ui, |targets, draft| {
+                template_commands(targets, draft, template)
+            });
+        } else {
+            self.add_text_as(ui, &sample(template), template);
         }
     }
 
@@ -657,28 +742,17 @@ impl EditorVm {
             Ok(0) | Err(_) => None,
             Ok(i) => TextEffects::ALL.get(i - 1).map(|e| e.to_string()),
         };
-        self.set_spec(ui, |s| s.effect = effect);
+        self.set_spec(ui, |s| s.effect = effect.clone());
     }
 
     fn custom_color(&mut self, ui: &Rc<Ui>, card: bool, hue: f32, shade: f32) {
         let color = hsv_to_argb(hue, 0.85, shade);
-        self.set_spec(ui, |s| {
-            if card {
-                s.background = Some(color);
-            } else {
-                s.color = color;
-            }
-        });
+        if card {
+            self.set_card_color(ui, Some(color));
+        } else {
+            self.set_spec(ui, |s| s.color = color);
+        }
     }
-}
-
-/// The animation picked in a row of None and `choices`.
-fn animation_at(choices: &[&str], index: i32) -> Option<String> {
-    usize::try_from(index)
-        .ok()
-        .filter(|&i| i > 0)
-        .and_then(|i| choices.get(i - 1))
-        .map(|a| a.to_string())
 }
 
 pub(super) fn bind(s: &LibraryState<'_>) {
@@ -697,13 +771,7 @@ pub(super) fn bind(s: &LibraryState<'_>) {
     });
     s.on_align_clicked(|| {
         with_editor(|e, ui| {
-            e.set_spec(ui, |s| {
-                s.align = match s.align {
-                    TextAlign::Start => TextAlign::Center,
-                    TextAlign::Center => TextAlign::End,
-                    TextAlign::End => TextAlign::Start,
-                }
-            })
+            e.edit_texts(ui, align_commands);
         })
     });
     s.on_weight_picked(|i| {
@@ -721,7 +789,7 @@ pub(super) fn bind(s: &LibraryState<'_>) {
             let color = usize::try_from(i)
                 .ok()
                 .and_then(|i| TextColors::PALETTE.get(i));
-            e.set_spec(ui, |s| s.background = color.copied());
+            e.set_card_color(ui, color.copied());
         })
     });
     s.on_text_color_picked(|i| {
@@ -737,24 +805,37 @@ pub(super) fn bind(s: &LibraryState<'_>) {
     s.on_custom_color_picked(|card, hue, shade| {
         with_editor(|e, ui| e.custom_color(ui, card, hue, shade));
     });
+    // Rows 0 and 1 of the Animate tab, whose text choices these chips show.
     s.on_enter_picked(|i| {
         with_editor(|e, ui| {
-            e.set_text_animation(ui, |a| a.enter = animation_at(&Animations::TEXT_IN, i));
+            let picked = e.choice_picked(0, i);
+            e.edit_texts(ui, |targets, draft| with_words(targets, draft, picked));
         })
     });
     s.on_exit_picked(|i| {
         with_editor(|e, ui| {
-            e.set_text_animation(ui, |a| a.exit = animation_at(&Animations::TEXT_OUT, i));
+            let picked = e.choice_picked(1, i);
+            e.edit_texts(ui, |targets, draft| with_words(targets, draft, picked));
         })
     });
     s.on_animation_length_edited(|out, text| {
-        with_editor(|e, ui| e.text_animation_length(ui, out, &text));
+        with_editor(|e, ui| {
+            let typed = e.length_typed(out, &text);
+            // A typo puts the length back.
+            if !e.edit_texts(ui, |targets, draft| with_words(targets, draft, typed)) {
+                e.refresh_library(ui);
+            }
+        });
     });
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::editor::texts_of;
+    use clipra_model::{AllOf, Animation, EditHistory, Layer, Project, Reason, SetAnimation};
 
     /// Mobile `TextPanelsTest.undoneWordsStayUndone`: typed words are committed once typing
     /// stops; undo puts the old words back, the draft takes them, and leaving keeps the undo.
@@ -885,10 +966,243 @@ mod tests {
         let effect = effect_tile_look(&title.spec, Some("neon"));
         assert_eq!(effect.text, "Aa");
         assert_eq!(effect.effect.as_deref(), Some("neon"));
-        assert_eq!(
-            animation_at(&Animations::TEXT_IN, 1).as_deref(),
-            Some("typewriter")
+    }
+
+    fn title(id: &str, words: &str) -> Clip {
+        let mut clip = Clip::new(id, ClipType::Text, 0, 3_000_000);
+        clip.text = Some(TextSpec::new(words));
+        clip
+    }
+
+    fn card(id: &str, words: &str) -> Clip {
+        let mut clip = title(id, words);
+        clip.r#type = ClipType::TextCard;
+        clip.text.as_mut().unwrap().background = Some(TextColors::BLACK);
+        clip
+    }
+
+    /// A project with each of `layers`' clips one after another.
+    fn project_of(layers: Vec<Vec<Clip>>) -> Project {
+        let mut project = Project::new("p", "Titles");
+        project.layers = layers
+            .into_iter()
+            .enumerate()
+            .map(|(l, clips)| {
+                let mut layer = Layer::new(format!("L{}", l + 1));
+                layer.clips = clips
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, mut clip)| {
+                        clip.start_us = i as i64 * clip.duration_us;
+                        Arc::new(clip)
+                    })
+                    .collect();
+                layer
+            })
+            .collect();
+        project
+    }
+
+    /// The texts a change goes to with `selection` selected, its first one shown.
+    fn targets(project: &Project, selection: &[&str]) -> Vec<Clip> {
+        let selection: Vec<String> = selection.iter().map(|s| s.to_string()).collect();
+        let shown = project.find_clip(&selection[0]).unwrap().1.clone();
+        texts_of(project, shown, &selection)
+    }
+
+    fn clip_of<'p>(project: &'p Project, id: &str) -> &'p Clip {
+        project.find_clip(id).unwrap().1
+    }
+
+    fn spec_of(project: &Project, id: &str) -> TextSpec {
+        clip_of(project, id).text.clone().unwrap()
+    }
+
+    /// `commands` applied as the editor applies them (`edit_all`), checked to be one undo step:
+    /// the edited project.
+    fn one_step(project: &Project, commands: Vec<Box<dyn EditCommand>>) -> Project {
+        let mut history = EditHistory::new(project.clone());
+        history.apply(AllOf::new(commands)).unwrap();
+        let edited = Project::clone(history.project());
+        history.undo();
+        assert_eq!(**history.project(), *project, "undo gives the project back");
+        assert!(!history.can_undo(), "one undo step");
+        edited
+    }
+
+    /// #314: a font picked for two titles changes their font and nothing else.
+    #[test]
+    fn a_font_goes_to_every_selected_text_and_keeps_the_rest() {
+        let mut first = title("a", "Lisbon");
+        let spec = first.text.as_mut().unwrap();
+        (spec.size, spec.color) = (0.05, TextColors::BLUE);
+        let mut second = title("b", "Porto");
+        let spec = second.text.as_mut().unwrap();
+        (spec.size, spec.color) = (0.12, TextColors::YELLOW);
+        let photo = Clip::new("stamp", ClipType::Photo, 0, 3_000_000);
+        let project = project_of(vec![vec![first, photo, second]]);
+        let targets = targets(&project, &["a", "stamp", "b"]);
+        let font = TextFonts::GEIST_MONO;
+        let commands = look_commands(&targets, None, |_, s| s.font = font.into());
+        let edited = one_step(&project, commands);
+        for id in ["a", "b"] {
+            let expected = TextSpec {
+                font: font.into(),
+                ..spec_of(&project, id)
+            };
+            assert_eq!(spec_of(&edited, id), expected, "{id}");
+        }
+        assert_eq!(clip_of(&edited, "stamp"), clip_of(&project, "stamp"));
+    }
+
+    /// #314: words being typed land in the text shown only, in the same undo step as a colour
+    /// for three texts.
+    #[test]
+    fn typed_words_stay_with_the_text_shown() {
+        let project = project_of(vec![vec![
+            title("a", "Lisbon"),
+            title("b", "Porto"),
+            card("c", "Sintra"),
+        ]]);
+        let mut words = Words::default();
+        words.follow(Some(("a", "Lisbon")));
+        words.typed("Lisboa");
+        let commands = look_commands(
+            &targets(&project, &["a", "b", "c"]),
+            words.draft_of("a"),
+            |_, s| s.color = TextColors::BLUE,
         );
-        assert_eq!(animation_at(&Animations::TEXT_OUT, 0), None);
+        let edited = one_step(&project, commands);
+        for (id, text) in [("a", "Lisboa"), ("b", "Porto"), ("c", "Sintra")] {
+            let spec = spec_of(&edited, id);
+            assert_eq!((spec.text.as_str(), spec.color), (text, TextColors::BLUE));
+        }
+    }
+
+    /// #314: words being typed are in the same undo step as an In or Out picked for several.
+    #[test]
+    fn typed_words_share_the_step_of_another_change() {
+        let project = project_of(vec![vec![title("a", "Lisbon"), title("b", "Porto")]]);
+        let fade = Animation {
+            exit: Some("fade".into()),
+            ..Animation::default()
+        };
+        let picked = ["a", "b"]
+            .iter()
+            .filter_map(|id| command(SetAnimation::new(*id, Some(fade.clone()))))
+            .collect();
+        let targets = targets(&project, &["a", "b"]);
+        let edited = one_step(&project, with_words(&targets, Some("Lisboa"), picked));
+        for (id, words) in [("a", "Lisboa"), ("b", "Porto")] {
+            assert_eq!(spec_of(&edited, id).text, words, "{id}");
+            assert_eq!(clip_of(&edited, id).animation, Some(fade.clone()), "{id}");
+        }
+    }
+
+    /// #314: every text takes the next alignment of the one shown, not its own next one.
+    #[test]
+    fn alignment_follows_the_text_shown() {
+        let aligned = |id: &str, align: TextAlign| {
+            let mut clip = title(id, id);
+            clip.text.as_mut().unwrap().align = align;
+            clip
+        };
+        let project = project_of(vec![vec![
+            aligned("a", TextAlign::Center),
+            aligned("b", TextAlign::Start),
+            aligned("c", TextAlign::End),
+        ]]);
+        let commands = align_commands(&targets(&project, &["a", "b", "c"]), None);
+        let mut history = EditHistory::new(project.clone());
+        history.apply(AllOf::new(commands)).unwrap();
+        for id in ["a", "b", "c"] {
+            assert_eq!(spec_of(history.project(), id).align, TextAlign::End, "{id}");
+        }
+    }
+
+    /// #314: a card colour is what makes a text a card, so one picked on a card goes to the
+    /// cards, one picked on a title makes cards of every text, and No card goes to all.
+    #[test]
+    fn a_card_colour_picked_on_a_card_leaves_titles_as_they_are() {
+        let project = project_of(vec![vec![
+            card("card", "Day one"),
+            title("title", "Lisbon"),
+            card("other", "Day two"),
+            title("end", "The end"),
+        ]]);
+        let kinds = |p: &Project| {
+            ["card", "title", "other", "end"].map(|id| {
+                let clip = clip_of(p, id);
+                (clip.r#type, spec_of(p, id).background)
+            })
+        };
+        let pick = |selection: &[&str], color: Option<i64>| {
+            let targets = targets(&project, selection);
+            one_step(&project, card_color_commands(&targets, None, color))
+        };
+        let blue = (ClipType::TextCard, Some(TextColors::BLUE));
+        let black = (ClipType::TextCard, Some(TextColors::BLACK));
+        let plain = (ClipType::Text, None);
+        let on_a_card = pick(&["card", "title", "other", "end"], Some(TextColors::BLUE));
+        assert_eq!(kinds(&on_a_card), [blue, plain, blue, plain]);
+        let on_a_title = pick(&["title", "card", "other", "end"], Some(TextColors::BLUE));
+        assert_eq!(kinds(&on_a_title), [blue, blue, blue, blue]);
+        let no_card = pick(&["card", "title", "other", "end"], None);
+        assert_eq!(kinds(&no_card), [plain, plain, plain, plain]);
+        assert_eq!(kinds(&project), [black, plain, black, plain]);
+    }
+
+    /// #314: a text on a locked layer refuses the whole change; one that has the value already
+    /// gets no command, as in the tabs.
+    #[test]
+    fn a_locked_text_refuses_the_whole_change() {
+        let mut project = project_of(vec![
+            vec![title("a", "Lisbon"), title("b", "Porto")],
+            vec![title("locked", "Sintra")],
+        ]);
+        project.layers[1].locked = true;
+        let targets = targets(&project, &["a", "b", "locked"]);
+        let colour = look_commands(&targets, None, |_, s| s.color = TextColors::BLUE);
+        let mut history = EditHistory::new(project.clone());
+        let refused = history.apply(AllOf::new(colour)).unwrap_err();
+        assert_eq!(refused.reason, Reason::LayerLocked);
+        assert_eq!(**history.project(), project);
+
+        let centred = look_commands(&targets, None, |_, s| s.align = TextAlign::Center);
+        assert!(centred.is_empty());
+    }
+
+    /// #314: a template goes to every selected text and not to a photo selected with them; each
+    /// text keeps its words and its kind, and the words being typed go into the one shown, in the
+    /// same undo step.
+    #[test]
+    fn a_template_goes_to_every_selected_text() {
+        let photo = Clip::new("stamp", ClipType::Photo, 0, 3_000_000);
+        let project = project_of(vec![vec![
+            card("a", "Day one"),
+            photo,
+            title("b", "Lisbon"),
+        ]]);
+        let lower = TextTemplates::built_in()
+            .iter()
+            .find(|t| t.id == "lower_third")
+            .unwrap();
+        let targets = targets(&project, &["a", "stamp", "b"]);
+        for (draft, words) in [(None, "Day one"), (Some("Day 1"), "Day 1")] {
+            let edited = one_step(&project, template_commands(&targets, draft, lower));
+            for (id, text, kind) in [
+                ("a", words, ClipType::TextCard),
+                ("b", "Lisbon", ClipType::Text),
+            ] {
+                let spec = spec_of(&edited, id);
+                assert_eq!(clip_of(&edited, id).r#type, kind, "{id}");
+                assert_eq!(spec.text, text, "{id}");
+                assert_eq!(
+                    (spec.font, spec.size, spec.color),
+                    (lower.spec.font.clone(), lower.spec.size, lower.spec.color),
+                    "{id}"
+                );
+            }
+        }
     }
 }
