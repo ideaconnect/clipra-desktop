@@ -1,0 +1,199 @@
+//! Every file's times start at 0, whatever its container counts from (#306), and a seek takes
+//! those times and lands on a key frame.
+//!
+//! `frame-numbers.mts` counts from 1.4 s, as every transport stream FFmpeg writes, and its sound
+//! starts 21 ms before its picture. `frame-numbers-wrap.mts` starts 1.3 s before the clock of
+//! transport streams begins again at 0, which FFmpeg gives as a start below 0, and its picture
+//! starts first. Both hold the picture of `golden/frame-numbers.mp4`: 180 frames, 60 a second,
+//! with a key frame every second and B-frames. `late-100s.mkv` and `bursts-from-100s.wma` start at
+//! 100 s, and `small-mpeg2.vob` is a program stream. Made with ffmpeg, from
+//! `golden/frame-numbers.mp4`, `media/bursts.wma` and `media/small-h264.mp4`:
+//!
+//! ```text
+//! ffmpeg -i frame-numbers.mp4 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
+//!     0.5*sin(2*PI*1000*t)\,0):s=48000:d=3" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 64k
+//!     -f mpegts frame-numbers.mts
+//! ffmpeg -i frame-numbers.mp4 -itsoffset 0.7 -f lavfi -i "aevalsrc=if(lt(mod(t\,0.5)\,0.03)\,
+//!     0.5*sin(2*PI*1000*t)\,0):s=48000:d=2.3" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 64k
+//!     -output_ts_offset 95441 -f mpegts frame-numbers-wrap.mts
+//! ffmpeg -i frame-numbers.mp4 -c:v copy -output_ts_offset 100 -t 3 -bitexact late-100s.mkv
+//! ffmpeg -i bursts.wma -c copy -output_ts_offset 100 -bitexact bursts-from-100s.wma
+//! ffmpeg -i small-h264.mp4 -vf scale=160:120 -c:v mpeg2video -g 15 -sc_threshold 1000000000 -bf 2
+//!     -q:v 2 -bitexact -f vob small-mpeg2.vob
+//! ```
+
+use std::path::PathBuf;
+
+use clipra_media::{AudioDecoder, Demuxer, MediaError, StreamKind, VideoDecoder};
+
+/// Each file, and when its picture and its sound start.
+const FILES: [(&str, i64, i64); 2] = [
+    ("frame-numbers.mts", 21_333, 0),
+    ("frame-numbers-wrap.mts", 0, 678_667),
+];
+
+fn open(name: &str) -> Demuxer {
+    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+    Demuxer::open(&media.join(name)).unwrap()
+}
+
+/// The times of a file's pictures, decoded from where `demuxer` is, in order.
+fn pictures(mut demuxer: Demuxer) -> Vec<i64> {
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
+    let mut times = Vec::new();
+    loop {
+        match decoder.receive() {
+            Ok(Some(frame)) => times.push(frame.pts_us().unwrap()),
+            Ok(None) => loop {
+                match demuxer.read().unwrap() {
+                    Some(packet) if packet.stream_index() != stream => {}
+                    packet => break decoder.send(packet.as_ref()).unwrap(),
+                }
+            },
+            Err(MediaError::Eof) => return times,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// When a file's first sound is heard.
+fn first_sound(mut demuxer: Demuxer) -> i64 {
+    let stream = demuxer.best_stream(StreamKind::Audio).unwrap();
+    let mut decoder = AudioDecoder::new(&demuxer, stream).unwrap();
+    loop {
+        if let Some(chunk) = decoder.receive().unwrap() {
+            return chunk.pts_us;
+        }
+        let packet = demuxer.read().unwrap().expect("a sound");
+        if packet.stream_index() == stream {
+            decoder.send(Some(&packet)).unwrap();
+        }
+    }
+}
+
+/// The next packet of `stream`: whether it is a key frame, and its time.
+fn next_packet(demuxer: &mut Demuxer, stream: usize) -> (bool, Option<i64>) {
+    loop {
+        let packet = demuxer.read().unwrap().expect("a packet");
+        if packet.stream_index() == stream {
+            return (packet.is_key(), demuxer.packet_time_us(&packet));
+        }
+    }
+}
+
+/// Asserts that a time is `want`, give or take the rounding of two clocks.
+fn assert_at(what: &str, got: i64, want: i64) {
+    assert!((got - want).abs() <= 2, "{what} at {got} us, not {want}");
+}
+
+#[test]
+fn the_times_start_at_0_and_the_sound_keeps_its_place() {
+    for (name, picture_us, sound_us) in FILES {
+        let times = pictures(open(name));
+        assert_eq!(times.len(), 180, "{name}");
+        for (k, &at) in times.iter().enumerate() {
+            let want = picture_us + k as i64 * 1_000_000 / 60;
+            assert_at(&format!("{name}: picture {k}"), at, want);
+        }
+        assert_at(
+            &format!("{name}: the sound"),
+            first_sound(open(name)),
+            sound_us,
+        );
+    }
+}
+
+/// A transport stream has no list of its key frames: a seek finds the one that shows at the time,
+/// so that decoding from there gives the picture due (#306).
+#[test]
+fn a_seek_lands_on_the_key_frame_before_the_time() {
+    for (name, picture_us, _) in FILES {
+        let mut demuxer = open(name);
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        // Backwards through the file, and from its end: nothing is left of the seek before.
+        for (at, key_s) in [
+            (2_950_000, 2),
+            (1_500_000, 1),
+            (1_030_000, 1),
+            (990_000, 0),
+            (0, 0),
+            (2_950_000, 2),
+        ] {
+            demuxer.seek(stream, at).unwrap();
+            let (key, key_us) = next_packet(&mut demuxer, stream);
+            assert!(key, "{name}: not a key frame after {at}");
+            assert_at(
+                &format!("{name}: the key frame for {at}"),
+                key_us.unwrap(),
+                picture_us + key_s * 1_000_000,
+            );
+        }
+        // The packets around 2.95 s are not given after a seek in the sound.
+        let sound = demuxer.best_stream(StreamKind::Audio).unwrap();
+        demuxer.seek(sound, 1_500_000).unwrap();
+        let sound_us = next_packet(&mut demuxer, sound).1.unwrap();
+        assert!(
+            (1_200_000..=1_500_000).contains(&sound_us),
+            "{name}: the sound from {sound_us} us on"
+        );
+        while demuxer.read().unwrap().is_some() {}
+        demuxer.seek(stream, 1_500_000).unwrap();
+        // Nothing of the key frame's group is missing.
+        assert_eq!(pictures(demuxer).len(), 120, "{name}: from 1 s on");
+    }
+}
+
+/// A program stream (`.mpg`, `.vob`) has no list of its key frames either, and its packets are not
+/// cut where its pictures are: one that starts in the middle of a packet has no time in the file,
+/// nor has the first one FFmpeg gives after a seek (#306).
+#[test]
+fn a_program_stream_shows_every_picture_at_its_time() {
+    // 30 pictures, 30 a second, with key frames at 0, 0.5 and, without a time, 0.93 s.
+    for (at, first) in [
+        (None, 0),
+        (Some(960_000), 15),
+        (Some(500_000), 15),
+        (Some(490_000), 0),
+        (Some(0), 0),
+    ] {
+        let mut demuxer = open("small-mpeg2.vob");
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        if let Some(at) = at {
+            demuxer.seek(stream, at).unwrap();
+            let (key, key_us) = next_packet(&mut demuxer, stream);
+            assert!(key, "not a key frame after {at}");
+            let want = first as i64 * 1_000_000 / 30;
+            assert_at(
+                &format!("the key frame for {at}"),
+                key_us.expect("its time"),
+                want,
+            );
+            demuxer.seek(stream, at).unwrap();
+        }
+        let times = pictures(demuxer);
+        assert_eq!(times.len(), 30 - first, "from {at:?} on: {times:?}");
+        for (k, &time) in times.iter().enumerate() {
+            let want = (first + k) as i64 * 1_000_000 / 30;
+            assert_at(&format!("from {at:?} on: picture {k}"), time, want);
+        }
+    }
+}
+
+/// Containers that say when they end, not how long they are, in files whose times start late.
+#[test]
+fn a_late_file_is_as_long_as_it_plays() {
+    for (name, length_us) in [
+        ("late-100s.mkv", 3_000_000),
+        ("bursts-from-5s.ogg", 2_000_000),
+        ("bursts-from-100s.wma", 2_042_000),
+        // These say how long they are.
+        ("frame-numbers.mts", 3_021_333),
+        ("frame-numbers-wrap.mts", 3_000_000),
+        ("small-h264.mp4", 1_000_000),
+    ] {
+        let got = open(name).length_us();
+        let off = got - length_us;
+        assert!(off.abs() <= 10_000, "{name} is {got} us long");
+    }
+}

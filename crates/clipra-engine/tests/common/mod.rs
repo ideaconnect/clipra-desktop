@@ -229,6 +229,16 @@ pub fn render_once(gpu: &'static Gpu, timeline: &RenderTimeline, time_us: i64) -
     Offscreen::new(gpu).render(timeline, time_us)
 }
 
+/// The number that the bars of `image`, a frame of `golden/frame-numbers.mp4`, say, read across
+/// its middle row; `bar` pixels a bit.
+pub fn number(image: &Image, bar: u32) -> i64 {
+    (0..8).fold(0, |value, bit| {
+        let x = bit * bar + bar / 2;
+        let level = image.data[((image.height / 2 * image.width + x) * 4) as usize];
+        value * 2 + i64::from(level > 128)
+    })
+}
+
 /// A timeline of `width` x `height` at 30 fps over black, `duration_us` long.
 pub fn timeline(
     width: i32,
