@@ -29,7 +29,7 @@ Standard output carries only the protocol; logs go to standard error.
 Each call runs where it can be seen:
 
 - **In the open Clipra window** when there is one. The window listens for agents on a socket of the user's (`$XDG_RUNTIME_DIR/clipra/control.sock`, mode 0600, or under `app/tech.idct.Clipra` in it for the Flatpak). The agent's edits appear in the timeline and the preview as they happen and go into the window's undo history; the user can watch, undo, and edit at the same time. The first Clipra window started takes the agents; a second one does not listen.
-- **Headless** when no window is open: the tools work on the same project library, with an undo history and autosave of their own, and draw frames and export on the GPU without a window.
+- **Headless** when no window is open: the tools work on the same project library, with an undo history and autosave of their own, and draw frames and export on the GPU without a window. Exporting a project that is only sound needs no GPU.
 
 The window takes precedence. When it opens while a project is open headless, that project is saved and closed headless (the call's answer says so), so a project is never edited in two places; `open_project` opens it in the window. While that project can't be saved (a full disk), it stays open headless with its edits and calls are answered with the save's error instead of going to the window, until a call finds it saved (#230). When the window closes, calls go on headless with no project open. `open_window` starts the window with the project open headless, and starts none while that project can't be saved. `clipra --mcp --headless` never uses or opens the window, for batch work. Jobs started without the window stay there: while the window is open, `jobs` lists them after the window's own, and `job_wait` and `job_cancel` reach them by their id.
 
@@ -61,6 +61,8 @@ A project is open in one place at a time, across every Clipra running: each hold
 | Output | `render_frame` (pictures of the project at given times), `export`, `jobs`, `job_wait`, `job_cancel`, `list_models`, `download_model` |
 
 Arguments are checked against each tool's schema before anything runs: a misspelt name is refused with the names the tool takes.
+
+`export` makes an MP4, or a 16-bit stereo WAV when the project is only sound: something is heard, and no video, photo, text or caption is on a layer that isn't hidden (after `detach_audio`, `unlink_clip` and `delete_clips` on the video, for example). `sound_rate` is the WAV's sample rate, 44100 or 48000. The picture's arguments (`resolution`, `frame_rate`, `codec`, `quality`, `mbps`, `captions`, `cover_us`) then change neither the file nor the project's settings, `Project` is the only extra saved, and the result gives `samples` in place of `frames`.
 
 ## Jobs
 
