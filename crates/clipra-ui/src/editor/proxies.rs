@@ -127,6 +127,10 @@ fn check_and_make(
     hw: Option<&clipra_media::HwDevice>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Outcome {
+    // Asked again here: another Clipra may have made it since the job was queued (#308).
+    if out.is_file() {
+        return Outcome::Made;
+    }
     let info = match Demuxer::open(source) {
         Ok(demuxer) => match demuxer.best_stream(StreamKind::Video) {
             Some(stream) => demuxer.stream_info(stream),
@@ -154,7 +158,32 @@ fn check_and_make(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use clipra_gpu::SharedDevice;
+
     use super::*;
+
+    /// Another Clipra can make the proxy between the question and the job (#308): it isn't made
+    /// again, and the original isn't even opened.
+    #[test]
+    fn a_proxy_that_is_there_by_now_is_not_made_again() {
+        let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+            Ok(gpu) => Arc::new(gpu),
+            Err(e) => return eprintln!("no GPU to test on: {e}"),
+        };
+        // Any file stands for the proxy; there is no original to make one from.
+        let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let outcome = check_and_make(
+            &there.with_file_name("gone.mp4"),
+            &there,
+            ProxyMode::Always,
+            &gpu,
+            None,
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(outcome, Outcome::Made));
+    }
 
     #[test]
     fn a_check_that_was_stopped_or_lost_its_file_is_not_a_try() {

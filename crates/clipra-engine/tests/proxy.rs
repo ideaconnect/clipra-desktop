@@ -1,16 +1,18 @@
 //! A proxy is a smaller H.264 copy with the same length, frame rate and sound.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 use clipra_engine::audio_mix::PreviewMixer;
+use clipra_engine::library::new_id;
 use clipra_engine::proxy::{ProxyMode, make_proxy, needs_proxy};
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_gpu::{SharedDevice, VideoCodecOps};
 use clipra_media::{
-    DecodeSupport, Demuxer, HwDevice, StreamKind, VaapiDecode, VideoCodecKind, VideoEncoder,
-    VideoEncoderConfig,
+    DecodeSupport, Demuxer, HwDevice, MediaError, StreamKind, VaapiDecode, VideoCodecKind,
+    VideoDecoder, VideoEncoder, VideoEncoderConfig,
 };
 
 fn media(name: &str) -> PathBuf {
@@ -19,9 +21,9 @@ fn media(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Makes the proxy of `source`, a 320x240 video at 30 fps, 120 px on the short side (the real ones
-/// are 1080p). `None`, with a message, only without a GPU or an H.264 encoder that opens.
-fn small_proxy(name: &str, source: &Path) -> Option<PathBuf> {
+/// The GPU and its video hardware to make proxies with. `None`, with a message, only without a
+/// GPU or an H.264 encoder that opens.
+fn proxy_maker() -> Option<(Arc<SharedDevice>, Option<HwDevice>)> {
     let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
         Ok(g) => Arc::new(g),
         Err(e) => {
@@ -42,11 +44,115 @@ fn small_proxy(name: &str, source: &Path) -> Option<PathBuf> {
         eprintln!("no H.264 encoder here: {e}");
         return None;
     }
+    Some((gpu, hw))
+}
+
+/// Makes the proxy of `source`, a 320x240 video at 30 fps, 120 px on the short side (the real ones
+/// are 1080p). `None` where no proxy can be made ([`proxy_maker`]).
+fn small_proxy(name: &str, source: &Path) -> Option<PathBuf> {
+    let (gpu, hw) = proxy_maker()?;
     let out = std::env::temp_dir().join(format!("clipra-proxy-{name}-{}.mp4", std::process::id()));
     let stop = AtomicBool::new(false);
     let encoder = make_proxy(&gpu, hw.as_ref(), source, &out, 120, &stop).unwrap();
     println!("proxy made with {encoder}");
     Some(out)
+}
+
+/// A new folder for one test.
+fn folder() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("clipra-proxy-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The names of the files in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// How many pictures `path` decodes to.
+fn pictures_in(path: &Path) -> usize {
+    let mut demuxer = Demuxer::open(path).unwrap();
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
+    let (mut count, mut eof) = (0, false);
+    loop {
+        if !eof {
+            match demuxer.read().unwrap() {
+                Some(p) if p.stream_index() == stream => decoder.send(Some(&p)).unwrap(),
+                Some(_) => continue,
+                None => {
+                    decoder.send(None).unwrap();
+                    eof = true;
+                }
+            }
+        }
+        match decoder.receive() {
+            Ok(Some(_)) => count += 1,
+            Ok(None) => {}
+            Err(MediaError::Eof) => return count,
+            Err(e) => panic!("{}: {e}", path.display()),
+        }
+    }
+}
+
+/// Two Clipra windows can make one media's proxy at once (#308), and neither spoils the other's.
+#[test]
+fn two_proxies_made_at_once_are_both_whole() {
+    let Some((gpu, hw)) = proxy_maker() else {
+        return;
+    };
+    let source = media("small-h264.mp4");
+    let dir = folder();
+    let out = dir.join("proxy.mp4");
+    let stop = AtomicBool::new(false);
+    let both = Barrier::new(2);
+    std::thread::scope(|s| {
+        let make = || {
+            both.wait();
+            make_proxy(&gpu, hw.as_ref(), &source, &out, 120, &stop)
+        };
+        let other = s.spawn(make);
+        make().unwrap();
+        other.join().unwrap().unwrap();
+    });
+    assert_eq!(pictures_in(&out), pictures_in(&source));
+    assert_eq!(names(&dir), ["proxy.mp4"]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A proxy stopped while another one of the same media is made takes only its own file (#308).
+#[test]
+fn a_stopped_proxy_leaves_the_one_being_made() {
+    let Some((gpu, hw)) = proxy_maker() else {
+        return;
+    };
+    let source = media("small-h264.mp4");
+    let dir = folder();
+    let out = dir.join("proxy.mp4");
+    let (go, stopped) = (AtomicBool::new(false), AtomicBool::new(true));
+    std::thread::scope(|s| {
+        let first = s.spawn(|| make_proxy(&gpu, hw.as_ref(), &source, &out, 120, &go));
+        // Under way once its file is there.
+        let since = Instant::now();
+        while names(&dir).is_empty() {
+            assert!(
+                since.elapsed() < Duration::from_secs(30),
+                "no proxy started"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(make_proxy(&gpu, hw.as_ref(), &source, &out, 120, &stopped).is_err());
+        first.join().unwrap().unwrap();
+    });
+    assert_eq!(pictures_in(&out), pictures_in(&source));
+    assert_eq!(names(&dir), ["proxy.mp4"]);
+    std::fs::remove_dir_all(dir).ok();
 }
 
 /// Sound that starts after its file's picture does so in the proxy too, which the preview plays

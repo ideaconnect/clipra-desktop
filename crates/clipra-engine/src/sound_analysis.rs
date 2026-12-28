@@ -16,6 +16,7 @@ use clipra_model::{Clip, ClipType, MediaAsset, Project};
 use crate::cache::{MediaCache, remove_old};
 use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
+use crate::partial_file::PartialFile;
 use crate::sound_reader::SoundReader;
 
 /// Decodes the sound of `path` from `from_us` to `to_us` (media time; `None` for the end) and
@@ -140,11 +141,9 @@ pub fn loudness(path: &Path, from_us: i64, to_us: i64) -> Result<Option<(f32, f3
 }
 
 fn write(file: &Path, text: &str) -> Result<(), MediaError> {
-    std::fs::create_dir_all(file.parent().expect("a cache folder"))?;
-    let mut part = file.as_os_str().to_owned();
-    part.push(".part");
-    std::fs::write(&part, text)?;
-    std::fs::rename(&part, file)?;
+    let part = PartialFile::beside(file)?;
+    std::fs::write(part.path(), text)?;
+    part.keep()?;
     Ok(())
 }
 

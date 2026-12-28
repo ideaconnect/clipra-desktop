@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use clipra_gpu::nv12::{Primaries, Transfer};
 use clipra_media::{
@@ -16,6 +17,7 @@ use clipra_media::{
 };
 use clipra_model::{HdrSignal, HdrTransfer, MediaKind, ToneMapping, VoiceCleanup, VoiceEngine};
 
+use crate::partial_file::{ENDINGS, PartialFile};
 use crate::sound_reader::SoundReader;
 use crate::video_import::yuv_color;
 
@@ -226,6 +228,33 @@ impl MediaCache {
         walk(&self.root)
     }
 
+    /// Deletes what a crash left (#308): the unfinished files ([`ENDINGS`]) last written more
+    /// than a day ago. A younger one may be another Clipra's, being made now.
+    pub fn remove_unfinished(&self) {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        fn walk(dir: &Path) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    walk(&entry.path());
+                    continue;
+                }
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if !ENDINGS.iter().any(|ending| name.ends_with(ending)) {
+                    continue;
+                }
+                let written = entry.metadata().and_then(|m| m.modified());
+                if written.is_ok_and(|t| t.elapsed().is_ok_and(|age| age > DAY)) {
+                    remove_old(&entry.path());
+                }
+            }
+        }
+        walk(&self.root);
+    }
+
     /// Settings, Storage, "Clear proxies and caches": everything goes; it is rebuilt on demand.
     pub fn clear(&self) -> std::io::Result<()> {
         if self.root.exists() {
@@ -246,7 +275,6 @@ pub fn engine_name(engine: VoiceEngine) -> &'static str {
 
 /// Writes `pixels` as a JPEG at `path`, through a temporary file.
 fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaError> {
-    std::fs::create_dir_all(path.parent().expect("a cache folder"))?;
     let rgb: Vec<u8> = image
         .pixels
         .as_chunks::<4>()
@@ -254,8 +282,8 @@ fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaE
         .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
-    let tmp = path.with_extension("tmp");
-    let file = std::fs::File::create(&tmp)?;
+    let part = PartialFile::beside(path)?;
+    let file = std::fs::File::create(part.path())?;
     let mut encoder =
         image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 85);
     encoder
@@ -267,7 +295,7 @@ fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaE
         )
         .map_err(|e| MediaError::Unsupported(e.to_string()))?;
     drop(encoder);
-    std::fs::rename(&tmp, path)?;
+    part.keep()?;
     Ok(())
 }
 
@@ -557,8 +585,9 @@ fn waveform_into(
     if count > 0 {
         peaks.push((peak.min(1.0) * 255.0).round() as u8);
     }
-    std::fs::create_dir_all(out.parent().expect("a cache folder"))?;
-    std::fs::write(out, &peaks)?;
+    let part = PartialFile::beside(out)?;
+    std::fs::write(part.path(), &peaks)?;
+    part.keep()?;
     if let Some(old) = old {
         remove_old(old);
     }
@@ -567,12 +596,63 @@ fn waveform_into(
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     fn media(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/media")
             .join(name)
+    }
+
+    /// What a crash left goes at a later start, after a day (#308).
+    #[test]
+    fn unfinished_files_older_than_a_day_are_removed() {
+        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        // Nothing to do before the cache is there.
+        cache.remove_unfinished();
+
+        let file = |path: PathBuf, age: Duration| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+            path
+        };
+        let named = |target: PathBuf, ending: &str| {
+            let part = PartialFile::with_ending(&target, ending).unwrap();
+            part.path().to_path_buf()
+        };
+        let day = Duration::from_secs(24 * 60 * 60);
+        let gone = [
+            // As 1.1.0 and older named them, one per ending...
+            file(root.join("voice/m.wav.part"), 2 * day),
+            file(root.join("reversed/m-0-1.wav.forward.pcm"), 2 * day),
+            file(root.join("proxies/m.part.mp4"), 2 * day),
+            file(root.join("filmstrips/m/0-2.tmp"), 2 * day),
+            // ...and as they are named now.
+            file(named(cache.proxy("m"), ".part"), 2 * day),
+            file(
+                named(cache.reversed_sound("m", 0, 1), ".forward.pcm"),
+                2 * day,
+            ),
+        ];
+        let minute = Duration::from_secs(60);
+        let kept = [
+            file(cache.proxy("m"), 400 * day),
+            file(cache.thumbnail("m"), 400 * day),
+            // Another Clipra may be writing it now.
+            file(named(cache.proxy("n"), ".part"), minute),
+        ];
+        cache.remove_unfinished();
+        for path in gone {
+            assert!(!path.exists(), "{} stayed", path.display());
+        }
+        for path in kept {
+            assert!(path.exists(), "{} went", path.display());
+        }
+        cache.clear().unwrap();
     }
 
     #[test]

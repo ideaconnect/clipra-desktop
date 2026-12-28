@@ -32,6 +32,7 @@ use crate::cache::MediaCache;
 use crate::encode_frame::EncodeBridge;
 use crate::frame_builder::{clip_read, video_time_us};
 use crate::jobs::{Jobs, Priority};
+use crate::partial_file::PartialFile;
 use crate::player::{Compositor, FrameRequest};
 use crate::proxy::{PROXY_SHORT_SIDE, proxy_size};
 use crate::render::project_render::MediaResolver;
@@ -232,13 +233,6 @@ fn original_sound(asset: &MediaAsset, cache: &MediaCache) -> Option<PathBuf> {
         .or_else(|| Some(cache.proxy(&asset.id)).filter(|p| p.is_file()))
 }
 
-/// `path` with `suffix` after its whole name.
-fn beside(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    path.with_file_name(name)
-}
-
 /// Writes `source`'s sound from `from_us` to `to_us` to `out`, last sample first, as 16-bit PCM
 /// WAV, 48 kHz stereo. The samples go to a forward file first, then are copied back to front
 /// block by block, so a long clip never has to fit in memory. Where the sound track doesn't
@@ -251,20 +245,13 @@ pub fn reverse_sound(
     to_us: i64,
     out: &Path,
 ) -> Result<bool, MediaError> {
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir)?;
+    let forward = PartialFile::with_ending(out, ".forward.pcm")?;
+    let part = PartialFile::beside(out)?;
+    let made = write_reversed(source, (from_us, to_us), forward.path(), part.path())?;
+    if made {
+        part.keep()?;
     }
-    let forward = beside(out, ".forward.pcm");
-    let part = beside(out, ".part");
-    let made = write_reversed(source, (from_us, to_us), &forward, &part).and_then(|made| {
-        if made {
-            std::fs::rename(&part, out)?;
-        }
-        Ok(made)
-    });
-    std::fs::remove_file(&forward).ok();
-    std::fs::remove_file(&part).ok();
-    made
+    Ok(made)
 }
 
 fn write_reversed(
@@ -670,27 +657,19 @@ pub fn make_reversed_video(
         gop: fps,
     };
     let mut encoder = VideoEncoder::open(config, hw.map(|h| h.as_ref()))?;
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let partial = out.with_extension("part.mp4");
-    let written = write_copy(
+    let partial = PartialFile::beside(out)?;
+    write_copy(
         gpu,
         hw,
         importer,
         &timeline,
         &mut encoder,
-        &partial,
+        partial.path(),
         cancel,
         progress,
-    );
-    match written.and_then(|()| Ok(std::fs::rename(&partial, out)?)) {
-        Ok(()) => Ok(encoder.name),
-        Err(e) => {
-            std::fs::remove_file(&partial).ok();
-            Err(e)
-        }
-    }
+    )?;
+    partial.keep()?;
+    Ok(encoder.name)
 }
 
 #[allow(clippy::too_many_arguments)]

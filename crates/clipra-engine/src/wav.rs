@@ -3,10 +3,12 @@
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clipra_audio::{SampleSink, SampleSource};
 use clipra_media::{AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind};
+
+use crate::partial_file::PartialFile;
 
 const HEADER: usize = 44;
 const BUFFER: usize = 64 * 1024;
@@ -186,13 +188,6 @@ impl SampleSource for WavReader {
     }
 }
 
-/// `path` with `suffix` added to its file name ("a.wav" and ".part": "a.wav.part").
-pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 /// Decodes `from_us` to `to_us` (`None`: the end) of the sound in `source`, mixed down to mono,
 /// into `target` as WAV at 48 kHz (mobile `MonoAudio.write`). Gaps in the track stay silent, so
 /// time lines up with the media from `from_us`. `on_progress` gets 0 to 1 of `length_us` (the
@@ -215,8 +210,8 @@ pub fn write_mono(
     if from_us > 0 {
         demuxer.seek(stream, from_us)?;
     }
-    let part = with_suffix(target, ".part");
-    let mut writer = WavWriter::create(&part, SAMPLE_RATE)?;
+    let part = PartialFile::beside(target)?;
+    let mut writer = WavWriter::create(part.path(), SAMPLE_RATE)?;
     let rate = SAMPLE_RATE as i64;
     let span_us = to_us.unwrap_or(length_us) - from_us;
     let mut mono = Vec::new();
@@ -280,16 +275,18 @@ pub fn write_mono(
     let any = writer.frames() > 0;
     writer.finish()?;
     if !finished || !any {
-        std::fs::remove_file(&part).ok();
         return Ok(false);
     }
-    std::fs::rename(&part, target)?;
+    part.keep()?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::partial_file::tests::names_in;
     use crate::sound_reader::tests::{assert_whole, media};
 
     #[test]
@@ -362,7 +359,33 @@ mod tests {
             .fold(0f32, |p, s| p.max(s.abs()));
         // The sine of amplitude 1/8.
         assert!((peak - 0.125).abs() < 0.01, "{peak}");
-        assert!(!with_suffix(&target, ".part").exists());
+        assert_eq!(names_in(&dir), ["tone.wav"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Two Clipra windows can write one media's sound at once (#308): here the second starts and
+    /// ends while the first is writing.
+    #[test]
+    fn a_sound_written_while_another_writes_it_leaves_both_whole() {
+        let tone =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/tone-440-44k.m4a");
+        let dir = std::env::temp_dir().join(format!("clipra-mono-{}", crate::library::new_id()));
+        let write = |target: &Path, on_progress: &mut dyn FnMut(f32)| {
+            write_mono(&tone, 0, None, 1_000_000, target, on_progress, &|| false)
+        };
+        let alone = dir.join("alone.wav");
+        assert!(write(&alone, &mut |_| {}).unwrap());
+
+        let target = dir.join("tone.wav");
+        let mut second = None;
+        let first = write(&target, &mut |_| {
+            second.get_or_insert_with(|| write(&target, &mut |_| {}).unwrap());
+        });
+        assert_eq!(second, Some(true));
+        assert!(first.unwrap());
+        let (got, want) = (std::fs::read(&target), std::fs::read(&alone));
+        assert!(got.unwrap() == want.unwrap(), "not the sound made alone");
+        assert_eq!(names_in(&dir), ["alone.wav", "tone.wav"]);
         std::fs::remove_dir_all(dir).ok();
     }
 }
