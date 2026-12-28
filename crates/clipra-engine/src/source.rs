@@ -6,7 +6,8 @@
 //! before the time, dropping frames until it; those well before it that no other frame refers to
 //! are not decoded at all. A seek just ahead (a frame step, a short scrub forward) keeps the frames
 //! decoded and decodes on from them, without going back to the key frame. A seek that lands on a
-//! key frame showing after the time (B-frames) goes back to the key frame before it.
+//! key frame showing after the time (B-frames) goes back to the key frame before it, and so does a
+//! seek from which no picture comes: the file ends first (#345), or is damaged there (#325).
 //!
 //! A reversed clip (#22) reads its file one of two other ways ([`Playback`]): its media back to
 //! front, a stretch at a time ([`crate::backwards`]), or the copy of it laid out back to front
@@ -24,6 +25,7 @@ use clipra_gpu::SharedDevice;
 use clipra_media::{Demuxer, HwDevice, MediaError, StreamKind, VideoDecoder};
 
 pub use crate::backwards::Kept;
+use crate::backwards::further_back;
 use crate::video_import::{FrameImporter, GpuFrame};
 
 /// How many decoded frames wait ahead of the playhead.
@@ -31,6 +33,9 @@ const AHEAD: usize = 4;
 /// How far past the frames decoded a seek decodes on rather than going back to the key frame
 /// before it: at most this much decoding instead of up to a whole GOP.
 const DECODE_ON_US: i64 = 500_000;
+/// How far before the time asked for a seek looks for a picture, when none comes from where it
+/// landed: the export waits for this picture, so the search can't take the whole file (#325).
+const LOOK_BACK_US: i64 = 10_000_000;
 
 /// The frame times of a copy laid out back to front are whole microseconds of its own frame
 /// rate and its muxer's time scale, a few off the media's, which would miss a frame that the
@@ -73,6 +78,9 @@ pub(crate) struct Shared {
     pub(crate) generation: u64,
     pub(crate) ended: bool,
     pub(crate) error: Option<String>,
+    /// Why this seek ended without a picture, the file being damaged (#325). Unlike `error`, the
+    /// thread lives on, and the next seek clears it.
+    pub(crate) damaged: Option<String>,
     /// `Some` when the frames come in falling media time (a reversed clip): the frame shown is
     /// then the first that is not after the time asked for, give or take this much.
     pub(crate) falling: Option<i64>,
@@ -274,6 +282,7 @@ impl VideoSource {
             f.release_after(&self.gpu.queue);
         }
         s.ended = false;
+        s.damaged = None;
         let generation = s.generation;
         cv.notify_all();
         drop(s);
@@ -337,8 +346,11 @@ impl VideoSource {
         !s.frames.is_empty()
     }
 
+    /// Why decoding stopped, when it failed: for good, or until the next seek where the file is
+    /// damaged.
     pub fn error(&self) -> Option<String> {
-        self.shared.0.lock().unwrap().error.clone()
+        let s = self.shared.0.lock().unwrap();
+        s.error.clone().or_else(|| s.damaged.clone())
     }
 
     /// How many frames the decoder has put out, shown or not: what reading the file cost (the
@@ -467,12 +479,26 @@ fn decode_loop(
             let frame = match decoder.receive() {
                 Ok(Some(f)) => f,
                 Ok(None) => break,
-                Err(MediaError::Eof) => {
+                // The end of the file, or nothing there can be decoded.
+                Err(e @ (MediaError::Eof | MediaError::Damaged)) => {
+                    // No picture came from where the seek landed: look further back.
+                    if let Some(asked) = landing
+                        && let Some(t) = target
+                        && asked > (t - LOOK_BACK_US).max(0)
+                    {
+                        let back = further_back(asked, t).max(t - LOOK_BACK_US);
+                        demuxer.seek(stream, back)?;
+                        decoder.flush();
+                        landing = Some(back);
+                        eof = false;
+                        break;
+                    }
                     let (lock, cv) = &**shared;
                     let mut s = lock.lock().unwrap();
                     // The end of what an older seek read says nothing of the newer one's.
                     if s.generation == generation {
                         s.ended = true;
+                        s.damaged = matches!(e, MediaError::Damaged).then(|| e.to_string());
                     }
                     drop(s);
                     cv.notify_all();
@@ -505,7 +531,7 @@ fn decode_loop(
                 && pts > t
                 && asked > 0
             {
-                let back = (asked - (2 * (pts - asked)).max(200_000)).max(0);
+                let back = further_back(asked, pts);
                 demuxer.seek(stream, back)?;
                 decoder.flush();
                 landing = Some(back);

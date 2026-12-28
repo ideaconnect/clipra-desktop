@@ -95,8 +95,9 @@ impl Kept {
 enum Pass {
     /// The frames at or before the time, oldest first (the file's first frame when none is).
     Kept(VecDeque<GpuFrame>),
-    /// Nothing comes before the frames handed on: the file is played back to its start.
-    Nothing,
+    /// Nothing to keep: the file is played back to its start (`None`), or no picture at or
+    /// before the time can be decoded, the file being damaged (why).
+    Nothing(Option<String>),
     /// A seek or a stop came meanwhile.
     Interrupted,
 }
@@ -104,7 +105,7 @@ enum Pass {
 /// Where to start next, when decoding from `from` gave nothing up to the time asked for and the
 /// first picture from there shows at `shows`: twice that far before `from`, by at least 200 ms,
 /// as reading forwards goes back.
-fn further_back(from: i64, shows: i64) -> i64 {
+pub(crate) fn further_back(from: i64, shows: i64) -> i64 {
     (from - (2 * (shows - from)).max(200_000)).max(0)
 }
 
@@ -176,11 +177,12 @@ pub(crate) fn decode(
                     next = Some((earliest - 1, true));
                 }
             }
-            Pass::Nothing => {
+            Pass::Nothing(damaged) => {
                 let (lock, cv) = &**shared;
                 let mut s = lock.lock().unwrap();
                 if s.generation == generation {
                     s.ended = true;
+                    s.damaged = damaged;
                     cv.notify_all();
                 }
             }
@@ -238,13 +240,16 @@ impl Reader<'_> {
                     // At the end of the file the last frame kept holds.
                     Err(MediaError::Eof) if !frames.is_empty() => return Ok(Pass::Kept(frames)),
                     // No picture came at all: a file can end before the decoder has recovered
-                    // from its last key frame (#327). Go back further here too.
-                    Err(MediaError::Eof) if from > 0 => {
+                    // from its last key frame (#327), or be damaged from here on (#325). Go back
+                    // further here too, as far as it takes: the clip plays that way anyway.
+                    Err(MediaError::Eof | MediaError::Damaged) if from > 0 => {
                         from = further_back(from, target);
                         (eof, key_us) = self.start(from)?;
                         break;
                     }
-                    Err(MediaError::Eof) => return Ok(Pass::Nothing),
+                    Err(MediaError::Eof) => return Ok(Pass::Nothing(None)),
+                    // Not the thread's end: a seek past the damage shows pictures.
+                    Err(e @ MediaError::Damaged) => return Ok(Pass::Nothing(Some(e.to_string()))),
                     Err(e) => return Err(e),
                 };
                 self.shared.0.lock().unwrap().decoded += 1;
@@ -269,7 +274,7 @@ impl Reader<'_> {
                         break;
                     }
                     if handed {
-                        return Ok(Pass::Nothing);
+                        return Ok(Pass::Nothing(None));
                     }
                     // Nothing of the file comes at or before the time: its first frame holds.
                     frames.push_back(self.keep(frame)?);

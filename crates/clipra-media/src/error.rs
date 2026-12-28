@@ -14,6 +14,9 @@ pub enum MediaError {
     Unsupported(String),
     #[error("end of stream")]
     Eof,
+    /// No picture of a video can be decoded: its packets are damaged (#325).
+    #[error("no picture can be decoded, the file is damaged")]
+    Damaged,
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
 }

@@ -8,7 +8,8 @@
 //! The same pictures in files where the key frame a seek finds can show after the time asked for
 //! (#323, #327): an AVI that ends with a key frame, one cut out 0.5 s in, and an MP4 with few
 //! whole key frames, whole and ended before the decoder has recovered from its last one. Two
-//! pictures of that MP4 from a recovery point on give a decoder nothing. Made with ffmpeg:
+//! pictures of that MP4 from a recovery point on give a decoder nothing. The same kind of MP4
+//! with 30 pictures a second takes going back more than once. Made with ffmpeg:
 //!
 //! ```text
 //! ffmpeg -r 60 -i frame-numbers.mp4 -c:v copy -bitexact -frames:v 121 frame-numbers.avi
@@ -21,6 +22,9 @@
 //!     -frames:v 161 frame-numbers-refresh-end.mp4
 //! ffmpeg -ss 1.04 -i frame-numbers-refresh.mp4 -c copy -bitexact -frames:v 2
 //!     frame-numbers-refresh-none.mp4
+//! ffmpeg -r 30 -i frame-numbers.mp4 -c:v libx264 -crf 12
+//!     -x264-params "keyint=30:intra-refresh=1:bframes=0" -pix_fmt yuv420p -bitexact
+//!     frame-numbers-refresh-30fps.mp4
 //! ```
 
 mod common;
@@ -215,6 +219,69 @@ fn a_reversed_clip_shows_the_picture_due_where_the_last_key_frame_gives_none() {
         let shown_us = reversed.frame_at(time_us).unwrap().pts_us.unwrap();
         let got = (shown_us * 60 + 500_000) / 1_000_000;
         assert_eq!(got, due(time_us, 0), "the picture at {time_us} us");
+    }
+}
+
+/// Read forwards, such a file takes going back too: sought, and opened at each place (#345).
+#[test]
+fn a_clip_shows_the_picture_due_where_the_last_key_frame_gives_none() {
+    let Some(gpu) = gpu() else { return };
+    let file = file("frame-numbers-refresh-end.mp4");
+    let assert_due = |how: &str, source: &VideoSource, time_us: i64| {
+        let ready = source.wait_for(time_us, Duration::from_secs(30));
+        assert!(
+            ready,
+            "{how}: nothing at {time_us} us, {:?}",
+            source.error()
+        );
+        let shown_us = source.frame_at(time_us).unwrap().pts_us.unwrap();
+        let got = (shown_us * 60 + 500_000) / 1_000_000;
+        assert_eq!(got, due(time_us, 0), "{how}: the picture at {time_us} us");
+    };
+    // Each in the middle of a picture, the last one first.
+    let times: Vec<i64> = (0..27).map(|k| 2_674_666 - k * 100_000).collect();
+    let sought = open(gpu, &file, Playback::Forwards, 0);
+    for &time_us in &times {
+        sought.seek(time_us);
+        assert_due("sought", &sought, time_us);
+    }
+    for &time_us in &times {
+        let opened = open(gpu, &file, Playback::Forwards, time_us);
+        assert_due("opened", &opened, time_us);
+    }
+}
+
+/// Going back once may not be far enough: a jump and reversed play go on until a picture comes
+/// (#325).
+#[test]
+fn a_clip_goes_back_as_far_as_it_takes() {
+    let Some(gpu) = gpu() else { return };
+    let file = file("frame-numbers-refresh-30fps.mp4");
+    let assert_due = |how: &str, source: &VideoSource, time_us: i64| {
+        let ready = source.wait_for(time_us, Duration::from_secs(30));
+        assert!(
+            ready,
+            "{how}: nothing at {time_us} us, {:?}",
+            source.error()
+        );
+        let shown_us = source.frame_at(time_us).unwrap().pts_us.unwrap();
+        let got = (shown_us * 30 + 500_000) / 1_000_000;
+        assert_eq!(
+            got,
+            time_us * 30 / 1_000_000,
+            "{how}: the picture at {time_us} us"
+        );
+    };
+    let times: Vec<i64> = (0..60).map(|k| 5_983_000 - k * 100_000).collect();
+    let sought = open(gpu, &file, Playback::Forwards, times[0]);
+    for &time_us in &times {
+        sought.seek(time_us);
+        assert_due("sought", &sought, time_us);
+    }
+    let backwards = Playback::Backwards(Kept::for_frame(160));
+    let reversed = open(gpu, &file, backwards, times[0]);
+    for &time_us in &times {
+        assert_due("reversed", &reversed, time_us);
     }
 }
 

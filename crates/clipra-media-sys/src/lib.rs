@@ -22,6 +22,10 @@ pub const fn averror(e: i32) -> i32 {
 pub const AVERROR_EOF: i32 =
     -((b'E' as i32) | ((b'O' as i32) << 8) | ((b'F' as i32) << 16) | ((b' ' as i32) << 24));
 
+/// `AVERROR_INVALIDDATA` (`FFERRTAG('I','N','D','A')`).
+pub const AVERROR_INVALIDDATA: i32 =
+    -((b'I' as i32) | ((b'N' as i32) << 8) | ((b'D' as i32) << 16) | ((b'A' as i32) << 24));
+
 /// `AVERROR(EAGAIN)`.
 pub const AVERROR_EAGAIN: i32 = averror(11);
 
