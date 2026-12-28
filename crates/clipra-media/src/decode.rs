@@ -875,6 +875,8 @@ mod tests {
         while let Some(packet) = demuxer.read().unwrap() {
             packets.push(packet);
         }
+        // Closed first: Windows removes no file that is open.
+        drop(demuxer);
         std::fs::remove_file(path).unwrap();
         (decoder, packets)
     }
