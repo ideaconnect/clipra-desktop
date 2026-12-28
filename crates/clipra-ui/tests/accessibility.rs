@@ -2791,6 +2791,41 @@ fn replace_is_offered_for_media_clips_only() {
     slint::select_bundled_translation("").unwrap();
 }
 
+/// With all the speech on a locked layer (#313), Edit by text says so and offers no
+/// transcription, which would not help. In Polish too.
+#[test]
+fn edit_by_text_says_that_the_speech_is_locked() {
+    let (app, _) = window();
+    editor_sample(&app);
+    app.global::<EditorState>().set_tool(EditorTool::Captions);
+    let c = app.global::<CaptionsState>();
+    c.set_edit_by_text(true);
+    settle(&app);
+    let count = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    let buttons = || controls_named(&app, "Auto captions", AccessibleRole::Button).len();
+    let locked =
+        "The speech is on a locked layer. Unlock the layer, then cut the speech by its words.";
+    let untranscribed = "Transcribe the speech first, then cut it by its words.";
+    assert_eq!(count(locked), 0);
+    assert_eq!(count(untranscribed), 1);
+    let offered = buttons();
+
+    c.set_speech_locked(true);
+    settle(&app);
+    assert_eq!(count(locked), 1);
+    assert_eq!(count(untranscribed), 0);
+    assert_eq!(buttons(), offered - 1);
+    let mut problems = Vec::new();
+    audit(&app, "Edit by text, locked", &mut problems);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    slint::select_bundled_translation("pl").unwrap();
+    settle(&app);
+    let polish = "Mowa jest na zablokowanej warstwie. Odblokuj warstwę, potem tnij po słowach.";
+    assert_eq!(count(polish), 1);
+    slint::select_bundled_translation("").unwrap();
+}
+
 /// The Audio tab's compare card (#18; mobile `CompareCard`): Before and After are tabs, After
 /// picked first, and each readout line is found once by its name; Before shows the media's
 /// numbers. Without numbers the note stands alone. In Polish the tabs are Przed and Po.

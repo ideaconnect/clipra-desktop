@@ -199,6 +199,8 @@ export global CaptionsState {
     // Edit by text (TabletTranscript).
     in-out property <bool> edit-by-text;
     in property <bool> has-transcript;
+    // All the transcribed speech is on a locked layer (#313).
+    in property <bool> speech-locked;
     in property <[TranscriptSourceView]> sources;
     in property <bool> cut-fillers: true;
     in property <bool> cut-pauses: true;
