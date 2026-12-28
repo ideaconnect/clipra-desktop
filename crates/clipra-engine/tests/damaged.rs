@@ -2,13 +2,15 @@
 //! and reversed. A file that broke off shows its last one.
 //!
 //! The pictures are those of `golden/frame-numbers.mp4`: 180 frames, 60 a second, with a key
-//! frame every second (see `tests/reversed.rs`). `frame-numbers-av1.mp4` holds them as AV1, and
-//! `frame-numbers-slow.mp4` three a second, over a minute. Made with ffmpeg:
+//! frame every second (see `tests/reversed.rs`). `frame-numbers-av1.mp4` holds them as AV1,
+//! `frame-numbers-slow.mp4` three a second, over a minute, and `frame-numbers-long.mp4` five times
+//! in a row. Made with ffmpeg:
 //!
 //! ```text
 //! ffmpeg -i frame-numbers.mp4 -c:v libsvtav1 -crf 20 -preset 6 -svtav1-params keyint=60:scd=0
 //!     -bitexact frame-numbers-av1.mp4
 //! ffmpeg -itsscale 20 -i frame-numbers.mp4 -c:v copy -bitexact frame-numbers-slow.mp4
+//! ffmpeg -stream_loop 4 -i frame-numbers.mp4 -c copy -bitexact frame-numbers-long.mp4
 //! ```
 
 mod common;
@@ -36,6 +38,10 @@ fn av1() -> PathBuf {
 
 fn slow() -> PathBuf {
     workspace().join("tests/media/frame-numbers-slow.mp4")
+}
+
+fn long() -> PathBuf {
+    workspace().join("tests/media/frame-numbers-long.mp4")
 }
 
 /// `bytes` in a file of this test's own.
@@ -183,6 +189,27 @@ fn a_file_without_a_good_picture_ends_with_an_error() {
                 "{playback:?} from {start_us} us"
             );
         }
+    }
+}
+
+/// The long file's first 12 s are damaged: a clip that starts there finds no picture back to the
+/// file's start. That ends what it was asked for, and not its thread.
+#[test]
+fn a_clip_without_a_picture_back_to_the_start_can_be_sought_out_of_it() {
+    let Some(gpu) = gpu() else { return };
+    let path = file("long.mp4", damaged(&long(), 0..720));
+    for playback in [Playback::Forwards, backwards()] {
+        let source = open(gpu, &path, playback, 1_000_000);
+        assert!(!source.wait_for(1_000_000, WAIT));
+        assert_eq!(
+            source.error(),
+            Some(MediaError::Damaged.to_string()),
+            "{playback:?}"
+        );
+
+        source.seek(time_of(840));
+        assert_eq!(picture(&source, time_of(840)), 840, "{playback:?}");
+        assert_eq!(source.error(), None, "{playback:?}");
     }
 }
 

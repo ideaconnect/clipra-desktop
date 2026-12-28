@@ -95,8 +95,9 @@ impl Kept {
 enum Pass {
     /// The frames at or before the time, oldest first (the file's first frame when none is).
     Kept(VecDeque<GpuFrame>),
-    /// Nothing comes before the frames handed on: the file is played back to its start.
-    Nothing,
+    /// Nothing to keep: the file is played back to its start (`None`), or no picture at or
+    /// before the time can be decoded, the file being damaged (why).
+    Nothing(Option<String>),
     /// A seek or a stop came meanwhile.
     Interrupted,
 }
@@ -176,11 +177,12 @@ pub(crate) fn decode(
                     next = Some((earliest - 1, true));
                 }
             }
-            Pass::Nothing => {
+            Pass::Nothing(damaged) => {
                 let (lock, cv) = &**shared;
                 let mut s = lock.lock().unwrap();
                 if s.generation == generation {
                     s.ended = true;
+                    s.damaged = damaged;
                     cv.notify_all();
                 }
             }
@@ -245,7 +247,9 @@ impl Reader<'_> {
                         (eof, key_us) = self.start(from)?;
                         break;
                     }
-                    Err(MediaError::Eof) => return Ok(Pass::Nothing),
+                    Err(MediaError::Eof) => return Ok(Pass::Nothing(None)),
+                    // Not the thread's end: a seek past the damage shows pictures.
+                    Err(e @ MediaError::Damaged) => return Ok(Pass::Nothing(Some(e.to_string()))),
                     Err(e) => return Err(e),
                 };
                 self.shared.0.lock().unwrap().decoded += 1;
@@ -270,7 +274,7 @@ impl Reader<'_> {
                         break;
                     }
                     if handed {
-                        return Ok(Pass::Nothing);
+                        return Ok(Pass::Nothing(None));
                     }
                     // Nothing of the file comes at or before the time: its first frame holds.
                     frames.push_back(self.keep(frame)?);

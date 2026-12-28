@@ -80,7 +80,7 @@ pub(crate) struct Shared {
     pub(crate) error: Option<String>,
     /// Why this seek ended without a picture, the file being damaged (#325). Unlike `error`, the
     /// thread lives on, and the next seek clears it.
-    damaged: Option<String>,
+    pub(crate) damaged: Option<String>,
     /// `Some` when the frames come in falling media time (a reversed clip): the frame shown is
     /// then the first that is not after the time asked for, give or take this much.
     pub(crate) falling: Option<i64>,
