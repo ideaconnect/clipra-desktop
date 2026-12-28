@@ -122,6 +122,12 @@ fn the_picture_due_shows_around_a_damaged_packet() {
             played.seek(time_of(number));
             assert_due("sought", &played, number);
         }
+        // In the damage a jump shows a picture too, broken or held from before.
+        for number in broken.clone().step_by(4) {
+            played.seek(time_of(number));
+            let ready = played.wait_for(time_of(number), WAIT);
+            assert!(ready, "case {n}, nothing in the damage at picture {number}");
+        }
         let from_there = open(gpu, &path, Playback::Forwards, time_of(broken.start));
         for &number in numbers.iter().filter(|&&k| k >= broken.end) {
             assert_due("a clip from there on", &from_there, number);
