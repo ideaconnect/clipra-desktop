@@ -606,55 +606,6 @@ mod tests {
             .join(name)
     }
 
-    /// What a crash left goes at a later start, after a day (#308).
-    #[test]
-    fn unfinished_files_older_than_a_day_are_removed() {
-        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
-        let cache = MediaCache::new(&root);
-        // Nothing to do before the cache is there.
-        cache.remove_unfinished();
-
-        let file = |path: PathBuf, age: Duration| {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let file = std::fs::File::create(&path).unwrap();
-            file.set_modified(SystemTime::now() - age).unwrap();
-            path
-        };
-        let named = |target: PathBuf, ending: &str| {
-            let part = PartialFile::with_ending(&target, ending).unwrap();
-            part.path().to_path_buf()
-        };
-        let day = Duration::from_secs(24 * 60 * 60);
-        let gone = [
-            // As 1.1.0 and older named them, one per ending...
-            file(root.join("voice/m.wav.part"), 2 * day),
-            file(root.join("reversed/m-0-1.wav.forward.pcm"), 2 * day),
-            file(root.join("proxies/m.part.mp4"), 2 * day),
-            file(root.join("filmstrips/m/0-2.tmp"), 2 * day),
-            // ...and as they are named now.
-            file(named(cache.proxy("m"), ".part"), 2 * day),
-            file(
-                named(cache.reversed_sound("m", 0, 1), ".forward.pcm"),
-                2 * day,
-            ),
-        ];
-        let minute = Duration::from_secs(60);
-        let kept = [
-            file(cache.proxy("m"), 400 * day),
-            file(cache.thumbnail("m"), 400 * day),
-            // Another Clipra may be writing it now.
-            file(named(cache.proxy("n"), ".part"), minute),
-        ];
-        cache.remove_unfinished();
-        for path in gone {
-            assert!(!path.exists(), "{} stayed", path.display());
-        }
-        for path in kept {
-            assert!(path.exists(), "{} went", path.display());
-        }
-        cache.clear().unwrap();
-    }
-
     #[test]
     fn a_thumbnail_passes_over_a_dark_opening() {
         // The start is black: the first lit try is taken.
@@ -765,6 +716,55 @@ mod tests {
         assert_eq!(patch(&drawn(&card), 0, 0), [0.0; 3]);
         let black = patch(&drawn(&full), 0, 0);
         assert!(off(black, grey) <= 2.0, "{black:?} for {grey:?}");
+    }
+
+    /// What a crash left goes at a later start, after a day (#308).
+    #[test]
+    fn unfinished_files_older_than_a_day_are_removed() {
+        let root = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        // Nothing to do before the cache is there.
+        cache.remove_unfinished();
+
+        let file = |path: PathBuf, age: Duration| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+            path
+        };
+        let named = |target: PathBuf, ending: &str| {
+            let part = PartialFile::with_ending(&target, ending).unwrap();
+            part.path().to_path_buf()
+        };
+        let day = Duration::from_secs(24 * 60 * 60);
+        let gone = [
+            // As 1.1.0 and older named them, one per ending...
+            file(root.join("voice/m.wav.part"), 2 * day),
+            file(root.join("reversed/m-0-1.wav.forward.pcm"), 2 * day),
+            file(root.join("proxies/m.part.mp4"), 2 * day),
+            file(root.join("filmstrips/m/0-2.tmp"), 2 * day),
+            // ...and as they are named now.
+            file(named(cache.proxy("m"), ".part"), 2 * day),
+            file(
+                named(cache.reversed_sound("m", 0, 1), ".forward.pcm"),
+                2 * day,
+            ),
+        ];
+        let minute = Duration::from_secs(60);
+        let kept = [
+            file(cache.proxy("m"), 400 * day),
+            file(cache.thumbnail("m"), 400 * day),
+            // Another Clipra may be writing it now.
+            file(named(cache.proxy("n"), ".part"), minute),
+        ];
+        cache.remove_unfinished();
+        for path in gone {
+            assert!(!path.exists(), "{} stayed", path.display());
+        }
+        for path in kept {
+            assert!(path.exists(), "{} went", path.display());
+        }
+        cache.clear().unwrap();
     }
 
     #[test]
