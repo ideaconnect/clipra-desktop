@@ -13,6 +13,11 @@ use clipra_media::{
     VideoEncoderConfig,
 };
 
+#[path = "common/bursts.rs"]
+mod bursts;
+
+use bursts::{GAP_MS, assert_bursts};
+
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/media")
@@ -56,19 +61,60 @@ fn a_late_sound_is_late_in_the_proxy() {
     let Some(proxy) = small_proxy("late", &media("tone-late.mp4")) else {
         return;
     };
-    let clip = RenderClip::new("c", 0, 1_000_000, RenderSource::audio(proxy.clone(), 0));
+    let heard = heard(&proxy, 1_000_000);
+    let first = heard.iter().position(|s| s.abs() > 0.05).expect("the tone");
+    assert!(first.abs_diff(14_400) < 96, "heard at {} ms", first / 48);
+    std::fs::remove_file(proxy).ok();
+}
+
+/// The first `to_us` of the proxy's sound as the preview plays it, one side.
+fn heard(proxy: &Path, to_us: i64) -> Vec<f32> {
+    let source = RenderSource::audio(proxy.to_path_buf(), 0);
     let timeline = RenderTimeline {
         width: 160,
         height: 120,
         frame_rate: 30,
-        duration_us: 1_000_000,
+        duration_us: to_us,
         background: 0,
         blurred_fill: false,
-        layers: vec![RenderLayer::new(vec![clip])],
+        layers: vec![RenderLayer::new(vec![RenderClip::new(
+            "c", 0, to_us, source,
+        )])],
     };
-    let heard = PreviewMixer::for_export(Arc::new(timeline), 0).mix(48_000);
-    let first = heard.iter().position(|s| s.abs() > 0.05).expect("the tone") / 2;
-    assert!(first.abs_diff(14_400) < 96, "heard at {} ms", first / 48);
+    let frames = (to_us * 48 / 1_000) as usize;
+    let mixed = PreviewMixer::for_export(Arc::new(timeline), 0).mix(frames);
+    mixed.chunks(2).map(|frame| frame[0]).collect()
+}
+
+/// The proxy's sound is in step after a gap in the file's (#307).
+#[test]
+fn a_gap_in_the_sound_is_in_the_proxy() {
+    let Some(proxy) = small_proxy("gap", &media("bursts-gap.mp4")) else {
+        return;
+    };
+    assert_bursts("the proxy", &heard(&proxy, 2_900_000), &GAP_MS);
+    std::fs::remove_file(proxy).ok();
+}
+
+/// A damaged packet of the sound costs neither the proxy nor the sound around it (#307).
+#[test]
+fn a_damaged_sound_still_gets_a_proxy() {
+    // The picture ends at 1 s, so the last of the data is sound only.
+    let mut bytes = std::fs::read(media("bursts-gap.mp4")).unwrap();
+    let end = bytes.windows(4).rposition(|name| name == b"moov").unwrap();
+    for (i, byte) in bytes[end - 700..end - 500].iter_mut().enumerate() {
+        *byte = (i * 37 + 11) as u8;
+    }
+    let source =
+        std::env::temp_dir().join(format!("clipra-damaged-src-{}.mp4", std::process::id()));
+    std::fs::write(&source, bytes).unwrap();
+    let proxy = small_proxy("damaged", &source);
+    std::fs::remove_file(source).ok();
+    let Some(proxy) = proxy else {
+        return;
+    };
+    // The last burst can be in the damage.
+    assert_bursts("the proxy", &heard(&proxy, 2_400_000), &GAP_MS[..4]);
     std::fs::remove_file(proxy).ok();
 }
 

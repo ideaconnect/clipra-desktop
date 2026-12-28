@@ -575,6 +575,52 @@ mod tests {
             .join(name)
     }
 
+    /// The waveform of the sound in `path`, in a cache of its own, and whether it was kept there.
+    fn drawn(path: &Path) -> (Result<Option<Waveform>, MediaError>, bool) {
+        let root = std::env::temp_dir().join(format!("clipra-wave-{}", crate::library::new_id()));
+        let cache = MediaCache::new(&root);
+        let made = waveform(&cache, "m", path);
+        let kept = cache.waveform("m").exists();
+        std::fs::remove_dir_all(root).ok();
+        (made, kept)
+    }
+
+    /// Slices of 20 ms: the bursts at 0, 0.5, 1.5, 2 and 2.5 s, with a gap in the file's sound
+    /// between the second and the third (#307).
+    #[test]
+    fn a_waveform_is_in_step_after_a_gap() {
+        let peaks = drawn(&media("bursts-gap.mp4")).0.unwrap().unwrap().0;
+        let loud = |i: usize| peaks[i] > 40;
+        let starts: Vec<usize> = (0..peaks.len())
+            .filter(|&i| loud(i) && (i == 0 || !loud(i - 1)))
+            .collect();
+        assert_eq!(starts, [0, 25, 75, 100, 125]);
+    }
+
+    #[test]
+    fn a_damaged_sound_has_a_waveform_to_its_end() {
+        let (whole, damaged) = crate::sound_reader::tests::speech();
+        let [whole, heard] = [&whole, &damaged].map(|file| drawn(file).0.unwrap().unwrap().0);
+        assert_eq!(heard.len(), whole.len());
+        let loudest = |peaks: &[u8]| peaks[450..].iter().copied().max();
+        assert_eq!(loudest(&heard), loudest(&whole));
+        std::fs::remove_file(damaged).ok();
+    }
+
+    /// An empty waveform would be kept for good.
+    #[test]
+    fn a_sound_that_cant_be_decoded_at_all_has_no_waveform() {
+        let tone = media("tone-440-44k.m4a");
+        let bytes = std::fs::read(&tone).unwrap();
+        let data = bytes.windows(4).position(|name| name == b"mdat").unwrap();
+        let size = u32::from_be_bytes(bytes[data - 4..data].try_into().unwrap()) as usize;
+        let file = crate::sound_reader::tests::overwritten(&tone, data + 4, size - 8);
+        let (made, kept) = drawn(&file);
+        assert!(made.is_err(), "{made:?}");
+        assert!(!kept);
+        std::fs::remove_file(file).ok();
+    }
+
     #[test]
     fn a_thumbnail_passes_over_a_dark_opening() {
         // The start is black: the first lit try is taken.

@@ -6,7 +6,9 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use clipra_audio::{SampleSink, SampleSource};
-use clipra_media::{AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind};
+use clipra_media::{CHANNELS, MediaError, SAMPLE_RATE};
+
+use crate::sound_reader::SoundReader;
 
 const HEADER: usize = 44;
 const BUFFER: usize = 64 * 1024;
@@ -194,9 +196,13 @@ pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Decodes `from_us` to `to_us` (`None`: the end) of the sound in `source`, mixed down to mono,
-/// into `target` as WAV at 48 kHz (mobile `MonoAudio.write`). Gaps in the track stay silent, so
-/// time lines up with the media from `from_us`. `on_progress` gets 0 to 1 of `length_us` (the
-/// media's length, 0 when unknown). `Ok(false)` when the media has no sound or `stopped` said so.
+/// into `target` as WAV at 48 kHz (mobile `MonoAudio.write`). `on_progress` gets 0 to 1 of
+/// `length_us` (the media's length, 0 when unknown). `Ok(false)` when the media has no sound or
+/// `stopped` said so.
+///
+/// Gaps in the track are silent, so time lines up with the media from `from_us`. On purpose not as
+/// on mobile, which fills them from 10 ms on: the mixer plays what is made of this file in place of
+/// the media's own sound, so both take their gaps from [`SoundReader`] (#307).
 pub fn write_mono(
     source: &Path,
     from_us: i64,
@@ -207,74 +213,31 @@ pub fn write_mono(
     stopped: &dyn Fn() -> bool,
 ) -> Result<bool, MediaError> {
     std::fs::create_dir_all(target.parent().expect("a cache folder"))?;
-    let mut demuxer = Demuxer::open(source)?;
-    let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
+    let Some(mut reader) = SoundReader::open(source, from_us, to_us)? else {
         return Ok(false);
     };
-    let mut decoder = AudioDecoder::new(&demuxer, stream)?;
-    if from_us > 0 {
-        demuxer.seek(stream, from_us)?;
-    }
     let part = with_suffix(target, ".part");
     let mut writer = WavWriter::create(&part, SAMPLE_RATE)?;
-    let rate = SAMPLE_RATE as i64;
     let span_us = to_us.unwrap_or(length_us) - from_us;
     let mut mono = Vec::new();
-    let mut eof = false;
     let finished = loop {
         if stopped() {
             break false;
         }
-        if !eof {
-            match demuxer.read()? {
-                Some(p) if p.stream_index() == stream => decoder.send(Some(&p))?,
-                Some(_) => continue,
-                None => {
-                    decoder.send(None)?;
-                    eof = true;
-                }
-            }
-        }
-        let chunk = match decoder.receive() {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => continue,
-            Err(MediaError::Eof) => break true,
-            Err(e) => return Err(e),
-        };
-        let start = chunk.pts_us;
-        let end = start + chunk.duration_us();
-        if end <= from_us {
-            continue;
-        }
-        if to_us.is_some_and(|t| start >= t) {
+        let Some(chunk) = reader.next().transpose()? else {
             break true;
-        }
-        let frames = chunk.frames();
-        let first = ((from_us - start).max(0) * rate / 1_000_000) as usize;
-        let last = to_us.map_or(frames, |t| {
-            (((t - start) * rate / 1_000_000) as usize).min(frames)
-        });
-        if last <= first {
-            continue;
-        }
-        // A gap of more than 10 ms in the track: silence, so time keeps lining up.
-        let expected = ((start - from_us).max(0) * rate / 1_000_000) as u64;
-        let written = writer.frames();
-        if expected > written + (rate / 100) as u64 {
-            let silence = vec![0f32; (expected - written) as usize];
-            writer.write_samples(&silence)?;
-        }
+        };
+        let frames = chunk.samples.as_chunks::<CHANNELS>().0;
         mono.clear();
         mono.extend(
-            chunk.samples[first * CHANNELS..last * CHANNELS]
-                .as_chunks::<CHANNELS>()
-                .0
+            frames
                 .iter()
                 .map(|frame| frame.iter().sum::<f32>() / CHANNELS as f32),
         );
         writer.write_samples(&mono)?;
         if span_us > 0 {
-            on_progress((((end - from_us) as f32) / span_us as f32).clamp(0.0, 1.0));
+            let done_us = chunk.pts_us + chunk.duration_us() - from_us;
+            on_progress((done_us as f32 / span_us as f32).clamp(0.0, 1.0));
         }
     };
     let any = writer.frames() > 0;
@@ -290,7 +253,9 @@ pub fn write_mono(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound_reader::tests::{assert_whole, media};
+    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::tests::{assert_same_end, assert_whole, media, speech};
+    use clipra_media::{Demuxer, StreamKind};
 
     #[test]
     fn writes_and_reads_back_mono_16_bit() {
@@ -316,16 +281,34 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// The WAV that voice cleanup starts from begins with an MP3's first sound, not with the
-    /// encoder's padding (#305).
+    /// The WAV that voice cleanup starts from, made of the sound of `file`.
+    fn written(file: &Path) -> Vec<f32> {
+        let dir = std::env::temp_dir().join(format!("clipra-mono-{}", crate::library::new_id()));
+        let target = dir.join("mono.wav");
+        assert!(write_mono(file, 0, None, 0, &target, &mut |_| {}, &|| false).unwrap());
+        let samples = WavReader::read_all(&target).unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        samples
+    }
+
+    /// It begins with an MP3's first sound, not with the encoder's padding (#305).
     #[test]
     fn an_mp3_is_written_from_its_first_sound() {
-        let dir = std::env::temp_dir().join(format!("clipra-mono-{}", crate::library::new_id()));
-        let target = dir.join("tone.wav");
-        let file = media("tone-32k.mp3");
-        assert!(write_mono(&file, 0, None, 0, &target, &mut |_| {}, &|| false).unwrap());
-        assert_whole("the WAV", &WavReader::read_all(&target).unwrap());
-        std::fs::remove_dir_all(dir).ok();
+        assert_whole("the WAV", &written(&media("tone-32k.mp3")));
+    }
+
+    /// The mixer plays it in place of the media's sound, so a gap is as long in both (#307).
+    #[test]
+    fn a_gap_is_written_as_silence() {
+        let heard = written(&media("bursts-gap.mp4"));
+        assert_bursts("the WAV", &heard, &GAP_MS);
+    }
+
+    #[test]
+    fn a_damaged_sound_is_written_to_its_end() {
+        let (whole, damaged) = speech();
+        assert_same_end("the WAV", &written(&damaged), &written(&whole));
+        std::fs::remove_file(damaged).ok();
     }
 
     #[test]
