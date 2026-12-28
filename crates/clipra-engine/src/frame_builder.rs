@@ -723,8 +723,8 @@ pub fn clip_read(clip: &RenderClip, frame_side: u32) -> Option<ClipRead> {
 
 /// The video clips whose frames the frame at `time_us` draws, L1 first: the clips on screen,
 /// and both clips of the transition under way on a layer (the outgoing one past its end, the
-/// incoming one before its start), as [`RenderLayer::drawn_at`](crate::render::timeline::RenderLayer::drawn_at)
-/// says. Hidden layers draw nothing.
+/// incoming one before its start), as each layer's [`LayerDraw`]s list them. Hidden layers draw
+/// nothing.
 pub fn video_clips_at(timeline: &RenderTimeline, time_us: i64) -> Vec<&RenderClip> {
     timeline
         .layers

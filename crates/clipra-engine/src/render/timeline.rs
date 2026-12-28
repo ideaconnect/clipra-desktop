@@ -109,10 +109,10 @@ pub enum LayerDraw<'a> {
     },
 }
 
-/// A transition from the project's clip `from_clip_id` to `to_clip_id` over `start_us` to `start_us` +
-/// `duration_us`: the outgoing clip plays on past its end and the incoming one starts early.
-/// `region` (fractions of the frame, from the top-left) keeps it to part of the frame; `None` is
-/// the whole frame.
+/// A transition from the project's clip `from_clip_id` to `to_clip_id` over `start_us` to
+/// `start_us` + `duration_us`: the outgoing clip plays on past its end and the incoming one
+/// starts early. `region` (fractions of the frame, from the top-left) keeps it to part of the
+/// frame; `None` is the whole frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderTransition {
     pub from_clip_id: String,
