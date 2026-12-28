@@ -5,7 +5,7 @@
 //!
 //! Preview and export both draw with these functions, so a keyframed clip moves the same in both.
 
-use crate::clip::{Clip, Keyframe, Keyframed, Mask, Transform};
+use crate::clip::{Clip, ClipType, Keyframe, Keyframed, Mask, Transform};
 use crate::project::Easing;
 use crate::transitions::Transitions;
 
@@ -200,8 +200,12 @@ impl Clip {
             .map(|k| k.at(clip_time_us, Keyframes::mask))
     }
 
-    /// Where the clip has keyframes of any property, in clip time, for the markers.
+    /// Where the clip has keyframes of any property, in clip time, for the markers. A sound shows
+    /// none: one detached up to v1.1.0 still holds its video's (#322).
     pub fn keyframe_times(&self) -> Vec<i64> {
+        if self.r#type == ClipType::Audio {
+            return Vec::new();
+        }
         let mut times: Vec<i64> = self
             .transform
             .keyframes

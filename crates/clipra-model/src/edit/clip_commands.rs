@@ -751,7 +751,8 @@ impl EditCommand for FreezeFrame {
 }
 
 /// Detaches a video clip's sound onto its own audio clip, linked to the video, on the first free
-/// layer above it (or a new layer on top). The video clip goes silent.
+/// layer above it (or a new layer on top). The video clip goes silent. The sound takes no
+/// keyframes (#322): its transform and opacity keep their plain values.
 #[derive(Clone, Debug)]
 pub struct ExtractAudio {
     pub clip_id: String,
@@ -786,7 +787,10 @@ impl EditCommand for ExtractAudio {
             id: self.new_id.next(),
             r#type: ClipType::Audio,
             effects: Vec::new(),
+            transform: Keyframed::new(clip.transform.value),
+            opacity: Keyframed::new(clip.opacity.value),
             mask: None,
+            mask_keyframes: Vec::new(),
             color: None,
             stabilize: None,
             cutout: None,
@@ -1138,6 +1142,9 @@ impl EditCommand for SetSpeed {
 /// 7. A clip that changes or moves on a locked layer refuses the whole edit with
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
+/// 8. The keyframes of a changed clip (transform, opacity and mask) go where it plays their
+///    pictures now (#312, `with_keyframes_retimed`). On a ramp the values between two keyframes
+///    far apart are only near the old ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetSpeeds {
     /// The clips' ids with their new speeds.
@@ -1168,10 +1175,13 @@ impl EditCommand for SetSpeeds {
             // A detached sound (#41), or the video it came from, keeps in step at the same speed.
             for piece in std::iter::once(clip).chain(project.in_step(clip)) {
                 project.clip_with_layer(&piece.id)?.0.require_unlocked()?;
-                changed.entry(&piece.id).or_insert_with(|| Clip {
-                    speed: speed.clone(),
-                    duration_us,
-                    ..piece.clone()
+                changed.entry(&piece.id).or_insert_with(|| {
+                    Clip {
+                        speed: speed.clone(),
+                        duration_us,
+                        ..piece.clone()
+                    }
+                    .with_keyframes_retimed(piece)
                 });
             }
         }

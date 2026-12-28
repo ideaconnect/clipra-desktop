@@ -273,6 +273,41 @@ fn keyframes_move_and_change_their_easing() {
 }
 
 #[test]
+fn a_sound_has_no_keyframe_times() {
+    let video = Clip {
+        mask_keyframes: vec![Keyframe::new(
+            1_000_000,
+            Mask {
+                shape: MaskShape::Oval,
+                ..Mask::default()
+            },
+        )],
+        ..c(&animated()).clone()
+    };
+    assert_eq!(vec![0, 1_000_000, 3_000_000], video.keyframe_times());
+    // A sound detached up to v1.1.0 still holds its video's keyframes.
+    let sound = Clip {
+        r#type: ClipType::Audio,
+        ..video.clone()
+    };
+    assert!(sound.keyframe_times().is_empty());
+    // Not in the mobile test: every other type keeps its times.
+    for r#type in [
+        ClipType::Photo,
+        ClipType::TextCard,
+        ClipType::Text,
+        ClipType::Caption,
+        ClipType::Adjustment,
+    ] {
+        let other = Clip {
+            r#type,
+            ..video.clone()
+        };
+        assert_eq!(video.keyframe_times(), other.keyframe_times(), "{type:?}");
+    }
+}
+
+#[test]
 fn a_mask_has_its_own_keyframes() {
     let oval = Mask {
         shape: MaskShape::Oval,
