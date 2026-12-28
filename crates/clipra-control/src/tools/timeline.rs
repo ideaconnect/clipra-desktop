@@ -273,7 +273,10 @@ pub fn tools() -> Vec<Tool> {
             title: "Set speed",
             description: "Plays a video or sound clip faster, slower or backwards, with its \
                 pitch kept: a constant rate, or a ramp preset (list_catalog speed). The clip's \
-                length follows, and the clips after it on its layer move to keep their places.",
+                length follows, and the clips after it on its layer move to keep their places. \
+                Keyframes (transform, opacity, mask) stay on the pictures they were set for, \
+                also a video's when its detached sound is the clip given; on a ramp the values \
+                between two keyframes far apart are only near the old ones.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
