@@ -129,6 +129,7 @@ Screens: `TabletEffects`, `Filters`, `Filters--looks`.
 Screens: `TabletEffects--transitions`, `Transitions`, `Transitions--motion`.
 
 - 24 transitions plus None, duration 0.1 to 2.0 s (default 0.6), easing (Linear, Ease in-out, Ease out), apply to all cuts, remove.
+- A transition plays half in each of its two clips, so it is at most twice as long as the shorter one. A clip with a transition on both cuts gives each up to half of itself, or what the other leaves when that is more, so the two never play at once. Setting one can shorten the one beside it, in the same undo step.
 - Basic (8): Dissolve, Fade black, Fade white, Wipe left, Wipe down, Clock, Iris, Split.
 - Motion (9): Slide left, Slide up, Push, Zoom in, Zoom out, Whip pan, Spin, Shake, Cube.
 - Stylized (7): Glitch, Flash, Blur, Pixelate, Light leak, Film burn, Ink.

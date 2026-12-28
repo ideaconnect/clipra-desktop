@@ -107,11 +107,6 @@ impl Cut<'_> {
     pub fn time_us(&self) -> i64 {
         self.from.end_us()
     }
-
-    /// The longest transition that fits: half of it in each clip.
-    pub fn max_transition_us(&self) -> i64 {
-        self.from.duration_us.min(self.to.duration_us) * 2
-    }
 }
 
 /// Clips that can take transitions: those with a picture of their own. An adjustment clip has
@@ -160,12 +155,54 @@ impl Project {
             .find(|t| t.layer_id == cut.layer_id && t.cut_time_us == cut.time_us())
     }
 
+    /// The longest transition that fits on `cut`, half of it in each clip. A clip with a
+    /// transition on its other cut too gives this one up to half of itself, or what the other
+    /// leaves when that is more, so the two never play at once (#318, mobile #516). `cuts` is
+    /// this project's.
+    pub fn max_transition_us(&self, cut: &Cut<'_>, cuts: &[Cut<'_>]) -> i64 {
+        let room = |clip: &Clip, other_end: Option<&Cut<'_>>| {
+            let Some((c, other)) = other_end.and_then(|c| Some((c, self.transition_on(c)?))) else {
+                return clip.duration_us;
+            };
+            // What the other one can play at most: it may come in longer than its own clips
+            // allow (mobile #530).
+            let other_us = other
+                .duration_us
+                .min(2 * c.from.duration_us.min(c.to.duration_us));
+            // Rounded up: a transition's odd microsecond plays after its cut.
+            (clip.duration_us / 2).max(clip.duration_us - (other_us + 1) / 2)
+        };
+        let from = room(cut.from, cuts.iter().find(|c| c.to.id == cut.from.id));
+        let to = room(cut.to, cuts.iter().find(|c| c.from.id == cut.to.id));
+        2 * from.min(to)
+    }
+
+    /// This project with every transition on a cut held to
+    /// [`max_transition_us`](Self::max_transition_us). Each is fitted beside the others' lengths
+    /// as they come in, held to their own clips, not beside one already shortened.
+    pub(crate) fn with_transitions_fitted(mut self) -> Project {
+        let cuts = self.cuts();
+        let fitted: Vec<i64> = self
+            .transitions
+            .iter()
+            .map(|t| {
+                at(&cuts, &t.layer_id, t.cut_time_us).map_or(t.duration_us, |cut| {
+                    t.duration_us.min(self.max_transition_us(&cut, &cuts))
+                })
+            })
+            .collect();
+        for (transition, duration_us) in self.transitions.iter_mut().zip(fitted) {
+            transition.duration_us = duration_us;
+        }
+        self
+    }
+
     /// This project, edited from `before`, with every transition kept on its cut (#218). A
     /// transition follows its two clips when the edit moves their cut (a ripple, a speed change),
     /// and stays on the part of the outgoing clip that still ends there when that clip is split.
     /// It goes when the two clips no longer meet, so it never comes back on other clips that
     /// meet at its old time later. A transition the edit put on a cut stays there. Each one is
-    /// fitted to its clips, as `SetTransition` fits it.
+    /// fitted to its clips and to the one on a clip's other cut, as `SetTransition` fits it.
     ///
     /// The undo history runs this after every edit.
     pub fn keep_transitions_on_their_cuts(&self, before: &Project) -> Project {
@@ -207,13 +244,12 @@ impl Project {
                     })
                 };
                 cut.map(|c| {
-                    let fitted = Transition {
+                    let moved = Transition {
                         layer_id: c.layer_id.to_string(),
                         cut_time_us: c.time_us(),
-                        duration_us: transition.duration_us.min(c.max_transition_us()),
                         ..transition.clone()
                     };
-                    (fitted, placed_by_edit)
+                    (moved, placed_by_edit)
                 })
             })
             .collect();
@@ -237,7 +273,7 @@ impl Project {
         if on_cuts != self.transitions {
             project.transitions = on_cuts;
         }
-        project
+        project.with_transitions_fitted()
     }
 }
 

@@ -138,7 +138,9 @@ pub fn tools() -> Vec<Tool> {
             title: "Set transition",
             description: "Puts a transition on the cut after a clip (where it meets the next \
                 clip on its layer; sound, captions and adjustment clips take none), or takes it \
-                off with \"none\". With all, on every cut.",
+                off with \"none\". With all, on every cut. Half of a transition plays in each \
+                clip, so it can come out shorter than duration_us, and setting one can shorten \
+                the one at a clip's other end. get_project has the lengths.",
             effect: Effect::Edits,
             network: false,
             schema: schema(

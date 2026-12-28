@@ -12,7 +12,8 @@ use crate::transitions::Transitions;
 
 /// Puts transition `type` on the cut at `cut_time_us` of `layer_id`, replacing the one there, or
 /// removes it when `type` is `None` ("None"). The duration is kept between 0.1 and 2 s and within
-/// the clips (half of it in each).
+/// the clips: half of it in each, sharing a clip with the transition on its other cut
+/// ([`Project::max_transition_us`]), so setting one can shorten the one beside it.
 ///
 /// Applying it with a `type` that is not a transition panics, as the mobile `require` throws.
 #[derive(Clone, Debug)]
@@ -63,7 +64,8 @@ impl EditCommand for SetTransition {
             self.duration_us,
             self.easing,
             &self.new_id,
-        ))
+        )
+        .with_transitions_fitted())
     }
 }
 
@@ -120,7 +122,8 @@ impl EditCommand for ApplyTransitionToAll {
                 &self.new_id,
             );
         }
-        Ok(edited)
+        // Fitted once all are placed: each has to see the one beside it.
+        Ok(edited.with_transitions_fitted())
     }
 }
 
@@ -128,7 +131,6 @@ impl EditCommand for ApplyTransitionToAll {
 struct CutAt {
     layer_id: String,
     time_us: i64,
-    max_transition_us: i64,
 }
 
 impl CutAt {
@@ -136,7 +138,6 @@ impl CutAt {
         Self {
             layer_id: cut.layer_id.to_string(),
             time_us: cut.time_us(),
-            max_transition_us: cut.max_transition_us(),
         }
     }
 }
@@ -159,9 +160,7 @@ fn with_transition(
         Transitions::is_transition(r#type),
         "Unknown transition {type}"
     );
-    let duration = duration_us
-        .clamp(Transitions::MIN_DURATION_US, Transitions::MAX_DURATION_US)
-        .min(cut.max_transition_us);
+    let duration = duration_us.clamp(Transitions::MIN_DURATION_US, Transitions::MAX_DURATION_US);
     project.transitions.push(Transition {
         id: existing.map_or_else(|| new_id.next(), |t| t.id),
         layer_id: cut.layer_id.clone(),
