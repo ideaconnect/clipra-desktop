@@ -44,5 +44,5 @@
  "links": [],
  "transcripts": [{"clipId": "v1", "language": "pl", "words": [], "model": "whisper-base", "detected": true}],
  "captionOptions": {"highlightWords": false, "removeFillers": true, "newLayer": false},
- "exportSettings": {"resolution": "QHD", "frameRate": "Fps25", "codec": "AV1", "quality": "High", "captions": "Srt", "extras": ["Audio", "Project"], "coverUs": 1500000}
+ "exportSettings": {"resolution": "QHD", "frameRate": "Fps25", "codec": "AV1", "quality": "High", "captions": "Srt", "extras": ["Audio", "Project"], "coverUs": 1500000, "soundFormat": "Mp3", "soundRate": 44100}
 }

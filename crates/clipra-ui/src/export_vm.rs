@@ -1607,6 +1607,7 @@ pub fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_model::export::SoundFormat;
     use clipra_model::{AspectRatio, Clip, Format, Layer, MediaAsset, MediaKind, MediaRef};
 
     #[test]
@@ -1833,6 +1834,8 @@ mod tests {
             captions: CaptionMode::Off,
             extras: [ExportExtra::Cover].into(),
             cover_us: 1_000_000,
+            sound_format: SoundFormat::Mp3,
+            sound_rate: 44_100,
         };
         project.export_settings = Some(own.clone());
         let encodings = [Encoding::Hardware; 3];

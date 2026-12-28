@@ -593,6 +593,7 @@ mod tests {
 
     use super::*;
     use crate::jobs::{JobState, Jobs};
+    use clipra_model::export::SoundFormat;
     use clipra_model::{FrameRate, Resolution};
 
     /// A format away from every default, so a test fails if a value slips through unchanged.
@@ -665,6 +666,8 @@ mod tests {
             captions: CaptionMode::Off,
             extras: [ExportExtra::Cover].into(),
             cover_us: 1_000_000,
+            sound_format: SoundFormat::Mp3,
+            sound_rate: 44_100,
         };
         project.export_settings = Some(own.clone());
         assert_eq!(
@@ -687,6 +690,8 @@ mod tests {
             captions: CaptionMode::Off,
             extras: [ExportExtra::Cover].into(),
             cover_us: 1_000_000,
+            sound_format: SoundFormat::Mp3,
+            sound_rate: 44_100,
         };
         project.export_settings = Some(own.clone());
         let started = starting_settings(&project, Some(HEVC_HIGH_SRT), |codec| {
