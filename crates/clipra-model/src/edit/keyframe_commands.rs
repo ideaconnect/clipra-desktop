@@ -1,6 +1,6 @@
 //! The keyframe commands (#21). Ported from the mobile `edit/KeyframeCommands.kt`.
 
-use crate::clip::{Clip, Keyframed, Mask};
+use crate::clip::{Clip, Keyframe, Keyframed, Mask};
 use crate::edit::edit_command::{EditCommand, EditRejected, Reason, rejected};
 use crate::project::{Easing, Project};
 
@@ -179,4 +179,69 @@ impl Clip {
         }
         self
     }
+
+    /// Every keyframe where this clip plays its picture now, after a new speed or Reverse (#312).
+    /// `before` is the clip as it was. Keyframes in the clip stay in it; those a split or trim
+    /// left outside stay outside.
+    pub(crate) fn with_keyframes_retimed(mut self, before: &Clip) -> Clip {
+        // The speed it has already: rounding alone would move keyframes, as an undo step.
+        if self.speed == before.speed && self.duration_us == before.duration_us {
+            return self;
+        }
+        let turned = self.speed.reverse != before.speed.reverse;
+        let time = |at_us: i64| {
+            let played = before
+                .media_time_at(at_us)
+                .and_then(|media_us| self.timeline_at(media_us));
+            let Some(played) = played else {
+                return at_us;
+            };
+            let moved = played - self.start_us;
+            // Rounding can put a keyframe at the clip's end just past it, where it has no marker.
+            if (0..=before.duration_us).contains(&at_us) {
+                moved.clamp(0, self.duration_us)
+            } else {
+                moved
+            }
+        };
+        let transform = keyframes_retimed(&self.transform.keyframes, time, turned);
+        let opacity = keyframes_retimed(&self.opacity.keyframes, time, turned);
+        let mask = keyframes_retimed(&self.mask_keyframes, time, turned);
+        self.transform.keyframes = transform;
+        self.opacity.keyframes = opacity;
+        self.mask_keyframes = mask;
+        self
+    }
+}
+
+/// `keyframes` at the times `time` gives them; `turned` round, in the opposite order.
+fn keyframes_retimed<T: Clone>(
+    keyframes: &[Keyframe<T>],
+    time: impl Fn(i64) -> i64,
+    turned: bool,
+) -> Vec<Keyframe<T>> {
+    let mut moved: Vec<Keyframe<T>> = keyframes
+        .iter()
+        .map(|k| Keyframe {
+            time_us: time(k.time_us),
+            ..k.clone()
+        })
+        .collect();
+    if turned {
+        // Each easing goes to the keyframe that is now the earlier one of its two. The last one
+        // shapes nothing and stays last, so Reverse twice changes nothing.
+        let last = moved.last().map(|k| k.easing);
+        let easings: Vec<Easing> = moved
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|k| k.easing)
+            .chain(last)
+            .collect();
+        moved.reverse();
+        for (keyframe, easing) in moved.iter_mut().zip(easings) {
+            keyframe.easing = easing;
+        }
+    }
+    moved
 }
