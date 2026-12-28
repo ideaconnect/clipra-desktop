@@ -7,13 +7,14 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 
+use crate::partial_file::PartialFile;
 use crate::render::media::{CutoutMasks, MASK_SIZE};
 
 const MAGIC: u32 = 0x434C_504D; // "CLPM"
@@ -112,9 +113,9 @@ impl CutoutMasks for MaskFile {
 
 /// Writes masks frame by frame into a part file, which [`MaskWriter::finish`] puts in place.
 pub struct MaskWriter {
-    target: PathBuf,
-    part: PathBuf,
     out: BufWriter<File>,
+    /// Below `out`, as fields are dropped in order: the file is closed before it is deleted.
+    part: PartialFile,
     written: u64,
     times: Vec<i64>,
     offsets: Vec<u64>,
@@ -124,20 +125,14 @@ pub struct MaskWriter {
 
 impl MaskWriter {
     pub fn create(target: &Path) -> std::io::Result<Self> {
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut part = target.as_os_str().to_owned();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let mut out = BufWriter::new(File::create(&part)?);
+        let part = PartialFile::beside(target)?;
+        let mut out = BufWriter::new(File::create(part.path())?);
         out.write_all(&MAGIC.to_be_bytes())?;
         out.write_all(&VERSION.to_be_bytes())?;
         out.write_all(&(MASK_SIZE as u32).to_be_bytes())?;
         Ok(Self {
-            target: target.to_path_buf(),
-            part,
             out,
+            part,
             written: HEADER_BYTES,
             times: Vec::new(),
             offsets: Vec::new(),
@@ -166,12 +161,9 @@ impl MaskWriter {
         Ok(())
     }
 
-    /// Throws the unfinished file away (a stopped or failed run leaves no file).
-    pub fn discard(self) {
-        let Self { part, out, .. } = self;
-        drop(out);
-        std::fs::remove_file(&part).ok();
-    }
+    /// Throws the unfinished file away (a stopped or failed run leaves no file), as dropping
+    /// the writer does.
+    pub fn discard(self) {}
 
     /// Writes the index and puts the file in place.
     pub fn finish(mut self) -> std::io::Result<()> {
@@ -186,13 +178,51 @@ impl MaskWriter {
         self.out.write_all(&self.written.to_be_bytes())?;
         self.out.write_all(&MAGIC.to_be_bytes())?;
         self.out.flush()?;
-        std::fs::rename(&self.part, &self.target)
+        self.part.keep()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::partial_file::tests::names_in;
+
+    /// Two Clipra windows can cut out one media at once (#308).
+    #[test]
+    fn two_writers_of_one_file_leave_each_other_alone() {
+        let dir = std::env::temp_dir().join(format!("clipra-masks-{}", crate::library::new_id()));
+        let path = dir.join("m.masks");
+        let nobody = vec![0u8; MASK_SIZE * MASK_SIZE];
+        let person = vec![255u8; MASK_SIZE * MASK_SIZE];
+        let read_back = |times: &[i64], mask: &[u8]| {
+            let masks = MaskFile::open(&path).unwrap();
+            assert_eq!(masks.times_us(), times);
+            let mut out = vec![7u8; MASK_SIZE * MASK_SIZE];
+            masks.frame(1, &mut out);
+            assert_eq!(out, mask);
+        };
+        let mut one = MaskWriter::create(&path).unwrap();
+        let mut two = MaskWriter::create(&path).unwrap();
+        one.add(0, &person).unwrap();
+        two.add(0, &nobody).unwrap();
+        one.add(33_333, &person).unwrap();
+        two.add(40_000, &nobody).unwrap();
+        one.finish().unwrap();
+        read_back(&[0, 33_333], &person);
+        two.finish().unwrap();
+        read_back(&[0, 40_000], &nobody);
+
+        // One that is thrown away takes only its own file with it.
+        let stopped = MaskWriter::create(&path).unwrap();
+        let mut going = MaskWriter::create(&path).unwrap();
+        going.add(0, &person).unwrap();
+        stopped.discard();
+        going.add(50_000, &person).unwrap();
+        going.finish().unwrap();
+        read_back(&[0, 50_000], &person);
+        assert_eq!(names_in(&dir), ["m.masks"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn writes_and_reads_masks() {

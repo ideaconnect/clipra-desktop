@@ -15,6 +15,7 @@ use clipra_media::{
 };
 
 use crate::encode_frame::EncodeBridge;
+use crate::partial_file::PartialFile;
 use crate::sound_reader::{Damage, Gaps};
 use crate::video_import::FrameImporter;
 
@@ -72,21 +73,6 @@ pub fn make_proxy(
     short: u32,
     cancel: &AtomicBool,
 ) -> Result<&'static str, MediaError> {
-    let made = write_proxy(gpu, hw, source, out, short, cancel);
-    if made.is_err() {
-        let _ = std::fs::remove_file(out.with_extension("part.mp4"));
-    }
-    made
-}
-
-fn write_proxy(
-    gpu: &Arc<SharedDevice>,
-    hw: Option<&HwDevice>,
-    source: &Path,
-    out: &Path,
-    short: u32,
-    cancel: &AtomicBool,
-) -> Result<&'static str, MediaError> {
     let mut demuxer = Demuxer::open(source)?;
     let vs = demuxer
         .best_stream(StreamKind::Video)
@@ -118,11 +104,9 @@ fn write_proxy(
         Some(_) => Some(AudioEncoder::open(160_000)?),
         None => None,
     };
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = out.with_extension("part.mp4");
-    let mut muxer = Muxer::create(&tmp)?;
+    // Declared above the muxer, so that the muxer closes the file before it is deleted.
+    let partial = PartialFile::beside(out)?;
+    let mut muxer = Muxer::create(partial.path())?;
     let v_index = muxer.add_video(&video_out)?;
     let a_index = match &audio_out {
         Some(a) => Some(muxer.add_audio(a)?),
@@ -157,8 +141,6 @@ fn write_proxy(
     let mut next_index = 0i64;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            drop(muxer);
-            std::fs::remove_file(&tmp).ok();
             return Err(MediaError::Unsupported("cancelled".into()));
         }
         if !eof {
@@ -240,7 +222,7 @@ fn write_proxy(
         }
     }
     muxer.finish()?;
-    std::fs::rename(&tmp, out)?;
+    partial.keep()?;
     Ok(video_out.name)
 }
 

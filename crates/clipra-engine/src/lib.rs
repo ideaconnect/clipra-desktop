@@ -17,6 +17,7 @@ pub mod jobs;
 pub mod library;
 pub mod motion;
 pub mod motion_gpu;
+mod partial_file;
 pub mod player;
 pub mod proxy;
 pub mod reframer;

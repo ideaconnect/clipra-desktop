@@ -422,6 +422,13 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
             });
         },
     );
+    // What a crash left in the media cache (#308).
+    let cache = ui.ctx.cache.clone();
+    ui.ctx
+        .jobs
+        .add("remove unfinished files", Priority::Background, move || {
+            cache.remove_unfinished()
+        });
     // No editor is open yet.
     ui.show_home().ok();
     let project = match &start {

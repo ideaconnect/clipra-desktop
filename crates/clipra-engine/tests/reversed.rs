@@ -29,6 +29,7 @@ mod common;
 
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -41,7 +42,9 @@ use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
 use clipra_engine::render::{Picture, RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
-use clipra_engine::reversed::{ReversedSounds, ReversedVideos, reverse_sound, wav_header};
+use clipra_engine::reversed::{
+    ReversedSounds, ReversedVideos, make_reversed_video, reverse_sound, wav_header,
+};
 use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::sound_prep;
 use clipra_engine::source::{Kept, Playback, VideoSource};
@@ -764,6 +767,43 @@ fn a_copy_whose_file_went_while_it_was_made_is_made_once_it_is_back() {
     std::fs::copy(frame_numbers(), &video).unwrap();
     ask_for_copy(&copies, &project, &video, || {});
     assert!(copy.is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Two Clipra windows can make one copy at once (#308): here the second is made while the first
+/// is being made.
+#[test]
+fn a_copy_made_while_another_is_made_leaves_both_whole() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-twice");
+    let out = dir.join("copy.mp4");
+    let stop = AtomicBool::new(false);
+    // Half a second of the media: 30 frames.
+    let make = |progress: &mut dyn FnMut(f32)| {
+        make_reversed_video(
+            &gpu.shared,
+            gpu.hw.as_ref(),
+            &gpu.importer,
+            &frame_numbers(),
+            (0, 500_000),
+            DURATION_US,
+            &out,
+            &stop,
+            progress,
+        )
+    };
+    let mut second = None;
+    make(&mut |_| {
+        second.get_or_insert_with(|| make(&mut |_| {}).map(drop));
+    })
+    .unwrap();
+    second.expect("progress").unwrap();
+    assert_eq!(frame_times(&out).len(), 30);
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["copy.mp4"]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
