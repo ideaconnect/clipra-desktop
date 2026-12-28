@@ -168,6 +168,63 @@ fn vulkan_decodes_on(video: VideoCodecOps, avcodec: u32) -> VideoCodecOps {
     }
 }
 
+/// Which packets on the way to a jump's target are left undecoded: those of the pictures that
+/// show before it.
+///
+/// A camera that records interlaced video (AVCHD) can store a picture as two fields, each in a
+/// packet of its own (#328). Both are decoded or both are left out: a field decoded alone is shown
+/// as a whole picture, or paired with a field of the next one. The packets' times say which belong
+/// together, as not every container says that its pictures are stored so.
+#[derive(Debug, Default)]
+struct BeforeTarget {
+    /// The packet before, when its times are known.
+    last: Option<Sent>,
+}
+
+/// A packet that [`BeforeTarget`] decided on.
+#[derive(Clone, Copy, Debug)]
+struct Sent {
+    end_us: i64,
+    length_us: i64,
+    /// Whether it is the second field of a picture.
+    second: bool,
+    left_out: bool,
+}
+
+impl BeforeTarget {
+    /// Whether the next packet, which shows from and until `span_us` (`None` when the container
+    /// doesn't say), is left out on the way to `target_us` (`None` when on the way to nothing).
+    /// Asked for every packet sent, as the next one can be the second field of its picture.
+    fn leaves_out(&mut self, span_us: Option<(i64, i64)>, target_us: Option<i64>) -> bool {
+        let Some((start_us, end_us)) = span_us else {
+            self.last = None;
+            return false;
+        };
+        let length_us = end_us.saturating_sub(start_us);
+        // Times are rounded: at 29.97 pictures a second, and to whole milliseconds in Matroska.
+        let near = |a: i64, b: i64| a.saturating_sub(b).saturating_abs() <= length_us / 8;
+        // A second field starts where the first ends and is as long.
+        let first = self.last.filter(|last| {
+            !last.second && near(start_us, last.end_us) && near(length_us, last.length_us)
+        });
+        let left_out = match first {
+            Some(first) => first.left_out,
+            // A second field may follow, which has to end by the target too, and half a length
+            // more is for the rounding.
+            None => target_us.is_some_and(|target_us| {
+                end_us.saturating_add(length_us + length_us / 2) <= target_us
+            }),
+        };
+        self.last = Some(Sent {
+            end_us,
+            length_us,
+            second: first.is_some(),
+            left_out,
+        });
+        left_out
+    }
+}
+
 pub struct VideoDecoder {
     ctx: Context,
     codec: sys::AVCodecID,
@@ -200,6 +257,8 @@ pub struct VideoDecoder {
     /// Set by a test, which decodes in software: leave packets out as on the GPU.
     #[cfg(test)]
     as_on_gpu: bool,
+    /// Which packets are left out on the way to a jump's target ([`Self::skip_before`]).
+    before_target: BeforeTarget,
 }
 
 unsafe impl Send for VideoDecoder {}
@@ -429,6 +488,7 @@ impl VideoDecoder {
                 until_key: false,
                 #[cfg(test)]
                 as_on_gpu: false,
+                before_target: BeforeTarget::default(),
             })
         }
     }
@@ -598,12 +658,15 @@ impl VideoDecoder {
         Ok(())
     }
 
-    /// While `skip` is set, the packets sent are not decoded when no other frame refers to
-    /// them (FFmpeg's `skip_frame`, read per packet): on the way to a seek's frame, the frames
-    /// that show before it are never seen, and in a stream with B-frames about half of them
-    /// need no decoding.
-    pub fn skip_non_reference(&mut self, skip: bool) {
-        let discard = if skip {
+    /// Has `packet`, about to be sent, left undecoded when its picture shows before `target_us`,
+    /// the media time a seek is on its way to, and no other frame refers to it (FFmpeg's
+    /// `skip_frame`, read per packet): the frames before the seek's are never seen, and in a
+    /// stream with B-frames about half of them need no decoding. Called before every packet sent,
+    /// with `None` when there is no such time; the two fields of a picture are decoded or left
+    /// out together ([`BeforeTarget`]).
+    pub fn skip_before(&mut self, packet: &Packet, target_us: Option<i64>) {
+        let span_us = self.packet_span_us(packet);
+        let discard = if self.before_target.leaves_out(span_us, target_us) {
             sys::AVDiscard::AVDISCARD_NONREF
         } else {
             sys::AVDiscard::AVDISCARD_DEFAULT
@@ -613,7 +676,7 @@ impl VideoDecoder {
 
     /// The media time `packet` shows from and until, in microseconds, when the container says
     /// both (its presentation time and duration).
-    pub fn packet_span_us(&self, packet: &Packet) -> Option<(i64, i64)> {
+    fn packet_span_us(&self, packet: &Packet) -> Option<(i64, i64)> {
         // SAFETY: ptr is a valid packet for the packet's life.
         let (pts, duration) = unsafe { ((*packet.ptr).pts, (*packet.ptr).duration) };
         if pts == sys::AV_NOPTS_VALUE || duration <= 0 {
@@ -640,6 +703,7 @@ impl VideoDecoder {
         self.next_pts = None;
         self.refused = 0;
         self.until_key = false;
+        self.before_target = BeforeTarget::default();
         if let Some(fallback) = &mut self.fallback {
             fallback.restart();
         }
@@ -977,6 +1041,137 @@ mod tests {
         }
         // No device FFmpeg's decoders take.
         assert!(hw_decoder(C::AV_CODEC_ID_AV1, D::AV_HWDEVICE_TYPE_NONE).is_null());
+    }
+
+    /// When a packet shows from and until, in microseconds.
+    type Span = (i64, i64);
+
+    /// The packets of ten pictures in decoding order, each with its picture's number and its span
+    /// in microseconds as [`VideoDecoder::packet_span_us`] reads it, and when each picture starts.
+    /// A picture lasts `picture_us` and is stored in `packets(number)` packets, in a container
+    /// that counts in units of `unit` microseconds (both are fractions). The packets' lengths are
+    /// rounded down to whole units.
+    fn ten_pictures(
+        picture_us: (i64, i64),
+        unit: (i64, i64),
+        packets: impl Fn(i64) -> i64,
+    ) -> (Vec<(i64, Span)>, Vec<i64>) {
+        // `half` halves of a picture in units (a fraction), and units in microseconds.
+        let halves = |half: i64| (half * picture_us.0 * unit.1, 2 * picture_us.1 * unit.0);
+        let nearest = |(a, b): (i64, i64)| (2 * a + b) / (2 * b);
+        let us = |units: i64| nearest((units * unit.0, unit.1));
+        let start = |half: i64| nearest(halves(half));
+        let mut sent = Vec::new();
+        for number in [0, 3, 1, 2, 6, 4, 5, 9, 7, 8] {
+            let count = packets(number);
+            let (long, per) = halves(2 / count);
+            for k in 0..count {
+                let from = start(2 * number + k * (2 / count));
+                sent.push((number, (us(from), us(from + long / per))));
+            }
+        }
+        (sent, (0..=10).map(|n| us(start(2 * n))).collect())
+    }
+
+    /// #328: a picture stored as two fields, in packets of their own, is decoded whole or left out
+    /// whole on the way to a jump's target, and left out only when it shows before the target. So
+    /// is one stored whole, also in a file that has both.
+    #[test]
+    fn a_picture_before_the_target_is_left_out_whole_or_not_at_all() {
+        type Packets = fn(i64) -> i64;
+        let stored: [(&str, Packets); 3] = [
+            ("fields", |_| 2),
+            ("whole", |_| 1),
+            ("mixed", |number| if number % 3 == 1 { 1 } else { 2 }),
+        ];
+        let rates = [("25", (40_000, 1)), ("29.97", (1_001_000, 30))];
+        let units = [("90 kHz", (100, 9)), ("ms", (1000, 1))];
+        for (name, packets) in stored {
+            for (rate, picture_us) in rates {
+                for (counted, unit) in units {
+                    let (sent, starts) = ten_pictures(picture_us, unit, packets);
+                    for target_us in (0..330_000).step_by(7) {
+                        let mut before = BeforeTarget::default();
+                        let mut left_out = [None; 10];
+                        for &(number, span_us) in &sent {
+                            let now = before.leaves_out(Some(span_us), Some(target_us));
+                            let what = || {
+                                format!("{name}, {rate} in {counted}: {number} for {target_us} us")
+                            };
+                            let of_picture = *left_out[number as usize].get_or_insert(now);
+                            assert_eq!(now, of_picture, "half of {}", what());
+                            if number == 9 {
+                                continue;
+                            }
+                            let next_us = starts[number as usize + 1];
+                            assert!(!now || next_us <= target_us, "{} is due", what());
+                            let long_past = next_us + 5 * picture_us.0 / (2 * picture_us.1);
+                            assert!(now || target_us < long_past, "{} is decoded", what());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// #328: the target can come, move or go between the two fields of a picture, as the loop
+    /// that sends them takes new ones at any time. The second field still goes with the first.
+    #[test]
+    fn a_second_field_goes_with_its_first_whatever_the_target_is_by_then() {
+        let (first, second) = (Some((40_000, 60_000)), Some((60_000, 80_000)));
+        let far = Some(1_000_000);
+        for (then, now, left_out) in [
+            (None, far, false),
+            (Some(70_000), far, false),
+            (far, None, true),
+            (far, Some(0), true),
+        ] {
+            let mut before = BeforeTarget::default();
+            assert_eq!(before.leaves_out(first, then), left_out, "{then:?}");
+            assert_eq!(
+                before.leaves_out(second, now),
+                left_out,
+                "{then:?}, {now:?}"
+            );
+        }
+    }
+
+    /// #328: a packet without a time is decoded, and the one after it is no second field.
+    #[test]
+    fn a_packet_without_a_time_is_decoded_and_pairs_with_nothing() {
+        let mut before = BeforeTarget::default();
+        assert!(!before.leaves_out(Some((40_000, 60_000)), Some(70_000)));
+        assert!(!before.leaves_out(None, Some(1_000_000)));
+        assert!(before.leaves_out(Some((60_000, 80_000)), Some(1_000_000)));
+    }
+
+    /// #328: after a flush the first packet is no second field of a picture sent before it.
+    #[test]
+    fn a_flush_forgets_the_packet_before() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/frame-numbers.mp4");
+        let mut demuxer = Demuxer::open(&path).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
+        // The packet that ends where the key frame at 1 s starts.
+        let last = loop {
+            let packet = demuxer.read().unwrap().expect("a picture before 1 s");
+            if decoder.packet_span_us(&packet).unwrap().1 == 1_000_000 {
+                break packet;
+            }
+        };
+        let left_out = |decoder: &VideoDecoder| {
+            // SAFETY: the context is open.
+            unsafe { (*decoder.ctx.0).skip_frame == sys::AVDiscard::AVDISCARD_NONREF }
+        };
+        decoder.skip_before(&last, Some(1_100_000));
+        assert!(left_out(&decoder));
+        demuxer.seek(stream, 1_000_000).unwrap();
+        decoder.flush();
+        let key = demuxer.read().unwrap().expect("the key frame");
+        assert_eq!(decoder.packet_span_us(&key).unwrap().0, 1_000_000);
+        decoder.skip_before(&key, Some(1_000_000));
+        assert!(!left_out(&decoder), "the picture due");
     }
 
     #[test]
