@@ -7,8 +7,8 @@
 //!
 //! The same pictures in files where the key frame a seek finds can show after the time asked for
 //! (#323, #327): an AVI that ends with a key frame, one cut out 0.5 s in, and an MP4 with few
-//! whole key frames, whole and ended before the decoder has recovered from its last one, made
-//! with ffmpeg:
+//! whole key frames, whole and ended before the decoder has recovered from its last one. Two
+//! pictures of that MP4 from a recovery point on give a decoder nothing. Made with ffmpeg:
 //!
 //! ```text
 //! ffmpeg -r 60 -i frame-numbers.mp4 -c:v copy -bitexact -frames:v 121 frame-numbers.avi
@@ -19,12 +19,14 @@
 //! ffmpeg -i frame-numbers.mp4 -c:v libx264 -crf 12
 //!     -x264-params "keyint=30:intra-refresh=1:bframes=0" -pix_fmt yuv420p -bitexact
 //!     -frames:v 161 frame-numbers-refresh-end.mp4
+//! ffmpeg -ss 1.04 -i frame-numbers-refresh.mp4 -c copy -bitexact -frames:v 2
+//!     frame-numbers-refresh-none.mp4
 //! ```
 
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipra_engine::cache::{MediaCache, still, waveform};
 use clipra_engine::import::inspect;
@@ -214,4 +216,25 @@ fn a_reversed_clip_shows_the_picture_due_where_the_last_key_frame_gives_none() {
         let got = (shown_us * 60 + 500_000) / 1_000_000;
         assert_eq!(got, due(time_us, 0), "the picture at {time_us} us");
     }
+}
+
+/// Where no picture comes even from the file's start, reversed play ends: it does not search the
+/// file again and again (#327).
+#[test]
+fn a_reversed_clip_of_a_file_that_gives_no_picture_ends() {
+    let Some(gpu) = gpu() else { return };
+    let reversed = open(
+        gpu,
+        &file("frame-numbers-refresh-none.mp4"),
+        Playback::Backwards(Kept::for_frame(160)),
+        30_000,
+    );
+    let began = Instant::now();
+    assert!(!reversed.wait_for(30_000, Duration::from_secs(30)));
+    let waited = began.elapsed();
+    assert!(
+        waited < Duration::from_secs(20),
+        "still searching: {waited:?}"
+    );
+    assert_eq!(reversed.error(), None);
 }

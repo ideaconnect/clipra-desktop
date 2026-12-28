@@ -25,8 +25,10 @@
 //! An AVI says only when its packets are decoded (#323). `frame-numbers.avi` is the first 121
 //! pictures, so it ends with a key frame, 2 s in. `frame-numbers-cut.avi` is cut out 0.5 s in: its
 //! first key frame shows later than its first pictures, which need one before them.
-//! `frame-numbers-refresh.mp4` has few whole key frames (#327), and `frame-numbers-refresh-end.mp4`
-//! ends two pictures after its last listed one; both are for the engine's tests.
+//! `frame-numbers-refresh.mp4` has few whole key frames (#327), `frame-numbers-refresh-end.mp4`
+//! ends two pictures after its last listed one, and `frame-numbers-refresh-none.mp4` is two
+//! pictures of the first from a recovery point on, which give a decoder nothing; all three are for
+//! the engine's tests.
 //!
 //! ```text
 //! ffmpeg -r 60 -i frame-numbers.mp4 -c:v copy -bitexact -frames:v 121 frame-numbers.avi
@@ -37,6 +39,8 @@
 //! ffmpeg -i frame-numbers.mp4 -c:v libx264 -crf 12
 //!     -x264-params "keyint=30:intra-refresh=1:bframes=0" -pix_fmt yuv420p -bitexact
 //!     -frames:v 161 frame-numbers-refresh-end.mp4
+//! ffmpeg -ss 1.04 -i frame-numbers-refresh.mp4 -c copy -bitexact -frames:v 2
+//!     frame-numbers-refresh-none.mp4
 //! ```
 
 use std::path::PathBuf;
