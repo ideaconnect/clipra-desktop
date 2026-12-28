@@ -1080,9 +1080,10 @@ mod tests {
             card("card", "Day one"),
             title("title", "Lisbon"),
             card("other", "Day two"),
+            title("end", "The end"),
         ]]);
         let kinds = |p: &Project| {
-            ["card", "title", "other"].map(|id| {
+            ["card", "title", "other", "end"].map(|id| {
                 let clip = clip_of(p, id);
                 (clip.r#type, spec_of(p, id).background)
             })
@@ -1094,13 +1095,13 @@ mod tests {
         let blue = (ClipType::TextCard, Some(TextColors::BLUE));
         let black = (ClipType::TextCard, Some(TextColors::BLACK));
         let plain = (ClipType::Text, None);
-        let on_a_card = pick(&["card", "title", "other"], Some(TextColors::BLUE));
-        assert_eq!(kinds(&on_a_card), [blue, plain, blue]);
-        let on_a_title = pick(&["title", "card", "other"], Some(TextColors::BLUE));
-        assert_eq!(kinds(&on_a_title), [blue, blue, blue]);
-        let no_card = pick(&["card", "title", "other"], None);
-        assert_eq!(kinds(&no_card), [plain, plain, plain]);
-        assert_eq!(kinds(&project), [black, plain, black]);
+        let on_a_card = pick(&["card", "title", "other", "end"], Some(TextColors::BLUE));
+        assert_eq!(kinds(&on_a_card), [blue, plain, blue, plain]);
+        let on_a_title = pick(&["title", "card", "other", "end"], Some(TextColors::BLUE));
+        assert_eq!(kinds(&on_a_title), [blue, blue, blue, blue]);
+        let no_card = pick(&["card", "title", "other", "end"], None);
+        assert_eq!(kinds(&no_card), [plain, plain, plain, plain]);
+        assert_eq!(kinds(&project), [black, plain, black, plain]);
     }
 
     /// #314: a text on a locked layer refuses the whole change; one that has the value already
