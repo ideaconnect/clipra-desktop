@@ -2040,6 +2040,9 @@ msgstr "Styl"
 msgid "The captions are in"
 msgstr "Napisy są w języku"
 
+msgid "The speech is on a locked layer. Unlock the layer, then cut the speech by its words."
+msgstr "Mowa jest na zablokowanej warstwie. Odblokuj warstwę, potem tnij po słowach."
+
 msgid "Top"
 msgstr "Góra"
 

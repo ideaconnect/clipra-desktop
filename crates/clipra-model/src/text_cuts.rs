@@ -38,6 +38,9 @@ impl Token {
 pub struct TranscriptSource {
     pub clip: Clip,
     pub tokens: Vec<Token>,
+    /// The words can't be cut: the clip's layer is locked, or its detached sound (or the video
+    /// it came from) plays along on a locked one.
+    pub locked: bool,
 }
 
 /// Which tokens are cut: fillers and pauses over `threshold_us` when their switches are on,
@@ -116,8 +119,8 @@ impl TextCuts {
     pub const MIN_PAUSE_US: i64 = CutChoices::MIN_THRESHOLD_US;
 
     /// The transcribed clips of `project` as tokens on the timeline: their words (fillers
-    /// marked) where the clip plays them, and the pauses between words.
-    pub fn sources(project: &Project) -> Vec<TranscriptSource> {
+    /// marked) where the clip plays them, and the pauses between words. Locked clips included.
+    pub fn transcribed(project: &Project) -> Vec<TranscriptSource> {
         let mut sources: Vec<TranscriptSource> = project
             .transcripts
             .iter()
@@ -127,12 +130,28 @@ impl TextCuts {
         sources
     }
 
+    /// The clips of [`Self::transcribed`] whose words can be cut: the ones not locked.
+    pub fn sources(project: &Project) -> Vec<TranscriptSource> {
+        let mut sources = Self::transcribed(project);
+        sources.retain(|s| !s.locked);
+        sources
+    }
+
+    /// Whether there are `sources`, and every one is locked.
+    pub fn all_locked(sources: &[TranscriptSource]) -> bool {
+        !sources.is_empty() && sources.iter().all(|s| s.locked)
+    }
+
     pub fn summary(sources: &[TranscriptSource], choices: &CutChoices) -> CutSummary {
         let tokens: Vec<&Token> = sources.iter().flat_map(|s| &s.tokens).collect();
         let cut: Vec<&&Token> = tokens.iter().filter(|t| choices.is_cut(t)).collect();
         CutSummary {
             cuts: cut.len() as i32,
-            cut_us: cut.iter().map(|t| t.duration_us()).sum(),
+            // What goes, with the gaps between the tokens cut together.
+            cut_us: Self::ranges(sources, choices)
+                .iter()
+                .map(|r| r.end() - r.start())
+                .sum(),
             fillers: tokens
                 .iter()
                 .filter(|t| t.kind == TokenKind::Filler)
@@ -178,20 +197,26 @@ impl TextCuts {
 }
 
 fn source(project: &Project, transcript: &Transcript) -> Option<TranscriptSource> {
-    let (_, clip) = project.find_clip(&transcript.clip_id)?;
-    let words: Vec<(&Word, RangeInclusive<i64>)> = transcript
+    let (layer, clip) = project.find_clip(&transcript.clip_id)?;
+    // Each word the clip plays with its number in the transcript, which its id keeps through
+    // Reverse and trims.
+    let mut words: Vec<(usize, &Word, RangeInclusive<i64>)> = transcript
         .words
         .iter()
-        .filter_map(|word| timeline(clip, word).map(|range| (word, range)))
+        .enumerate()
+        .filter_map(|(n, word)| timeline(clip, word).map(|range| (n, word, range)))
         .collect();
+    // In the order they are heard: a reversed clip plays the last one first. The end puts a
+    // word with no length before one that starts with it.
+    words.sort_by_key(|(_, _, range)| (*range.start(), *range.end()));
     let mut tokens = Vec::new();
-    for (i, (word, range)) in words.iter().enumerate() {
-        let previous = i.checked_sub(1).map(|p| &words[p].1);
-        if let Some(previous) = previous
+    for (i, (n, word, range)) in words.iter().enumerate() {
+        let previous = i.checked_sub(1).map(|p| &words[p]);
+        if let Some((m, _, previous)) = previous
             && range.start() - previous.end() >= TextCuts::MIN_PAUSE_US
         {
             tokens.push(Token {
-                id: format!("{}:p{i}", clip.id),
+                id: format!("{}:p{}", clip.id, n.max(m)),
                 kind: TokenKind::Pause,
                 text: String::new(),
                 start_us: *previous.end(),
@@ -204,7 +229,7 @@ fn source(project: &Project, transcript: &Transcript) -> Option<TranscriptSource
             TokenKind::Word
         };
         tokens.push(Token {
-            id: format!("{}:w{i}", clip.id),
+            id: format!("{}:w{n}", clip.id),
             kind,
             text: word.text.clone(),
             start_us: *range.start(),
@@ -217,7 +242,24 @@ fn source(project: &Project, transcript: &Transcript) -> Option<TranscriptSource
     Some(TranscriptSource {
         clip: clip.clone(),
         tokens,
+        locked: layer.locked || heard_from_a_locked_layer(project, clip),
     })
+}
+
+/// Whether a clip linked to `clip` plays the same media at the same time on a locked layer: its
+/// detached sound, or the video it came from.
+fn heard_from_a_locked_layer(project: &Project, clip: &Clip) -> bool {
+    let media = |c: &Clip| c.source.as_ref().map(|s| s.media_id.clone());
+    project
+        .layers
+        .iter()
+        .filter(|l| l.locked)
+        .flat_map(|l| &l.clips)
+        .any(|it| {
+            it.overlaps(clip)
+                && media(it) == media(clip)
+                && project.linked_partners(&clip.id).contains(&it.id)
+        })
 }
 
 /// `word`'s stretch of the timeline in `clip`, or `None` when the clip doesn't play it.

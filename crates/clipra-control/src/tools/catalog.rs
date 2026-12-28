@@ -65,7 +65,9 @@ pub fn tools() -> Vec<Tool> {
             title: "Get transcript",
             description: "What was said in the transcribed clips (made by auto_captions), as \
                 Edit by text shows it: words, fillers and pauses in time order, each with an id \
-                and its time on the timeline. edit_by_text cuts them by id.",
+                and its time on the timeline. edit_by_text cuts them by id. A clip with locked \
+                true is on a locked layer, or its detached sound or video is, and edit_by_text \
+                can't cut its words.",
             effect: Effect::Reads,
             network: false,
             schema: schema(
@@ -117,7 +119,7 @@ fn get_clip(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 fn get_transcript(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let project = call.project()?;
     let pauses = args.bool_or("include_pauses", true);
-    let sources = TextCuts::sources(&project);
+    let sources = TextCuts::transcribed(&project);
     if sources.is_empty() {
         return Err("Nothing is transcribed yet: auto_captions transcribes the clips.".into());
     }
@@ -152,6 +154,7 @@ fn get_transcript(call: &Call<'_>, args: &Args<'_>) -> Outcome {
                 .collect();
             json!({
                 "clip_id": source.clip.id,
+                "locked": source.locked,
                 "start_us": source.clip.start_us,
                 "end_us": source.clip.end_us(),
                 "text": text.join(" "),
@@ -159,7 +162,8 @@ fn get_transcript(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             })
         })
         .collect();
-    let summary = TextCuts::summary(&sources, &defaults);
+    // The counts are of what edit_by_text would cut: not of the locked clips.
+    let summary = TextCuts::summary(&TextCuts::sources(&project), &defaults);
     Ok(ToolResult::json(&json!({
         "clips": clips,
         "fillers": summary.fillers,

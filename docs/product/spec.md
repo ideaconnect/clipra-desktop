@@ -200,7 +200,8 @@ Screens: `TabletTranscript`, `TabletTranscript--nothing-cut`, `Transcript`, `Tra
 - Cut filler words (um, uh, you know and similar) in one click; shows how many were found.
 - Cut pauses longer than a threshold (0.3 to 2.0 s, default 0.5 s).
 - Click any word or pause to cut or restore it.
-- Cuts ripple through every layer so everything after stays in sync.
+- Cuts ripple through every unlocked layer so everything after stays in sync; a locked layer stays as it is.
+- The words of a clip on a locked layer, or whose detached sound or video is on one, are not shown and can't be cut; when that is all the speech, the panel says so.
 - Shows new length, number of cuts and time saved; removed ranges show as bands on the timeline.
 
 ## 14. Cutout and chroma key

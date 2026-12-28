@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clipra_model::kotlin::round_to_long;
-use clipra_model::text_cuts::{CutChoices, TextCuts, TokenKind};
+use clipra_model::text_cuts::{CutChoices, TextCuts, Token, TokenKind};
 use clipra_model::{
     Animation, AudioSettings, CaptionOptions, CaptionSpec, Clip, ClipType, CreateCaptions,
-    CutTimeRanges, DeleteClips, EditCommand, EditHistory, Layer, LinkGroup, MediaRef, MoveClip,
-    Project, TextSpec, Transcript, Word, WordKind,
+    CutTimeRanges, DeleteClips, Edge, EditCommand, EditHistory, Layer, LinkGroup, MediaAsset,
+    MediaKind, MediaRef, MoveClip, Project, SetSpeed, Speed, TextSpec, Transcript, TrimClip, Word,
+    WordKind,
 };
 
 const SEC: i64 = 1_000_000;
@@ -618,4 +619,246 @@ fn a_caption_part_left_without_words_is_in_no_link_group() {
             groups(&cut)
         );
     }
+}
+
+// Clips on locked layers, and reversed ones (#313).
+
+/// `words` said in a 10 s video on L1.
+fn spoken(words: Vec<Word>) -> Project {
+    let talk = clip(
+        "talk",
+        ClipType::Video,
+        0,
+        10 * SEC,
+        Some(MediaRef::new("talk", 0, 10 * SEC)),
+    );
+    let mut video = MediaAsset::new("talk", "file:///talk", MediaKind::Video);
+    video.duration_us = 10 * SEC;
+    Project {
+        media: vec![video],
+        transcripts: vec![Arc::new(Transcript::new("talk", "en", words))],
+        ..linked(vec![on("L1", talk)], Vec::new())
+    }
+}
+
+/// "One two" from 1 s, "um" at 5 s and "three four" from 8 s.
+fn talk() -> Project {
+    spoken(vec![
+        w("One", 1.0, 0.4),
+        w("two", 1.5, 0.4),
+        filler("um", 5.0, 0.5),
+        w("three", 8.0, 0.4),
+        w("four", 8.5, 0.4),
+    ])
+}
+
+/// A sound of the media `media` from `start` to `end`.
+fn sound(id: &str, media: &str, start: i64, end: i64) -> Clip {
+    let source = MediaRef::new(media, 0, end - start);
+    clip(id, ClipType::Audio, start, end - start, Some(source))
+}
+
+fn reversed(project: &Project) -> Project {
+    let speed = Speed {
+        reverse: true,
+        ..Speed::default()
+    };
+    apply(SetSpeed::new("talk", speed), project)
+}
+
+/// Cuts only what was tapped: the words with these texts.
+fn tapped(project: &Project, texts: &[&str]) -> CutChoices {
+    let sources = TextCuts::sources(project);
+    let mut choices = CutChoices {
+        fillers: false,
+        pauses: false,
+        ..CutChoices::default()
+    };
+    for text in texts {
+        let mut tokens = sources.iter().flat_map(|s| &s.tokens);
+        choices = choices.toggle(tokens.find(|t| t.text == *text).unwrap());
+    }
+    choices
+}
+
+/// The texts of the words and fillers `project` shows that `keep` takes, in time order.
+fn words_of(project: &Project, keep: impl Fn(&Token) -> bool) -> Vec<String> {
+    TextCuts::sources(project)
+        .into_iter()
+        .flat_map(|s| s.tokens)
+        .filter(|t| t.kind != TokenKind::Pause && keep(t))
+        .map(|t| t.text)
+        .collect()
+}
+
+#[test]
+fn a_clip_on_a_locked_layer_gives_no_source() {
+    let mut project = talk();
+    project.layers[0].locked = true;
+    assert!(TextCuts::sources(&project).is_empty());
+    // It is still transcribed, and says that it is locked.
+    let transcribed = TextCuts::transcribed(&project);
+    assert_eq!(1, transcribed.len());
+    assert!(transcribed[0].locked);
+
+    // Another layer locked leaves the talk to cut.
+    let mut project = talk();
+    project
+        .layers
+        .push(locked(on("title", title("title", 0, SEC))));
+    let sources = TextCuts::sources(&project);
+    assert_eq!(1, sources.len());
+    assert!(!sources[0].locked);
+}
+
+#[test]
+fn a_clip_heard_from_a_locked_layer_gives_no_source() {
+    // The detached sound as Detach audio leaves it, and trimmed apart to 9 s (a J or L cut).
+    for end in [10 * SEC, 9 * SEC] {
+        let mut project = talk();
+        project
+            .layers
+            .push(locked(on("L2", sound("sound", "talk", 0, end))));
+        project.links.push(link("g1", &["talk", "sound"]));
+        assert!(TextCuts::sources(&project).is_empty(), "sound to {end}");
+    }
+
+    // The same the other way round: the sound is transcribed, and its video is locked.
+    let mut project = talk();
+    project.layers[0].locked = true;
+    project
+        .layers
+        .push(on("L2", sound("sound", "talk", 0, 10 * SEC)));
+    project.links.push(link("g1", &["talk", "sound"]));
+    Arc::make_mut(&mut project.transcripts[0]).clip_id = "sound".into();
+    assert!(TextCuts::sources(&project).is_empty());
+}
+
+#[test]
+fn only_a_linked_clip_that_is_heard_with_it_locks_a_clip() {
+    let cases = [
+        // Captions linked to the talk, as Auto captions leaves them.
+        (title("other", 0, SEC), true),
+        // Another sound linked by hand.
+        (sound("other", "music", 0, 10 * SEC), true),
+        // The talk's media at another time.
+        (sound("other", "talk", 10 * SEC, 12 * SEC), true),
+        // The talk's media at the same time, linked to nothing.
+        (sound("other", "talk", 0, 10 * SEC), false),
+    ];
+    for (other, link_it) in cases {
+        let mut project = talk();
+        project.layers.push(locked(on("L2", other.clone())));
+        if link_it {
+            project.links.push(link("g1", &["talk", "other"]));
+        }
+        assert_eq!(1, TextCuts::sources(&project).len(), "{other:?}");
+    }
+}
+
+#[test]
+fn words_cut_together_in_a_reversed_clip_go() {
+    let project = reversed(&talk());
+    let sources = TextCuts::sources(&project);
+    let ranges = TextCuts::ranges(&sources, &tapped(&project, &["One", "two"]));
+    assert_eq!(vec![8_100_000..=9_000_000], ranges);
+    let cut = apply(CutTimeRanges::new(ranges), &project);
+    assert_eq!(9_100_000, cut.duration_us());
+    assert_eq!(vec!["four", "three", "um"], words_of(&cut, |_| true));
+}
+
+#[test]
+fn the_pauses_of_a_reversed_clip_are_found() {
+    let sources = TextCuts::sources(&reversed(&talk()));
+    let pauses: Vec<_> = sources[0]
+        .tokens
+        .iter()
+        .filter(|t| t.kind == TokenKind::Pause)
+        .map(|t| (t.start_us, t.end_us))
+        .collect();
+    assert_eq!(vec![(2_000_000, 4_500_000), (5_000_000, 8_100_000)], pauses);
+}
+
+#[test]
+fn a_word_cut_before_reverse_is_cut_after_it() {
+    let project = talk();
+    let choices = tapped(&project, &["One", "three"]);
+    assert_eq!(
+        vec!["three", "One"],
+        words_of(&reversed(&project), |t| choices.is_cut(t))
+    );
+}
+
+#[test]
+fn a_pause_kept_before_reverse_is_kept_after_it() {
+    let project = talk();
+    let sources = TextCuts::sources(&project);
+    // The pause before "um".
+    let before_um = sources[0]
+        .tokens
+        .iter()
+        .find(|t| t.kind == TokenKind::Pause && t.end_us == 5 * SEC)
+        .unwrap();
+    let choices = CutChoices {
+        fillers: false,
+        ..CutChoices::default()
+    }
+    .toggle(before_um);
+    let sources = TextCuts::sources(&reversed(&project));
+    assert_eq!(
+        vec![2_000_000..=4_500_000],
+        TextCuts::ranges(&sources, &choices)
+    );
+}
+
+#[test]
+fn a_word_cut_before_a_trim_is_cut_after_it() {
+    let project = talk();
+    let choices = tapped(&project, &["two"]);
+    // Past "One".
+    let trimmed = apply(TrimClip::new("talk", Edge::Start, 1_450_000), &project);
+    assert_eq!(vec!["two"], words_of(&trimmed, |t| choices.is_cut(t)));
+}
+
+#[test]
+fn the_time_saved_takes_the_gap_between_the_words_cut() {
+    let project = talk();
+    let sources = TextCuts::sources(&project);
+    let summary = TextCuts::summary(&sources, &tapped(&project, &["One", "two"]));
+    assert_eq!((2, 900_000), (summary.cuts, summary.cut_us));
+}
+
+#[test]
+fn a_word_with_no_length_goes_with_the_one_before_it() {
+    let project = spoken(vec![
+        w("so", 1.0, 0.5),
+        w("-", 1.5, 0.0),
+        w("yes", 2.0, 0.5),
+    ]);
+    for project in [reversed(&project), project] {
+        let sources = TextCuts::sources(&project);
+        let ranges = TextCuts::ranges(&sources, &tapped(&project, &["so", "-"]));
+        let removed: i64 = ranges.iter().map(|r| r.end() - r.start()).sum();
+        assert_eq!(500_000, removed, "{ranges:?}");
+    }
+}
+
+#[test]
+fn all_locked_only_when_every_transcribed_clip_is() {
+    let all_locked = |project: &Project| TextCuts::all_locked(&TextCuts::transcribed(project));
+    let mut nothing = linked(vec![on("L1", title("title", 0, SEC))], Vec::new());
+    assert!(!all_locked(&nothing));
+    nothing.layers[0].locked = true;
+    assert!(!all_locked(&nothing));
+
+    let mut project = talk();
+    let voice = sound("voice", "voice", 10 * SEC, 12 * SEC);
+    project.layers.push(locked(on("L2", voice)));
+    let words = vec![w("more", 0.5, 0.5)];
+    project
+        .transcripts
+        .push(Arc::new(Transcript::new("voice", "en", words)));
+    assert!(!all_locked(&project));
+    project.layers[0].locked = true;
+    assert!(all_locked(&project));
 }
