@@ -43,7 +43,7 @@ use clipra_model::{
 use crate::render::live_edits::LiveEdits;
 use crate::render::media::CutoutMasks;
 use crate::render::timeline::{
-    Picture, RenderClip, RenderSource, RenderTimeline, RenderTransition,
+    LayerDraw, Picture, RenderClip, RenderSource, RenderTimeline, RenderTransition,
 };
 use crate::source::{ClipRead, Kept, Playback};
 
@@ -187,41 +187,32 @@ impl<'t> FramePlan<'t> {
             if layer.hidden {
                 continue;
             }
-            let transition = layer.transitions.iter().find(|t| t.is_active_at(time_us));
-            let from = transition.and_then(|t| layer.clips.iter().find(|c| c.id == t.from_clip_id));
-            let to = transition.and_then(|t| layer.clips.iter().find(|c| c.id == t.to_clip_id));
-            let mut draws = Vec::new();
-            let mut transition_drawn = false;
-            for clip in &layer.clips {
-                if let (Some(transition), Some(from), Some(to)) = (transition, from, to)
-                    && (clip.id == from.id || clip.id == to.id)
-                {
-                    if !transition_drawn {
+            let draws = layer
+                .drawn_at(time_us)
+                .into_iter()
+                .filter_map(|draw| match draw {
+                    LayerDraw::Alone(clip) if clip.source == RenderSource::Adjustment => {
+                        plan_adjustment(clip, time_us, live).map(PlannedDraw::Adjustment)
+                    }
+                    LayerDraw::Alone(clip) => plan_clip(clip, time_us, live).map(PlannedDraw::Clip),
+                    LayerDraw::Joined {
+                        transition,
+                        from,
+                        to,
+                    } => {
                         let linear =
                             (time_us - transition.start_us) as f32 / transition.duration_us as f32;
-                        draws.push(PlannedDraw::Transition(PlannedTransition {
+                        Some(PlannedDraw::Transition(PlannedTransition {
                             transition,
                             progress: Transitions::ease(transition.easing, linear),
                             from,
                             to,
                             from_draw: plan_clip(from, time_us, live),
                             to_draw: plan_clip(to, time_us, live),
-                        }));
-                        transition_drawn = true;
+                        }))
                     }
-                    continue;
-                }
-                if !clip.is_active_at(time_us) {
-                    continue;
-                }
-                let draw = if clip.source == RenderSource::Adjustment {
-                    plan_adjustment(clip, time_us, live).map(PlannedDraw::Adjustment)
-                } else {
-                    plan_clip(clip, time_us, live).map(PlannedDraw::Clip)
-                };
-                draws.extend(draw);
-            }
-            layers.push(draws);
+                });
+            layers.push(draws.collect());
         }
         let fills = if timeline.blurred_fill {
             fills_of(&layers)
@@ -513,7 +504,7 @@ fn plan_clip<'t>(
     ) {
         return None;
     }
-    let id = clip.id.as_str();
+    let id = clip.clip_id.as_str();
     // Keyframed values at this frame (#21); a gesture in progress shows its own. The animation
     // (#33) moves and fades from there.
     let base = live
@@ -556,7 +547,7 @@ fn plan_adjustment<'t>(
     live: Option<&'t LiveEdits>,
 ) -> Option<PlannedAdjustment<'t>> {
     let keyed = live
-        .and_then(|l| l.opacity(&clip.id))
+        .and_then(|l| l.opacity(&clip.clip_id))
         .unwrap_or_else(|| clip.keyed_opacity_at(time_us));
     let opacity = clip.opacity_at(time_us, keyed);
     if opacity <= 0.0 {
@@ -578,12 +569,12 @@ fn plan_adjustment<'t>(
 
 /// The stack in order (#29), or the one a slider is changing.
 fn effects<'t>(clip: &'t RenderClip, live: Option<&'t LiveEdits>) -> &'t [Effect] {
-    live.and_then(|l| l.effects(&clip.id))
+    live.and_then(|l| l.effects(&clip.clip_id))
         .unwrap_or(&clip.effects)
 }
 
 fn mask(clip: &RenderClip, time_us: i64, live: Option<&LiveEdits>) -> Option<Mask> {
-    live.and_then(|l| l.mask(&clip.id))
+    live.and_then(|l| l.mask(&clip.clip_id))
         .cloned()
         .or_else(|| clip.mask_at(time_us))
 }
@@ -591,7 +582,7 @@ fn mask(clip: &RenderClip, time_us: i64, live: Option<&LiveEdits>) -> Option<Mas
 /// The grade (#28), unless it changes nothing; the Color board shows its own while a slider
 /// moves, with its own LUT.
 fn grade<'t>(clip: &'t RenderClip, live: Option<&'t LiveEdits>) -> Option<PlannedGrade<'t>> {
-    let live_color = live.and_then(|l| l.color(&clip.id));
+    let live_color = live.and_then(|l| l.color(&clip.clip_id));
     let grade = live_color
         .map(|c| &c.grade)
         .or(clip.color.as_ref())
@@ -603,7 +594,7 @@ fn grade<'t>(clip: &'t RenderClip, live: Option<&'t LiveEdits>) -> Option<Planne
     Some(PlannedGrade {
         grade,
         lut,
-        split: live.and_then(|l| l.split(&clip.id)),
+        split: live.and_then(|l| l.split(&clip.clip_id)),
     })
 }
 
@@ -732,25 +723,21 @@ pub fn clip_read(clip: &RenderClip, frame_side: u32) -> Option<ClipRead> {
 
 /// The video clips whose frames the frame at `time_us` draws, L1 first: the clips on screen,
 /// and both clips of the transition under way on a layer (the outgoing one past its end, the
-/// incoming one before its start), as [`FramePlan::at`] walks them. Hidden layers draw nothing.
+/// incoming one before its start), as each layer's [`LayerDraw`]s list them. Hidden layers draw
+/// nothing.
 pub fn video_clips_at(timeline: &RenderTimeline, time_us: i64) -> Vec<&RenderClip> {
-    let mut clips: Vec<&RenderClip> = Vec::new();
-    for layer in timeline.layers.iter().filter(|l| !l.hidden) {
-        let transition = layer.transitions.iter().find(|t| t.is_active_at(time_us));
-        let sides = transition.map(|t| {
-            let find = |id: &str| layer.clips.iter().find(|c| c.id == id);
-            (find(&t.from_clip_id), find(&t.to_clip_id))
-        });
-        let in_transition = |clip: &RenderClip| match sides {
-            Some((Some(from), Some(to))) => clip.id == from.id || clip.id == to.id,
-            _ => false,
-        };
-        clips.extend(layer.clips.iter().filter(|clip| {
-            matches!(clip.source, RenderSource::Video { .. })
-                && (in_transition(clip) || clip.is_active_at(time_us))
-        }));
-    }
-    clips
+    timeline
+        .layers
+        .iter()
+        .filter(|l| !l.hidden)
+        .flat_map(|layer| layer.drawn_at(time_us))
+        .flat_map(|draw| match draw {
+            LayerDraw::Alone(clip) => [Some(clip), None],
+            LayerDraw::Joined { from, to, .. } => [Some(from), Some(to)],
+        })
+        .flatten()
+        .filter(|clip| matches!(clip.source, RenderSource::Video { .. }))
+        .collect()
 }
 
 /// The video clips whose frames any frame from `from_us` to `to_us` may draw: the clips on
@@ -766,7 +753,7 @@ pub fn video_clips_between(
             layer.transitions.iter().any(|t| {
                 t.start_us <= to_us
                     && t.start_us + t.duration_us > from_us
-                    && (t.from_clip_id == clip.id || t.to_clip_id == clip.id)
+                    && (t.from_clip_id == clip.clip_id || t.to_clip_id == clip.clip_id)
             })
         };
         clips.extend(layer.clips.iter().filter(|clip| {

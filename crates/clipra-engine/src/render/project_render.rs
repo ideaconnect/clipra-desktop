@@ -203,7 +203,7 @@ impl ProjectRender {
                         rendered
                     })
                     .collect();
-                let rendered: HashSet<&str> = clips.iter().map(|c| c.id.as_str()).collect();
+                let rendered: HashSet<&str> = clips.iter().map(|c| c.clip_id.as_str()).collect();
                 let transitions = Self::transitions(project, &layer.id, &rendered);
                 RenderLayer {
                     hidden: layer.hidden,
@@ -385,8 +385,9 @@ impl ProjectRender {
     }
 
     /// A text clip with an animation in or out (#33): a piece per frame while its letters move,
-    /// each drawn by the text renderer at that moment (only when on screen), and the still text
-    /// between. Pieces keep the clip's time base, so its keyframes and transform carry on.
+    /// each drawn by the text renderer at that moment (only when on screen), the still text
+    /// between, and a last piece of no length. Pieces keep the clip's time base, so its
+    /// keyframes and transform carry on.
     fn animated_text_clips(
         project: &Project,
         clip: &Clip,
@@ -479,6 +480,9 @@ impl ProjectRender {
         if exit_start < clip.duration_us {
             out.extend(pieces(exit_start.max(enter_end), clip.duration_us, "out"));
         }
+        // Of no length, so never on screen: what a transition shows once the clip has ended,
+        // the end of its Out or its whole text.
+        out.extend(pieces(clip.duration_us, clip.duration_us, "end"));
         out
     }
 

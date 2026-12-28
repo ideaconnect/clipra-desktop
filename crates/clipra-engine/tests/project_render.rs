@@ -5,18 +5,23 @@
 //! it, until the edit commands are ported.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clipra_engine::render::{MediaResolver, Picture, ProjectRender, RenderSource, RenderTimeline};
-use clipra_model::animations::TextMotion;
+use clipra_engine::frame_builder::{FramePlan, PlannedClip, PlannedDraw, PlannedTransition};
+use clipra_engine::render::{
+    LiveColor, LiveEdits, MediaResolver, Picture, ProjectRender, RenderClip, RenderSource,
+    RenderTimeline,
+};
+use clipra_model::animations::{Animations, TextMotion};
 use clipra_model::cube_lut::Luts;
 use clipra_model::shared;
 use clipra_model::{
-    Animation, BlendMode, CaptionSpec, CaptionStyle, CellRect, ChromaKey, Clip, ClipType,
-    ColorGrade, Cutout, Easing, Format, FrameRate, Keyframe, Keyframed, Layer, Layout, MediaAsset,
-    MediaKind, MediaRef, Project, Resolution, Speed, Stabilization, TextSpec, Transform,
-    Transition, Word,
+    Animation, Background, BlendMode, CaptionSpec, CaptionStyle, CellRect, ChromaKey, Clip,
+    ClipType, ColorGrade, Cutout, Easing, Effect, Format, FrameRate, Keyframe, Keyframed, Layer,
+    Layout, Mask, MaskShape, MediaAsset, MediaKind, MediaRef, Project, Resolution, Speed,
+    Stabilization, TextSpec, Transform, Transition, Word,
 };
 
 /// Proxies for every media but the one that's gone; no pictures. It can also have reversed
@@ -694,11 +699,12 @@ fn animated_text_is_drawn_a_frame_at_a_time_while_its_letters_move() {
     };
     let timeline = ProjectRender::timeline(&project, &Describing);
     let clips = &timeline.layers[0].clips;
-    // 0.6 s in at 25 fps, the still text, 0.6 s out.
+    // 0.6 s in at 25 fps, the still text, 0.6 s out, and the end.
     let ids: Vec<String> = (0..15)
         .map(|i| format!("title#in{i}"))
         .chain(["title".to_string()])
         .chain((0..15).map(|i| format!("title#out{i}")))
+        .chain(["title#end0".to_string()])
         .collect();
     assert_eq!(ids, clips.iter().map(|c| c.id.clone()).collect::<Vec<_>>());
     assert_eq!(1_000_000, clips[0].start_us);
@@ -783,4 +789,400 @@ fn cutouts_luts_and_photos_come_from_the_resolver() {
 fn a_render_timeline_can_be_shared_with_the_player_and_the_export() {
     fn shared<T: Send + Sync>() {}
     shared::<RenderTimeline>();
+}
+
+// Transitions beside an animating text (#319). The text renders as a piece per frame, and a
+// transition joins two clips of the project, not one piece of each. Ported from the mobile
+// `ProjectRenderTextTransitionTest`; the moment a side draws its text at is read from the frame
+// plan, not from the piece's id.
+
+/// The preview size the plans are made for.
+const SIZE: [u32; 2] = [720, 1280];
+
+fn typed_and_faded() -> Animation {
+    Animation {
+        enter: Some("typewriter".to_string()),
+        exit: Some("fade".to_string()),
+        ..Animation::default()
+    }
+}
+
+/// An In over the whole of a 3 s card.
+fn typed_throughout() -> Animation {
+    Animation {
+        enter: Some("typewriter".to_string()),
+        enter_us: Some(3_000_000),
+        ..Animation::default()
+    }
+}
+
+fn animated(id: &str, r#type: ClipType, start: i64, duration: i64, animation: Animation) -> Clip {
+    Clip {
+        animation: Some(animation),
+        ..text_clip(id, r#type, start, duration)
+    }
+}
+
+fn photo_clip(id: &str, start: i64) -> Clip {
+    Clip {
+        source: Some(MediaRef::new("p", 0, 0)),
+        ..Clip::new(id, ClipType::Photo, start, 3_000_000)
+    }
+}
+
+/// `clips` on one layer at 25 fps, with a linear 0.8 s dissolve on each cut.
+fn dissolving(clips: Vec<Clip>) -> Project {
+    let transitions = clips
+        .windows(2)
+        .map(|pair| Transition {
+            duration_us: 800_000,
+            easing: Easing::Linear,
+            ..Transition::new(
+                format!("after-{}", pair[0].id),
+                "L1",
+                pair[0].end_us(),
+                "dissolve",
+            )
+        })
+        .collect();
+    Project {
+        media: vec![MediaAsset::new("p", "content://media/1", MediaKind::Photo)],
+        layers: vec![layer("L1", clips)],
+        transitions,
+        ..project()
+    }
+}
+
+/// A photo, `card` and a photo.
+fn around(card: Clip) -> Project {
+    let end = card.end_us();
+    dissolving(vec![photo_clip("a", 0), card, photo_clip("c", end)])
+}
+
+/// The times of the timeline's frames.
+fn frames(timeline: &RenderTimeline) -> impl Iterator<Item = i64> {
+    (0..timeline.duration_us).step_by(1_000_000 / timeline.frame_rate as usize)
+}
+
+/// The time `transition` plays over.
+fn window(transition: &Transition) -> Range<i64> {
+    let from = transition.cut_time_us - transition.duration_us / 2;
+    from..from + transition.duration_us
+}
+
+/// The times of the frames `transition` plays over: 20 of them at 25 fps.
+fn frames_of(timeline: &RenderTimeline, transition: &Transition) -> Vec<i64> {
+    let window = window(transition);
+    let frames: Vec<i64> = frames(timeline).filter(|t| window.contains(t)).collect();
+    assert_eq!(20, frames.len());
+    frames
+}
+
+/// The transition that is all the first layer draws in `plan`.
+fn transition_alone<'a, 't>(plan: &'a FramePlan<'t>) -> &'a PlannedTransition<'t> {
+    match plan.layers[0].as_slice() {
+        [PlannedDraw::Transition(transition)] => transition,
+        draws => panic!(
+            "at {}: {} draws, not a transition alone",
+            plan.time_us,
+            draws.len()
+        ),
+    }
+}
+
+/// Whether `piece` is the clip `id`, or a piece of it.
+fn is_piece_of(piece: &str, id: &str) -> bool {
+    piece == id || piece.starts_with(&format!("{id}#"))
+}
+
+/// The moment of its animation `side` draws its text at; `None` for the whole, still text.
+fn motion_drawn(side: &PlannedClip<'_>) -> Option<TextMotion> {
+    match &side.clip.source {
+        RenderSource::Drawn(Picture::Text {
+            motion: Some(motion),
+            ..
+        }) => Some(motion.clone()),
+        RenderSource::Image(Picture::Text { motion: None, .. }) => None,
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+/// Checks every frame of every transition of `project`: the transition alone, and each text side
+/// at the moment of its clip's animation, the time held to the clip.
+fn assert_sides_follow_their_clips(project: &Project) {
+    let timeline = ProjectRender::timeline(project, &Describing);
+    let clips = &project.layers[0].clips;
+    for transition in &project.transitions {
+        let cut = transition.cut_time_us;
+        let from = clips.iter().find(|c| c.end_us() == cut).unwrap();
+        let to = clips.iter().find(|c| c.start_us == cut).unwrap();
+        for time_us in frames_of(&timeline, transition) {
+            let plan = FramePlan::at(&timeline, time_us, SIZE, None);
+            let joined = transition_alone(&plan);
+            for (clip, side) in [(from, &joined.from_draw), (to, &joined.to_draw)] {
+                let side = side.as_ref().expect("both sides draw");
+                assert!(
+                    is_piece_of(&side.clip.id, &clip.id),
+                    "{} at {time_us}",
+                    side.clip.id
+                );
+                if clip.text.is_none() {
+                    continue;
+                }
+                let held = (time_us - clip.start_us).clamp(0, clip.duration_us);
+                assert_eq!(
+                    Animations::text_motion(clip.animation.as_ref(), held, clip.duration_us),
+                    motion_drawn(side),
+                    "{} at {time_us}",
+                    clip.id
+                );
+            }
+        }
+    }
+}
+
+// T1
+#[test]
+fn a_transition_draws_an_animating_card_at_the_time_held_to_its_clip() {
+    let project = around(animated(
+        "card",
+        ClipType::TextCard,
+        3_000_000,
+        3_000_000,
+        typed_and_faded(),
+    ));
+    assert_sides_follow_their_clips(&project);
+
+    let timeline = ProjectRender::timeline(&project, &Describing);
+    let before = FramePlan::at(&timeline, 2_600_000, SIZE, None);
+    let incoming = transition_alone(&before).to_draw.as_ref().unwrap();
+    assert_eq!(
+        Some(TextMotion::new("typewriter".to_string(), 0.0, false)),
+        motion_drawn(incoming)
+    );
+    let after = FramePlan::at(&timeline, 6_360_000, SIZE, None);
+    let outgoing = transition_alone(&after).from_draw.as_ref().unwrap();
+    assert_eq!(
+        Some(TextMotion::new("fade".to_string(), 1.0, true)),
+        motion_drawn(outgoing)
+    );
+}
+
+// T1b
+#[test]
+fn outside_its_transitions_a_frame_draws_the_one_clip_on_screen() {
+    let project = around(animated(
+        "card",
+        ClipType::TextCard,
+        3_000_000,
+        3_000_000,
+        typed_and_faded(),
+    ));
+    let timeline = ProjectRender::timeline(&project, &Describing);
+    let outside: Vec<i64> = frames(&timeline)
+        .filter(|t| project.transitions.iter().all(|x| !window(x).contains(t)))
+        .collect();
+    // 9 s at 25 fps, less 20 frames for each transition.
+    assert_eq!(185, outside.len());
+    for time_us in outside {
+        let [on_screen] = timeline.layers[0]
+            .clips
+            .iter()
+            .filter(|c| c.is_active_at(time_us))
+            .collect::<Vec<&RenderClip>>()[..]
+        else {
+            panic!("one clip on screen at {time_us}");
+        };
+        let plan = FramePlan::at(&timeline, time_us, SIZE, None);
+        match plan.layers[0].as_slice() {
+            [PlannedDraw::Clip(drawn)] => assert_eq!(on_screen.id, drawn.clip.id, "at {time_us}"),
+            draws => panic!("at {time_us}: {} draws, not one clip", draws.len()),
+        }
+    }
+}
+
+// T2a
+#[test]
+fn a_card_that_animates_throughout_keeps_both_transitions() {
+    let project = around(animated(
+        "card",
+        ClipType::TextCard,
+        3_000_000,
+        3_000_000,
+        typed_throughout(),
+    ));
+    let timeline = ProjectRender::timeline(&project, &Describing);
+    assert_eq!(
+        vec![2_600_000, 5_600_000],
+        timeline.layers[0]
+            .transitions
+            .iter()
+            .map(|t| t.start_us)
+            .collect::<Vec<_>>()
+    );
+    // Past its end the card shows its whole text.
+    for time_us in (6_000_000..6_400_000).step_by(40_000) {
+        let plan = FramePlan::at(&timeline, time_us, SIZE, None);
+        let outgoing = transition_alone(&plan).from_draw.as_ref().unwrap();
+        assert_eq!(None, motion_drawn(outgoing), "at {time_us}");
+    }
+}
+
+// T2b
+#[test]
+fn a_short_card_with_in_and_out_at_their_default_lengths_keeps_both_transitions() {
+    // 0.6 s each way, so a 1.2 s card has no still part.
+    let project = around(animated(
+        "card",
+        ClipType::TextCard,
+        3_000_000,
+        1_200_000,
+        typed_and_faded(),
+    ));
+    let timeline = ProjectRender::timeline(&project, &Describing);
+    assert_eq!(
+        vec![2_600_000, 3_800_000],
+        timeline.layers[0]
+            .transitions
+            .iter()
+            .map(|t| t.start_us)
+            .collect::<Vec<_>>()
+    );
+}
+
+// T3
+#[test]
+fn two_animating_titles_that_meet_each_draw_their_own_moment() {
+    let second = Animation {
+        enter: Some("pop".to_string()),
+        exit: Some("slide".to_string()),
+        ..Animation::default()
+    };
+    assert_sides_follow_their_clips(&dissolving(vec![
+        animated("first", ClipType::Text, 0, 3_000_000, typed_and_faded()),
+        animated("second", ClipType::Text, 3_000_000, 3_000_000, second),
+    ]));
+}
+
+// T4
+#[test]
+fn the_blur_fills_cross_fade_around_a_card_that_animates_throughout() {
+    let mut project = around(animated(
+        "card",
+        ClipType::TextCard,
+        3_000_000,
+        3_000_000,
+        typed_throughout(),
+    ));
+    project.format.background = Background::Blur;
+    let timeline = ProjectRender::timeline(&project, &Describing);
+    for time_us in frames(&timeline) {
+        // Only the photos fill: the one on screen, or a transition's by its progress.
+        let mut expected = if (2_600_000..3_400_000).contains(&time_us) {
+            vec![("a", 1.0 - (time_us - 2_600_000) as f32 / 800_000.0)]
+        } else if (5_600_000..6_400_000).contains(&time_us) {
+            vec![("c", (time_us - 5_600_000) as f32 / 800_000.0)]
+        } else if time_us < 3_000_000 {
+            vec![("a", 1.0)]
+        } else if time_us >= 6_000_000 {
+            vec![("c", 1.0)]
+        } else {
+            Vec::new()
+        };
+        expected.retain(|&(_, opacity)| opacity > 0.0);
+        let plan = FramePlan::at(&timeline, time_us, SIZE, None);
+        let fills: Vec<(&str, f32)> = plan
+            .fills
+            .iter()
+            .map(|f| (f.clip.clip.id.as_str(), f.clip.opacity))
+            .collect();
+        assert_eq!(expected, fills, "at {time_us}");
+    }
+}
+
+// T5
+#[test]
+fn a_gesture_reaches_every_piece_of_its_clip() {
+    let words = vec![
+        Word::new("Day", 200_000, 500_000),
+        Word::new("two", 500_000, 900_000),
+    ];
+    let caption = Clip {
+        caption: Some(CaptionSpec::new(words)),
+        ..Clip::new("words", ClipType::Caption, 3_000_000, 1_000_000)
+    };
+    let mut project = around(animated(
+        "card",
+        ClipType::TextCard,
+        3_000_000,
+        3_000_000,
+        typed_and_faded(),
+    ));
+    project.layers.push(layer("L2", vec![caption]));
+    let timeline = ProjectRender::timeline(&project, &Describing);
+
+    let dragged = Transform {
+        x: 0.25,
+        y: -0.1,
+        scale: 1.5,
+        ..Transform::default()
+    };
+    let effects = vec![Effect::new("mono", 1.0)];
+    let mask = Mask {
+        shape: MaskShape::Oval,
+        ..Mask::default()
+    };
+    let color = LiveColor {
+        grade: ColorGrade {
+            saturation: -50.0,
+            ..ColorGrade::default()
+        },
+        lut: None,
+    };
+    let mut live = LiveEdits::default();
+    for id in ["card", "words"] {
+        live.set_transform(id, dragged);
+        live.set_opacity(id, 0.25);
+        live.set_effects(id, Some(effects.clone()));
+        live.set_mask(id, mask.clone());
+        live.set_color(id, Some(color.clone()));
+        live.set_split(id, Some(0.3));
+    }
+
+    // Every piece while it is on screen: of the card 15 in, the still text and 15 out; of the
+    // caption one before the first word and one for each.
+    for (index, id, count) in [(0, "card", 31), (1, "words", 3)] {
+        let pieces: Vec<&RenderClip> = timeline.layers[index]
+            .clips
+            .iter()
+            .filter(|c| is_piece_of(&c.id, id) && c.duration_us > 0)
+            .collect();
+        assert_eq!(count, pieces.len());
+        for piece in pieces {
+            let plan = FramePlan::at(&timeline, piece.start_us, SIZE, Some(&live));
+            let planned = plan.clips().find(|c| c.clip.id == piece.id).unwrap();
+            let piece = &piece.id;
+            assert_eq!(dragged, planned.transform, "{piece}");
+            assert_eq!(0.25, planned.opacity, "{piece}");
+            assert_eq!(effects.as_slice(), planned.effects, "{piece}");
+            assert_eq!(Some(&mask), planned.mask.as_ref(), "{piece}");
+            let grade = planned.grade.as_ref().expect("graded");
+            assert_eq!(&color.grade, grade.grade, "{piece}");
+            assert_eq!(Some(0.3), grade.split, "{piece}");
+        }
+    }
+
+    // The card's last piece is of no length: only a transition draws it.
+    for transition in &project.transitions {
+        for time_us in frames_of(&timeline, transition) {
+            let plan = FramePlan::at(&timeline, time_us, SIZE, Some(&live));
+            let joined = transition_alone(&plan);
+            let card = [&joined.from_draw, &joined.to_draw]
+                .into_iter()
+                .flatten()
+                .find(|side| is_piece_of(&side.clip.id, "card"))
+                .expect("a side of the card");
+            assert_eq!(dragged, card.transform, "at {time_us}");
+        }
+    }
 }

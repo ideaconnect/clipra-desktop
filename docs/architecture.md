@@ -100,7 +100,9 @@ Rules:
 
 ### Render graph
 
-`RenderTimeline::build(&Project, time)` lists the active clips per layer at a time, their source times (through speed curves and reverse), transforms, effects, masks and transitions. It is a pure function, tested without a GPU. The compositor walks it L1 up.
+`ProjectRender::timeline` turns a project into a `RenderTimeline`: each layer's render clips over the whole project, with their source times (through speed curves and reverse), transforms, effects, masks and transitions. `FramePlan::at` says what it draws at one moment, L1 up. Both are tested without a GPU.
+
+A transition joins two clips of the project. A clip may render as several pieces (a caption's words, an animating text's frames), and while a transition plays each side shows its clip's piece for that time (`RenderLayer::drawn_at`): the first before the clip starts, the last once it has ended. An animating text ends with a piece of no length, which only a transition shows: the end of its Out, or its whole text.
 
 ### Session
 
