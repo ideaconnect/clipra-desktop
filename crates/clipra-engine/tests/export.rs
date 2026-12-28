@@ -607,6 +607,78 @@ fn export_project_refuses_to_replace_an_original() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `export_project` makes a sound file of a project that is only sound (#326), here a video on a
+/// hidden layer, whatever codec was chosen. What the file holds is in `export_sound.rs`.
+#[test]
+fn export_project_makes_a_sound_file_of_a_project_that_is_only_sound() {
+    use clipra_engine::cache::MediaCache;
+    use clipra_engine::export::{ExportServices, export_project};
+    use clipra_engine::import::file_uri;
+    use clipra_engine::sound_analysis::SoundAnalyzer;
+    use clipra_engine::stabilize::Stabilizer;
+    use clipra_engine::voice_cleaner::VoiceCleaner;
+    use clipra_model::export::ExportSettings;
+    use clipra_model::{Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, shared};
+
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    let dir = export_dir("sound");
+    let asset = MediaAsset {
+        has_audio: true,
+        ..MediaAsset::new("m", file_uri(&media("tone-late.mp4")), MediaKind::Video)
+    };
+    let clip = Clip {
+        source: Some(MediaRef::new("m", 0, 1_000_000)),
+        ..Clip::new("c", ClipType::Video, 0, 1_000_000)
+    };
+    let project = Arc::new(Project {
+        media: vec![asset],
+        layers: vec![Layer {
+            hidden: true,
+            clips: shared([clip]),
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "Sound")
+    });
+    let cache = MediaCache::new(dir.join("cache"));
+    let stabilizer = Stabilizer::new(cache.clone(), Some(gpu.clone()), hw.clone());
+    let voices = VoiceCleaner::new(
+        cache.clone(),
+        clipra_ml::ModelStore::new(dir.join("models")),
+    );
+    let analyzer = SoundAnalyzer::new(cache.clone());
+    let luts = dir.join("luts");
+    let services = ExportServices {
+        gpu: &gpu,
+        hw: hw.as_ref(),
+        importer: &importer,
+        cache: &cache,
+        luts: &luts,
+        voices: &voices,
+        analyzer: &analyzer,
+        stabilizer: &stabilizer,
+    };
+    let settings = ExportSettings {
+        codec: VideoCodec::Hevc,
+        ..ExportSettings::default()
+    };
+    let done = export_project(
+        &services,
+        &project,
+        &settings,
+        dir.join("sound.wav"),
+        &ExportControl::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(done.frames, 48_000);
+    let made = Demuxer::open(&done.path).unwrap();
+    assert!(made.best_stream(StreamKind::Audio).is_some());
+    assert!(made.best_stream(StreamKind::Video).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Serves one file from disk, from any offset, whatever the URL.
 struct FromDisk(PathBuf);
 

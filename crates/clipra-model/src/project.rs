@@ -95,6 +95,34 @@ impl Project {
         })
     }
 
+    /// Whether the project is heard and never seen (#326, mobile `isSoundOnly`), so that Export
+    /// makes a sound file of it: nothing is drawn, and some clip plays sound as the export mixes
+    /// it. Worked out from the layers each time, never stored.
+    pub fn is_sound_only(&self) -> bool {
+        let drawn = |layer: &Layer| !layer.hidden && layer.clips.iter().any(|c| is_drawn(c));
+        !self.layers.iter().any(drawn) && self.heard_clips().next().is_some()
+    }
+
+    /// The clips that add to the mix: on a layer that isn't muted, with a sound, not turned all
+    /// the way down or held.
+    pub fn heard_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.layers
+            .iter()
+            .filter(|layer| !layer.muted)
+            .flat_map(|layer| layer.clips.iter().map(Arc::as_ref))
+            .filter(|clip| self.is_heard(clip))
+    }
+
+    /// Whether `clip` adds to the mix of a layer that isn't muted.
+    fn is_heard(&self, clip: &Clip) -> bool {
+        let Some(asset) = clip.source.as_ref().and_then(|s| self.asset(&s.media_id)) else {
+            return false;
+        };
+        let sounds =
+            clip.r#type == ClipType::Audio || (clip.r#type == ClipType::Video && asset.has_audio);
+        sounds && clip.audio.volume > 0.0 && (clip.speed.rate > 0.0 || clip.speed.ramp.is_some())
+    }
+
     /// The index of the layer with `layer_id`, or -1 (as Kotlin's `indexOfFirst`).
     pub fn layer_index_of(&self, layer_id: &str) -> i32 {
         self.layers
@@ -158,6 +186,20 @@ impl Project {
                 .find(|c| c.id == clip_id)
                 .map(|c| (layer, &**c))
         })
+    }
+}
+
+/// Whether `clip` puts something on the picture. An adjustment alone changes nothing that is
+/// there. A caption counts whatever the export does with captions, so a captioned recording stays
+/// a video.
+fn is_drawn(clip: &Clip) -> bool {
+    match clip.r#type {
+        ClipType::Video
+        | ClipType::Photo
+        | ClipType::TextCard
+        | ClipType::Text
+        | ClipType::Caption => true,
+        ClipType::Audio | ClipType::Adjustment => false,
     }
 }
 

@@ -145,6 +145,9 @@ fn every_field_round_trips() {
     let settings = project.export_settings.as_ref().unwrap();
     assert_eq!(settings.codec, export::VideoCodec::Av1);
     assert!(settings.extras.contains(&export::ExportExtra::Project));
+    // Neither is the default, so both were read.
+    assert_eq!(settings.sound_format, export::SoundFormat::Mp3);
+    assert_eq!(settings.sound_rate, 44_100);
     assert_eq!(project.media[0].display_size(), Size::new(2160, 3840));
 }
 

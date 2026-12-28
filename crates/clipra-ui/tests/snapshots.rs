@@ -1353,6 +1353,47 @@ fn export_says_why_an_option_is_off() {
     check_snapshot("export-options-off", &render(&window));
 }
 
+/// The Export settings of a project that is only sound (#326), which has no board: an icon where
+/// the cover and the filmstrip are, and the sound file's format and sample rate.
+#[test]
+fn export_of_a_sound() {
+    use clipra_ui::{ExportCodecView, ExportExtraView, ExportState};
+
+    let window = software_window();
+    let app = AppWindow::new().unwrap();
+    english();
+    export_sample(&app);
+    let x = app.global::<ExportState>();
+    let rate = |label: &str| SegmentItem {
+        label: label.into(),
+        detail: "".into(),
+    };
+    x.set_sound_only(true);
+    x.set_project_line("0:42 · 2 layers".into());
+    x.set_sound_formats(ModelRc::new(VecModel::from(vec![ExportCodecView {
+        name: "WAV".into(),
+        note: "Lossless".into(),
+        available: true,
+    }])));
+    x.set_sound_rates(ModelRc::new(VecModel::from(vec![
+        rate("44.1 kHz"),
+        rate("48 kHz"),
+    ])));
+    x.set_sound_rate(1);
+    x.set_sound_label("WAV · 48 kHz · stereo".into());
+    x.set_extras(ModelRc::new(VecModel::from(vec![ExportExtraView {
+        label: "Project .otio".into(),
+        checked: false,
+        fixed: false,
+    }])));
+    x.set_file_name("lisbon-weekend.wav".into());
+    x.set_estimate("~8.1 MB".into());
+    x.set_rate("1.5 Mbps · WAV".into());
+    app.set_screen(Screen::Export);
+    app.show().unwrap();
+    check_snapshot("export-sound", &render(&window));
+}
+
 // Settings.
 
 /// Settings' Export defaults (#25) on a GPU that encodes no HEVC: the HEVC card stays, disabled,

@@ -59,6 +59,7 @@ The words Clipra Desktop uses in code, docs, issues and the UI. Most come from t
 ## Export
 
 - **Export**: rendering the project from originals into an MP4 (H.264, HEVC or AV1 with AAC), with quality Smaller, Recommended or High, or a custom bitrate in Mbps (Custom; on mobile, the Custom bitrate switch), and extras (cover `.jpg`, `.srt`, audio-only `.m4a`, project `.otio`).
+- **Only sound**: a project with something to hear and nothing to see. It exports a **sound file** (WAV, 16-bit stereo, at a **sample rate** of 44.1 or 48 kHz) instead of a video. Not the audio-only extra, the `.m4a` saved next to a video.
 - **Export defaults**: the codec, quality and captions a project's first export starts with, chosen in Settings. The resolution and frame rate follow the project's format; a project that was exported keeps its own export settings.
 - **Snapshot** (desktop): the copy of the project an export renders from, so editing can continue.
 - **OpenH264** (desktop): Cisco's H.264 encoder, the software fallback when the GPU cannot encode H.264. Never shipped: downloaded from Cisco only when the user asks, turned on and off in Settings, loaded by FFmpeg at run time. In the UI next to "OpenH264 Video Codec provided by Cisco Systems, Inc.". Never "openh264 plugin" or "codec pack".

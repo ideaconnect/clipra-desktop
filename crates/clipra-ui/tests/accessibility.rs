@@ -614,6 +614,115 @@ fn export_sample(app: &AppWindow) {
     x.set_saved_extras(strings(&["Captions burned in"]));
 }
 
+/// The Export pages of a project that is only sound (#326), over [`export_sample`]'s video, with
+/// the texts the view model gives in English or in Polish.
+fn sound_export_sample(app: &AppWindow, polish: bool) {
+    export_sample(app);
+    let either = |english: &str, in_polish: &str| -> SharedString {
+        if polish { in_polish } else { english }.into()
+    };
+    let rate = |label: SharedString| SegmentItem {
+        label,
+        detail: "".into(),
+    };
+    let x = app.global::<ExportState>();
+    x.set_sound_only(true);
+    x.set_project_name("Lisbon weekend".into());
+    x.set_project_line(either("0:42 · 2 layers", "0:42 · 2 warstwy"));
+    x.set_sound_formats(model(vec![ExportCodecView {
+        name: "WAV".into(),
+        note: either("Lossless", "Bezstratny"),
+        available: true,
+    }]));
+    x.set_sound_rates(model(vec![
+        rate(either("44.1 kHz", "44,1 kHz")),
+        rate("48 kHz".into()),
+    ]));
+    x.set_sound_rate(1);
+    x.set_sound_label("WAV · 48 kHz · stereo".into());
+    x.set_extras(model(vec![ExportExtraView {
+        label: either("Project .otio", "Projekt .otio"),
+        checked: true,
+        fixed: false,
+    }]));
+    x.set_cover_aspect(1.0);
+    x.set_file_name("lisbon-weekend.wav".into());
+    x.set_folder("Exports".into());
+    x.set_estimate(either("~8.1 MB", "~8,1 MB"));
+    x.set_rate(either("1.5 Mbps · WAV", "1,5 Mb/s · WAV"));
+    x.set_can_export(true);
+    x.set_progress(0.62);
+    x.set_percent("62%".into());
+    x.set_frames_line(either("0:26 of 0:42", "0:26 z 0:42"));
+    x.set_left_line(either("About 40 s left", "Zostało około 40 s"));
+    x.set_settings_line(either(
+        "WAV · 48 kHz · stereo · from originals",
+        "WAV · 48 kHz · stereo · z oryginałów",
+    ));
+    x.set_failure(either(
+        "There is not enough space to save the sound. Free some space and try again.",
+        "Brakuje miejsca na dźwięk. Zwolnij trochę miejsca i spróbuj ponownie.",
+    ));
+    x.set_saved_lines(strings(&[
+        &either("0:42 · 8.1 MB", "0:42 · 8,1 MB"),
+        "WAV · 48 kHz · stereo",
+    ]));
+    x.set_saved_extras(strings(&[&either(
+        "lisbon-weekend.otio · project",
+        "lisbon-weekend.otio · projekt",
+    )]));
+}
+
+/// The texts drawn on screen. One that has less room than it asks for goes into `problems`: its
+/// end is cut off, by the "…" too, or its last line is.
+fn drawn_texts(app: &AppWindow, screen: &str, problems: &mut Vec<String>) -> Vec<String> {
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::{ComplexText, Orientation, SimpleText, TextWrap};
+
+    settle(app);
+    let inner = WindowInner::from_pub(app.window());
+    let adapter = inner.window_adapter();
+    let mut texts = Vec::new();
+    let mut next = vec![ItemRc::new_root(inner.component())];
+    while let Some(item) = next.pop() {
+        next.extend(item.next_sibling());
+        next.extend(item.first_child());
+        let (text, wrap) = if let Some(t) = item.downcast::<ComplexText>() {
+            (t.as_pin_ref().text(), t.as_pin_ref().wrap())
+        } else if let Some(t) = item.downcast::<SimpleText>() {
+            (t.as_pin_ref().text(), TextWrap::NoWrap)
+        } else {
+            continue;
+        };
+        if text.is_empty() || !item.is_visible() {
+            continue;
+        }
+        let has = item.geometry().size;
+        let asks = |orientation, width| {
+            let item_ref = item.borrow();
+            item_ref
+                .as_ref()
+                .layout_info(orientation, width, &adapter, &item)
+        };
+        let width = asks(Orientation::Horizontal, -1.0);
+        // A text that wraps needs its longest word's width, and then its lines' height.
+        let wide = if wrap == TextWrap::NoWrap {
+            width.preferred
+        } else {
+            width.min
+        };
+        let high = asks(Orientation::Vertical, has.width).preferred;
+        if wide > has.width + 1.0 || high > has.height + 1.0 {
+            problems.push(format!(
+                "{screen}: {text:?} is cut: {wide} x {high} px in {} x {}",
+                has.width, has.height
+            ));
+        }
+        texts.push(text.to_string());
+    }
+    texts
+}
+
 /// Settings' export defaults: the codecs as Export offers them, HEVC off on this GPU.
 fn export_defaults_sample(app: &AppWindow) {
     let codec = |name: &str, note: &str, available| ExportCodecView {
@@ -3082,6 +3191,135 @@ fn the_cell_picker_names_each_cell() {
     choice("Cały kadr");
     choice("Pole 9");
     slint::select_bundled_translation("").unwrap();
+}
+
+/// #326: the Export pages of a project that is only sound. The picture's controls are gone and the
+/// sound's are there, each named and reached with Tab; and in English and in Polish no text on
+/// them, or in their dialogs, is cut or speaks of a video.
+#[test]
+fn a_sounds_export_pages_have_its_own_controls_and_texts() {
+    let (app, _) = window();
+    let x = app.global::<ExportState>();
+    let count = |label: &str| ElementHandle::find_by_accessible_label(&app, label).count();
+    let of_the_picture = [
+        "Resolution",
+        "Frame rate",
+        "Codec",
+        "Quality",
+        "Captions",
+        "The project's frames: click one to make it the cover",
+    ];
+    let of_the_sound = ["Format", "WAV, Lossless", "Sample rate", "44.1 kHz"];
+
+    // A video's page has the first and none of the second.
+    export_sample(&app);
+    x.set_page(ExportPage::Settings);
+    settle(&app);
+    for label in of_the_picture {
+        assert_ne!(count(label), 0, "a video without {label}");
+    }
+    for label in of_the_sound {
+        assert_eq!(count(label), 0, "a video with {label}");
+    }
+
+    sound_export_sample(&app, false);
+    settle(&app);
+    for label in of_the_picture {
+        assert_eq!(count(label), 0, "a sound with {label}");
+    }
+    for label in of_the_sound {
+        assert_ne!(count(label), 0, "a sound without {label}");
+    }
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let log = picked.clone();
+    x.on_sound_rate_changed(move |i| log.borrow_mut().push(i));
+    ElementHandle::find_by_accessible_label(&app, "44.1 kHz")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
+    assert_eq!(*picked.borrow(), [0]);
+
+    let mut problems = Vec::new();
+    for (language, words) in [("", ["video", "frame"]), ("pl", ["film", "klatk"])] {
+        slint::select_bundled_translation(language).unwrap();
+        sound_export_sample(&app, language == "pl");
+        let mut check = |name: &str| {
+            let screen = format!("{name} {language:?}");
+            let mut texts = drawn_texts(&app, &screen, &mut problems);
+            audit(&app, &screen, &mut problems);
+            let all = app.root_element().query_descendants().find_all();
+            texts.extend(
+                all.iter()
+                    .filter_map(|e| e.accessible_label())
+                    .map(String::from),
+            );
+            for text in &texts {
+                let text = text.to_lowercase();
+                if words.iter().any(|word| text.contains(word)) {
+                    problems.push(format!("{screen}: {text:?}"));
+                }
+            }
+            texts
+        };
+        let has = |texts: &[String], text: &str| {
+            assert!(texts.iter().any(|t| t == text), "no {text:?} in {texts:#?}");
+        };
+        let polish = language == "pl";
+        x.set_page(ExportPage::Settings);
+        let texts = check("Sound settings");
+        has(&texts, if polish { "Bezstratny" } else { "Lossless" });
+        x.set_left_out(model(vec![LeftOutView {
+            title: "Audio · fado.mp3".into(),
+            file: "/home/me/fado.mp3".into(),
+        }]));
+        check("Sound settings, media missing");
+        x.set_left_out(ModelRc::default());
+        x.set_page(ExportPage::Progress);
+        check("Sound progress");
+        x.set_failed(true);
+        check("Sound failed");
+        x.set_failed(false);
+        for question in [ExportQuestion::Quit, ExportQuestion::CloseProject] {
+            x.set_question(question);
+            check("Sound question");
+        }
+        x.set_question(ExportQuestion::None);
+        x.set_page(ExportPage::Saved);
+        let texts = check("Sound saved");
+        has(
+            &texts,
+            if polish {
+                "Dźwięk zapisany"
+            } else {
+                "Sound saved"
+            },
+        );
+        for (page, name) in [
+            (ExportPage::Settings, "Sound settings"),
+            (ExportPage::Progress, "Sound progress"),
+            (ExportPage::Saved, "Sound saved"),
+        ] {
+            x.set_page(page);
+            settle(&app);
+            let stops = check_tab_stops(&app, name, &mut problems);
+            if page == ExportPage::Settings && !polish {
+                assert_eq!(
+                    stops,
+                    [
+                        "Back to editor",
+                        "Project .otio",
+                        "Choose where to save the sound",
+                        "WAV, Lossless",
+                        "44.1 kHz",
+                        "48 kHz",
+                        "Export",
+                    ]
+                );
+            }
+        }
+    }
+    slint::select_bundled_translation("").unwrap();
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 /// #21: a resolution the chosen codec's encoder can't encode stays in the row, announced as

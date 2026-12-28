@@ -1,5 +1,6 @@
-//! Mono 16-bit PCM WAV, the format of Clipra's cleaned voices (#39), and sound as the AI
-//! features read it: one channel at 48 kHz (mobile `WavFile` and `MonoAudio`).
+//! 16-bit PCM WAV: mono, the format of Clipra's cleaned voices (#39) and sound as the AI
+//! features read it, one channel at 48 kHz (mobile `WavFile` and `MonoAudio`); and stereo, the
+//! file a project that is only sound is exported to (#326).
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -9,32 +10,63 @@ use clipra_audio::{SampleSink, SampleSource};
 use clipra_media::{CHANNELS, MediaError, SAMPLE_RATE};
 
 use crate::partial_file::PartialFile;
+use crate::reversed::wav_header;
 use crate::sound_reader::SoundReader;
 
 const HEADER: usize = 44;
+/// The header's bytes that its RIFF length counts besides the samples'.
+const RIFF_REST: u32 = HEADER as u32 - 8;
 const BUFFER: usize = 64 * 1024;
 
-/// Writes mono 16-bit PCM WAV; the header is completed by [`WavWriter::finish`].
+/// The bytes of `frames` frames of `channels` 16-bit samples, or an error when a WAV can't say
+/// how long that is: its lengths, the header's part included, have 32 bits (6 h 12 min of stereo
+/// at 48 kHz).
+pub fn data_size(frames: u64, channels: u16) -> std::io::Result<u32> {
+    frames
+        .checked_mul(u64::from(channels) * 2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .filter(|bytes| bytes.checked_add(RIFF_REST).is_some())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "too long for a WAV file (4 GB)",
+            )
+        })
+}
+
+/// Writes 16-bit PCM WAV; the header is completed by [`WavWriter::finish`].
 pub struct WavWriter {
     out: BufWriter<File>,
     sample_rate: u32,
+    channels: u16,
     bytes: Vec<u8>,
     frames: u64,
 }
 
 impl WavWriter {
+    /// A mono file.
     pub fn create(path: &Path, sample_rate: u32) -> std::io::Result<Self> {
+        Self::with_channels(path, sample_rate, 1)
+    }
+
+    /// A stereo file, whose samples are interleaved (#326).
+    pub fn create_stereo(path: &Path, sample_rate: u32) -> std::io::Result<Self> {
+        Self::with_channels(path, sample_rate, 2)
+    }
+
+    fn with_channels(path: &Path, sample_rate: u32, channels: u16) -> std::io::Result<Self> {
         let mut out = BufWriter::with_capacity(BUFFER, File::create(path)?);
         out.write_all(&[0; HEADER])?;
         Ok(Self {
             out,
             sample_rate,
+            channels,
             bytes: Vec::new(),
             frames: 0,
         })
     }
 
-    /// The samples written so far.
+    /// The samples written so far, of each channel.
     pub fn frames(&self) -> u64 {
         self.frames
     }
@@ -47,29 +79,16 @@ impl WavWriter {
             self.bytes.extend_from_slice(&v.to_le_bytes());
         }
         self.out.write_all(&self.bytes)?;
-        self.frames += samples.len() as u64;
+        self.frames += (samples.len() / usize::from(self.channels)) as u64;
         Ok(())
     }
 
     /// Writes the header with the length and closes the file.
     pub fn finish(self) -> std::io::Result<()> {
         let mut file = self.out.into_inner().map_err(|e| e.into_error())?;
-        let data = (self.frames * 2) as u32;
-        let rate = self.sample_rate;
-        let mut header = Vec::with_capacity(HEADER);
-        header.extend_from_slice(b"RIFF");
-        header.extend_from_slice(&(36 + data).to_le_bytes());
-        header.extend_from_slice(b"WAVE");
-        header.extend_from_slice(b"fmt ");
-        header.extend_from_slice(&16u32.to_le_bytes());
-        header.extend_from_slice(&1u16.to_le_bytes());
-        header.extend_from_slice(&1u16.to_le_bytes());
-        header.extend_from_slice(&rate.to_le_bytes());
-        header.extend_from_slice(&(rate * 2).to_le_bytes());
-        header.extend_from_slice(&2u16.to_le_bytes());
-        header.extend_from_slice(&16u16.to_le_bytes());
-        header.extend_from_slice(b"data");
-        header.extend_from_slice(&data.to_le_bytes());
+        // Longer than the header can say?
+        data_size(self.frames, self.channels)?;
+        let header = wav_header(self.sample_rate, self.channels, self.frames as usize);
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&header)?;
         file.sync_all()
@@ -92,7 +111,7 @@ impl SampleSink for WavSink {
     }
 }
 
-/// Reads mono 16-bit PCM WAV as written by [`WavWriter`].
+/// Reads mono 16-bit PCM WAV as written by [`WavWriter::create`].
 pub struct WavReader {
     input: BufReader<File>,
     sample_rate: u32,
@@ -274,6 +293,20 @@ mod tests {
         let demuxer = Demuxer::open(&file).unwrap();
         assert!(demuxer.best_stream(StreamKind::Audio).is_some());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A WAV's lengths have 32 bits: the longest sound that fits is refused one frame later.
+    #[test]
+    fn a_sound_too_long_for_a_wav_is_refused() {
+        let most = u64::from(u32::MAX - 36);
+        assert_eq!(data_size(most / 2, 1).unwrap(), (most / 2 * 2) as u32);
+        assert!(data_size(most / 2 + 1, 1).is_err());
+        assert_eq!(data_size(most / 4, 2).unwrap(), (most / 4 * 4) as u32);
+        assert!(data_size(most / 4 + 1, 2).is_err());
+        assert!(data_size(u64::MAX, 2).is_err());
+        // 6 h 12 min of stereo at 48 kHz fit, 6 h 13 min don't.
+        assert!(data_size(48_000 * 60 * 372, 2).is_ok());
+        assert!(data_size(48_000 * 60 * 373, 2).is_err());
     }
 
     /// The WAV that voice cleanup starts from, made of the sound of `file`.

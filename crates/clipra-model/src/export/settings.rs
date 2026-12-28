@@ -104,7 +104,30 @@ impl ExportExtra {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+/// The sound files a project that is only sound exports to (#326).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SoundFormat {
+    /// 16-bit stereo PCM.
+    #[default]
+    Wav,
+    /// Not written yet (#348): [`ExportSettings::with_writable_sound`] gives [`SoundFormat::Wav`]
+    /// for it. It is declared already because a project file with a name this version doesn't
+    /// know can't be read at all, and the files travel between phones and the desktop.
+    Mp3,
+}
+
+impl SoundFormat {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            SoundFormat::Wav => "wav",
+            SoundFormat::Mp3 => "mp3",
+        }
+    }
+}
+
+/// How a project is exported. One that is only sound ([`Project::is_sound_only`]) exports by
+/// `sound_format` and `sound_rate`, and leaves the picture's options as they are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportSettings {
     pub resolution: Resolution,
@@ -122,10 +145,40 @@ pub struct ExportSettings {
     /// The cover's moment on the timeline: where the playhead was when Export opened.
     #[serde(rename = "coverUs")]
     pub cover_us: i64,
+    /// The file a project that is only sound is exported to (#326).
+    #[serde(rename = "soundFormat")]
+    pub sound_format: SoundFormat,
+    /// That file's sample rate in hertz, one of [`Self::SOUND_RATES`]. Stored as a number, so
+    /// that a rate a later version offers doesn't make the project unreadable here.
+    #[serde(rename = "soundRate")]
+    pub sound_rate: i32,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            resolution: Resolution::default(),
+            frame_rate: FrameRate::default(),
+            codec: VideoCodec::default(),
+            quality: ExportQuality::default(),
+            custom_mbps: None,
+            captions: CaptionMode::default(),
+            extras: BTreeSet::new(),
+            cover_us: 0,
+            sound_format: SoundFormat::default(),
+            sound_rate: Self::DEFAULT_SOUND_RATE,
+        }
+    }
 }
 
 impl ExportSettings {
     pub const AUDIO_MB: f64 = 1.3;
+
+    /// The sample rates a sound file takes, in hertz (#326).
+    pub const SOUND_RATES: [i32; 2] = [44_100, 48_000];
+    pub const DEFAULT_SOUND_RATE: i32 = 48_000;
+    /// A 16-bit sample for each of the two channels.
+    const SOUND_FRAME_BYTES: i32 = 4;
 
     /// The bitrates Custom quality takes, in Mbps.
     pub const CUSTOM_MBPS_MIN: f64 = 0.5;
@@ -162,8 +215,14 @@ impl ExportSettings {
 
     /// The files this export saves next to the video: the `extras`, and the captions also when
     /// they are a separate file. Captions only when there are some, sound only when some plays.
+    /// Next to a sound file (#326) only the project: it has no frame for a cover and shows no
+    /// captions.
     pub fn saved_extras(&self, project: &Project) -> BTreeSet<ExportExtra> {
         let mut saved = self.extras.clone();
+        if project.is_sound_only() {
+            saved.retain(|extra| *extra == ExportExtra::Project);
+            return saved;
+        }
         if self.captions == CaptionMode::Srt {
             saved.insert(ExportExtra::Captions);
         }
@@ -213,6 +272,40 @@ impl ExportSettings {
     /// Bitrate × duration / 8 plus about 1.3 MB of audio, in decimal megabytes.
     pub fn estimated_megabytes(&self, duration_us: i64) -> f64 {
         self.video_mbps() * duration_us as f64 / 1_000_000.0 / 8.0 + Self::AUDIO_MB
+    }
+
+    /// These settings with a sound file this version can write (#326): WAV until there is an MP3
+    /// encoder (#348), at one of [`Self::SOUND_RATES`].
+    pub fn with_writable_sound(&self) -> Self {
+        let rate = self.sound_rate;
+        Self {
+            sound_format: SoundFormat::Wav,
+            sound_rate: if Self::SOUND_RATES.contains(&rate) {
+                rate
+            } else {
+                Self::DEFAULT_SOUND_RATE
+            },
+            ..self.clone()
+        }
+    }
+
+    /// The bitrate of the sound file (#326): two channels of 16 bits at `sound_rate`.
+    pub fn sound_mbps(&self) -> f64 {
+        f64::from(self.sound_rate) * f64::from(Self::SOUND_FRAME_BYTES * 8) / 1_000_000.0
+    }
+
+    /// The size of the sound file (#326): sample rate × 4 bytes × duration, in megabytes.
+    pub fn estimated_sound_megabytes(&self, duration_us: i64) -> f64 {
+        self.sound_mbps() * duration_us as f64 / 1_000_000.0 / 8.0
+    }
+
+    /// The extension of the file `project` is exported to: a video's, or its sound file's (#326).
+    pub fn extension(&self, project: &Project) -> &'static str {
+        if project.is_sound_only() {
+            self.with_writable_sound().sound_format.extension()
+        } else {
+            "mp4"
+        }
     }
 }
 

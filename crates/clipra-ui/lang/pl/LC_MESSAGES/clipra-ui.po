@@ -1809,6 +1809,9 @@ msgstr "Zmień"
 msgid "Choose where to save the video"
 msgstr "Wybierz, gdzie zapisać film"
 
+msgid "Choose where to save the sound"
+msgstr "Wybierz, gdzie zapisać dźwięk"
+
 msgid "Estimated size"
 msgstr "Szacowany rozmiar"
 
@@ -1817,6 +1820,21 @@ msgstr "{} MB"
 
 msgid "{} Mbps · {}"
 msgstr "{} Mb/s · {}"
+
+msgid "Format"
+msgstr "Format"
+
+msgid "Lossless"
+msgstr "Bezstratny"
+
+msgid "Sample rate"
+msgstr "Częstotliwość próbkowania"
+
+msgid "{} kHz"
+msgstr "{} kHz"
+
+msgid "{} · {} · stereo"
+msgstr "{} · {} · stereo"
 
 msgid "Renders from original media, not proxies. Keeps going in the background."
 msgstr "Renderuje z oryginałów, nie z proxy. Działa dalej w tle."
@@ -1832,6 +1850,9 @@ msgstr "Brakuje plików"
 
 msgid "Clipra can't open the files of these clips any more. The video would be made without them."
 msgstr "Clipra nie może już otworzyć plików tych klipów. Film powstanie bez nich."
+
+msgid "Clipra can't open the files of these clips any more. The sound would be made without them."
+msgstr "Clipra nie może już otworzyć plików tych klipów. Dźwięk powstanie bez nich."
 
 msgid "Export anyway"
 msgstr "Eksportuj mimo to"
@@ -1851,6 +1872,9 @@ msgstr "Postęp eksportu"
 msgid "Frame {} of {}"
 msgstr "Klatka {} z {}"
 
+msgid "{} of {}"
+msgstr "{} z {}"
+
 msgid "About {} s left"
 msgstr "Zostało około {} s"
 
@@ -1863,11 +1887,17 @@ msgstr "Rozpoczynanie"
 msgid "{} · {}×{} · {} fps · from originals"
 msgstr "{} · {}×{} · {} kl./s · z oryginałów"
 
+msgid "{} · from originals"
+msgstr "{} · z oryginałów"
+
 msgid "You can keep editing"
 msgstr "Możesz edytować dalej"
 
 msgid "The export keeps going in the background. A notification says when the video is saved."
 msgstr "Eksport trwa w tle. Powiadomienie da znać, gdy film zostanie zapisany."
+
+msgid "The export keeps going in the background. A notification says when the sound is saved."
+msgstr "Eksport trwa w tle. Powiadomienie da znać, gdy dźwięk zostanie zapisany."
 
 msgid "Saving"
 msgstr "Zapisywanie"
@@ -1890,8 +1920,14 @@ msgstr "Ta karta graficzna nie koduje tego formatu. Wybierz H.264 lub niższą r
 msgid "A clip's photo or video can't be read any more. Check the clips marked as missing."
 msgstr "Nie da się już odczytać zdjęcia lub filmu z klipu. Sprawdź klipy oznaczone jako brakujące."
 
+msgid "A clip's sound can't be read any more. Check the clips marked as missing."
+msgstr "Nie da się już odczytać dźwięku z klipu. Sprawdź klipy oznaczone jako brakujące."
+
 msgid "There is not enough space to save the video. Free some space and try again."
 msgstr "Brakuje miejsca na film. Zwolnij trochę miejsca i spróbuj ponownie."
+
+msgid "There is not enough space to save the sound. Free some space and try again."
+msgstr "Brakuje miejsca na dźwięk. Zwolnij trochę miejsca i spróbuj ponownie."
 
 msgid "Something went wrong while exporting. Try again."
 msgstr "Coś poszło nie tak podczas eksportu. Spróbuj ponownie."
@@ -1901,6 +1937,9 @@ msgstr "Ten plik jest jednym z oryginałów projektu. Wybierz inną nazwę."
 
 msgid "Video saved"
 msgstr "Film zapisany"
+
+msgid "Sound saved"
+msgstr "Dźwięk zapisany"
 
 msgid "captions burned in"
 msgstr "napisy wtopione"
@@ -1943,6 +1982,9 @@ msgstr "Zamknąć projekt i anulować eksport?"
 
 msgid "The export stops and the video is not saved."
 msgstr "Eksport się zatrzyma, a film nie zostanie zapisany."
+
+msgid "The export stops and the sound is not saved."
+msgstr "Eksport się zatrzyma, a dźwięk nie zostanie zapisany."
 
 msgid "Keep exporting"
 msgstr "Eksportuj dalej"

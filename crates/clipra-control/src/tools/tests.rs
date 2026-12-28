@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use clipra_engine::settings::Settings;
 use clipra_model::export::{
-    CaptionMode, ExportDefaults, ExportQuality, ExportSettings, VideoCodec,
+    CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
 };
 use clipra_model::{AddLayer, EditCommand, EditRejected, Project};
 use clipra_platform::AppDirs;
@@ -121,11 +121,16 @@ impl Drop for Agent {
 /// A golden test's media, as an absolute path (not canonicalized: Windows would make it a
 /// verbatim path).
 fn golden(name: &str) -> String {
+    test_file("golden", name)
+}
+
+/// As [`golden`], from any folder of `tests/`.
+fn test_file(folder: &str, name: &str) -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("tests")
-        .join("golden")
+        .join(folder)
         .join(name)
         .to_string_lossy()
         .into_owned()
@@ -332,6 +337,8 @@ fn catalogs_name_what_the_tools_take() {
     );
     let blends = agent.ok("list_catalog", json!({"kind": "blend_modes"}));
     assert!(blends.as_array().unwrap().contains(&json!("Screen")));
+    let export = agent.ok("list_catalog", json!({"kind": "export"}));
+    assert_eq!(export["sound_rates"], json!([44_100, 48_000]));
     let models = agent.ok("list_models", json!({}));
     assert!(
         models["models"]
@@ -815,6 +822,70 @@ fn export_starts_from_the_export_defaults_on_a_never_exported_project() {
             agent.ok("job_cancel", json!({"job_id": job["job_id"]}));
         }
     }
+}
+
+/// #326, the issue's steps: a video whose sound is detached, unlinked and left alone exports as a
+/// WAV, without the GPU being opened, so also where there is none.
+#[test]
+fn a_project_that_is_only_sound_exports_as_a_wav_without_a_gpu() {
+    let agent = Agent::new("export-sound");
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Tone", "files": [test_file("media", "tone-late.mp4")]}),
+    );
+    let video = created["imported"][0]["clip_id"].as_str().unwrap();
+    agent.ok("detach_audio", json!({"clip_id": video}));
+    agent.ok("unlink_clip", json!({"clip_id": video}));
+    agent.ok("delete_clips", json!({"clip_ids": [video]}));
+    let project = agent.project();
+    assert!(project.is_sound_only());
+
+    let refused = agent.refused("export", json!({"sound_rate": 96_000}));
+    assert!(refused.contains("44100 or 48000"), "{refused}");
+
+    let asked = agent.root.join("out").join("tone.mp4");
+    let ended = agent.ok(
+        "export",
+        json!({
+            "path": asked.to_string_lossy(),
+            "sound_rate": 44_100,
+            "extras": ["Project", "Cover"],
+            "codec": "AV1",
+            "resolution": "2160p",
+            "wait_seconds": 60,
+        }),
+    );
+    assert_eq!(ended["state"], "done", "{ended}");
+    let made = &ended["result"];
+    let wav = agent.root.join("out").join("tone.wav");
+    let otio = agent.root.join("out").join("tone.otio");
+    assert_eq!(made["path"], json!(wav.to_string_lossy()));
+    assert_eq!(made["extras"], json!([otio.to_string_lossy()]));
+    let bytes = std::fs::read(&wav).unwrap();
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(bytes[22..28], [2, 0, 0x44, 0xac, 0, 0], "stereo, 44.1 kHz");
+    let samples = made["samples"].as_u64().unwrap();
+    assert_eq!(bytes.len() as u64, 44 + samples * 4);
+    let expected = project.duration_us() as f64 * 44_100.0 / 1e6;
+    assert!((samples as f64 - expected).abs() <= 1.0, "{samples}");
+    assert!(otio.exists() && !asked.exists());
+
+    // What was asked of the picture had no effect, on the file or on the project.
+    assert_eq!(
+        agent.project().export_settings,
+        Some(ExportSettings {
+            sound_rate: 44_100,
+            extras: [ExportExtra::Project].into(),
+            ..ExportSettings::for_project(&project.format)
+        })
+    );
+    assert_eq!(agent.host.engine().gpu_opened(), None);
+
+    // The default name, next to the other exports; the last export's rate.
+    let again = agent.ok("export", json!({"wait_seconds": 60}));
+    let path = again["result"]["path"].as_str().unwrap();
+    assert!(path.ends_with("tone.wav"), "{path}");
+    assert_eq!(again["result"]["samples"], made["samples"]);
 }
 
 /// #87: `delete_clips` takes a video and its detached sound together, and undo brings both back.
