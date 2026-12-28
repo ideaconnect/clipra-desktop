@@ -428,7 +428,7 @@ impl SampleSource for ClipSound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::bursts::{GAP_MS, STILL_MS, assert_bursts};
     use crate::sound_reader::tests::{assert_late, assert_same_end, assert_whole, media, speech};
     use crate::sound_reader::wrong_time::{LATE_CLUSTERS, late_stretch, written};
     use std::sync::Arc;
@@ -470,6 +470,14 @@ mod tests {
             assert_bursts(&format!("captions, cluster {cluster}"), &heard, &GAP_MS);
             std::fs::remove_file(file).ok();
         }
+    }
+
+    /// A file whose packets all have the time 0 is heard from its start (#334).
+    #[test]
+    fn captions_hear_a_sound_whose_times_stand_still() {
+        let heard = heard(&media("bursts-still.mov"), 0, 1_400_000);
+        assert_bursts("captions", &heard, &STILL_MS);
+        assert!(heard.len().abs_diff(67_200) <= 1, "{} frames", heard.len());
     }
 
     #[test]

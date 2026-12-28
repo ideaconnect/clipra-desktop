@@ -38,9 +38,14 @@ pub struct AudioDecoder {
     time_base: sys::AVRational,
     /// How long the file says it is; 0 when it doesn't.
     length_us: i64,
-    /// Where the next converted sample lands, when the decoder gives no timestamp or one that is
-    /// not believed ([`Self::placed`]). `None` after a flush: not known.
-    next_pts_us: Option<i64>,
+    /// The sound given so far ends `given` frames after `from_us`; counted in frames, as lengths
+    /// in microseconds are cut off. The next chunk goes there when its frame has no time or no
+    /// new one (#334), or one that is not believed ([`Self::placed`]). `from_us` is `None` after
+    /// a flush: not known.
+    from_us: Option<i64>,
+    given: i64,
+    /// The last time a frame had, in `time_base`. `None` after a flush.
+    last_pts: Option<i64>,
     /// A mono source: resampled as mono, then copied to both sides at full level, as on mobile
     /// (swresample's mono-to-stereo puts each side 3 dB down).
     mono: bool,
@@ -71,7 +76,9 @@ impl AudioDecoder {
                 time_base: (*st).time_base,
                 length_us: demuxer.duration_us(),
                 // A file starts at 0.
-                next_pts_us: Some(0),
+                from_us: Some(0),
+                given: 0,
+                last_pts: None,
                 mono: false,
             };
             check(
@@ -168,16 +175,30 @@ impl AudioDecoder {
                 }
             }
             samples.truncate(converted as usize * CHANNELS);
-            let pts_us = if pts != sys::AV_NOPTS_VALUE {
+            // Some files give every packet the time 0, so a time that stands still says nothing.
+            let next_us = self.next_us();
+            let pts_us = if pts == sys::AV_NOPTS_VALUE || self.last_pts == Some(pts) {
+                next_us.unwrap_or(0)
+            } else {
+                self.last_pts = Some(pts);
                 let said_us = sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q);
                 self.placed(said_us - held_us)
-            } else {
-                self.next_pts_us.unwrap_or(0)
             };
             let chunk = AudioChunk { pts_us, samples };
-            self.next_pts_us = Some(pts_us + chunk.duration_us());
+            // Where the chunk goes elsewhere, the count starts over from there.
+            if next_us != Some(pts_us) {
+                self.from_us = Some(pts_us);
+                self.given = 0;
+            }
+            self.given += chunk.frames() as i64;
             Ok(Some(chunk))
         }
+    }
+
+    /// Where the sound given so far ends, when that is known.
+    fn next_us(&self) -> Option<i64> {
+        self.from_us
+            .map(|from_us| from_us + self.given * 1_000_000 / SAMPLE_RATE as i64)
     }
 
     /// Where a chunk goes whose time is `said_us`. A time after the end that the file names is
@@ -186,7 +207,7 @@ impl AudioDecoder {
     /// (raw AAC, whose length FFmpeg estimates), and its times are taken.
     fn placed(&self, said_us: i64) -> i64 {
         let end_us = self.length_us;
-        match self.next_pts_us {
+        match self.next_us() {
             Some(next_us) if end_us > 0 && said_us > end_us && next_us <= end_us => next_us,
             _ => said_us,
         }
@@ -199,7 +220,8 @@ impl AudioDecoder {
             sys::swr_close(self.swr);
             sys::swr_init(self.swr);
         }
-        self.next_pts_us = None;
+        self.from_us = None;
+        self.last_pts = None;
     }
 }
 
