@@ -113,15 +113,6 @@ fn source_time_at(clip: &RenderClip, time_us: i64, fps: i64) -> i64 {
         .clamp(0, DURATION_US - 1_000_000 / fps)
 }
 
-/// The frame number the bars of `image` say, read across its middle row; `bar` pixels a bit.
-fn number(image: &Image, bar: u32) -> i64 {
-    (0..8).fold(0, |value, bit| {
-        let x = bit * bar + bar / 2;
-        let level = image.data[((image.height / 2 * image.width + x) * 4) as usize];
-        value * 2 + i64::from(level > 128)
-    })
-}
-
 fn backwards(gpu: &Gpu, path: &Path, start_us: i64, kept: Kept) -> VideoSource {
     VideoSource::open_as(
         path.to_path_buf(),
