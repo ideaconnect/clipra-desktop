@@ -320,6 +320,45 @@ fn clips_keep_their_timings_in_frames_with_gaps_and_transitions() {
 }
 
 #[test]
+fn overlapping_transitions_are_saved_as_the_render_plays_them() {
+    // 0.6 s on each cut of a 0.4 s clip, saved by a version that fitted each to its own
+    // cut alone (#318, mobile #516).
+    fn shot(id: &str, start: i64, length: i64) -> Clip {
+        media_clip(
+            id,
+            ClipType::Video,
+            start,
+            length,
+            MediaRef::new("tram", 0, length),
+        )
+    }
+    let transition = |id: &str, cut_us: i64| Transition {
+        duration_us: 600_000,
+        ..Transition::new(id, "base", cut_us, "dissolve")
+    };
+    let saved = Project {
+        layers: vec![Layer {
+            clips: shared(vec![
+                shot("a", 0, 3 * SEC),
+                shot("b", 3 * SEC, 400_000),
+                shot("c", 3_400_000, 3 * SEC),
+            ]),
+            ..Layer::new("base")
+        }],
+        transitions: vec![transition("t1", 3 * SEC), transition("t2", 3_400_000)],
+        ..project()
+    };
+    let timeline = otio(&saved);
+    let offsets: Vec<(f64, f64)> = children(&children(&timeline["tracks"])[0])
+        .iter()
+        .filter(|item| schema(item) == "Transition.1")
+        .map(|item| (frames(item, "in_offset"), frames(item, "out_offset")))
+        .collect();
+    // 0.2 s on each side of both cuts, 6 frames at 30 fps.
+    assert_eq!(vec![(6.0, 6.0), (6.0, 6.0)], offsets);
+}
+
+#[test]
 fn a_sample_opens_in_open_timeline_io() {
     // Written for a check with the OpenTimelineIO library, outside the build.
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("otio");

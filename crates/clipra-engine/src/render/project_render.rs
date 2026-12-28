@@ -297,7 +297,8 @@ impl ProjectRender {
     }
 
     /// The layer's transitions whose cut is still there, between clips that render, each no
-    /// longer than its clips allow (one saved by an older version may be, #218).
+    /// longer than its clips allow beside the one on their other cut (one saved by an older
+    /// version may be, #218, #318).
     fn transitions(
         project: &Project,
         layer_id: &str,
@@ -317,7 +318,9 @@ impl ProjectRender {
                 {
                     return None;
                 }
-                let duration_us = transition.duration_us.min(cut.max_transition_us());
+                let duration_us = transition
+                    .duration_us
+                    .min(project.max_transition_us(cut, &cuts));
                 Some(RenderTransition {
                     easing: transition.easing,
                     ..RenderTransition::new(

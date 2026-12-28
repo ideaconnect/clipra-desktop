@@ -19,6 +19,8 @@ const DISSOLVES: [&str; 1] = ["dissolve"];
 
 impl Otio {
     pub fn write(project: &Project) -> String {
+        // As the render plays them: a project saved by an older version may have longer ones.
+        let project = &project.clone().with_transitions_fitted();
         let rate = project.format.frame_rate.fps() as f64;
         let writer = Writer { project, rate };
         let tracks: Vec<Json> = project

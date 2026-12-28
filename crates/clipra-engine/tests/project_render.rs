@@ -314,6 +314,51 @@ fn a_transition_longer_than_its_clips_plays_only_what_fits() {
 }
 
 #[test]
+fn two_transitions_around_a_short_clip_play_one_after_the_other() {
+    // a (3 s) | b | c (3 s), saved by a version that fitted each to its own cut alone (#318,
+    // mobile #516).
+    fn played(b: i64, first: i64, second: i64) -> Vec<(i64, i64)> {
+        let lasting = |id: &str, start: i64, duration_us: i64| Clip {
+            duration_us,
+            ..video_clip(id, start)
+        };
+        let transition = |id: &str, cut_us: i64, duration_us: i64| Transition {
+            duration_us,
+            ..Transition::new(id, "L1", cut_us, "dissolve")
+        };
+        let saved = Project {
+            layers: vec![layer(
+                "L1",
+                vec![
+                    lasting("a", 0, 3_000_000),
+                    lasting("b", 3_000_000, b),
+                    lasting("c", 3_000_000 + b, 3_000_000),
+                ],
+            )],
+            transitions: vec![
+                transition("t1", 3_000_000, first),
+                transition("t2", 3_000_000 + b, second),
+            ],
+            ..project()
+        };
+        ProjectRender::timeline(&saved, &resolver()).layers[0]
+            .transitions
+            .iter()
+            .map(|t| (t.start_us, t.start_us + t.duration_us))
+            .collect()
+    }
+    assert_eq!(
+        vec![(2_800_000, 3_200_000), (3_200_000, 3_600_000)],
+        played(400_000, 600_000, 600_000)
+    );
+    // These two fit together, so they play as saved.
+    assert_eq!(
+        vec![(2_900_000, 3_100_000), (3_200_000, 4_800_000)],
+        played(1_000_000, 200_000, 1_600_000)
+    );
+}
+
+#[test]
 fn a_caption_becomes_one_render_clip_per_spoken_word() {
     let words = vec![
         Word::new("We", 200_000, 400_000),

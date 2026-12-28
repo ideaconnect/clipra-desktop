@@ -323,7 +323,7 @@ fn a_short_clip_snapped_to_an_old_cut_gets_no_transition() {
     let project = history.project();
     let cut = project.cut_after("a").unwrap();
     assert_eq!("x", cut.to.id);
-    assert_eq!(600_000, cut.max_transition_us());
+    assert_eq!(600_000, project.max_transition_us(&cut, &project.cuts()));
     assert!(project.transition_on(&cut).is_none());
 }
 
@@ -570,7 +570,7 @@ fn a_transition_follows_its_clips_and_is_fitted_to_them() {
     assert_eq!(3 * SEC, kept.transitions[0].cut_time_us);
     assert_eq!(600_000, kept.transitions[0].duration_us);
     let cut = kept.cut_after("a").unwrap();
-    assert_eq!(600_000, cut.max_transition_us());
+    assert_eq!(600_000, kept.max_transition_us(&cut, &kept.cuts()));
     assert_eq!(Some("t"), kept.transition_on(&cut).map(|t| t.id.as_str()));
 }
 
@@ -646,4 +646,221 @@ fn a_transition_saved_next_to_an_adjustment_clip_is_dropped_at_the_next_edit() {
         ))
         .unwrap();
     assert!(history.project().transitions.is_empty());
+}
+
+// A clip between two transitions (#318, mobile #516). L1: a (3 s) | b | c (3 s); the lengths
+// below are of the transition on a | b, then of the one on b | c.
+
+fn around(b: i64) -> Project {
+    with_l1(vec![
+        video("a", 0, 3 * SEC),
+        video("b", 3 * SEC, b),
+        video("c", 3 * SEC + b, 3 * SEC),
+    ])
+}
+
+fn saved(b: i64, first: i64, second: i64) -> Project {
+    Project {
+        transitions: vec![
+            Transition {
+                duration_us: first,
+                ..Transition::new("t1", "L1", 3 * SEC, "dissolve")
+            },
+            Transition {
+                duration_us: second,
+                ..Transition::new("t2", "L1", 3 * SEC + b, "dissolve")
+            },
+        ],
+        ..around(b)
+    }
+}
+
+fn dissolve(cut_us: i64, duration_us: i64) -> SetTransition {
+    lasting("L1", cut_us, "dissolve", duration_us)
+}
+
+fn dissolve_all() -> ApplyTransitionToAll {
+    ApplyTransitionToAll {
+        duration_us: 600_000,
+        ..ApplyTransitionToAll::new(Some("dissolve"))
+    }
+}
+
+fn lengths(project: &Project) -> [Option<i64>; 2] {
+    ["a", "b"].map(|id| transition_after(project, id).map(|t| t.duration_us))
+}
+
+#[test]
+fn apply_to_all_shares_a_short_clip_between_its_two_transitions() {
+    let mut history = EditHistory::new(around(400_000));
+    history.apply(dissolve_all()).unwrap();
+    assert_eq!([Some(400_000), Some(400_000)], lengths(history.project()));
+}
+
+#[test]
+fn a_second_transition_shortens_the_first_in_the_same_undo_step() {
+    let first = dissolve(3 * SEC, 600_000);
+    let second = dissolve(3_400_000, 600_000);
+    for order in [[&first, &second], [&second, &first]] {
+        let mut history = EditHistory::new(around(400_000));
+        for command in order {
+            history.apply(command.clone()).unwrap();
+        }
+        assert_eq!([Some(400_000), Some(400_000)], lengths(history.project()));
+        history.undo();
+        assert_eq!(
+            vec![(order[0].cut_time_us, 600_000)],
+            history
+                .project()
+                .transitions
+                .iter()
+                .map(|t| (t.cut_time_us, t.duration_us))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn the_transition_commands_fit_without_the_history_too() {
+    let all = dissolve_all().apply(&around(400_000)).unwrap();
+    assert_eq!([Some(400_000), Some(400_000)], lengths(&all));
+    let one = dissolve(3 * SEC, 600_000).apply(&around(400_000)).unwrap();
+    let both = dissolve(3_400_000, 600_000).apply(&one).unwrap();
+    assert_eq!([Some(400_000), Some(400_000)], lengths(&both));
+}
+
+#[test]
+fn a_clip_made_shorter_shares_itself_between_its_two_transitions() {
+    // Each leaves b 0.4 s long and both its cuts in place.
+    let faster: fn(&mut EditHistory) = |history| {
+        history
+            .apply(SetSpeed::new(
+                "b",
+                Speed {
+                    rate: 2.5,
+                    ..Speed::default()
+                },
+            ))
+            .unwrap();
+    };
+    // Edit by text's cut; mobile trims with Cut right, which the desktop doesn't have.
+    let cut: fn(&mut EditHistory) = |history| {
+        let tail = 3_400_000..=4 * SEC;
+        history.apply(CutTimeRanges::new(vec![tail])).unwrap();
+    };
+    for edit in [faster, cut] {
+        let mut history = EditHistory::new(around(SEC));
+        history.apply(dissolve_all()).unwrap();
+        edit(&mut history);
+        let cut = history.project().cut_after("b").map(|c| c.time_us());
+        assert_eq!(Some(3_400_000), cut);
+        assert_eq!([Some(400_000), Some(400_000)], lengths(history.project()));
+        history.undo();
+        assert_eq!([Some(600_000), Some(600_000)], lengths(history.project()));
+    }
+}
+
+#[test]
+fn a_clip_long_enough_for_both_transitions_keeps_them() {
+    let mut history = EditHistory::new(around(800_000));
+    history.apply(dissolve_all()).unwrap();
+    assert_eq!([Some(600_000), Some(600_000)], lengths(history.project()));
+}
+
+#[test]
+fn a_clip_with_one_transition_gives_it_all_of_itself() {
+    let mut into = EditHistory::new(around(300_000));
+    into.apply(dissolve(3 * SEC, 600_000)).unwrap();
+    assert_eq!([Some(600_000), None], lengths(into.project()));
+    let mut out = EditHistory::new(around(300_000));
+    out.apply(dissolve(3_300_000, 600_000)).unwrap();
+    assert_eq!([None, Some(600_000)], lengths(out.project()));
+}
+
+#[test]
+fn lengths_that_fit_together_stay_as_they_are() {
+    // 0.1 s and 0.8 s of b, which is 1 s long.
+    let mut history = EditHistory::new(saved(SEC, 200_000, 1_600_000));
+    history.apply(SetLayerHidden::new("L1", true)).unwrap();
+    assert_eq!([Some(200_000), Some(1_600_000)], lengths(history.project()));
+}
+
+#[test]
+fn the_transition_just_set_gets_its_length_and_the_other_what_is_left() {
+    let mut history = EditHistory::new(around(SEC));
+    history.apply(dissolve(4 * SEC, 1_600_000)).unwrap();
+    history.apply(dissolve(3 * SEC, 600_000)).unwrap();
+    assert_eq!([Some(600_000), Some(1_400_000)], lengths(history.project()));
+}
+
+#[test]
+fn a_transition_on_another_layer_takes_none_of_a_clips_room() {
+    // L2 has a transition on a cut at the time where b ends; b's own cut there has none.
+    let mut start = around(400_000);
+    start.layers.push(layer(
+        "L2",
+        vec![video("d", 0, 3_400_000), video("e", 3_400_000, SEC)],
+    ));
+    start.transitions = vec![Transition {
+        duration_us: 600_000,
+        ..Transition::new("t2", "L2", 3_400_000, "dissolve")
+    }];
+    let mut history = EditHistory::new(start);
+    history.apply(dissolve(3 * SEC, 2 * SEC)).unwrap();
+    assert_eq!(
+        Some(800_000),
+        transition_after(history.project(), "a").map(|t| t.duration_us)
+    );
+}
+
+#[test]
+fn the_fit_does_not_depend_on_the_order_the_transitions_are_saved_in() {
+    // a (3 s) | b (1 s) | c (0.2 s) | d (3 s), with 1.6 s saved on all three cuts.
+    let chain = with_l1(vec![
+        video("a", 0, 3 * SEC),
+        video("b", 3 * SEC, SEC),
+        video("c", 4 * SEC, 200_000),
+        video("d", 4_200_000, 3 * SEC),
+    ]);
+    let saved = [3 * SEC, 4 * SEC, 4_200_000].map(|cut_us| Transition {
+        duration_us: 1_600_000,
+        ..Transition::new(format!("at{cut_us}"), "L1", cut_us, "dissolve")
+    });
+    let mut reversed = saved.clone();
+    reversed.reverse();
+    let [listed, reversed] = [saved, reversed].map(|order| {
+        let mut history = EditHistory::new(Project {
+            transitions: order.to_vec(),
+            ..chain.clone()
+        });
+        history.apply(SetLayerHidden::new("L1", true)).unwrap();
+        let mut lengths: Vec<(i64, i64)> = history
+            .project()
+            .transitions
+            .iter()
+            .map(|t| (t.cut_time_us, t.duration_us))
+            .collect();
+        lengths.sort_unstable();
+        lengths
+    });
+    assert_eq!(listed, reversed);
+}
+
+#[test]
+fn odd_lengths_do_not_overlap_by_a_microsecond() {
+    let mut history = EditHistory::new(around(500_001));
+    history.apply(dissolve(3 * SEC, 433_333)).unwrap();
+    history.apply(dissolve(3_500_001, 733_333)).unwrap();
+    // As the render places them: from half the length before the cut, for the length.
+    let mut placed: Vec<(i64, i64)> = history
+        .project()
+        .transitions
+        .iter()
+        .map(|t| (t.cut_time_us - t.duration_us / 2, t.duration_us))
+        .collect();
+    placed.sort_unstable();
+    let [first, second] = placed[..] else {
+        panic!("two transitions");
+    };
+    assert_eq!(second.0, first.0 + first.1);
 }

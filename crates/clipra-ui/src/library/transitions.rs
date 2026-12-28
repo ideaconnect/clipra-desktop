@@ -136,6 +136,13 @@ pub(crate) fn duration_us(seconds: f32, longest_us: i64) -> i64 {
     tenths * 100_000
 }
 
+/// Where the duration slider of `cut` ends: the most it sends, so the longest the commands
+/// keep in whole tenths, and 0.1 s beside a clip too short for that.
+pub(crate) fn slider_end_us(project: &Project, cut: &Cut<'_>) -> i64 {
+    let longest = Transitions::MAX_DURATION_US.min(project.max_transition_us(cut, &project.cuts()));
+    duration_us(2.0, longest)
+}
+
 /// The cuts of the layers that aren't locked, which Apply to all changes.
 fn unlocked_cuts(project: &Project) -> usize {
     project
@@ -256,7 +263,7 @@ impl EditorVm {
             .collect();
         update_rows(&self.library.models.transitions, rows);
 
-        let longest = Transitions::MAX_DURATION_US.min(cut.max_transition_us());
+        let longest = slider_end_us(&project, &cut);
         let duration = transition.map_or(Transitions::DEFAULT_DURATION_US, |t| t.duration_us);
         state.set_cut(CutView {
             route: trf(
@@ -322,10 +329,7 @@ impl EditorVm {
     fn transition_duration(&mut self, ui: &Rc<Ui>, seconds: f32) {
         let Some(at) = self.target_cut() else { return };
         let project = self.project();
-        let Some(longest) = at
-            .find(&project)
-            .map(|c| Transitions::MAX_DURATION_US.min(c.max_transition_us()))
-        else {
+        let Some(longest) = at.find(&project).map(|c| slider_end_us(&project, &c)) else {
             return;
         };
         self.set_transition(ui, |r#type, _, easing| {
@@ -380,7 +384,7 @@ pub(super) fn bind(s: &LibraryState<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::{ClipType, Layer};
+    use clipra_model::{ClipType, EditCommand, Layer, Transition};
     use std::sync::Arc;
 
     fn clip(id: &str, start_s: f64, end_s: f64) -> Clip {
@@ -467,5 +471,70 @@ mod tests {
         assert_eq!(duration_us(0.0, 2_000_000), 100_000);
         assert_eq!(duration_us(2.0, 1_200_000), 1_200_000);
         assert_eq!(unlocked_cuts(&project()), 3);
+    }
+
+    /// sunset (4 s) | tram (`tram_us`) | bridge, with a transition on the cut into the tram and
+    /// one of `other_us` on the cut out of it (mobile `TransitionsScreenTest.around`).
+    fn around(tram_us: i64, other_us: Option<i64>) -> Project {
+        let mut project = Project::new("lisbon", "Lisbon weekend");
+        let mut l1 = Layer::new("L1");
+        l1.clips = vec![
+            Arc::new(Clip::new("sunset", ClipType::Video, 0, 4_000_000)),
+            Arc::new(Clip::new("tram", ClipType::Video, 4_000_000, tram_us)),
+            Arc::new(Clip::new(
+                "bridge",
+                ClipType::Video,
+                4_000_000 + tram_us,
+                4_000_000,
+            )),
+        ];
+        project.layers = vec![l1];
+        project.transitions = vec![Transition::new("t", "L1", 4_000_000, "whip-pan")];
+        if let Some(duration_us) = other_us {
+            project.transitions.push(Transition {
+                duration_us,
+                ..Transition::new("u", "L1", 4_000_000 + tram_us, "dissolve")
+            });
+        }
+        project
+    }
+
+    /// What the slider of the cut after sunset sends when it is moved to `seconds`.
+    fn slide(project: &Project, seconds: f32) -> i64 {
+        let cut = project.cut_after("sunset").unwrap();
+        duration_us(seconds, slider_end_us(project, &cut))
+    }
+
+    /// Mobile `TransitionsScreenTest`.
+    #[test]
+    fn the_slider_beside_a_clip_under_a_tenth_of_a_second_reports_a_tenth() {
+        // The command then fits the 0.1 s to what there is.
+        assert_eq!(slide(&around(40_000, None), 1.0), 100_000);
+        assert_eq!(slide(&around(90_000, Some(600_000)), 2.0), 100_000);
+    }
+
+    /// Mobile `TransitionsScreenTest`.
+    #[test]
+    fn the_slider_ends_at_what_the_other_transition_leaves() {
+        for (project, end) in [
+            (around(400_000, Some(400_000)), 400_000),
+            (around(1_000_000, Some(200_000)), 1_800_000),
+            (around(400_000, None), 800_000),
+        ] {
+            assert_eq!(slide(&project, 2.0), end);
+            // The command, asked for more, keeps the same length.
+            let cut = project.cut_after("sunset").unwrap();
+            let set = SetTransition {
+                duration_us: 2_000_000,
+                ..SetTransition::new("L1", cut.time_us(), Some("whip-pan"))
+            }
+            .apply(&project)
+            .unwrap();
+            assert_eq!(set.transition_on(&cut).map(|t| t.duration_us), Some(end));
+        }
+        // In whole tenths, as sent and labelled: a 0.43 s clip alone holds 0.86 s.
+        let project = around(430_000, None);
+        let cut = project.cut_after("sunset").unwrap();
+        assert_eq!(slider_end_us(&project, &cut), 800_000);
     }
 }
