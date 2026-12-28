@@ -769,6 +769,7 @@ mod tests {
     use super::*;
     use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
     use crate::sound_reader::tests::{assert_same_end, media, speech};
+    use crate::sound_reader::wrong_time::{LATE_CLUSTERS, late_stretch, written};
 
     /// The left side of the first `to_us` of `source`'s sound, reversed and turned round again.
     fn turned_back(source: &Path, to_us: i64) -> Vec<f32> {
@@ -788,6 +789,17 @@ mod tests {
     fn a_reversed_sound_keeps_its_gap() {
         let heard = turned_back(&media("bursts-gap.mp4"), 2_900_000);
         assert_bursts("reversed", &heard, &GAP_MS);
+    }
+
+    /// A time after the file's end does not cut the sound short (#333).
+    #[test]
+    fn a_stretch_with_a_wrong_time_is_reversed_where_it_belongs() {
+        for cluster in LATE_CLUSTERS {
+            let file = written(late_stretch(&media("bursts-gap.mkv"), cluster));
+            let heard = turned_back(&file, 2_900_000);
+            assert_bursts(&format!("reversed, cluster {cluster}"), &heard, &GAP_MS);
+            std::fs::remove_file(file).ok();
+        }
     }
 
     #[test]

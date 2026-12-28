@@ -1,6 +1,7 @@
 //! The preview mixer sums the clips of unmuted layers, each at its gain, and leaves gaps silent.
 //! Every sound is heard where its picture shows, in blocks of any length and on a speed ramp (#290).
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,8 +15,11 @@ use clipra_model::{Clip, ClipType, EditCommand, Layer, MediaRef, Project, SetSpe
 
 #[path = "common/bursts.rs"]
 mod bursts;
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
 
 use bursts::{GAP_MS, assert_bursts, starts_ms};
+use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_packet, late_stretch, said_length, written};
 
 const SEC: i64 = 1_000_000;
 
@@ -602,4 +606,69 @@ fn a_ramp_plays_its_file_to_the_end() {
     let heard = heard(&clip, &tone, 0, 480);
     let silent = heard.iter().rev().take_while(|s| s.abs() < 0.001).count();
     assert!(silent < 50 * 48, "silent for the last {} ms", silent / 48);
+}
+
+/// Where a clip of `file` from every 20 ms of its media on, to 2.9 s, has its bursts: each
+/// clip's start in ms and its bursts in ms of the timeline, where it starts at 1 s.
+fn bursts_of_clips(file: &Path) -> Vec<(f64, Vec<f64>)> {
+    (0..145)
+        .map(|i| {
+            let in_us = i * 20_000;
+            let clip = clip_at(Speed::default(), in_us, 2_900_000 - in_us);
+            let heard = heard(&clip, file, 0, 480);
+            (in_us as f64 / 1e3, starts_ms(&heard))
+        })
+        .collect()
+}
+
+/// Asserts that each of those clips of a file of `bytes` has its bursts where the clip of the
+/// whole `bursts-gap.mkv` has them. A clip that starts inside `late_ms`, a stretch of the media,
+/// may miss those of the rest of that stretch.
+fn assert_clips_as_whole(what: &str, bytes: Vec<u8>, late_ms: Range<f64>) {
+    let file = written(bytes);
+    let whole = bursts_of_clips(&tone().with_file_name("bursts-gap.mkv"));
+    let near = |all: &[f64], at: f64| all.iter().any(|b| (b - at).abs() < 1.0);
+    for ((from_ms, want), (_, heard)) in whole.into_iter().zip(bursts_of_clips(&file)) {
+        let may_miss = |at: f64| late_ms.contains(&from_ms) && from_ms + at - 1_000.0 < late_ms.end;
+        let as_whole = heard.iter().all(|at| near(&want, *at))
+            && want.iter().all(|at| near(&heard, *at) || may_miss(*at));
+        assert!(
+            as_whole,
+            "{what}, from {from_ms} ms: bursts at {heard:.1?} ms, not at {want:.1?}"
+        );
+    }
+    std::fs::remove_file(file).ok();
+}
+
+/// A clip from after the end that the file names has only the file's own times to go by (#333).
+#[test]
+fn a_file_with_no_length_or_a_short_one_plays_as_the_whole_one() {
+    let file = tone().with_file_name("bursts-gap.mkv");
+    for ms in [600.0, 0.0] {
+        let bytes = said_length(&file, ms);
+        assert_clips_as_whole(&format!("length {ms} ms"), bytes, 0.0..0.0);
+    }
+}
+
+/// A time after the file's end makes no silence, from wherever the clip starts (#333). FFmpeg 9.0
+/// gives no sound for the first packet after a seek, so there a clip that starts inside the
+/// stretch can miss the rest of it.
+#[test]
+fn a_stretch_with_a_wrong_time_is_heard_in_step() {
+    let file = tone().with_file_name("bursts-gap.mkv");
+    for cluster in LATE_CLUSTERS {
+        let end_ms = CLUSTER_MS.get(cluster + 1).copied().unwrap_or(3_100);
+        let late_ms = f64::from(CLUSTER_MS[cluster])..f64::from(end_ms);
+        let bytes = late_stretch(&file, cluster);
+        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, late_ms);
+    }
+}
+
+#[test]
+fn a_first_packet_with_a_wrong_time_costs_no_clip_its_sound() {
+    let file = tone().with_file_name("bursts-gap.mkv");
+    for packet in [0, 1] {
+        let bytes = late_packet(&file, packet);
+        assert_clips_as_whole(&format!("packet {packet}"), bytes, 0.0..0.0);
+    }
 }

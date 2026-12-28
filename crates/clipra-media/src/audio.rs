@@ -36,7 +36,10 @@ pub struct AudioDecoder {
     swr: *mut sys::SwrContext,
     frame: *mut sys::AVFrame,
     time_base: sys::AVRational,
-    /// Where the next converted sample lands, when the decoder gives no timestamp.
+    /// How long the file says it is; 0 when it doesn't.
+    length_us: i64,
+    /// Where the next converted sample lands, when the decoder gives no timestamp or one that is
+    /// not believed ([`Self::placed`]). `None` after a flush: not known.
     next_pts_us: Option<i64>,
     /// A mono source: resampled as mono, then copied to both sides at full level, as on mobile
     /// (swresample's mono-to-stereo puts each side 3 dB down).
@@ -66,7 +69,9 @@ impl AudioDecoder {
                 swr: ptr::null_mut(),
                 frame: sys::av_frame_alloc(),
                 time_base: (*st).time_base,
-                next_pts_us: None,
+                length_us: demuxer.duration_us(),
+                // A file starts at 0.
+                next_pts_us: Some(0),
                 mono: false,
             };
             check(
@@ -164,13 +169,26 @@ impl AudioDecoder {
             }
             samples.truncate(converted as usize * CHANNELS);
             let pts_us = if pts != sys::AV_NOPTS_VALUE {
-                sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q) - held_us
+                let said_us = sys::av_rescale_q(pts, self.time_base, sys::AV_TIME_BASE_Q);
+                self.placed(said_us - held_us)
             } else {
                 self.next_pts_us.unwrap_or(0)
             };
             let chunk = AudioChunk { pts_us, samples };
             self.next_pts_us = Some(pts_us + chunk.duration_us());
             Ok(Some(chunk))
+        }
+    }
+
+    /// Where a chunk goes whose time is `said_us`. A time after the end that the file names is
+    /// not believed, as in a damaged file it makes hours of silence: the chunk follows the one
+    /// before it (#333). Where that one ends after the end too, the file holds more than it says
+    /// (raw AAC, whose length FFmpeg estimates), and its times are taken.
+    fn placed(&self, said_us: i64) -> i64 {
+        let end_us = self.length_us;
+        match self.next_pts_us {
+            Some(next_us) if end_us > 0 && said_us > end_us && next_us <= end_us => next_us,
+            _ => said_us,
         }
     }
 

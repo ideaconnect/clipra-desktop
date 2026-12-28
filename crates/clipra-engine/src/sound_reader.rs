@@ -43,6 +43,8 @@ pub(crate) struct SoundReader {
     damage: Damage,
     /// Whether the decoder has given any sound.
     heard: bool,
+    /// Whether a packet of the sound from the start on was read, or one without a time.
+    reached: bool,
     /// The silence still to give before `waiting`.
     silence: Silence,
     waiting: Option<AudioChunk>,
@@ -72,9 +74,13 @@ impl SoundReader {
         from_us: i64,
         to_us: Option<i64>,
     ) -> Result<Self, MediaError> {
-        let decoder = AudioDecoder::new(&demuxer, stream)?;
+        let mut decoder = AudioDecoder::new(&demuxer, stream)?;
         if from_us > PREROLL_US {
             demuxer.seek(stream, from_us - PREROLL_US)?;
+        }
+        // From after the end that the file names, there are only its own times to go by.
+        if from_us > demuxer.duration_us() {
+            decoder.flush();
         }
         Ok(Self {
             demuxer,
@@ -85,6 +91,7 @@ impl SoundReader {
             gaps: Gaps::new(from_us),
             damage: Damage::new(path),
             heard: false,
+            reached: false,
             silence: Silence::default(),
             waiting: None,
             ended: false,
@@ -93,7 +100,8 @@ impl SoundReader {
 
     /// The next chunk as the decoder gives it, from before the start on and past the end; `None`
     /// at the end of the file. Damaged packets are passed over, but a sound of which nothing can
-    /// be decoded ends with their error.
+    /// be decoded ends with their error, unless all that was read of it is before the start
+    /// (#333).
     pub(crate) fn decoded(&mut self) -> Result<Option<AudioChunk>, MediaError> {
         loop {
             match self.decoder.receive() {
@@ -103,7 +111,8 @@ impl SoundReader {
                 }
                 Ok(None) => self.feed()?,
                 Err(MediaError::Eof) => {
-                    let error = self.damage.first.take().filter(|_| !self.heard);
+                    let error = self.damage.first.take();
+                    let error = error.filter(|_| self.reached && !self.heard);
                     return error.map_or(Ok(None), Err);
                 }
                 Err(e) => self.damage.pass_over(e),
@@ -119,6 +128,10 @@ impl SoundReader {
                 packet => break packet,
             }
         };
+        if let Some(packet) = &packet {
+            let at_us = self.demuxer.packet_time_us(packet);
+            self.reached |= at_us.is_none_or(|at_us| at_us >= self.from_us);
+        }
         if let Err(e) = self.decoder.send(packet.as_ref()) {
             self.damage.pass_over(e);
         }
@@ -271,6 +284,12 @@ impl Iterator for Silence {
 pub(crate) mod bursts;
 
 #[cfg(test)]
+// The unit tests make only some of its copies.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+pub(crate) mod wrong_time;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -358,6 +377,50 @@ pub(crate) mod tests {
         assert!(silent.samples.iter().all(|s| *s == 0.0));
         assert!((silent.duration_us() - sound.pts_us).abs() < 100);
         assert!(sound.samples.iter().any(|s| *s != 0.0));
+    }
+
+    /// All that a reader gives of `file` from `from_us` to `to_us`, or its error.
+    fn all_of(
+        file: &Path,
+        from_us: i64,
+        to_us: Option<i64>,
+    ) -> Result<Vec<AudioChunk>, MediaError> {
+        SoundReader::open(file, from_us, to_us)
+            .unwrap()
+            .unwrap()
+            .collect()
+    }
+
+    /// A damaged packet before the clip is not the clip's error (#333).
+    #[test]
+    fn a_clip_after_a_damaged_last_packet_has_no_sound_and_no_error() {
+        let source = media("bursts-gap.mp4");
+        // The data ends where the `moov` box begins: 4 bytes of its size, then its name.
+        let bytes = std::fs::read(&source).unwrap();
+        let moov = bytes.windows(4).rposition(|name| name == b"moov").unwrap();
+        let file = overwritten(&source, moov - 8, 4);
+        for to_us in [None, Some(3_900_000)] {
+            let read = all_of(&file, 3_400_000, to_us);
+            assert!(
+                read.as_ref().is_ok_and(Vec::is_empty),
+                "to {to_us:?}: {read:?}"
+            );
+        }
+        std::fs::remove_file(file).ok();
+    }
+
+    #[test]
+    fn a_sound_that_is_all_damage_is_an_error_from_any_start() {
+        let tone = media("tone-440-44k.m4a");
+        let bytes = std::fs::read(&tone).unwrap();
+        let data = bytes.windows(4).position(|name| name == b"mdat").unwrap();
+        let size = u32::from_be_bytes(bytes[data - 4..data].try_into().unwrap()) as usize;
+        let file = overwritten(&tone, data + 4, size - 8);
+        for from_us in [0, 100_000, 500_000] {
+            let read = all_of(&file, from_us, None);
+            assert!(read.is_err(), "from {from_us}: {read:?}");
+        }
+        std::fs::remove_file(file).ok();
     }
 
     /// How long a chunk of AAC is, in ms.

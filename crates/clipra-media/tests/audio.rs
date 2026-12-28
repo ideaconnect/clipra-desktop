@@ -1,17 +1,32 @@
 //! Audio decodes to 48 kHz interleaved stereo float, whatever the source rate.
 
-use std::path::PathBuf;
+#[path = "common/wrong_time.rs"]
+mod wrong_time;
+
+use std::path::{Path, PathBuf};
 
 use clipra_media::{
     AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind, VideoDecoder,
 };
+use wrong_time::{LATE_CLUSTERS, late_packet, late_stretch, said_length, written};
+
+/// A file of `tests/media`.
+fn media(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/media")
+        .join(name)
+}
+
+/// Opens a file and finds its sound.
+fn open_at(path: &Path) -> (Demuxer, usize) {
+    let demuxer = Demuxer::open(path).unwrap();
+    let stream = demuxer.best_stream(StreamKind::Audio).unwrap();
+    (demuxer, stream)
+}
 
 /// Opens a file of `tests/media` and finds its sound.
 fn open(name: &str) -> (Demuxer, usize) {
-    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
-    let demuxer = Demuxer::open(&media.join(name)).unwrap();
-    let stream = demuxer.best_stream(StreamKind::Audio).unwrap();
-    (demuxer, stream)
+    open_at(&media(name))
 }
 
 /// Every chunk of a file's sound.
@@ -136,4 +151,62 @@ fn chunks_follow_each_other() {
             );
         }
     }
+}
+
+/// When each chunk of the sound of the file at `path` starts.
+fn times_us(path: &Path) -> Vec<i64> {
+    chunks(open_at(path))
+        .iter()
+        .map(|chunk| chunk.pts_us)
+        .collect()
+}
+
+/// Asserts that the chunks of a file of `bytes` start when those of the whole `bursts-gap.mkv`
+/// do. Matroska's times are whole milliseconds, so a chunk placed after the one before it can be
+/// up to 1 ms off.
+fn assert_times_as_whole(what: &str, bytes: Vec<u8>) {
+    let file = written(bytes);
+    let (whole, heard) = (times_us(&media("bursts-gap.mkv")), times_us(&file));
+    assert_eq!(heard.len(), whole.len(), "{what}: chunks");
+    for (n, (heard, whole)) in heard.iter().zip(&whole).enumerate() {
+        assert!(
+            (heard - whole).abs() <= 1_000,
+            "{what}: chunk {n} at {heard} us, not at {whole}"
+        );
+    }
+    std::fs::remove_file(file).ok();
+}
+
+/// A time after the file's end is not believed (#333): the chunk follows the one before it.
+#[test]
+fn a_stretch_with_a_wrong_time_is_where_it_belongs() {
+    for cluster in LATE_CLUSTERS {
+        let bytes = late_stretch(&media("bursts-gap.mkv"), cluster);
+        assert_times_as_whole(&format!("cluster {cluster}"), bytes);
+    }
+}
+
+/// The first sound too: a file starts at 0.
+#[test]
+fn a_first_sound_with_a_wrong_time_is_at_the_start() {
+    let bytes = late_packet(&media("bursts-gap.mkv"), 1);
+    assert_times_as_whole("the second packet", bytes);
+}
+
+/// With no length, or too short a one, the file's times are all there is, so its gap stays.
+#[test]
+fn a_file_with_no_length_or_a_short_one_keeps_its_gap() {
+    for ms in [600.0, 0.0] {
+        let bytes = said_length(&media("bursts-gap.mkv"), ms);
+        assert_times_as_whole(&format!("length {ms} ms"), bytes);
+    }
+}
+
+#[test]
+fn without_a_length_every_time_is_taken_as_it_is() {
+    let late = written(late_packet(&media("bursts-gap.mkv"), 1));
+    let file = written(said_length(&late, 0.0));
+    assert_eq!(times_us(&file)[0], 16_384_000);
+    std::fs::remove_file(late).ok();
+    std::fs::remove_file(file).ok();
 }

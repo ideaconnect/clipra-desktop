@@ -430,6 +430,7 @@ mod tests {
     use super::*;
     use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
     use crate::sound_reader::tests::{assert_late, assert_same_end, assert_whole, media, speech};
+    use crate::sound_reader::wrong_time::{LATE_CLUSTERS, late_stretch, written};
     use std::sync::Arc;
 
     /// What captions hear of the media at `path` from `from_us` to `to_us`.
@@ -458,6 +459,17 @@ mod tests {
     fn captions_hear_what_follows_a_gap_where_it_is() {
         let heard = heard(&media("bursts-gap.mp4"), 0, 2_900_000);
         assert_bursts("captions", &heard, &GAP_MS);
+    }
+
+    /// A time after the file's end does not cut the clip short (#333).
+    #[test]
+    fn captions_hear_a_stretch_with_a_wrong_time_where_it_belongs() {
+        for cluster in LATE_CLUSTERS {
+            let file = written(late_stretch(&media("bursts-gap.mkv"), cluster));
+            let heard = heard(&file, 0, 2_900_000);
+            assert_bursts(&format!("captions, cluster {cluster}"), &heard, &GAP_MS);
+            std::fs::remove_file(file).ok();
+        }
     }
 
     #[test]
