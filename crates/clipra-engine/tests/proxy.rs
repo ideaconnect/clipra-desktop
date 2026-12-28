@@ -19,9 +19,14 @@ use clipra_media::{
 mod bursts;
 #[path = "../../clipra-media/tests/common/damage.rs"]
 mod damage;
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
 
 use bursts::{GAP_MS, assert_bursts};
 use damage::damaged;
+use wrong_time::{late_stretch, written};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -203,6 +208,24 @@ fn a_gap_in_the_sound_is_in_the_proxy() {
     };
     assert_bursts("the proxy", &heard(&proxy, 2_900_000), &GAP_MS);
     std::fs::remove_file(proxy).ok();
+}
+
+/// A time after the file's end makes the proxy no longer (#333). Clusters 4 to 7 hold sound only:
+/// a wrong time of a picture is another matter (#355).
+#[test]
+fn a_stretch_with_a_wrong_time_is_in_place_in_the_proxy() {
+    for cluster in 4..8 {
+        let source = written(late_stretch(&media("bursts-gap.mkv"), cluster));
+        let proxy = small_proxy(&format!("late-{cluster}"), &source);
+        std::fs::remove_file(source).ok();
+        let Some(proxy) = proxy else {
+            return;
+        };
+        assert_bursts("the proxy", &heard(&proxy, 2_900_000), &GAP_MS);
+        let length_us = Demuxer::open(&proxy).unwrap().duration_us();
+        assert!(length_us < 3_200_000, "cluster {cluster}: {length_us} us");
+        std::fs::remove_file(proxy).ok();
+    }
 }
 
 /// A damaged packet of the sound costs neither the proxy nor the sound around it (#307).

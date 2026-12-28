@@ -640,6 +640,19 @@ mod tests {
         assert_eq!(starts, [0, 25, 75, 100, 125]);
     }
 
+    /// A time after the file's end makes the waveform no longer (#333).
+    #[test]
+    fn a_stretch_with_a_wrong_time_is_drawn_where_it_belongs() {
+        use crate::sound_reader::wrong_time::{LATE_CLUSTERS, late_stretch, written};
+        let peaks = |file: &Path| drawn(file).0.unwrap().unwrap().0;
+        let whole = peaks(&media("bursts-gap.mkv"));
+        for cluster in LATE_CLUSTERS {
+            let file = written(late_stretch(&media("bursts-gap.mkv"), cluster));
+            assert_eq!(peaks(&file), whole, "cluster {cluster}");
+            std::fs::remove_file(file).ok();
+        }
+    }
+
     #[test]
     fn a_damaged_sound_has_a_waveform_to_its_end() {
         let (whole, damaged) = crate::sound_reader::tests::speech();
