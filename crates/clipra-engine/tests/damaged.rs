@@ -135,6 +135,8 @@ fn the_picture_due_shows_around_a_damaged_packet() {
             assert!(ready, "case {n}, nothing in the damage at picture {number}");
         }
         let from_there = open(gpu, &path, Playback::Forwards, time_of(broken.start));
+        let ready = from_there.wait_for(time_of(broken.start), WAIT);
+        assert!(ready, "case {n}, a clip from the damage shows nothing");
         for &number in numbers.iter().filter(|&&k| k >= broken.end) {
             assert_due("a clip from there on", &from_there, number);
         }

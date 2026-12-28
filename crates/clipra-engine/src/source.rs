@@ -537,7 +537,7 @@ fn decode_loop(
                 && pts > t
                 && asked > 0
             {
-                let back = (asked - (2 * (pts - asked)).max(200_000)).max(0);
+                let back = further_back(asked, pts);
                 demuxer.seek(stream, back)?;
                 decoder.flush();
                 landing = Some(back);
