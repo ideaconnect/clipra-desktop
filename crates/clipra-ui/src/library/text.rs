@@ -1123,16 +1123,22 @@ mod tests {
         assert!(centred.is_empty());
     }
 
-    /// #314: a template goes to every selected text; each keeps its words and its kind, and the
-    /// words being typed go into the one shown, in the same undo step.
+    /// #314: a template goes to every selected text and not to a photo selected with them; each
+    /// text keeps its words and its kind, and the words being typed go into the one shown, in the
+    /// same undo step.
     #[test]
     fn a_template_goes_to_every_selected_text() {
-        let project = project_of(vec![vec![card("a", "Day one"), title("b", "Lisbon")]]);
+        let photo = Clip::new("stamp", ClipType::Photo, 0, 3_000_000);
+        let project = project_of(vec![vec![
+            card("a", "Day one"),
+            photo,
+            title("b", "Lisbon"),
+        ]]);
         let lower = TextTemplates::built_in()
             .iter()
             .find(|t| t.id == "lower_third")
             .unwrap();
-        let targets = targets(&project, &["a", "b"]);
+        let targets = targets(&project, &["a", "stamp", "b"]);
         for (draft, words) in [(None, "Day one"), (Some("Day 1"), "Day 1")] {
             let edited = one_step(&project, template_commands(&targets, draft, lower));
             for (id, text, kind) in [

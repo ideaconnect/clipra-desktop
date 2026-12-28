@@ -381,21 +381,16 @@ mod tests {
         assert_eq!(enter("day-two").as_deref(), Some("typewriter"));
         assert_eq!(enter("stamp"), None);
 
-        // A length for Out changes the clips that go out: not one whose Out was taken away.
-        let mut without = typed.clone();
-        let none = choice_commands(
-            &without,
-            without.find_clip("stamp").unwrap().1.clone(),
-            &[],
-            1,
-            0,
-        );
-        without = AllOf::new(none).apply(&without).unwrap();
+        // A length for Out goes to each clip that goes out, the photo too: not to the title
+        // whose Out was taken away.
+        let second = typed.find_clip("day-two").unwrap().1.clone();
+        let none = choice_commands(&typed, second, &[], 1, 0);
+        let without = AllOf::new(none).apply(&typed).unwrap();
         let longer = length_commands(&without, shown(&without), &selection, true, "1,5");
         let longer = AllOf::new(longer).apply(&without).unwrap();
         assert_eq!(exit_of(&longer, "day-one").1, Some(1_500_000));
-        assert_eq!(exit_of(&longer, "day-two").1, Some(1_500_000));
-        assert_eq!(exit_of(&longer, "stamp"), (None, None));
+        assert_eq!(exit_of(&longer, "stamp").1, Some(1_500_000));
+        assert_eq!(exit_of(&longer, "day-two"), (None, None));
         assert_eq!(longer.find_clip("cap").unwrap().1.animation, None);
     }
 }
