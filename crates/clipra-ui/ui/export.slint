@@ -4,6 +4,9 @@
 // Desktop: the file is chosen with a Save dialog, there are no ads, and Open, Show in folder and
 // Copy path replace Share and Open Gallery.
 //
+// A project that is only sound (#326) has no board: it exports a sound file, and the pages show
+// that file's options and texts, with an icon where a video has its frames.
+//
 // The Rust view model (src/export_vm.rs) fills `ExportState` and handles its callbacks.
 
 import { Theme } from "theme.slint";
@@ -47,6 +50,9 @@ export struct LeftOutView {
 
 export global ExportState {
     in property <ExportPage> page;
+    // The export shown is a sound file's (#326): the opened project's in the settings, the
+    // running export's on the progress page and in the question, the saved one's once it is.
+    in property <bool> sound-only;
 
     // The header: the project's name and "0:42 · 16:9 · 6 layers".
     in property <string> project-name;
@@ -81,6 +87,16 @@ export global ExportState {
     callback custom-mbps-edited(text: string);
     callback captions-changed(index: int);
     callback extra-toggled(index: int);
+
+    // A sound file's settings, in place of the picture's: WAV, and "44.1 kHz" or "48 kHz".
+    in property <[ExportCodecView]> sound-formats;
+    in property <int> sound-format;
+    in property <[SegmentItem]> sound-rates;
+    in property <int> sound-rate;
+    // "WAV · 48 kHz · stereo"
+    in property <string> sound-label;
+    callback sound-format-changed(index: int);
+    callback sound-rate-changed(index: int);
 
     // The cover frame, and the frames along the project to pick it from.
     in property <image> cover;
@@ -119,11 +135,11 @@ export global ExportState {
     in property <bool> failed;
     // 0..1
     in property <float> progress;
-    // "62%", "Frame 781 of 1260", "About 40 s left"
+    // "62%", "Frame 781 of 1260" (a sound: "0:26 of 0:42"), "About 40 s left"
     in property <string> percent;
     in property <string> frames-line;
     in property <string> left-line;
-    // "H.264 · 1080×1920 · 30 fps · from originals"
+    // "H.264 · 1080×1920 · 30 fps · from originals", "WAV · 48 kHz · stereo · from originals"
     in property <string> settings-line;
     // Why the export didn't finish.
     in property <string> failure;
@@ -132,7 +148,8 @@ export global ExportState {
     callback resume();
     callback cancel();
 
-    // The saved video: "0:42 · 64.3 MB", "1080×1920 · 30 fps", "H.264 · captions burned in".
+    // The saved video: "0:42 · 64.3 MB", "1080×1920 · 30 fps", "H.264 · captions burned in"; or
+    // the saved sound: "0:42 · 8.1 MB", "WAV · 48 kHz · stereo".
     in property <[string]> saved-lines;
     // "2 clips were left out: their files are missing"
     in property <string> left-out-line;
@@ -397,6 +414,20 @@ component Frame inherits Rectangle {
     }
 }
 
+// Stands where a video shows its frame: a sound has none (#326).
+component SoundPicture inherits Rectangle {
+    border-radius: 6px;
+    background: Theme.surface;
+
+    Image {
+        width: 64px;
+        height: 64px;
+        source: Icons.audio;
+        colorize: Theme.text-secondary;
+        accessible-role: none;
+    }
+}
+
 // The project's frames, where the cover is, and a click or drag to move it. With the keyboard,
 // the arrows move the cover one frame of the strip, Home and End to the ends.
 component Filmstrip inherits Rectangle {
@@ -523,7 +554,7 @@ component SettingsPage inherits Rectangle {
                 padding-right: Theme.space-10;
                 spacing: Theme.space-6;
 
-                cover := Frame {
+                if !ExportState.sound-only: Frame {
                     min-height: 120px;
                     preferred-height: self.width / ExportState.cover-aspect;
                     max-height: min(self.width / ExportState.cover-aspect, 518px);
@@ -539,7 +570,7 @@ component SettingsPage inherits Rectangle {
                         font-size: Theme.caption-size;
                     }
                 }
-                VerticalLayout {
+                if !ExportState.sound-only: VerticalLayout {
                     spacing: Theme.space-2;
                     Filmstrip { }
                     HorizontalLayout {
@@ -552,6 +583,17 @@ component SettingsPage inherits Rectangle {
                             horizontal-alignment: i == 0 ? TextHorizontalAlignment.left : i == 1 ? TextHorizontalAlignment.center : TextHorizontalAlignment.right;
                             accessible-role: none;
                         }
+                    }
+                }
+                // Lower than a cover: there is nothing in it to look at.
+                if ExportState.sound-only: SoundPicture {
+                    height: 240px;
+
+                    MonoBadge {
+                        x: 12px;
+                        y: parent.height - self.height - 12px;
+                        text: ExportState.sound-label;
+                        font-size: Theme.caption-size;
                     }
                 }
                 HorizontalLayout {
@@ -569,7 +611,7 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                // Where the video goes (desktop: a Save dialog chooses it).
+                // Where the file goes (desktop: a Save dialog chooses it).
                 Rectangle {
                     height: 56px;
                     border-radius: Theme.radius-button;
@@ -606,7 +648,7 @@ component SettingsPage inherits Rectangle {
                             height: 40px;
                             text: @tr("Change");
                             icon: @image-url("icons/projects.svg");
-                            accessible-label: @tr("Choose where to save the video");
+                            accessible-label: ExportState.sound-only ? @tr("Choose where to save the sound") : @tr("Choose where to save the video");
                             clicked => {
                                 ExportState.choose-location();
                             }
@@ -631,7 +673,7 @@ component SettingsPage inherits Rectangle {
                 padding-right: Theme.space-9;
                 spacing: Theme.space-7;
 
-                VerticalLayout {
+                if !ExportState.sound-only: VerticalLayout {
                     vertical-stretch: 0;
                     spacing: Theme.space-2;
                     Label {
@@ -658,7 +700,7 @@ component SettingsPage inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
-                VerticalLayout {
+                if !ExportState.sound-only: VerticalLayout {
                     vertical-stretch: 0;
                     spacing: Theme.space-2;
                     Label {
@@ -676,7 +718,7 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                VerticalLayout {
+                if !ExportState.sound-only: VerticalLayout {
                     vertical-stretch: 0;
                     spacing: Theme.space-2;
                     Label {
@@ -711,7 +753,7 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                HorizontalLayout {
+                if !ExportState.sound-only: HorizontalLayout {
                     vertical-stretch: 0;
                     spacing: Theme.space-5;
                     VerticalLayout {
@@ -763,6 +805,44 @@ component SettingsPage inherits Rectangle {
                             changed(i) => {
                                 ExportState.captions-changed(i);
                             }
+                        }
+                    }
+                }
+                if ExportState.sound-only: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    Label {
+                        text: @tr("Format");
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-3;
+                        accessible-role: radio-group;
+                        accessible-label: @tr("Format");
+                        for format[i] in ExportState.sound-formats: CodecCard {
+                            horizontal-stretch: 1;
+                            codec: format;
+                            selected: i == ExportState.sound-format;
+                            clicked => {
+                                ExportState.sound-format-changed(i);
+                            }
+                        }
+                    }
+                }
+                if ExportState.sound-only: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    Label {
+                        text: @tr("Sample rate");
+                    }
+                    SegmentedControl {
+                        items: ExportState.sound-rates;
+                        current: ExportState.sound-rate;
+                        mono: true;
+                        gap: Theme.space-1;
+                        font-size: Theme.body-size;
+                        label: @tr("Sample rate");
+                        changed(i) => {
+                            ExportState.sound-rate-changed(i);
                         }
                     }
                 }
@@ -869,13 +949,17 @@ component ProgressPage inherits Rectangle {
                     vertical-stretch: 0;
                     spacing: Theme.space-9;
                     alignment: start;
-                    Frame {
+                    if !ExportState.sound-only: Frame {
                         width: min(427px, 240px * ExportState.cover-aspect);
                         height: self.width / ExportState.cover-aspect;
                         source: ExportState.cover;
                         aspect: ExportState.cover-aspect;
                         accessible-role: image;
                         accessible-label: @tr("Cover frame");
+                    }
+                    if ExportState.sound-only: SoundPicture {
+                        width: 240px;
+                        height: 240px;
                     }
                     VerticalLayout {
                         alignment: end;
@@ -951,7 +1035,7 @@ component ProgressPage inherits Rectangle {
                                 font-weight: Theme.header-title-weight;
                             }
                             Text {
-                                text: @tr("The export keeps going in the background. A notification says when the video is saved.");
+                                text: ExportState.sound-only ? @tr("The export keeps going in the background. A notification says when the sound is saved.") : @tr("The export keeps going in the background. A notification says when the video is saved.");
                                 color: Theme.on-device-card-text;
                                 font-size: Theme.caption-size;
                                 wrap: word-wrap;
@@ -1076,14 +1160,14 @@ component ProgressPage inherits Rectangle {
     }
 }
 
-// The saved video (ExportDone board): the video with play, its details, the files saved next
+// The saved video or sound (ExportDone board): the video with play, its details, the files saved next
 // to it, Open, Show in folder, Copy path and Back to editing.
 component SavedPage inherits Rectangle {
     background: Theme.background;
 
     VerticalLayout {
         ExportHeader {
-            title: @tr("Video saved");
+            title: ExportState.sound-only ? @tr("Sound saved") : @tr("Video saved");
             close: true;
             back-label: @tr("Back to editor");
             back => {
@@ -1100,8 +1184,9 @@ component SavedPage inherits Rectangle {
                     vertical-stretch: 0;
                     spacing: Theme.space-9;
                     alignment: start;
+                    // Play lies on a sound's empty square as on a video's frame.
                     Frame {
-                        width: ExportState.cover-aspect < 1 ? 266px * ExportState.cover-aspect : 320px;
+                        width: ExportState.sound-only ? 240px : ExportState.cover-aspect < 1 ? 266px * ExportState.cover-aspect : 320px;
                         height: self.width / ExportState.cover-aspect;
                         radius: Theme.radius-button;
                         source: ExportState.cover;
@@ -1319,7 +1404,7 @@ component LeftOutDialog inherits Rectangle {
                 card-width: 520px;
 
                 Text {
-                    text: @tr("Clipra can't open the files of these clips any more. The video would be made without them.");
+                    text: ExportState.sound-only ? @tr("Clipra can't open the files of these clips any more. The sound would be made without them.") : @tr("Clipra can't open the files of these clips any more. The video would be made without them.");
                     color: Theme.text-secondary;
                     font-size: Theme.body-size;
                     wrap: word-wrap;
@@ -1393,7 +1478,7 @@ export component ExportQuestionDialog inherits Rectangle {
                 title: ExportState.question == ExportQuestion.quit ? @tr("Quit and cancel export?") : @tr("Close project and cancel export?");
 
                 Text {
-                    text: @tr("The export stops and the video is not saved.");
+                    text: ExportState.sound-only ? @tr("The export stops and the sound is not saved.") : @tr("The export stops and the video is not saved.");
                     color: Theme.text-secondary;
                     font-size: Theme.body-size;
                     wrap: word-wrap;

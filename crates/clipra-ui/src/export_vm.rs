@@ -6,6 +6,10 @@
 //! One export at a time. It renders a snapshot of the project from the original media on its
 //! own thread (`export_run`), so editing goes on meanwhile; the header shows how far it is, and a
 //! desktop notification says when it ends while the window is in the background.
+//!
+//! A project that is only sound (`Project::is_sound_only`, #326) exports a sound file, whatever
+//! this machine encodes. Every page asks that of the project it shows: the opened one, the running
+//! export's or the saved one, as the open project may have changed since.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -24,8 +28,8 @@ use clipra_media::{
 use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::export::work::{ExportClock, ExportWork, TimeLeft};
 use clipra_model::export::{
-    CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
-    format_estimate,
+    CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, SoundFormat,
+    VideoCodec, format_estimate,
 };
 use clipra_model::{
     ClipType, Format, FrameRate, Project, Resolution, SetExportSettings, Size, Srt,
@@ -65,6 +69,10 @@ const CUSTOM_QUALITY: usize = QUALITIES.len();
 /// The Captions row's modes, in its order (Export, and Settings' Export defaults).
 pub const CAPTION_MODES: [CaptionMode; 3] =
     [CaptionMode::BurnIn, CaptionMode::Srt, CaptionMode::Off];
+
+/// The formats Export offers for a sound file (#326), in the row's order: MP3 has no encoder yet
+/// (#348).
+const SOUND_FORMATS: [SoundFormat; 1] = [SoundFormat::Wav];
 
 /// How this machine encodes a codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +344,27 @@ pub fn fit(
     fitted
 }
 
+/// [`fit`] for `project`'s export. A sound file (#326) needs no encoder, so the picture's settings
+/// stay as they were chosen, for when there is a picture again.
+fn fit_project(
+    project: &Project,
+    settings: ExportSettings,
+    encodings: &[Encoding; 3],
+    limits: &[FrameLimits; 3],
+) -> ExportSettings {
+    if project.is_sound_only() {
+        settings
+    } else {
+        fit(settings, encodings, limits, &project.format)
+    }
+}
+
+/// Whether Export can start on `project`: it has something in it, and this machine encodes the
+/// frame chosen (`at`, from [`resolutions_at`]), which a sound file (#326) doesn't ask.
+fn can_export(project: &Project, at: Result<Encoding, TooLarge>) -> bool {
+    project.duration_us() > 0 && (project.is_sound_only() || at.is_ok_and(Encoding::encodes))
+}
+
 /// The settings Export opens with (mobile `ExportViewModel`): the project's own, kept by its last
 /// export (#58), or for its first export the Export defaults of Settings (`defaults`, #25) at the
 /// project's resolution and frame rate; then what this machine encodes ([`fit`]). The cover
@@ -351,7 +380,8 @@ pub fn opening_settings(
         .export_settings
         .clone()
         .unwrap_or_else(|| defaults.unwrap_or_default().for_project(&project.format));
-    fit(
+    fit_project(
+        project,
         ExportSettings {
             // Not the very end, where nothing is on screen any more.
             cover_us: playhead.clamp(0, (project.duration_us() - 1).max(0)),
@@ -359,7 +389,6 @@ pub fn opening_settings(
         },
         encodings,
         limits,
-        &project.format,
     )
 }
 
@@ -448,6 +477,43 @@ pub fn codec_views(encodings: &[Encoding; 3]) -> Vec<ExportCodecView> {
         .collect()
 }
 
+fn sound_format_label(format: SoundFormat) -> &'static str {
+    match format {
+        SoundFormat::Wav => "WAV",
+        SoundFormat::Mp3 => "MP3",
+    }
+}
+
+/// What a sound format is good for, under its name.
+fn sound_format_note(format: SoundFormat) -> String {
+    match format {
+        SoundFormat::Wav => tr("Lossless"),
+        SoundFormat::Mp3 => tr("Smaller files"),
+    }
+}
+
+/// "44.1 kHz", "48 kHz".
+fn kilohertz(rate: i32, decimal: char) -> String {
+    let value = if rate % 1000 == 0 {
+        (rate / 1000).to_string()
+    } else {
+        one_decimal(f64::from(rate) / 1000.0, decimal)
+    };
+    trf("{} kHz", &[&value])
+}
+
+/// "WAV · 48 kHz · stereo": the sound file `settings` make.
+fn sound_line(settings: &ExportSettings, decimal: char) -> String {
+    let written = settings.with_writable_sound();
+    trf(
+        "{} · {} · stereo",
+        &[
+            &sound_format_label(written.sound_format),
+            &kilohertz(written.sound_rate, decimal),
+        ],
+    )
+}
+
 /// The decimal separator of the interface language.
 fn decimal() -> char {
     if crate::tr::locale() == "pl" {
@@ -484,6 +550,26 @@ pub fn rate_text(settings: &ExportSettings, decimal: char) -> String {
     )
 }
 
+/// "~8.1 MB": the size of the sound file (#326).
+fn sound_estimate_text(settings: &ExportSettings, duration_us: i64, decimal: char) -> String {
+    let megabytes = settings
+        .with_writable_sound()
+        .estimated_sound_megabytes(duration_us);
+    trf("{} MB", &[&format_estimate(megabytes, decimal)])
+}
+
+/// "1.5 Mbps · WAV".
+fn sound_rate_text(settings: &ExportSettings, decimal: char) -> String {
+    let written = settings.with_writable_sound();
+    trf(
+        "{} Mbps · {}",
+        &[
+            &one_decimal(written.sound_mbps(), decimal),
+            &sound_format_label(written.sound_format),
+        ],
+    )
+}
+
 /// "64.3 MB", in decimal units (mobile `formatSize`).
 pub fn size_text(bytes: u64, decimal: char) -> String {
     trf(
@@ -497,8 +583,12 @@ pub use clipra_engine::export::{
 };
 
 /// The Also save chips the project offers (mobile `AlsoSave`): the cover and the project always,
-/// the captions when it has some, the sound when something plays some.
+/// the captions when it has some, the sound when something plays some. Next to a sound file (#326)
+/// only the project.
 pub fn offered_extras(project: &Project) -> Vec<ExportExtra> {
+    if project.is_sound_only() {
+        return vec![ExportExtra::Project];
+    }
     [
         ExportExtra::Cover,
         ExportExtra::Project,
@@ -560,21 +650,51 @@ fn left_line(paused: bool, seconds_left: Option<i32>) -> String {
     }
 }
 
-fn failure_text(failure: Failure) -> String {
-    match failure {
-        Failure::Unsupported => {
+/// Why an export didn't finish, a video's or (`sound`, #326) a sound file's, which has no codec or
+/// resolution to change.
+fn failure_text(failure: Failure, sound: bool) -> String {
+    match (failure, sound) {
+        (Failure::Unsupported, false) => {
             tr("This GPU can't encode that format. Try H.264 or a lower resolution.")
         }
-        Failure::MissingMedia => {
+        (Failure::MissingMedia, false) => {
             tr("A clip's photo or video can't be read any more. Check the clips marked as missing.")
         }
-        Failure::Storage => {
+        (Failure::MissingMedia, true) => {
+            tr("A clip's sound can't be read any more. Check the clips marked as missing.")
+        }
+        (Failure::Storage, false) => {
             tr("There is not enough space to save the video. Free some space and try again.")
         }
-        Failure::ReplacesOriginal => {
+        (Failure::Storage, true) => {
+            tr("There is not enough space to save the sound. Free some space and try again.")
+        }
+        (Failure::ReplacesOriginal, _) => {
             tr("This file is one of the project's originals. Choose another name.")
         }
-        Failure::Other => tr("Something went wrong while exporting. Try again."),
+        (Failure::Other, _) | (Failure::Unsupported, true) => {
+            tr("Something went wrong while exporting. Try again.")
+        }
+    }
+}
+
+/// The Saved screen's title, the header's status and the notification.
+fn saved_text(sound: bool) -> String {
+    if sound {
+        tr("Sound saved")
+    } else {
+        tr("Video saved")
+    }
+}
+
+/// "0:42 · 16:9 · 6 layers", or without the ratio when nothing is seen (#326).
+fn project_line(project: &Project) -> String {
+    let length = labels::duration(project.duration_us());
+    let layers = tr_n("{n} layer", "{n} layers", project.layers.len() as i64);
+    if project.is_sound_only() {
+        format!("{length} · {layers}")
+    } else {
+        format!("{length} · {} · {layers}", project.format.ratio.label())
     }
 }
 
@@ -621,7 +741,7 @@ fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items.into_iter().collect::<Vec<_>>()))
 }
 
-/// The export running now.
+/// The export running now, of the project as it was when it started.
 struct Run {
     control: Arc<ExportControl>,
     thread: Option<JoinHandle<()>>,
@@ -646,9 +766,41 @@ impl Run {
     fn fraction(&self) -> f32 {
         self.frames_done as f32 / self.frames_total.max(1) as f32
     }
+
+    /// "Frame 781 of 1260", or how much of a sound is done (#326): "0:26 of 0:42".
+    fn done_line(&self) -> String {
+        if !self.project.is_sound_only() {
+            return trf("Frame {} of {}", &[&self.frames_done, &self.frames_total]);
+        }
+        let length = self.project.duration_us();
+        let done = length as f64 * self.frames_done as f64 / self.frames_total.max(1) as f64;
+        trf(
+            "{} of {}",
+            &[&labels::duration(done as i64), &labels::duration(length)],
+        )
+    }
+
+    /// "H.264 · 1080×1920 · 30 fps · from originals", "WAV · 48 kHz · stereo · from originals".
+    fn settings_line(&self, decimal: char) -> String {
+        if self.project.is_sound_only() {
+            return trf(
+                "{} · from originals",
+                &[&sound_line(&self.settings, decimal)],
+            );
+        }
+        trf(
+            "{} · {}×{} · {} fps · from originals",
+            &[
+                &codec_label(self.settings.codec),
+                &self.size.width,
+                &self.size.height,
+                &self.settings.frame_rate.fps(),
+            ],
+        )
+    }
 }
 
-/// A saved video (mobile `ExportState.Done`).
+/// A saved video or sound file (mobile `ExportState.Done`).
 struct Saved {
     project: Arc<Project>,
     settings: ExportSettings,
@@ -659,10 +811,37 @@ struct Saved {
     left_out: usize,
 }
 
+impl Saved {
+    /// "0:42 · 64.3 MB", "1080×1920 · 30 fps", "H.264 · captions burned in"; a sound (#326) has
+    /// "WAV · 48 kHz · stereo" after its length and size.
+    fn lines(&self, decimal: char) -> Vec<String> {
+        let length = labels::duration(self.project.duration_us());
+        let file = format!("{length} · {}", size_text(self.bytes, decimal));
+        if self.project.is_sound_only() {
+            return vec![file, sound_line(&self.settings, decimal)];
+        }
+        let fps = self.settings.frame_rate.fps();
+        let burned =
+            self.settings.captions == CaptionMode::BurnIn && !Srt::cues(&self.project).is_empty();
+        let mut codec = codec_label(self.settings.codec).to_string();
+        if burned {
+            codec = format!("{codec} · {}", tr("captions burned in"));
+        }
+        let frame = format!(
+            "{}×{} · {}",
+            self.size.width,
+            self.size.height,
+            trf("{} fps", &[&fps])
+        );
+        vec![file, frame, codec]
+    }
+}
+
 /// How the last export ended, until it is seen.
 enum Outcome {
     Saved(Saved),
-    Failed(Failure),
+    /// Why it failed, and whether it was a sound file's (#326).
+    Failed(Failure, bool),
 }
 
 /// The export screens and the export.
@@ -756,7 +935,11 @@ impl ExportVm {
         self.cover = Image::default();
         self.cover_shown = None;
         self.cover_busy = false;
-        self.strip = vec![Image::default(); STRIP_FRAMES as usize];
+        self.strip = if project.is_sound_only() {
+            Vec::new()
+        } else {
+            vec![Image::default(); STRIP_FRAMES as usize]
+        };
         self.project = Some(project.clone());
         self.show_header(ui, &project);
         self.show_settings(ui);
@@ -779,7 +962,7 @@ impl ExportVm {
         let page = ui.window.global::<ExportState>().get_page();
         let seen = match self.outcome {
             Some(Outcome::Saved(_)) => page == ExportPage::Saved,
-            Some(Outcome::Failed(_)) => page == ExportPage::Progress,
+            Some(Outcome::Failed(..)) => page == ExportPage::Progress,
             None => false,
         };
         if seen && ui.window.get_screen() == Screen::Export {
@@ -794,7 +977,7 @@ impl ExportVm {
     /// The header's export status was clicked: the progress, or the result.
     fn status_clicked(&mut self, ui: &Rc<Ui>) {
         match (&self.outcome, self.exporting()) {
-            (_, true) | (Some(Outcome::Failed(_)), _) => {
+            (_, true) | (Some(Outcome::Failed(..)), _) => {
                 self.show_progress(ui);
                 self.show_page(ui, ExportPage::Progress);
             }
@@ -816,10 +999,12 @@ impl ExportVm {
         self.update_cover(ui);
     }
 
-    /// [`fit`] with this machine's encoders, in the project's format.
+    /// [`fit_project`] with this machine's encoders.
     fn fitted(&self, settings: ExportSettings) -> ExportSettings {
-        let format = self.project.as_ref().map(|p| p.format).unwrap_or_default();
-        fit(settings, &self.encodings, &self.limits, &format)
+        match &self.project {
+            Some(project) => fit_project(project, settings, &self.encodings, &self.limits),
+            None => settings,
+        }
     }
 
     fn extra_toggled(&mut self, ui: &Rc<Ui>, index: i32) {
@@ -940,7 +1125,7 @@ impl ExportVm {
             }
             Err(e) => {
                 log::warn!("can't start the export: {e}");
-                self.outcome = Some(Outcome::Failed(Failure::Other));
+                self.outcome = Some(Outcome::Failed(Failure::Other, project.is_sound_only()));
             }
         }
         self.show_progress(ui);
@@ -951,9 +1136,9 @@ impl ExportVm {
     // The cover and the filmstrip.
 
     /// Draws the cover at its time, as the video will show it, unless it shows that already;
-    /// one at a time, so dragging along the filmstrip draws only the latest.
+    /// one at a time, so dragging along the filmstrip draws only the latest. A sound has none.
     fn update_cover(&mut self, ui: &Rc<Ui>) {
-        let Some(project) = self.project.clone() else {
+        let Some(project) = self.project.clone().filter(|p| !p.is_sound_only()) else {
             return;
         };
         let want = (
@@ -994,9 +1179,10 @@ impl ExportVm {
         );
     }
 
-    /// Draws the frames along the project (mobile `loadPreview`), each shown as it comes.
+    /// Draws the frames along the project (mobile `loadPreview`), each shown as it comes. A sound
+    /// has none.
     fn load_strip(&mut self, ui: &Rc<Ui>) {
-        let Some(project) = self.project.clone() else {
+        let Some(project) = self.project.clone().filter(|p| !p.is_sound_only()) else {
             return;
         };
         let duration = project.duration_us();
@@ -1066,20 +1252,18 @@ impl ExportVm {
     fn show_header(&self, ui: &Rc<Ui>, project: &Project) {
         let state = ui.window.global::<ExportState>();
         state.set_project_name(project.name.clone().into());
-        let layers = project.layers.len() as i64;
-        state.set_project_line(
-            format!(
-                "{} · {} · {}",
-                labels::duration(project.duration_us()),
-                project.format.ratio.label(),
-                tr_n("{n} layer", "{n} layers", layers)
-            )
-            .into(),
-        );
+        state.set_project_line(project_line(project).into());
     }
 
-    fn show_cover_shape(&self, ui: &Rc<Ui>, size: Size, fps: i32) {
+    /// The cover at the video's `size`, or a square without a picture for a sound (#326).
+    fn show_cover_shape(&self, ui: &Rc<Ui>, sound: bool, size: Size, fps: i32) {
         let state = ui.window.global::<ExportState>();
+        state.set_sound_only(sound);
+        if sound {
+            state.set_cover_aspect(1.0);
+            state.set_cover(Image::default());
+            return;
+        }
         state.set_cover_aspect(size.width as f32 / size.height.max(1) as f32);
         state.set_cover_label(
             format!(
@@ -1099,6 +1283,7 @@ impl ExportVm {
         };
         let state = ui.window.global::<ExportState>();
         let settings = &self.settings;
+        let sound = project.is_sound_only();
         let decimal = decimal();
         // The resolutions the chosen codec's encoders take, in the project's ratio (#21).
         let rows = resolutions_at(settings, &self.encodings, &self.limits, &project.format);
@@ -1127,7 +1312,7 @@ impl ExportVm {
         state.set_codec(codec as i32);
         state
             .set_codec_notice(codec_notice(settings.codec, self.encodings[codec], at, size).into());
-        state.set_codec_needs_openh264(self.encodings[codec] == Encoding::NeedsOpenH264);
+        state.set_codec_needs_openh264(!sound && self.encodings[codec] == Encoding::NeedsOpenH264);
         state.set_quality(quality_row(settings) as i32);
         state.set_custom_mbps(one_decimal(settings.video_mbps(), decimal).into());
         state.set_captions(index(
@@ -1142,8 +1327,31 @@ impl ExportVm {
             }
         })));
 
+        // What the file will be, so MP3 (#348) and a rate that isn't offered show as they export.
+        let written = settings.with_writable_sound();
+        state.set_sound_formats(model(SOUND_FORMATS.map(|format| ExportCodecView {
+            name: sound_format_label(format).into(),
+            note: sound_format_note(format).into(),
+            available: true,
+        })));
+        state.set_sound_format(index(
+            SOUND_FORMATS
+                .iter()
+                .position(|f| *f == written.sound_format),
+        ));
+        state.set_sound_rates(model(ExportSettings::SOUND_RATES.map(|rate| SegmentItem {
+            label: kilohertz(rate, decimal).into(),
+            detail: SharedString::default(),
+        })));
+        state.set_sound_rate(index(
+            ExportSettings::SOUND_RATES
+                .iter()
+                .position(|r| *r == written.sound_rate),
+        ));
+        state.set_sound_label(sound_line(settings, decimal).into());
+
         let size = settings.output_size(project);
-        self.show_cover_shape(ui, size, settings.frame_rate.fps());
+        self.show_cover_shape(ui, sound, size, settings.frame_rate.fps());
         state.set_strip(model(self.strip.clone()));
         self.show_cover_time(ui);
         let duration = project.duration_us();
@@ -1155,9 +1363,20 @@ impl ExportVm {
                 .unwrap_or_default()
                 .into(),
         );
-        state.set_estimate(estimate_text(settings, duration, decimal).into());
-        state.set_rate(rate_text(settings, decimal).into());
-        state.set_can_export(duration > 0 && at.is_ok_and(Encoding::encodes) && self.run.is_none());
+        let (estimate, rate) = if sound {
+            (
+                sound_estimate_text(settings, duration, decimal),
+                sound_rate_text(settings, decimal),
+            )
+        } else {
+            (
+                estimate_text(settings, duration, decimal),
+                rate_text(settings, decimal),
+            )
+        };
+        state.set_estimate(estimate.into());
+        state.set_rate(rate.into());
+        state.set_can_export(can_export(project, at) && self.run.is_none());
         state.set_left_out(model(self.left_out.iter().map(|clip| LeftOutView {
             title: left_out_title(clip).into(),
             file: clip.file_name.clone().into(),
@@ -1186,10 +1405,10 @@ impl ExportVm {
     fn show_progress(&self, ui: &Rc<Ui>) {
         let state = ui.window.global::<ExportState>();
         match &self.outcome {
-            Some(Outcome::Failed(failure)) => {
+            Some(Outcome::Failed(failure, sound)) => {
                 state.set_failed(true);
                 state.set_paused(false);
-                state.set_failure(failure_text(*failure).into());
+                state.set_failure(failure_text(*failure, *sound).into());
             }
             _ => state.set_failed(false),
         }
@@ -1200,22 +1419,12 @@ impl ExportVm {
         state.set_paused(run.paused);
         state.set_progress(fraction);
         state.set_percent(format!("{}%", (fraction * 100.0) as i32).into());
-        state.set_frames_line(trf("Frame {} of {}", &[&run.frames_done, &run.frames_total]).into());
+        state.set_frames_line(run.done_line().into());
         state.set_left_line(left_line(run.paused, run.seconds_left).into());
-        state.set_settings_line(
-            trf(
-                "{} · {}×{} · {} fps · from originals",
-                &[
-                    &codec_label(run.settings.codec),
-                    &run.size.width,
-                    &run.size.height,
-                    &run.settings.frame_rate.fps(),
-                ],
-            )
-            .into(),
-        );
+        state.set_settings_line(run.settings_line(decimal()).into());
         state.set_file_name(display_name(&run.out).into());
-        self.show_cover_shape(ui, run.size, run.settings.frame_rate.fps());
+        let (sound, fps) = (run.project.is_sound_only(), run.settings.frame_rate.fps());
+        self.show_cover_shape(ui, sound, run.size, fps);
     }
 
     fn show_saved(&self, ui: &Rc<Ui>) {
@@ -1223,31 +1432,8 @@ impl ExportVm {
             return;
         };
         let state = ui.window.global::<ExportState>();
-        let decimal = decimal();
-        let fps = saved.settings.frame_rate.fps();
-        let burned =
-            saved.settings.captions == CaptionMode::BurnIn && !Srt::cues(&saved.project).is_empty();
-        let mut codec = codec_label(saved.settings.codec).to_string();
-        if burned {
-            codec = format!("{codec} · {}", tr("captions burned in"));
-        }
-        state.set_saved_lines(model(
-            [
-                format!(
-                    "{} · {}",
-                    labels::duration(saved.project.duration_us()),
-                    size_text(saved.bytes, decimal)
-                ),
-                format!(
-                    "{}×{} · {}",
-                    saved.size.width,
-                    saved.size.height,
-                    trf("{} fps", &[&fps])
-                ),
-                codec,
-            ]
-            .map(SharedString::from),
-        ));
+        let lines = saved.lines(decimal());
+        state.set_saved_lines(model(lines.into_iter().map(SharedString::from)));
         state.set_left_out_line(
             if saved.left_out > 0 {
                 tr_n(
@@ -1265,7 +1451,11 @@ impl ExportVm {
         })));
         state.set_saved_path(saved.path.display().to_string().into());
         state.set_file_name(display_name(&saved.path).into());
-        self.show_cover_shape(ui, saved.size, fps);
+        let (sound, fps) = (
+            saved.project.is_sound_only(),
+            saved.settings.frame_rate.fps(),
+        );
+        self.show_cover_shape(ui, sound, saved.size, fps);
     }
 
     /// The editor header's status: the export's progress, or how it ended.
@@ -1284,8 +1474,11 @@ impl ExportVm {
                     (ExportStatus::Running, trf("Exporting · {}%", &[&percent]))
                 }
             }
-            (None, Some(Outcome::Saved(_))) => (ExportStatus::Saved, tr("Video saved")),
-            (None, Some(Outcome::Failed(_))) => (ExportStatus::Failed, tr("Export failed")),
+            (None, Some(Outcome::Saved(saved))) => (
+                ExportStatus::Saved,
+                saved_text(saved.project.is_sound_only()),
+            ),
+            (None, Some(Outcome::Failed(..))) => (ExportStatus::Failed, tr("Export failed")),
             (None, None) => (ExportStatus::None, String::new()),
         };
         state.set_status(status);
@@ -1312,13 +1505,14 @@ fn progressed(ui: &Rc<Ui>, done: u64, total: u64) {
     });
 }
 
-/// The export thread ended: the saved video, why it failed, or nothing (cancelled).
+/// The export thread ended: the saved file, why it failed, or nothing (cancelled).
 fn finished(ui: &Rc<Ui>, result: Result<ExportResult, ExportError>) {
     let note = with_export(|x| {
         let mut run = x.run.take()?;
         if let Some(thread) = run.thread.take() {
             thread.join().ok();
         }
+        let sound = run.project.is_sound_only();
         let watching = ui.window.get_screen() == Screen::Export
             && ui.window.global::<ExportState>().get_page() == ExportPage::Progress;
         let note = match export_run::ended(run.cancelled, result) {
@@ -1345,14 +1539,14 @@ fn finished(ui: &Rc<Ui>, result: Result<ExportResult, ExportError>) {
                     x.show_saved(ui);
                     x.show_page(ui, ExportPage::Saved);
                 }
-                Some((tr("Video saved"), name))
+                Some((saved_text(sound), name))
             }
             export_run::Ended::Failed(failure) => {
-                x.outcome = Some(Outcome::Failed(failure));
+                x.outcome = Some(Outcome::Failed(failure, sound));
                 if watching {
                     x.show_progress(ui);
                 }
-                Some((tr("The export didn't finish"), failure_text(failure)))
+                Some((tr("The export didn't finish"), failure_text(failure, sound)))
             }
         };
         x.show_status(ui);
@@ -1534,6 +1728,21 @@ pub fn bind(ui: &Rc<Ui>) {
             }
         })
     });
+    state.on_sound_format_changed(|i| {
+        on(|x, ui| {
+            if let Some(&f) = usize::try_from(i).ok().and_then(|i| SOUND_FORMATS.get(i)) {
+                x.change(ui, |s| s.sound_format = f);
+            }
+        })
+    });
+    state.on_sound_rate_changed(|i| {
+        on(|x, ui| {
+            let rates = ExportSettings::SOUND_RATES;
+            if let Some(&r) = usize::try_from(i).ok().and_then(|i| rates.get(i)) {
+                x.change(ui, |s| s.sound_rate = r);
+            }
+        })
+    });
     state.on_extra_toggled(|i| on(|x, ui| x.extra_toggled(ui, i)));
     state.on_cover_picked(|position| on(|x, ui| x.cover_picked(ui, position)));
     state.on_choose_location(|| on(|x, _| x.choose_location()));
@@ -1609,7 +1818,6 @@ pub fn bind(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipra_model::export::SoundFormat;
     use clipra_model::{AspectRatio, Clip, Format, Layer, MediaAsset, MediaKind, MediaRef};
 
     #[test]
@@ -2501,6 +2709,186 @@ mod tests {
                 ExportExtra::Audio
             ]
         );
+    }
+
+    /// 42 s of [`project`]'s video with sound, on a hidden layer: heard and never seen (#326).
+    fn sound() -> Project {
+        let mut sound = project(true, true);
+        for layer in &mut sound.layers {
+            layer.hidden = true;
+            for clip in &mut layer.clips {
+                Arc::make_mut(clip).duration_us = 42_000_000 - clip.start_us;
+            }
+        }
+        assert!(sound.is_sound_only());
+        sound
+    }
+
+    const NO_ENCODER: [Encoding; 3] = [Encoding::Missing; 3];
+
+    /// #326: a sound needs no video encoder. Export is on where a video's is off, and the
+    /// picture's settings stay as they were chosen, also ones this machine can't encode.
+    #[test]
+    fn a_sound_exports_without_any_video_encoder() {
+        let chosen = ExportSettings {
+            resolution: Resolution::Uhd,
+            codec: VideoCodec::Hevc,
+            sound_rate: 44_100,
+            ..ExportSettings::default()
+        };
+        let mut limits = NO_LIMITS;
+        limits[1].gpu = gpu(640, 480);
+        let opened = |project: &Project| {
+            let project = Project {
+                export_settings: Some(chosen.clone()),
+                ..project.clone()
+            };
+            opening_settings(&project, None, 0, &NO_ENCODER, &limits)
+        };
+        let allowed = |project: &Project| {
+            let settings = opened(project);
+            let rows = resolutions_at(&settings, &NO_ENCODER, &limits, &project.format);
+            can_export(project, rows[resolution_index(settings.resolution)].1)
+        };
+        let (sound, video) = (sound(), project(true, true));
+        assert!(allowed(&sound));
+        assert_eq!(opened(&sound), chosen);
+        // The same machine turns the video's codec into H.264, which it can't encode either.
+        assert!(!allowed(&video));
+        assert_eq!(opened(&video).codec, VideoCodec::H264);
+        // Nothing to hear for any time is nothing to export.
+        assert!(!can_export(
+            &Project::new("p", "Empty"),
+            Ok(Encoding::Hardware)
+        ));
+    }
+
+    /// What the settings show of a sound: how long it is without a ratio, the size of its samples,
+    /// what is written, and only the project next to it.
+    #[test]
+    fn a_sounds_settings_say_what_is_written() {
+        let sound = sound();
+        assert_eq!(project_line(&sound), "0:42 · 2 layers");
+        assert_eq!(
+            project_line(&project(false, true)),
+            "0:09 · 16:9 · 2 layers"
+        );
+        assert_eq!(offered_extras(&sound), [ExportExtra::Project]);
+
+        let at = |sound_format, sound_rate| ExportSettings {
+            sound_format,
+            sound_rate,
+            ..ExportSettings::default()
+        };
+        let cd = at(SoundFormat::Wav, 44_100);
+        assert_eq!(sound_estimate_text(&cd, 42_000_000, '.'), "~7.4 MB");
+        assert_eq!(sound_rate_text(&cd, '.'), "1.4 Mbps · WAV");
+        assert_eq!(sound_line(&cd, ','), "WAV · 44,1 kHz · stereo");
+        // MP3 (#348) and a rate that isn't offered: what they are exported as.
+        for settings in [ExportSettings::default(), at(SoundFormat::Mp3, 96_000)] {
+            assert_eq!(sound_estimate_text(&settings, 42_000_000, '.'), "~8.1 MB");
+            assert_eq!(sound_rate_text(&settings, ','), "1,5 Mbps · WAV");
+            assert_eq!(sound_line(&settings, '.'), "WAV · 48 kHz · stereo");
+        }
+    }
+
+    fn run(project: Project) -> Run {
+        let settings = ExportSettings::default();
+        let size = settings.output_size(&project);
+        Run {
+            control: Arc::default(),
+            thread: None,
+            work: ExportWork::new(&project, size),
+            project: Arc::new(project),
+            settings,
+            out: PathBuf::new(),
+            size,
+            left_out: 0,
+            frames_done: 0,
+            frames_total: 0,
+            clock: ExportClock::default(),
+            seconds_left: None,
+            paused: false,
+            cancelled: false,
+        }
+    }
+
+    /// The progress and the Saved screen follow the project that was exported: a sound's count
+    /// time and name its file's format, a video's its frames and codec.
+    #[test]
+    fn a_running_and_a_saved_sound_speak_of_a_sound() {
+        let mut sound = run(sound());
+        assert_eq!(sound.done_line(), "0:00 of 0:42");
+        (sound.frames_done, sound.frames_total) = (12 * 48_000 + 24_000, 42 * 48_000);
+        assert_eq!(sound.done_line(), "0:12 of 0:42");
+        assert_eq!(
+            sound.settings_line('.'),
+            "WAV · 48 kHz · stereo · from originals"
+        );
+        sound.frames_done = sound.frames_total;
+        assert_eq!(sound.done_line(), "0:42 of 0:42");
+
+        let mut video = run(project(true, true));
+        (video.frames_done, video.frames_total) = (781, 1260);
+        assert_eq!(video.done_line(), "Frame 781 of 1260");
+        assert_eq!(
+            video.settings_line('.'),
+            "H.264 · 1920×1080 · 30 fps · from originals"
+        );
+
+        let saved = |run: Run| {
+            Saved {
+                project: run.project,
+                settings: run.settings,
+                path: PathBuf::new(),
+                bytes: 8_064_044,
+                size: run.size,
+                extras: Vec::new(),
+                left_out: 0,
+            }
+            .lines('.')
+        };
+        assert_eq!(saved(sound), ["0:42 · 8.1 MB", "WAV · 48 kHz · stereo"]);
+        assert_eq!(
+            saved(video),
+            [
+                "0:11 · 8.1 MB",
+                "1920×1080 · 30 fps",
+                "H.264 · captions burned in"
+            ]
+        );
+    }
+
+    /// No text about a sound's export speaks of a video, a frame or a codec, in either language.
+    #[test]
+    fn a_sounds_texts_name_no_video() {
+        use Failure::{MissingMedia, Other, ReplacesOriginal, Storage, Unsupported};
+        let texts = || {
+            let failures = [Unsupported, MissingMedia, Storage, ReplacesOriginal, Other];
+            let mut texts = failures.map(|f| failure_text(f, true)).to_vec();
+            texts.push(saved_text(true));
+            texts.push(run(sound()).done_line());
+            texts.push(run(sound()).settings_line('.'));
+            texts
+        };
+        let english = texts();
+        let polish = crate::tr::in_polish(texts);
+        for (text, words) in [
+            (english, ["video", "photo", "frame", "GPU"]),
+            (polish.clone(), ["film", "zdję", "klatk", "graficzn"]),
+        ] {
+            for text in text {
+                let found = words.iter().find(|w| {
+                    let lower = text.to_lowercase();
+                    lower.contains(&w.to_lowercase())
+                });
+                assert_eq!(found, None, "{text}");
+            }
+        }
+        assert_eq!(polish[5], "Dźwięk zapisany");
+        assert_eq!(polish[6], "0:00 z 0:42");
+        assert_eq!(saved_text(false), "Video saved");
+        assert!(failure_text(Storage, false).contains("video"));
     }
 
     #[test]
