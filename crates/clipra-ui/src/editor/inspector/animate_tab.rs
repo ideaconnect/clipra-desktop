@@ -6,13 +6,13 @@
 use std::rc::Rc;
 
 use clipra_model::animations::Animations;
-use clipra_model::{Animation, Clip, ClipType, EditCommand, SetAnimation};
+use clipra_model::{Animation, Clip, ClipType, EditCommand, Project, SetAnimation};
 
-use super::{EditorVm, command, format};
+use super::{EditorVm, command, format, targets_of};
 use crate::app::Ui;
 use crate::lists::keep;
 use crate::tr::tr;
-use crate::{AnimateTabView, ChoiceView};
+use crate::{AnimateTabView, ChoiceView, InspectorTab};
 
 /// The name of animation `id` (mobile `animationName`); `None` is None.
 pub(super) fn animation_name(id: Option<&str>) -> String {
@@ -85,6 +85,40 @@ fn animation_command(clip: &Clip, animation: Animation) -> Option<Box<dyn EditCo
         .flatten()
 }
 
+/// Choice `index` of `row` picked on `shown`: for it and each other selected clip with the
+/// Animate tab that offers it, by its name. The Text inspector's In and Out are picked here too
+/// (#314), whatever tab was picked last: a caption has the Clip tab and takes no animation.
+fn choice_commands(
+    project: &Project,
+    shown: Clip,
+    selection: &[String],
+    row: i32,
+    index: usize,
+) -> Vec<Box<dyn EditCommand>> {
+    let Some(&id) = choices(&shown, row).get(index) else {
+        return Vec::new();
+    };
+    targets_of(project, shown, selection, InspectorTab::Animate)
+        .iter()
+        .filter_map(|clip| animation_command(clip, with_choice(clip, row, id)?))
+        .collect()
+}
+
+/// The seconds typed for In (`out` false) or Out: for `shown` and each other selected clip with
+/// the Animate tab that comes in (goes out).
+fn length_commands(
+    project: &Project,
+    shown: Clip,
+    selection: &[String],
+    out: bool,
+    text: &str,
+) -> Vec<Box<dyn EditCommand>> {
+    targets_of(project, shown, selection, InspectorTab::Animate)
+        .iter()
+        .filter_map(|clip| animation_command(clip, with_length(clip, out, text)?))
+        .collect()
+}
+
 /// How long In and Out last on `clip`, in seconds ("0.6"), each empty when it has no animation
 /// (the Animate tab's and the Text inspector's lengths).
 pub(crate) fn lengths(clip: &Clip) -> (String, String) {
@@ -112,7 +146,7 @@ pub(crate) fn lengths(clip: &Clip) -> (String, String) {
 
 /// The clip's animation with In (`out` false) or Out lasting the seconds typed, kept to what
 /// the clip has room for; `None` when the text isn't a number or nothing comes in (goes out).
-pub(crate) fn with_length(clip: &Clip, out: bool, text: &str) -> Option<Animation> {
+fn with_length(clip: &Clip, out: bool, text: &str) -> Option<Animation> {
     let animation = clip.animation.as_ref()?;
     let animates = if out {
         animation.exit.is_some()
@@ -156,39 +190,44 @@ impl EditorVm {
         }
     }
 
-    /// A length typed for In (row 0) or Out (1), for every clip a change goes to (#261) that
-    /// comes in (goes out); a typo puts the length back.
+    /// A length typed for In (row 0) or Out (1) in the Animate tab; a typo puts the length back.
     pub(super) fn animation_length_edited(&mut self, ui: &Rc<Ui>, row: i32, text: &str) {
-        let changed = self.edit_each(ui, |_, clip| {
-            animation_command(clip, with_length(clip, row == 1, text)?)
-        });
-        if !changed {
+        if !self.set_animation_length(ui, row == 1, text) {
             self.refresh_inspector(ui);
         }
     }
 
-    /// An animation picked in `row` on the clip shown: every clip a change goes to that offers
-    /// it takes it.
-    pub(super) fn animation_picked(&mut self, ui: &Rc<Ui>, row: i32, index: i32) {
+    /// A length typed for In (`out` false) or Out, in the Animate tab or the Text inspector, for
+    /// every selected clip with the Animate tab that comes in (goes out) (#261). Whether the
+    /// project changed: when not, the caller puts the shown length back.
+    pub(crate) fn set_animation_length(&mut self, ui: &Rc<Ui>, out: bool, text: &str) -> bool {
+        let Some((_, shown)) = self.selected_clip() else {
+            return false;
+        };
+        let commands = length_commands(&self.project(), shown, &self.selection, out, text);
+        self.edit_all(ui, commands)
+    }
+
+    /// An animation picked in `row` on the clip shown, in the Animate tab or the Text inspector:
+    /// every selected clip with the Animate tab that offers it takes it.
+    pub(crate) fn animation_picked(&mut self, ui: &Rc<Ui>, row: i32, index: i32) {
         let Some((_, shown)) = self.selected_clip() else {
             return;
         };
-        let Some(id) = usize::try_from(index)
-            .ok()
-            .and_then(|i| choices(&shown, row).get(i).copied())
-        else {
+        let Ok(index) = usize::try_from(index) else {
             return;
         };
-        self.edit_each(ui, |_, clip| {
-            animation_command(clip, with_choice(clip, row, id)?)
-        });
+        let commands = choice_commands(&self.project(), shown, &self.selection, row, index);
+        self.edit_all(ui, commands);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use clipra_model::TextSpec;
+    use clipra_model::{AllOf, EditHistory, Layer, TextSpec};
 
     fn sunset() -> Clip {
         let mut clip = Clip::new("sunset", ClipType::Video, 0, 9_200_000);
@@ -276,5 +315,87 @@ mod tests {
         assert!(choices(&card, 2).is_empty());
         assert_eq!(animation_name(Some("glitch")), "Glitch in");
         assert_eq!(animation_name(None), "None");
+    }
+
+    /// Two titles, a photo, a caption and a sound, all selected, a title first.
+    fn titles_and_others() -> (Project, Vec<String>) {
+        let clips = [
+            ("day-one", ClipType::Text),
+            ("stamp", ClipType::Photo),
+            ("cap", ClipType::Caption),
+            ("guitar", ClipType::Audio),
+            ("day-two", ClipType::Text),
+        ];
+        let mut layer = Layer::new("L1");
+        for (i, (id, r#type)) in clips.into_iter().enumerate() {
+            let mut clip = Clip::new(id, r#type, i as i64 * 3_000_000, 3_000_000);
+            if r#type == ClipType::Text {
+                clip.text = Some(TextSpec::new(id));
+            }
+            layer.clips.push(Arc::new(clip));
+        }
+        let mut project = Project::new("p", "Titles");
+        project.layers = vec![layer];
+        let selection = clips.map(|(id, _)| id.to_string()).to_vec();
+        (project, selection)
+    }
+
+    /// The exit of clip `id`, and its typed length.
+    fn exit_of(project: &Project, id: &str) -> (Option<String>, Option<i64>) {
+        let animation = project.find_clip(id).unwrap().1.animation.clone();
+        animation.map_or((None, None), |a| (a.exit, a.exit_us))
+    }
+
+    /// #314: an In or Out picked on a title goes by its name to every selected clip with the
+    /// Animate tab that offers it, and a length to those that have the animation.
+    #[test]
+    fn a_pick_on_a_title_goes_to_the_selected_clips_that_offer_it() {
+        let (project, selection) = titles_and_others();
+        let shown = |p: &Project| p.find_clip("day-one").unwrap().1.clone();
+        let mut history = EditHistory::new(project.clone());
+
+        // Out "Fade" is the first choice after None: the photo offers it too.
+        let fade = choice_commands(&project, shown(&project), &selection, 1, 1);
+        history.apply(AllOf::new(fade)).unwrap();
+        let faded = Project::clone(history.project());
+        for id in ["day-one", "stamp", "day-two"] {
+            assert_eq!(exit_of(&faded, id).0.as_deref(), Some("fade"), "{id}");
+        }
+        for id in ["cap", "guitar"] {
+            assert_eq!(faded.find_clip(id).unwrap().1.animation, None, "{id}");
+        }
+        history.undo();
+        assert_eq!(**history.project(), project);
+        assert!(!history.can_undo());
+        history.redo();
+
+        // In "Typewriter" is a text's animation only.
+        let typewriter = choice_commands(&faded, shown(&faded), &selection, 0, 1);
+        history.apply(AllOf::new(typewriter)).unwrap();
+        let typed = Project::clone(history.project());
+        let enter = |id: &str| {
+            let animation = typed.find_clip(id).unwrap().1.animation.clone();
+            animation.and_then(|a| a.enter)
+        };
+        assert_eq!(enter("day-one").as_deref(), Some("typewriter"));
+        assert_eq!(enter("day-two").as_deref(), Some("typewriter"));
+        assert_eq!(enter("stamp"), None);
+
+        // A length for Out changes the clips that go out: not one whose Out was taken away.
+        let mut without = typed.clone();
+        let none = choice_commands(
+            &without,
+            without.find_clip("stamp").unwrap().1.clone(),
+            &[],
+            1,
+            0,
+        );
+        without = AllOf::new(none).apply(&without).unwrap();
+        let longer = length_commands(&without, shown(&without), &selection, true, "1,5");
+        let longer = AllOf::new(longer).apply(&without).unwrap();
+        assert_eq!(exit_of(&longer, "day-one").1, Some(1_500_000));
+        assert_eq!(exit_of(&longer, "day-two").1, Some(1_500_000));
+        assert_eq!(exit_of(&longer, "stamp"), (None, None));
+        assert_eq!(longer.find_clip("cap").unwrap().1.animation, None);
     }
 }

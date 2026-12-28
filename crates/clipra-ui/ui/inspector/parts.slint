@@ -1,9 +1,20 @@
 // The inspector's building blocks (TabletEditor board, its tab states): a labelled slider whose
-// value can be typed, a switch row, the small and square buttons, ramp options.
+// value can be typed, a switch row, the small and square buttons, ramp options, the line that
+// says how many clips are selected.
 
 import { Theme } from "../theme.slint";
 import { FocusRing, Pressable, TextKeys } from "../components/base.slint";
 import { Slider, Switch } from "../components/controls.slint";
+import { InspectorState } from "state.slint";
+
+// Several clips selected (#261): the inspector shows the first one, and a change goes to every
+// one of them that has the setting. The tabbed inspector and the Text inspector (#314) show it.
+export component SelectionNote inherits Text {
+    text: @tr("{n} clip selected. A change here goes to each of them that has the setting." | "{n} clips selected. A change here goes to each of them that has the setting." % InspectorState.selected-count);
+    color: Theme.text-secondary;
+    font-size: Theme.caption-size;
+    wrap: word-wrap;
+}
 
 // A value shown in Geist Mono that can be clicked and typed over (desktop: typed values). It
 // reports the text on Enter or when focus leaves it, and shows `text` again after.

@@ -11,6 +11,9 @@
 //! a volume dragged sets every clip's volume, and leaves their fades as they are. The preview's
 //! handles, Crop, the keyframes, the mosaic cell, Auto, Paste to other clips, the before and
 //! after split and an imported LUT change the clip shown only.
+//!
+//! The Text inspector (`library::text`, #314) sends a change of look to every selected text
+//! (`texts_of`), and its In and Out to every selected clip with the Animate tab, as that tab does.
 
 mod animate_tab;
 mod audio_compare;
@@ -21,7 +24,7 @@ mod format;
 mod overlay;
 mod speed_tab;
 
-pub(crate) use animate_tab::{lengths as animation_lengths, with_length as with_animation_length};
+pub(crate) use animate_tab::lengths as animation_lengths;
 pub(crate) use format::parse_number;
 
 use std::collections::{HashMap, HashSet};
@@ -314,9 +317,30 @@ pub(super) fn without_filter(clip: &Clip) -> Vec<Effect> {
     }
 }
 
-/// `command`, boxed for [`EditorVm::edit_each`].
-pub(super) fn command(command: impl EditCommand + 'static) -> Option<Box<dyn EditCommand>> {
+/// `command`, boxed for [`EditorVm::edit_each`] and [`EditorVm::edit_all`].
+pub(crate) fn command(command: impl EditCommand + 'static) -> Option<Box<dyn EditCommand>> {
     Some(Box::new(command))
+}
+
+/// `shown`, then each other clip of `selection`, in its order, that `has` the setting.
+fn selected_with(
+    project: &Project,
+    shown: Clip,
+    selection: &[String],
+    has: impl Fn(&Clip) -> bool,
+) -> Vec<Clip> {
+    let mut targets = vec![shown];
+    for id in selection {
+        if targets.iter().any(|c| c.id == *id) {
+            continue;
+        }
+        if let Some((_, clip)) = project.find_clip(id)
+            && has(clip)
+        {
+            targets.push(clip.clone());
+        }
+    }
+    targets
 }
 
 /// `shown`, then each clip of `selection` after it that has `tab` (#261): the clips a change in
@@ -327,18 +351,17 @@ pub(super) fn targets_of(
     selection: &[String],
     tab: InspectorTab,
 ) -> Vec<Clip> {
-    let mut targets = vec![shown];
-    for id in selection {
-        if targets.iter().any(|c| c.id == *id) {
-            continue;
-        }
-        if let Some((_, clip)) = project.find_clip(id)
-            && tabs_for(project, clip).contains(&tab)
-        {
-            targets.push(clip.clone());
-        }
-    }
-    targets
+    selected_with(project, shown, selection, |clip| {
+        tabs_for(project, clip).contains(&tab)
+    })
+}
+
+/// `shown`, a text, then each other selected text and text card, in the selection's order: the
+/// clips a change of look in the Text inspector goes to (#314).
+pub(crate) fn texts_of(project: &Project, shown: Clip, selection: &[String]) -> Vec<Clip> {
+    selected_with(project, shown, selection, |clip| {
+        matches!(clip.r#type, ClipType::Text | ClipType::TextCard)
+    })
 }
 
 impl EditorVm {
@@ -353,9 +376,18 @@ impl EditorVm {
         targets_of(&project, shown, &self.selection, tab)
     }
 
+    /// The clips a change of look in the Text inspector goes to (`texts_of`). Empty without a
+    /// selection.
+    pub(crate) fn text_targets(&self) -> Vec<Clip> {
+        let Some((_, shown)) = self.selected_clip() else {
+            return Vec::new();
+        };
+        texts_of(&self.project(), shown, &self.selection)
+    }
+
     /// Applies `commands` as one undo step, refused whole when one of them is (a clip on a
     /// locked layer); nothing for none. Whether the project changed.
-    pub(super) fn edit_all(&mut self, ui: &Rc<Ui>, commands: Vec<Box<dyn EditCommand>>) -> bool {
+    pub(crate) fn edit_all(&mut self, ui: &Rc<Ui>, commands: Vec<Box<dyn EditCommand>>) -> bool {
         let mut commands = commands;
         match commands.len() {
             0 => false,
@@ -822,6 +854,28 @@ mod tests {
             ["stamp", "sunset", "silent", "day-one"]
         );
         assert_eq!(targets("sunset", &[], InspectorTab::Color), ["sunset"]);
+    }
+
+    /// #314: a change in the Text inspector goes to the text shown, then to each other selected
+    /// text and card in the selection's order, not to the photo, the caption or the sound.
+    #[test]
+    fn a_text_change_goes_to_each_selected_text() {
+        let mut project = lisbon();
+        let mut card = Clip::new("day-two", ClipType::TextCard, 2_000_000, 1_000_000);
+        card.text = Some(TextSpec::new("Day two"));
+        let mut end = Clip::new("end", ClipType::Text, 4_000_000, 1_000_000);
+        end.text = Some(TextSpec::new("The end"));
+        project.layers[0].clips.push(Arc::new(card));
+        project.layers[0].clips.push(Arc::new(end));
+        let shown = project.find_clip("day-one").unwrap().1.clone();
+        let selection: Vec<String> = ["day-one", "stamp", "day-two", "cap", "guitar", "end"]
+            .map(String::from)
+            .to_vec();
+        let ids: Vec<String> = texts_of(&project, shown, &selection)
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["day-one", "day-two", "end"]);
     }
 
     #[test]
