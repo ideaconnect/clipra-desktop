@@ -9,6 +9,8 @@ import { Chip, ChipLook } from "../components/chips.slint";
 import { NumericField, SectionLabel } from "../components/controls.slint";
 import { PrimaryButton, SecondaryButton } from "../components/buttons.slint";
 import { LibraryState } from "state.slint";
+import { InspectorState } from "../inspector/state.slint";
+import { SelectionNote } from "../inspector/parts.slint";
 import { ChoiceRow, LabelledSlider, LibraryIcons, LookTile, PanelButton, Swatch } from "parts.slint";
 
 export component TextLibrary inherits Rectangle {
@@ -497,6 +499,8 @@ export component TextInspector inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+
+            if InspectorState.selected-count > 1: SelectionNote { }
 
             HorizontalLayout {
                 spacing: Theme.space-3;
