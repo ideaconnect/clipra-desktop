@@ -2,7 +2,8 @@
 //! drawn at the output size from original media, converted to NV12 on the GPU and encoded with
 //! the chosen encoder (Vulkan Video first), the sound mixed and encoded as AAC, muxed to MP4.
 //! The export reads a snapshot of the project, so editing can go on meanwhile; it can be paused,
-//! resumed and cancelled.
+//! resumed and cancelled. A project that is only sound becomes a sound file instead
+//! ([`export_sound`], #326).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,10 @@ use crate::stabilize::Stabilizer;
 use crate::video_import::FrameImporter;
 use crate::voice_cleaner::VoiceCleaner;
 
+mod sound;
+
+pub use sound::{SoundServices, export_sound};
+
 /// How long the export waits for a clip's frame before it draws without it.
 const FRAME_WAIT: Duration = Duration::from_secs(20);
 
@@ -49,6 +54,9 @@ pub enum ExportError {
     Cancelled,
     #[error("the output file is one of the project's originals")]
     ReplacesOriginal,
+    /// Nothing of a project that is only sound can be read (#326).
+    #[error("the files of the project's sounds are missing")]
+    MissingMedia,
 }
 
 /// Pause, resume and cancel, shared with the export thread.
@@ -126,6 +134,8 @@ pub struct ExportRequest {
     pub cover_us: i64,
 }
 
+/// How far an export is: in frames of the video, or of a sound file's sound (#326), of which
+/// there are [`SAMPLE_RATE`] a second whatever the file's rate.
 #[derive(Clone, Copy, Debug)]
 pub struct ExportProgress {
     pub frames_done: u64,
@@ -154,10 +164,11 @@ impl ExportProgress {
 #[derive(Clone, Debug)]
 pub struct ExportResult {
     pub path: PathBuf,
+    /// The video's frames, or the samples of a sound file (#326), of each channel.
     pub frames: u64,
     pub encoder: &'static str,
     pub elapsed: Duration,
-    /// The extras saved next to the video; one that could not be made is left out (as on
+    /// The extras saved next to the file; one that could not be made is left out (as on
     /// mobile, it does not fail the export).
     pub extras: Vec<(ExportExtra, PathBuf)>,
 }
@@ -205,7 +216,7 @@ pub fn export(
     let tmp = partial_path(&request.out);
     // Declared before the muxer: an early return drops (closes) the muxer first, so the
     // `.part` can be deleted on Windows too, where FFmpeg opens it without delete sharing.
-    let mut written = Written(vec![tmp.clone()]);
+    let written = Written(vec![tmp.clone()]);
     let mut muxer = Muxer::create(&tmp)?;
     let vs = muxer.add_video(&video)?;
     let as_ = muxer.add_audio(&audio)?;
@@ -346,18 +357,15 @@ pub fn export(
         return Err(ExportError::Cancelled);
     }
     muxer.finish()?;
-    std::fs::rename(&tmp, &request.out).map_err(MediaError::from)?;
-    written.0 = vec![request.out.clone()];
-    let extras = save_extras(
-        request,
+    let extras = save(
+        &tmp,
+        &request.out,
+        &request.extras,
+        request.project.as_deref(),
         cover.as_ref(),
-        &|| control.is_cancelled(),
-        &mut written,
-    );
-    if control.is_cancelled() {
-        return Err(ExportError::Cancelled);
-    }
-    written.keep();
+        control,
+        written,
+    )?;
     Ok(ExportResult {
         path: request.out.clone(),
         frames: total,
@@ -365,6 +373,28 @@ pub fn export(
         elapsed: started.elapsed(),
         extras,
     })
+}
+
+/// Ends an export: the finished `tmp` becomes `out`, and the extras are saved next to it. A
+/// cancel until then keeps nothing (#166).
+fn save(
+    tmp: &Path,
+    out: &Path,
+    extras: &BTreeSet<ExportExtra>,
+    project: Option<&Project>,
+    cover: Option<&clipra_media::RgbaImage>,
+    control: &ExportControl,
+    mut written: Written,
+) -> Result<Vec<(ExportExtra, PathBuf)>, ExportError> {
+    std::fs::rename(tmp, out).map_err(MediaError::from)?;
+    written.0 = vec![out.to_path_buf()];
+    let cancelled = || control.is_cancelled();
+    let saved = save_extras(out, extras, project, cover, &cancelled, &mut written);
+    if cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    written.keep();
+    Ok(saved)
 }
 
 /// The files an export has made so far (#166): dropped before [`Written::keep`], it deletes
@@ -417,20 +447,22 @@ fn still_target(gpu: &SharedDevice, w: u32, h: u32) -> wgpu::Texture {
     })
 }
 
-/// Saves the extras next to the video, each on its own: one that cannot be made leaves the
+/// Saves the extras next to `out`, each on its own: one that cannot be made leaves the
 /// video and the others as they are (mobile `ExportExtras`).
 fn save_extras(
-    request: &ExportRequest,
+    out: &Path,
+    extras: &BTreeSet<ExportExtra>,
+    project: Option<&Project>,
     cover: Option<&clipra_media::RgbaImage>,
     cancelled: &dyn Fn() -> bool,
     written: &mut Written,
 ) -> Vec<(ExportExtra, PathBuf)> {
     let mut saved = Vec::new();
-    for extra in &request.extras {
+    for extra in extras {
         if cancelled() {
             break;
         }
-        let plain = request.out.with_extension(extra.extension());
+        let plain = out.with_extension(extra.extension());
         let folder = plain.parent().unwrap_or_else(|| Path::new(""));
         let name = plain
             .file_name()
@@ -438,21 +470,19 @@ fn save_extras(
             .unwrap_or_default();
         let path = free_path(folder, &name, Path::exists);
         let result: Result<bool, String> = match extra {
-            ExportExtra::Captions => match &request.project {
+            ExportExtra::Captions => match project {
                 Some(p) => std::fs::write(&path, Srt::write(&Srt::cues(p)))
                     .map(|_| true)
                     .map_err(|e| e.to_string()),
                 None => Ok(false),
             },
-            ExportExtra::Project => match &request.project {
+            ExportExtra::Project => match project {
                 Some(p) => std::fs::write(&path, Otio::write(p))
                     .map(|_| true)
                     .map_err(|e| e.to_string()),
                 None => Ok(false),
             },
-            ExportExtra::Audio => {
-                clipra_media::copy_sound(&request.out, &path).map_err(|e| e.to_string())
-            }
+            ExportExtra::Audio => clipra_media::copy_sound(out, &path).map_err(|e| e.to_string()),
             ExportExtra::Cover => match cover {
                 Some(image) => write_cover(&path, image).map(|_| true),
                 None => Ok(false),
@@ -513,11 +543,23 @@ pub struct ExportServices<'a> {
     pub stabilizer: &'a Stabilizer,
 }
 
+impl<'a> ExportServices<'a> {
+    /// What a sound file needs of them (#326).
+    fn sound(&self) -> SoundServices<'a> {
+        SoundServices {
+            cache: self.cache,
+            luts: self.luts,
+            voices: self.voices,
+            analyzer: self.analyzer,
+        }
+    }
+}
+
 /// Exports `project` with `settings` into `out`, from the original media: the camera motion of
 /// stabilized clips (#156), the cleaned voices, the speech for ducking and the loudness of
 /// normalized clips are made first where the background work has not finished (#37 to #40),
-/// then every frame is rendered at the output size. The Export screen and AI agents
-/// (`clipra --mcp`) export through this.
+/// then every frame is rendered at the output size. A project that is only sound goes to
+/// [`export_sound`]. The Export screen and AI agents (`clipra --mcp`) export through this.
 pub fn export_project(
     services: &ExportServices<'_>,
     project: &Arc<Project>,
@@ -526,6 +568,9 @@ pub fn export_project(
     control: &ExportControl,
     progress: &mut dyn FnMut(ExportProgress),
 ) -> Result<ExportResult, ExportError> {
+    if project.is_sound_only() {
+        return export_sound(&services.sound(), project, settings, out, control, progress);
+    }
     if is_original(project, &out) {
         return Err(ExportError::ReplacesOriginal);
     }
@@ -571,8 +616,9 @@ pub fn export_project(
     )
 }
 
-/// "lisbon-weekend.mp4": the project name as a plain file name (mobile `ExportManager.fileName`).
-pub fn file_name(project_name: &str) -> String {
+/// "lisbon-weekend.mp4": the project name as a plain file name (mobile `ExportManager.fileName`)
+/// with `extension` ([`ExportSettings::extension`]).
+pub fn file_name(project_name: &str, extension: &str) -> String {
     // "ł" has no decomposition, so it is mapped by hand.
     let latin = project_name.replace('ł', "l").replace('Ł', "L");
     let plain: String = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
@@ -589,11 +635,8 @@ pub fn file_name(project_name: &str) -> String {
         }
     }
     let slug: String = slug.trim_matches('-').chars().take(60).collect();
-    if slug.is_empty() {
-        "clipra.mp4".into()
-    } else {
-        format!("{slug}.mp4")
-    }
+    let stem = if slug.is_empty() { "clipra" } else { &slug };
+    format!("{stem}.{extension}")
 }
 
 /// The combining marks NFD leaves after a letter (Kotlin's `\p{M}` for the scripts a file name
@@ -624,8 +667,8 @@ pub fn free_path(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> Pa
         .unwrap_or(first)
 }
 
-/// `out` (an `.mp4`), numbered when it or one of `extras`' plain names next to it is taken: as
-/// [`free_path`], but a name is free only when the video and every extra are (#158, so an export
+/// `out`, numbered when it or one of `extras`' plain names next to it is taken: as
+/// [`free_path`], but a name is free only when the export and every extra are (#158, so an export
 /// never overwrites an extra by numbering only the video).
 pub fn free_export_path(
     out: PathBuf,
@@ -642,47 +685,58 @@ pub fn free_export_path(
         return out;
     }
     let folder = out.parent().unwrap_or_else(|| Path::new(""));
-    let stem = out
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let part = |part: Option<&std::ffi::OsStr>| {
+        part.map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (stem, extension) = (part(out.file_stem()), part(out.extension()));
     (1..)
-        .map(|n| folder.join(format!("{stem} ({n}).mp4")))
+        .map(|n| folder.join(format!("{stem} ({n}).{extension}")))
         .find(|path| is_free(path))
         .unwrap_or(out)
 }
 
-/// `path` as an MP4: the extension added when there is none, and put in place of another video
-/// container's.
-pub fn as_mp4(path: PathBuf) -> PathBuf {
-    let extension = path
+/// The extensions of the video files, and of the sound files, an export's own takes the place of.
+const VIDEO_FILES: [&str; 6] = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
+const SOUND_FILES: [&str; 7] = ["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus"];
+
+/// `path` as the file an export writes, an "mp4" or a sound's "wav" (`extension`): added when
+/// there is none, and put in place of another video container's. For a sound (#326) also in place
+/// of another sound file's; a video named "song.mp3" keeps that before its own.
+pub fn with_file_type(path: PathBuf, extension: &str) -> PathBuf {
+    let sound = SOUND_FILES.contains(&extension);
+    let named = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("mp4") => path,
-        Some("mov" | "m4v" | "mkv" | "webm" | "avi") | None => path.with_extension("mp4"),
-        Some(_) => {
+    match named.as_deref() {
+        Some(named) if named == extension => path,
+        Some(named)
+            if !VIDEO_FILES.contains(&named) && !(sound && SOUND_FILES.contains(&named)) =>
+        {
             let mut name = path.file_name().unwrap_or_default().to_os_string();
-            name.push(".mp4");
+            name.push(".");
+            name.push(extension);
             path.with_file_name(name)
         }
+        _ => path.with_extension(extension),
     }
 }
 
-/// `picked` as the Save dialog returned it, made free the same way a default name is only when
-/// `as_mp4` changed it: the dialog asked about `picked` exactly, not about the name `as_mp4`
-/// would turn it into, so a `picked` that `as_mp4` leaves unchanged is used as it is, even when
-/// it is taken (#158).
+/// `picked` as the Save dialog returned it, with the export's `extension`, made free the same way
+/// a default name is only when [`with_file_type`] changed it: the dialog asked about `picked`
+/// exactly, not about the name it would be turned into, so a `picked` that stays unchanged is
+/// used as it is, even when it is taken (#158).
 pub fn picked_path(
     picked: PathBuf,
+    extension: &str,
     extras: &BTreeSet<ExportExtra>,
     taken: impl Fn(&Path) -> bool,
 ) -> PathBuf {
-    let mp4 = as_mp4(picked.clone());
-    if mp4 == picked {
-        mp4
+    let named = with_file_type(picked.clone(), extension);
+    if named == picked {
+        named
     } else {
-        free_export_path(mp4, extras, taken)
+        free_export_path(named, extras, taken)
     }
 }
 
@@ -739,23 +793,23 @@ mod tests {
         let is_taken = |p: &Path| taken.iter().any(|t| t == p);
         let no_extras = BTreeSet::new();
         assert_eq!(
-            picked_path(folder.join("trip"), &no_extras, is_taken),
+            picked_path(folder.join("trip"), "mp4", &no_extras, is_taken),
             folder.join("trip (1).mp4")
         );
         assert_eq!(
-            picked_path(folder.join("trip.mov"), &no_extras, is_taken),
+            picked_path(folder.join("trip.mov"), "mp4", &no_extras, is_taken),
             folder.join("trip (1).mp4")
         );
         assert_eq!(
-            picked_path(folder.join("trip.mp4"), &no_extras, is_taken),
+            picked_path(folder.join("trip.mp4"), "mp4", &no_extras, is_taken),
             folder.join("trip.mp4")
         );
         assert_eq!(
-            picked_path(folder.join("trip"), &no_extras, |_| false),
+            picked_path(folder.join("trip"), "mp4", &no_extras, |_| false),
             folder.join("trip.mp4")
         );
         assert_eq!(
-            picked_path(folder.join("trip v1.2"), &no_extras, |_| false),
+            picked_path(folder.join("trip v1.2"), "mp4", &no_extras, |_| false),
             folder.join("trip v1.2.mp4")
         );
     }
@@ -769,11 +823,11 @@ mod tests {
         let is_taken = |p: &Path| taken.iter().any(|t| t == p);
         let captions = [ExportExtra::Captions].into_iter().collect();
         assert_eq!(
-            picked_path(folder.join("trip"), &captions, is_taken),
+            picked_path(folder.join("trip"), "mp4", &captions, is_taken),
             folder.join("trip (1).mp4")
         );
         assert_eq!(
-            picked_path(folder.join("trip.mp4"), &captions, is_taken),
+            picked_path(folder.join("trip.mp4"), "mp4", &captions, is_taken),
             folder.join("trip.mp4")
         );
     }
@@ -815,6 +869,47 @@ mod tests {
         assert_eq!(
             free_export_path(out, &captions, |_| false),
             folder.join("day-one.mp4")
+        );
+    }
+
+    /// A sound's names (#326): the extension takes the place of a video's or a sound's, and a
+    /// default or changed name is free only when the project's `.otio` is as well.
+    #[test]
+    fn a_sound_is_named_wav() {
+        let folder = Path::new("videos");
+        let free = |_: &Path| false;
+        let otio = [ExportExtra::Project].into_iter().collect();
+        let picked = |name: &str, taken: &dyn Fn(&Path) -> bool| {
+            picked_path(folder.join(name), "wav", &otio, taken)
+        };
+        for (name, file) in [
+            ("trip", "trip.wav"),
+            ("trip.mp4", "trip.wav"),
+            ("trip.mp3", "trip.wav"),
+            ("trip v1.2", "trip v1.2.wav"),
+            ("trip.wav", "trip.wav"),
+            ("trip.WAV", "trip.WAV"),
+        ] {
+            assert_eq!(picked(name, &free), folder.join(file), "{name}");
+        }
+        assert_eq!(file_name("Lisbon weekend", "wav"), "lisbon-weekend.wav");
+
+        let wav_taken = |p: &Path| p == folder.join("trip.wav");
+        let otio_taken = |p: &Path| p == folder.join("trip.otio");
+        let numbered = folder.join("trip (1).wav");
+        assert_eq!(picked("trip", &wav_taken), numbered);
+        assert_eq!(picked("trip", &otio_taken), numbered);
+        // The dialog asked about this very name.
+        assert_eq!(picked("trip.wav", &wav_taken), folder.join("trip.wav"));
+        // A default name.
+        let default = folder.join("trip.wav");
+        for taken in [&wav_taken as &dyn Fn(&Path) -> bool, &otio_taken] {
+            assert_eq!(free_export_path(default.clone(), &otio, taken), numbered);
+        }
+        // A video named after a song keeps the name, as before.
+        assert_eq!(
+            with_file_type(folder.join("song.mp3"), "mp4"),
+            folder.join("song.mp3.mp4")
         );
     }
 

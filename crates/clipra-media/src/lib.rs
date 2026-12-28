@@ -21,7 +21,7 @@ mod photo;
 mod scale;
 mod vaapi;
 
-pub use audio::{AudioChunk, AudioDecoder, CHANNELS, SAMPLE_RATE};
+pub use audio::{AudioChunk, AudioDecoder, CHANNELS, Resampler, SAMPLE_RATE};
 pub use decode::{
     DecodePath, DecodeSupport, Picture, VaapiDecode, VideoDecoder, choose_decoder, decode_op,
 };

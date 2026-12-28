@@ -178,6 +178,7 @@ Screens: `TabletAudio`, `TabletAudio--music-selected`, `Audio`, `Audio--before`.
 - Ducking: lower other clips under speech (default -12 dB, range -3 to -24 dB). On a voice it lowers the other clips while that voice speaks; on music it is "Auto-duck under speech", which lowers the music while any other clip speaks.
 - Beat markers on music; cuts snap to beats.
 - Record voiceover onto the first free layer at the playhead (desktop: from the system's default or a chosen input device). Detach audio from a video clip to a free layer.
+- Detach audio, unlink the two and delete the video, and the project is only sound: Export then makes a sound file (section 16).
 - "Apply to all clips with speech".
 
 ## 12. Auto captions
@@ -239,6 +240,13 @@ Screens: `TabletExport`, `TabletExport--720p-h264`, `Export`, `ExportProgress`, 
 - Desktop: the output file is chosen with a Save dialog; the default folder is `~/Videos/Clipra`. The export never replaces a file the user did not pick there: a default name, or a name `.mp4` had to be added to, gets a number (`trip (1).mp4`) when the video or one of its extras is taken; an extra whose own name is taken gets a number of its own, as on mobile; an output that is one of the project's originals is refused.
 - Desktop: export renders from a snapshot of the project, from original media, in the background. Editing can continue and does not change the running export. Progress shows in the header; pause, resume, cancel. One export at a time. When the window doesn't have the keyboard focus, a desktop notification says "Video saved" with the file's name, or "The export didn't finish" with the reason. A cancelled export shows none, and neither does an export that ends while the window has the focus (the header's status and the Saved screen show it). Closing the window during an export asks "Quit and cancel export?". Closing the project during an export asks "Close project and cancel export?". When some clips' files are missing, Export first asks "Some media is missing", listing them: Export anyway leaves those clips out, Cancel or Esc goes back to the settings.
 - When done: the Saved screen with play, "Show in folder", "Open", "Copy path" and Back to editing (desktop replaces Share and Open Gallery).
+- **Only sound (#326, mobile ideaconnect/clipra#523).** A project with something to hear and nothing to see exports a sound file instead of a video. Nothing to see means no video, photo, text card, text or caption on a layer that isn't hidden; an adjustment clip alone shows nothing, and captions count as a picture whatever Captions is set to. Something to hear means a sound on a layer that isn't muted, at a volume above 0 and not held by a freeze. So a hidden video whose sound plays exports as a sound. Clipra works this out from the project each time. There is no board for it; the screens reuse the Export boards' parts.
+  - In place of Resolution, Frame rate, Codec, Quality and Captions: Format, WAV (lossless, 16-bit stereo), and Sample rate, 44.1 or 48 kHz (default 48). MP3 is to follow (#348). An icon stands where the cover and the strip of frames are, and Also save offers only the project `.otio`.
+  - Estimated size: sample rate × 4 bytes × duration.
+  - Desktop: it needs no video encoder, so Export is on whatever the GPU encodes, and OpenH264 is not offered.
+  - Desktop: the file is `<project-name>.wav` in the same default folder as a video, with the same rules for taken names and originals. The progress counts time ("0:12 of 0:42") instead of frames, and the texts, notifications included, speak of a sound. Each page speaks of the project it shows: a video added while a sound exports changes the next export, not the running one's page.
+  - When the files of all its sounds are missing, the export fails and says so, instead of saving silence. A sound too long for a WAV file (4 GB: 6 h 12 min at 48 kHz) is refused before it starts.
+  - The project keeps the choice as `soundFormat` (`Wav` or `Mp3`) and `soundRate` (in Hz) of its export settings, as the phone does, beside the picture's, which stay as they were chosen. A project that asks for MP3, or for another rate, opens and exports as WAV, at 48 kHz.
 
 ## 17. Ads and Clipra Pro
 

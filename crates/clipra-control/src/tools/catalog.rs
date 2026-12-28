@@ -4,7 +4,7 @@
 use clipra_ml::CaptionTranslator;
 use clipra_model::animations::Animations;
 use clipra_model::cube_lut::Luts;
-use clipra_model::export::{CaptionMode, ExportExtra, ExportQuality, VideoCodec};
+use clipra_model::export::{CaptionMode, ExportExtra, ExportQuality, ExportSettings, VideoCodec};
 use clipra_model::{
     BlendMode, CaptionPosition, CaptionStyle, CutChoices, Easing, Filters, LoudnessTargets,
     MaskShape, SpeedCurve, TextCuts, TextEffects, TextFonts, TextTemplates, Transitions,
@@ -315,6 +315,7 @@ fn list_catalog(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             "extras": [ExportExtra::Captions, ExportExtra::Audio, ExportExtra::Cover, ExportExtra::Project],
             "resolutions": RESOLUTIONS,
             "frame_rates": FRAME_RATES,
+            "sound_rates": ExportSettings::SOUND_RATES,
         }),
         other => return Err(format!("Unknown kind {other:?}.").into()),
     };

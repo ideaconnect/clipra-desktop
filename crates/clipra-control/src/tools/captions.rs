@@ -496,7 +496,7 @@ fn save_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let path = match args.opt_str("path") {
         Some(p) => std::path::PathBuf::from(p),
         None => {
-            let name = clipra_engine::export::file_name(&project.name).replace(".mp4", ".srt");
+            let name = clipra_engine::export::file_name(&project.name, "srt");
             free_path(
                 &call.host.engine().dirs.exports(),
                 &name,

@@ -185,6 +185,89 @@ impl AudioDecoder {
     }
 }
 
+/// Brings sound in the engine's format to another sample rate, for a sound file (#326).
+pub struct Resampler {
+    swr: *mut sys::SwrContext,
+}
+
+unsafe impl Send for Resampler {}
+
+impl Resampler {
+    /// From the engine's rate to `rate`, stereo as it is.
+    pub fn new(rate: u32) -> Result<Self, MediaError> {
+        unsafe {
+            let mut resampler = Self {
+                swr: ptr::null_mut(),
+            };
+            let mut layout = sys::AVChannelLayout::default();
+            sys::av_channel_layout_default(&mut layout, CHANNELS as i32);
+            let r = sys::swr_alloc_set_opts2(
+                &mut resampler.swr,
+                &layout,
+                sys::AVSampleFormat::AV_SAMPLE_FMT_FLT,
+                rate as i32,
+                &layout,
+                sys::AVSampleFormat::AV_SAMPLE_FMT_FLT,
+                SAMPLE_RATE as i32,
+                0,
+                ptr::null_mut(),
+            );
+            sys::av_channel_layout_uninit(&mut layout);
+            check("resampler", r)?;
+            check("resampler", sys::swr_init(resampler.swr))?;
+            Ok(resampler)
+        }
+    }
+
+    /// The next `samples` (interleaved stereo) at the new rate. The resampler keeps the last few
+    /// back until more come, or until [`Self::finish`].
+    pub fn convert(&mut self, samples: &[f32]) -> Result<Vec<f32>, MediaError> {
+        if samples.is_empty() {
+            // No input means the end to swresample.
+            return Ok(Vec::new());
+        }
+        self.run(Some(samples))
+    }
+
+    /// The end of the sound: what the resampler still holds (16 samples at 44.1 kHz).
+    pub fn finish(mut self) -> Result<Vec<f32>, MediaError> {
+        let mut rest = Vec::new();
+        loop {
+            let more = self.run(None)?;
+            if more.is_empty() {
+                return Ok(rest);
+            }
+            rest.extend(more);
+        }
+    }
+
+    fn run(&mut self, samples: Option<&[f32]>) -> Result<Vec<f32>, MediaError> {
+        let frames = samples.map_or(0, |s| s.len() / CHANNELS) as i32;
+        let input = samples.map(|s| s.as_ptr() as *const u8);
+        // SAFETY: `out` has room for the frames asked for, and `input` holds `frames` frames.
+        unsafe {
+            let capacity = check("resample", sys::swr_get_out_samples(self.swr, frames))?.max(32);
+            let mut out = vec![0f32; capacity as usize * CHANNELS];
+            let to = out.as_mut_ptr() as *mut u8;
+            let converted = sys::swr_convert(
+                self.swr,
+                &to,
+                capacity,
+                input.as_ref().map_or(ptr::null(), |i| i as *const _),
+                frames,
+            );
+            out.truncate(check("resample", converted)? as usize * CHANNELS);
+            Ok(out)
+        }
+    }
+}
+
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        unsafe { sys::swr_free(&mut self.swr) }
+    }
+}
+
 impl Drop for AudioDecoder {
     fn drop(&mut self) {
         unsafe {
