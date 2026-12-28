@@ -815,14 +815,14 @@ fn a_transition_on_another_layer_takes_none_of_a_clips_room() {
 
 #[test]
 fn the_fit_does_not_depend_on_the_order_the_transitions_are_saved_in() {
-    // a (3 s) | b (1 s) | c (0.2 s) | d (3 s), with 1.6 s saved on all three cuts.
+    // a (3 s) | b (1 s) | c (0.4 s) | d (3 s), with 1.6 s saved on all three cuts.
     let chain = with_l1(vec![
         video("a", 0, 3 * SEC),
         video("b", 3 * SEC, SEC),
-        video("c", 4 * SEC, 200_000),
-        video("d", 4_200_000, 3 * SEC),
+        video("c", 4 * SEC, 400_000),
+        video("d", 4_400_000, 3 * SEC),
     ]);
-    let saved = [3 * SEC, 4 * SEC, 4_200_000].map(|cut_us| Transition {
+    let saved = [3 * SEC, 4 * SEC, 4_400_000].map(|cut_us| Transition {
         duration_us: 1_600_000,
         ..Transition::new(format!("at{cut_us}"), "L1", cut_us, "dissolve")
     });

@@ -179,7 +179,7 @@ impl Project {
 
     /// This project with every transition on a cut held to
     /// [`max_transition_us`](Self::max_transition_us). Each is fitted beside the others' lengths
-    /// as they come in, not beside one already shortened.
+    /// as they come in, held to their own clips, not beside one already shortened.
     pub(crate) fn with_transitions_fitted(mut self) -> Project {
         let cuts = self.cuts();
         let fitted: Vec<i64> = self
