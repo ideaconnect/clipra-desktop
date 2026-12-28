@@ -3,7 +3,7 @@
 //!
 //! Frames reach the GPU without a copy when Vulkan Video decodes them, or are uploaded when the
 //! software decoder does (ADR 0004). A seek flushes the decoder and decodes from the key frame
-//! before the time, dropping frames until it; the frames before it that no other frame refers to
+//! before the time, dropping frames until it; those well before it that no other frame refers to
 //! are not decoded at all. A seek just ahead (a frame step, a short scrub forward) keeps the frames
 //! decoded and decodes on from them, without going back to the key frame. A seek that lands on a
 //! key frame showing after the time (B-frames) goes back to the key frame before it.
@@ -453,13 +453,7 @@ fn decode_loop(
         if !eof {
             match demuxer.read()? {
                 Some(p) if p.stream_index() == stream => {
-                    // On the way to a seek's frame, the frames that show before it.
-                    let before = target.is_some_and(|t| {
-                        decoder
-                            .packet_span_us(&p)
-                            .is_some_and(|(_, until)| until <= t)
-                    });
-                    decoder.skip_non_reference(before);
+                    decoder.skip_before(&p, target);
                     decoder.send(Some(&p))?
                 }
                 Some(_) => continue,
