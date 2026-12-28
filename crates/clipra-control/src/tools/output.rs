@@ -1,6 +1,7 @@
 //! What comes out: frames of the project to look at, the export, the jobs that run them, and
 //! the AI models (the only thing a tool downloads, from its official source, checked).
 
+use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,13 +9,13 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use clipra_engine::export::{
-    ExportControl, ExportError, ExportProgress, ExportResult, ExportServices, codec_kind,
-    export_project, file_name, free_export_path, picked_path,
+    ExportControl, ExportError, ExportProgress, ExportResult, ExportServices, SoundServices,
+    codec_kind, export_project, export_sound, file_name, free_export_path, picked_path,
 };
 use clipra_engine::proxy::ProxyMode;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::stills::draw_project_stills;
-use clipra_media::VideoEncoder;
+use clipra_media::{SAMPLE_RATE, VideoEncoder};
 use clipra_ml::{AiModel, Downloaded, ModelCatalog, ModelDownloader, ModelGroup};
 use clipra_model::export::{
     CaptionMode, ExportDefaults, ExportExtra, ExportQuality, ExportSettings, VideoCodec,
@@ -69,6 +70,10 @@ pub fn tools() -> Vec<Tool> {
                 GPU: the settings of the project's last export, or, for its first export, the \
                 user's Export defaults at the project's format; when this machine can't encode \
                 the codec it starts from, that codec becomes H264; changed by what is given. \
+                A project that is only sound (something is heard, and no video, photo, text or \
+                caption is on a layer that isn't hidden) becomes a 16-bit stereo WAV instead, \
+                without the GPU: then only path, sound_rate, the Project extra and wait_seconds \
+                count, and the picture's arguments have no effect. \
                 Runs as a job; the file appears when it is complete.",
             effect: Effect::Edits,
             network: false,
@@ -79,7 +84,8 @@ pub fn tools() -> Vec<Tool> {
                         string(
                             "The file (absolute; an .mp4 of exactly this name is replaced; when \
                              .mp4 had to be added and that name is taken, a number is added; \
-                             default: the export folder, named after the project)",
+                             default: the export folder, named after the project). A sound's is \
+                             a .wav by the same rules",
                         ),
                     ),
                     (
@@ -119,10 +125,17 @@ pub fn tools() -> Vec<Tool> {
                     (
                         "extras",
                         strings(
-                            "Files to save next to the video: Captions (.srt), Audio (.m4a), Cover (.jpg), Project (.otio)",
+                            "Files to save next to the video: Captions (.srt), Audio (.m4a), Cover (.jpg), Project (.otio); next to a sound only Project",
                         ),
                     ),
                     ("cover_us", time("Where the cover frame is taken")),
+                    (
+                        "sound_rate",
+                        integer(
+                            "The WAV's sample rate in hertz, 44100 or 48000, when the project is \
+                             only sound (default: the last export's, or 48000)",
+                        ),
+                    ),
                     ("wait_seconds", wait_argument()),
                 ],
                 &[],
@@ -295,6 +308,73 @@ fn starting_settings(
     }
 }
 
+/// `settings` with what `args` say of the picture.
+fn with_picture_arguments(
+    mut settings: ExportSettings,
+    args: &Args<'_>,
+) -> Result<ExportSettings, super::ToolError> {
+    if let Some(name) = args.opt_str("resolution") {
+        settings.resolution = describe::parse_resolution(name).ok_or("Unknown resolution.")?;
+    }
+    if let Some(fps) = args.opt_i64("frame_rate") {
+        settings.frame_rate =
+            describe::parse_frame_rate(fps).ok_or("frame_rate is one of 24, 25, 30, 50 and 60.")?;
+    }
+    if let Some(name) = args.opt_str("codec") {
+        settings.codec = parse::<VideoCodec>("codec", name)?;
+    }
+    if let Some(name) = args.opt_str("quality") {
+        settings.quality = parse::<ExportQuality>("quality", name)?;
+        settings.custom_mbps = None;
+    }
+    if let Some(mbps) = args.opt_f64("mbps") {
+        if !(ExportSettings::CUSTOM_MBPS_MIN..=ExportSettings::CUSTOM_MBPS_MAX).contains(&mbps) {
+            return Err("mbps is from 0.5 to 200.".into());
+        }
+        settings.custom_mbps = Some(mbps);
+    }
+    if let Some(name) = args.opt_str("captions") {
+        settings.captions = parse::<CaptionMode>("captions", name)?;
+    }
+    if let Some(extras) = opt_extras(args)? {
+        settings.extras = extras;
+    }
+    if let Some(cover) = args.opt_i64("cover_us") {
+        settings.cover_us = cover;
+    }
+    Ok(settings)
+}
+
+/// `settings` with what `args` say of a sound file (#326). The picture's stay as they were
+/// chosen, for when there is a picture again.
+fn with_sound_arguments(
+    mut settings: ExportSettings,
+    args: &Args<'_>,
+) -> Result<ExportSettings, super::ToolError> {
+    if let Some(rate) = args.opt_i64("sound_rate") {
+        settings.sound_rate = i32::try_from(rate)
+            .ok()
+            .filter(|rate| ExportSettings::SOUND_RATES.contains(rate))
+            .ok_or("sound_rate is 44100 or 48000.")?;
+    }
+    if let Some(extras) = opt_extras(args)? {
+        if extras.contains(&ExportExtra::Project) {
+            settings.extras.insert(ExportExtra::Project);
+        } else {
+            settings.extras.remove(&ExportExtra::Project);
+        }
+    }
+    Ok(settings)
+}
+
+fn opt_extras(args: &Args<'_>) -> Result<Option<BTreeSet<ExportExtra>>, super::ToolError> {
+    let Some(extras) = args.opt_strs("extras")? else {
+        return Ok(None);
+    };
+    let parsed = extras.iter().map(|e| parse::<ExportExtra>("extra", e));
+    parsed.collect::<Result<_, _>>().map(Some)
+}
+
 fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let project = call.project()?;
     if project.duration_us() <= 0 {
@@ -321,42 +401,18 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         .into());
     }
     let engine = call.host.engine();
-    let gpu = engine.gpu()?;
-    let mut settings = starting_settings(&project, call.host.settings().export_defaults, |codec| {
-        !VideoEncoder::available(codec_kind(codec), gpu.hw.as_deref()).is_empty()
-    });
-    if let Some(name) = args.opt_str("resolution") {
-        settings.resolution = describe::parse_resolution(name).ok_or("Unknown resolution.")?;
-    }
-    if let Some(fps) = args.opt_i64("frame_rate") {
-        settings.frame_rate =
-            describe::parse_frame_rate(fps).ok_or("frame_rate is one of 24, 25, 30, 50 and 60.")?;
-    }
-    if let Some(name) = args.opt_str("codec") {
-        settings.codec = parse::<VideoCodec>("codec", name)?;
-    }
-    if let Some(name) = args.opt_str("quality") {
-        settings.quality = parse::<ExportQuality>("quality", name)?;
-        settings.custom_mbps = None;
-    }
-    if let Some(mbps) = args.opt_f64("mbps") {
-        if !(ExportSettings::CUSTOM_MBPS_MIN..=ExportSettings::CUSTOM_MBPS_MAX).contains(&mbps) {
-            return Err("mbps is from 0.5 to 200.".into());
-        }
-        settings.custom_mbps = Some(mbps);
-    }
-    if let Some(name) = args.opt_str("captions") {
-        settings.captions = parse::<CaptionMode>("captions", name)?;
-    }
-    if let Some(extras) = args.opt_strs("extras")? {
-        settings.extras = extras
-            .iter()
-            .map(|e| parse::<ExportExtra>("extra", e))
-            .collect::<Result<_, _>>()?;
-    }
-    if let Some(cover) = args.opt_i64("cover_us") {
-        settings.cover_us = cover;
-    }
+    let defaults = call.host.settings().export_defaults;
+    // A sound file (#326) needs no GPU, so none is opened, and no codec is fitted to it.
+    let (gpu, settings) = if project.is_sound_only() {
+        let settings = starting_settings(&project, defaults, |_| true);
+        (None, with_sound_arguments(settings, args)?)
+    } else {
+        let gpu = engine.gpu()?;
+        let settings = starting_settings(&project, defaults, |codec| {
+            !VideoEncoder::available(codec_kind(codec), gpu.hw.as_deref()).is_empty()
+        });
+        (Some(gpu), with_picture_arguments(settings, args)?)
+    };
     let extension = settings.extension(&project);
     let out = match args.opt_str("path") {
         Some(p) => {
@@ -386,6 +442,17 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let job = call.jobs.start("export", title, move |job| {
         let engine = host.engine();
         let luts = engine.dirs.luts();
+        let Some(gpu) = gpu else {
+            let services = SoundServices {
+                cache: &engine.cache,
+                luts: &luts,
+                voices: &engine.voices,
+                analyzer: &engine.analyzer,
+            };
+            return export_job(job, Made::Sound, |control, progress| {
+                export_sound(&services, &project, &settings, out, control, progress)
+            });
+        };
         let stabilizer = engine.stabilizer();
         let services = ExportServices {
             gpu: &gpu.device,
@@ -397,7 +464,7 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             analyzer: &engine.analyzer,
             stabilizer: &stabilizer,
         };
-        export_job(job, |control, progress| {
+        export_job(job, Made::Video, |control, progress| {
             export_project(&services, &project, &settings, out, control, progress)
         })
     });
@@ -407,6 +474,14 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 /// How often an export's job is checked for a cancel.
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
+/// What an export makes, for the words of its job.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Video,
+    /// A project that is only sound (#326).
+    Sound,
+}
+
 /// Runs an export (`export_project`, given its control and where its progress goes) as `job`'s
 /// work: its progress becomes the job's, and what it made, or why it stopped, the job's end.
 /// The job's cancel reaches the export's control wherever the export is (#181): in the
@@ -414,16 +489,21 @@ const CANCEL_POLL: Duration = Duration::from_millis(100);
 /// frames, or after the last one, where the export deletes what it wrote (#166).
 fn export_job(
     job: &JobHandle,
+    made: Made,
     export: impl FnOnce(
         &ExportControl,
         &mut dyn FnMut(ExportProgress),
     ) -> Result<ExportResult, ExportError>,
 ) -> JobEnd {
     let control = ExportControl::default();
-    job.progress(Some(0.0), "preparing the stabilization and the sound");
+    let preparing = match made {
+        Made::Video => "preparing the stabilization and the sound",
+        Made::Sound => "preparing the sound",
+    };
+    job.progress(Some(0.0), preparing);
     let mut last = -1.0f64;
     let result = cancelling(job, &control, || {
-        export(&control, &mut |p| progress(job, &mut last, p))
+        export(&control, &mut |p| progress(job, made, &mut last, p))
     });
     match result {
         Ok(done) => {
@@ -433,10 +513,14 @@ fn export_job(
                 .iter()
                 .map(|(_, p)| p.to_string_lossy().into_owned())
                 .collect();
+            let length = match made {
+                Made::Video => "frames",
+                Made::Sound => "samples",
+            };
             JobEnd::Done(json!({
                 "path": done.path.to_string_lossy(),
                 "bytes": bytes,
-                "frames": done.frames,
+                length: done.frames,
                 "encoder": done.encoder,
                 "seconds": (done.elapsed.as_secs_f64() * 10.0).round() / 10.0,
                 "extras": extras,
@@ -468,20 +552,22 @@ fn cancelling<T>(job: &JobHandle, control: &ExportControl, work: impl FnOnce() -
 
 /// Reports an export's progress `p` as `job`'s, each half percent; `last` is the fraction
 /// reported last.
-fn progress(job: &JobHandle, last: &mut f64, p: ExportProgress) {
+fn progress(job: &JobHandle, made: Made, last: &mut f64, p: ExportProgress) {
     let f = f64::from(p.fraction());
     if f - *last < 0.005 {
         return;
     }
     *last = f;
+    let done = match made {
+        Made::Video => format!("{}/{} frames", p.frames_done, p.frames_total),
+        Made::Sound => {
+            let seconds = |frames: u64| frames / u64::from(SAMPLE_RATE);
+            format!("{}/{} s", seconds(p.frames_done), seconds(p.frames_total))
+        }
+    };
     let note = match p.remaining() {
-        Some(left) => format!(
-            "{}/{} frames, {} s left",
-            p.frames_done,
-            p.frames_total,
-            left.as_secs()
-        ),
-        None => format!("{}/{} frames", p.frames_done, p.frames_total),
+        Some(left) => format!("{done}, {} s left", left.as_secs()),
+        None => done,
     };
     job.progress(Some(f), note);
 }
@@ -723,7 +809,7 @@ mod tests {
         let frames = rendered.clone();
         let (preparing, prepares) = mpsc::channel();
         let job = jobs.start("export", "Export of Lisbon weekend", move |job| {
-            export_job(job, |control, progress| {
+            export_job(job, Made::Video, |control, progress| {
                 preparing.send(()).unwrap();
                 let until = Instant::now() + Duration::from_secs(5);
                 while Instant::now() < until {
