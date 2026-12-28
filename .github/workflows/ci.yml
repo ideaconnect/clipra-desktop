@@ -36,6 +36,9 @@ jobs:
             libva-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
             fontconfig-devel freetype-devel libX11-devel libXcursor-devel libXrandr-devel \
             libXi-devel alsa-lib-devel dbus-devel rustup
+          # libzstd-devel brings a newer libzstd than the image's zstd command accepts, and
+          # rust-cache packs with that command: without this it saves and restores nothing.
+          dnf upgrade -y zstd libzstd
       - uses: actions/checkout@v4
       - name: Install Rust
         run: |
