@@ -144,9 +144,6 @@ fn check_and_make(
     if !needs_proxy(mode, &info, &support) || cancel.load(Ordering::Relaxed) {
         return Outcome::NotNeeded;
     }
-    if let Some(dir) = out.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     match make_proxy(gpu, hw, source, out, PROXY_SHORT_SIDE, cancel) {
         Ok(encoder) => {
             log::info!("made a proxy of {} with {encoder}", source.display());

@@ -206,7 +206,6 @@ pub fn write_mono(
     on_progress: &mut dyn FnMut(f32),
     stopped: &dyn Fn() -> bool,
 ) -> Result<bool, MediaError> {
-    std::fs::create_dir_all(target.parent().expect("a cache folder"))?;
     let Some(mut reader) = SoundReader::open(source, from_us, to_us)? else {
         return Ok(false);
     };

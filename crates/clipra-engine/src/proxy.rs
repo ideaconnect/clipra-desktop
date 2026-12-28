@@ -104,7 +104,7 @@ pub fn make_proxy(
         Some(_) => Some(AudioEncoder::open(160_000)?),
         None => None,
     };
-    // Above the muxer, which is so closed before the file is deleted (`PartialFile`).
+    // Declared above the muxer, so that the muxer closes the file before it is deleted.
     let partial = PartialFile::beside(out)?;
     let mut muxer = Muxer::create(partial.path())?;
     let v_index = muxer.add_video(&video_out)?;
