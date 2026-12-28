@@ -196,13 +196,16 @@ export component EditByTextPanel inherits Rectangle {
             alignment: center;
             spacing: Theme.space-7;
             Text {
-                text: @tr("Transcribe the speech first, then cut it by its words.");
+                text: CaptionsState.speech-locked
+                    ? @tr("The speech is on a locked layer. Unlock the layer, then cut the speech by its words.")
+                    : @tr("Transcribe the speech first, then cut it by its words.");
                 color: Theme.text-secondary;
                 font-size: Theme.body-size;
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
-            HorizontalLayout {
+            // Transcribing again would not help with speech that is locked.
+            if !CaptionsState.speech-locked: HorizontalLayout {
                 alignment: center;
                 PrimaryButton {
                     text: @tr("Auto captions");

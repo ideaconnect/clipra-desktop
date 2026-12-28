@@ -117,6 +117,7 @@ impl EditorVm {
         let ranges = TextCuts::ranges(&sources, &choices);
         let playhead = self.playhead();
         state.set_has_transcript(!sources.is_empty());
+        state.set_speech_locked(TextCuts::all_locked(&TextCuts::transcribed(&project)));
         let mut spoken = None;
         let views: Vec<TranscriptSourceView> = sources
             .iter()
