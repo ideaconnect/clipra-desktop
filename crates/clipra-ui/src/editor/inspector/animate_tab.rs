@@ -192,33 +192,37 @@ impl EditorVm {
 
     /// A length typed for In (row 0) or Out (1) in the Animate tab; a typo puts the length back.
     pub(super) fn animation_length_edited(&mut self, ui: &Rc<Ui>, row: i32, text: &str) {
-        if !self.set_animation_length(ui, row == 1, text) {
+        let commands = self.length_typed(row == 1, text);
+        if !self.edit_all(ui, commands) {
             self.refresh_inspector(ui);
         }
     }
 
-    /// A length typed for In (`out` false) or Out, in the Animate tab or the Text inspector, for
-    /// every selected clip with the Animate tab that comes in (goes out) (#261). Whether the
-    /// project changed: when not, the caller puts the shown length back.
-    pub(crate) fn set_animation_length(&mut self, ui: &Rc<Ui>, out: bool, text: &str) -> bool {
-        let Some((_, shown)) = self.selected_clip() else {
-            return false;
-        };
-        let commands = length_commands(&self.project(), shown, &self.selection, out, text);
-        self.edit_all(ui, commands)
+    /// An animation picked in `row` in the Animate tab.
+    pub(super) fn animation_picked(&mut self, ui: &Rc<Ui>, row: i32, index: i32) {
+        let commands = self.choice_picked(row, index);
+        self.edit_all(ui, commands);
     }
 
-    /// An animation picked in `row` on the clip shown, in the Animate tab or the Text inspector:
-    /// every selected clip with the Animate tab that offers it takes it.
-    pub(crate) fn animation_picked(&mut self, ui: &Rc<Ui>, row: i32, index: i32) {
+    /// The commands for choice `index` of `row` picked on the clip shown, in the Animate tab or
+    /// the Text inspector (`choice_commands`).
+    pub(crate) fn choice_picked(&self, row: i32, index: i32) -> Vec<Box<dyn EditCommand>> {
         let Some((_, shown)) = self.selected_clip() else {
-            return;
+            return Vec::new();
         };
         let Ok(index) = usize::try_from(index) else {
-            return;
+            return Vec::new();
         };
-        let commands = choice_commands(&self.project(), shown, &self.selection, row, index);
-        self.edit_all(ui, commands);
+        choice_commands(&self.project(), shown, &self.selection, row, index)
+    }
+
+    /// The commands for a length typed for In (`out` false) or Out on the clip shown, in the
+    /// Animate tab or the Text inspector (`length_commands`).
+    pub(crate) fn length_typed(&self, out: bool, text: &str) -> Vec<Box<dyn EditCommand>> {
+        let Some((_, shown)) = self.selected_clip() else {
+            return Vec::new();
+        };
+        length_commands(&self.project(), shown, &self.selection, out, text)
     }
 }
 

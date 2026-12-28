@@ -376,10 +376,10 @@ impl EditorVm {
         targets_of(&project, shown, &self.selection, tab)
     }
 
-    /// The clips a change of look in the Text inspector goes to (`texts_of`). Empty without a
-    /// selection.
+    /// The clips a change of look in the Text inspector goes to (`texts_of`). Empty unless a text
+    /// is shown.
     pub(crate) fn text_targets(&self) -> Vec<Clip> {
-        let Some((_, shown)) = self.selected_clip() else {
+        let Some((_, shown)) = self.selected_clip().filter(|(_, c)| c.text.is_some()) else {
             return Vec::new();
         };
         texts_of(&self.project(), shown, &self.selection)

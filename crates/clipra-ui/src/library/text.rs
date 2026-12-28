@@ -430,6 +430,18 @@ fn card_color_commands(
     })
 }
 
+/// `changes`, after the words being typed have gone into the text shown, so that both are one
+/// undo step.
+fn with_words(
+    targets: &[Clip],
+    draft: Option<&str>,
+    changes: Vec<Box<dyn EditCommand>>,
+) -> Vec<Box<dyn EditCommand>> {
+    let mut commands = look_commands(targets, draft, |_, _| {});
+    commands.extend(changes);
+    commands
+}
+
 /// `template` for every text in `targets`, each keeping its words and its kind. The words being
 /// typed go into the text shown first, so the template keeps them.
 fn template_commands(
@@ -437,13 +449,11 @@ fn template_commands(
     draft: Option<&str>,
     template: &TextTemplate,
 ) -> Vec<Box<dyn EditCommand>> {
-    let mut commands = look_commands(targets, draft, |_, _| {});
-    commands.extend(
-        targets
-            .iter()
-            .filter_map(|c| command(ApplyTextTemplate::new(c.id.clone(), template.clone()))),
-    );
-    commands
+    let templates = targets
+        .iter()
+        .filter_map(|c| command(ApplyTextTemplate::new(c.id.clone(), template.clone())))
+        .collect();
+    with_words(targets, draft, templates)
 }
 
 impl EditorVm {
@@ -625,21 +635,24 @@ impl EditorVm {
 
     /// Makes what `commands` gives for the selected texts (the one shown first) and the words
     /// being typed into the one shown, as one undo step. When it is refused (a text on a locked
-    /// layer), those words still land in their clip, as they would have a moment later.
+    /// layer), those words still land in their clip, as they would have a moment later. Whether
+    /// the change was made.
     fn edit_texts(
         &mut self,
         ui: &Rc<Ui>,
         commands: impl FnOnce(&[Clip], Option<&str>) -> Vec<Box<dyn EditCommand>>,
-    ) {
+    ) -> bool {
         let targets = self.text_targets();
-        let Some(shown) = targets.first() else { return };
+        let Some(shown) = targets.first() else {
+            return false;
+        };
         let commands = commands(&targets, self.library.text.words.draft_of(&shown.id));
         let typed = self.library.text.words.commit();
-        if !self.edit_all(ui, commands)
-            && let Some((id, words)) = typed
-        {
+        let made = self.edit_all(ui, commands);
+        if !made && let Some((id, words)) = typed {
             self.set_words(ui, &id, &words);
         }
+        made
     }
 
     /// Changes the look of every selected text, with the words typed into the one shown (mobile
@@ -756,7 +769,11 @@ pub(super) fn bind(s: &LibraryState<'_>) {
             }
         })
     });
-    s.on_align_clicked(|| with_editor(|e, ui| e.edit_texts(ui, align_commands)));
+    s.on_align_clicked(|| {
+        with_editor(|e, ui| {
+            e.edit_texts(ui, align_commands);
+        })
+    });
     s.on_weight_picked(|i| {
         with_editor(|e, ui| {
             if let Some(weight) = usize::try_from(i).ok().and_then(|i| WEIGHTS.get(i)) {
@@ -789,12 +806,23 @@ pub(super) fn bind(s: &LibraryState<'_>) {
         with_editor(|e, ui| e.custom_color(ui, card, hue, shade));
     });
     // Rows 0 and 1 of the Animate tab, whose text choices these chips show.
-    s.on_enter_picked(|i| with_editor(|e, ui| e.animation_picked(ui, 0, i)));
-    s.on_exit_picked(|i| with_editor(|e, ui| e.animation_picked(ui, 1, i)));
+    s.on_enter_picked(|i| {
+        with_editor(|e, ui| {
+            let picked = e.choice_picked(0, i);
+            e.edit_texts(ui, |targets, draft| with_words(targets, draft, picked));
+        })
+    });
+    s.on_exit_picked(|i| {
+        with_editor(|e, ui| {
+            let picked = e.choice_picked(1, i);
+            e.edit_texts(ui, |targets, draft| with_words(targets, draft, picked));
+        })
+    });
     s.on_animation_length_edited(|out, text| {
         with_editor(|e, ui| {
+            let typed = e.length_typed(out, &text);
             // A typo puts the length back.
-            if !e.set_animation_length(ui, out, &text) {
+            if !e.edit_texts(ui, |targets, draft| with_words(targets, draft, typed)) {
                 e.refresh_library(ui);
             }
         });
@@ -807,7 +835,7 @@ mod tests {
 
     use super::*;
     use crate::editor::texts_of;
-    use clipra_model::{AllOf, EditHistory, Layer, Project, Reason};
+    use clipra_model::{AllOf, Animation, EditHistory, Layer, Project, Reason, SetAnimation};
 
     /// Mobile `TextPanelsTest.undoneWordsStayUndone`: typed words are committed once typing
     /// stops; undo puts the old words back, the draft takes them, and leaving keeps the undo.
@@ -1048,6 +1076,26 @@ mod tests {
         for (id, text) in [("a", "Lisboa"), ("b", "Porto"), ("c", "Sintra")] {
             let spec = spec_of(&edited, id);
             assert_eq!((spec.text.as_str(), spec.color), (text, TextColors::BLUE));
+        }
+    }
+
+    /// #314: words being typed are in the same undo step as an In or Out picked for several.
+    #[test]
+    fn typed_words_share_the_step_of_another_change() {
+        let project = project_of(vec![vec![title("a", "Lisbon"), title("b", "Porto")]]);
+        let fade = Animation {
+            exit: Some("fade".into()),
+            ..Animation::default()
+        };
+        let picked = ["a", "b"]
+            .iter()
+            .filter_map(|id| command(SetAnimation::new(*id, Some(fade.clone()))))
+            .collect();
+        let targets = targets(&project, &["a", "b"]);
+        let edited = one_step(&project, with_words(&targets, Some("Lisboa"), picked));
+        for (id, words) in [("a", "Lisboa"), ("b", "Porto")] {
+            assert_eq!(spec_of(&edited, id).text, words, "{id}");
+            assert_eq!(clip_of(&edited, id).animation, Some(fade.clone()), "{id}");
         }
     }
 
