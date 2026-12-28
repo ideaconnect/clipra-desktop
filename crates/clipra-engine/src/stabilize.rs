@@ -38,6 +38,7 @@ use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
 use crate::motion::{Gray, Motion, MotionEstimator, Prepared};
 use crate::motion_gpu::GpuMotionEstimator;
+use crate::partial_file::PartialFile;
 use crate::render::media::CameraMotion;
 use crate::video_import::FrameImporter;
 
@@ -496,9 +497,6 @@ fn parse_kotlin_float(text: &str) -> Option<f32> {
 
 /// Writes `motion` to `file` in the mobile format, through a temporary file.
 pub fn write(file: &Path, motion: &CameraMotion) -> std::io::Result<()> {
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let mut text = format!("aspect {}\n", kotlin_float(motion.aspect));
     for s in &motion.steps {
         text.push_str(&format!(
@@ -510,15 +508,9 @@ pub fn write(file: &Path, motion: &CameraMotion) -> std::io::Result<()> {
             kotlin_float(s.scale)
         ));
     }
-    let mut part = file.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    std::fs::write(&part, text)?;
-    if std::fs::rename(&part, file).is_err() {
-        std::fs::remove_file(file).ok();
-        std::fs::rename(&part, file)?;
-    }
-    Ok(())
+    let part = PartialFile::beside(file)?;
+    std::fs::write(part.path(), text)?;
+    part.keep()
 }
 
 /// The camera motion in `file` (mobile `readFile`); `None` when there is none or it can't be
@@ -792,6 +784,7 @@ mod tests {
 
     use super::*;
     use crate::export::ExportControl;
+    use crate::partial_file::tests::names_in;
 
     #[test]
     fn floats_are_written_as_kotlin_writes_them() {
@@ -847,7 +840,7 @@ mod tests {
              66666 -0.0071 2.0E-4 -1.0E-4 0.99998\n"
         );
         assert_eq!(read(&file), Some(motion.clone()));
-        assert!(!file.with_extension("motion.part").exists());
+        assert_eq!(names_in(file.parent().unwrap()), ["m.motion"]);
 
         // A file the mobile app wrote reads the same, blank lines and Windows line ends too.
         std::fs::write(

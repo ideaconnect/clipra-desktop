@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -36,6 +36,7 @@ use thiserror::Error;
 
 use crate::cache::MediaCache;
 use crate::jobs::{Jobs, Priority, Turn};
+use crate::partial_file::PartialFile;
 
 /// The whole picture is looked at no larger than this; the detector sees 128 or 192 px of it
 /// anyway (mobile `FRAME_SIDE`).
@@ -736,20 +737,18 @@ fn write_faces(path: &Path, faces: &BTreeMap<i64, Vec<Face>>) -> std::io::Result
     if faces.is_empty() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let partial: PathBuf = path.with_extension("faces.part");
-    let mut file = std::fs::File::create(&partial)?;
+    let partial = PartialFile::beside(path)?;
+    let mut file = std::fs::File::create(partial.path())?;
     file.write_all(format_faces(faces).as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&partial, path)
+    partial.keep()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::partial_file::tests::names_in;
     use std::sync::mpsc;
 
     fn face(score: f32, left: f32, top: f32, right: f32, bottom: f32) -> Face {
@@ -789,7 +788,7 @@ mod tests {
             .join("a.faces");
         write_faces(&path, &faces).unwrap();
         assert_eq!(faces, read_faces(&path));
-        assert!(!path.with_extension("faces.part").exists());
+        assert_eq!(names_in(path.parent().unwrap()), ["a.faces"]);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
         assert!(read_faces(&path).is_empty());
     }

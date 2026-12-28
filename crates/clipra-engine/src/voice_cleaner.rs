@@ -21,7 +21,8 @@ use clipra_model::{ClipType, MediaAsset, NoiseReduction, Project, VoiceCleanup, 
 use crate::cache::{MediaCache, engine_name};
 use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
-use crate::wav::{WavReader, WavSink, WavWriter, with_suffix, write_mono};
+use crate::partial_file::PartialFile;
+use crate::wav::{WavReader, WavSink, WavWriter, write_mono};
 
 /// Samples read and written at a time.
 const BLOCK: usize = 8_192;
@@ -355,11 +356,11 @@ impl VoiceCleaner {
         key: &str,
         stopped: &dyn Fn() -> bool,
     ) -> Result<bool, VoiceError> {
-        let part = with_suffix(target, ".part");
+        let part = PartialFile::beside(target)?;
         let mut reader = WavReader::open(recorded)?;
         let frames = reader.frames();
         let mut sink = WavSink {
-            writer: WavWriter::create(&part, SAMPLE_RATE)?,
+            writer: WavWriter::create(part.path(), SAMPLE_RATE)?,
             error: None,
         };
         let started = Instant::now();
@@ -384,7 +385,6 @@ impl VoiceCleaner {
             }
         }
         if let Some(e) = sink.error {
-            std::fs::remove_file(&part).ok();
             return Err(e.into());
         }
         sink.writer.finish()?;
@@ -395,10 +395,9 @@ impl VoiceCleaner {
             started.elapsed().as_secs_f64()
         );
         if stopped() {
-            std::fs::remove_file(&part).ok();
             return Ok(false);
         }
-        std::fs::rename(&part, target)?;
+        part.keep()?;
         Ok(true)
     }
 
@@ -421,11 +420,11 @@ impl VoiceCleaner {
             };
             profile.add(&block[..n]);
         }
-        let part = with_suffix(target, ".part");
+        let part = PartialFile::beside(target)?;
         let mut reader = WavReader::open(source)?;
         let total = reader.frames().max(1);
         let mut sink = WavSink {
-            writer: WavWriter::create(&part, SAMPLE_RATE)?,
+            writer: WavWriter::create(part.path(), SAMPLE_RATE)?,
             error: None,
         };
         let mut gate = SpectralGate::new(&profile.floor(), strength);
@@ -442,15 +441,13 @@ impl VoiceCleaner {
         }
         gate.finish(|out| clipra_audio::SampleSink::write(&mut sink, out));
         if let Some(e) = sink.error {
-            std::fs::remove_file(&part).ok();
             return Err(e.into());
         }
         sink.writer.finish()?;
         if stopped() {
-            std::fs::remove_file(&part).ok();
             return Ok(false);
         }
-        std::fs::rename(&part, target)?;
+        part.keep()?;
         Ok(true)
     }
 
@@ -469,10 +466,10 @@ impl VoiceCleaner {
 
 /// The cleaned sound with `noisy_share` of the recorded one mixed back in.
 fn mix(recorded: &Path, cleaned: &Path, noisy_share: f32, target: &Path) -> Result<(), VoiceError> {
-    let part = with_suffix(target, ".part");
+    let part = PartialFile::beside(target)?;
     let mut noisy = WavReader::open(recorded)?;
     let mut clean = WavReader::open(cleaned)?;
-    let mut out = WavWriter::create(&part, SAMPLE_RATE)?;
+    let mut out = WavWriter::create(part.path(), SAMPLE_RATE)?;
     let mut a = vec![0f32; BLOCK];
     let mut b = vec![0f32; BLOCK];
     while let Some(n) = noisy.read(&mut a) {
@@ -490,6 +487,6 @@ fn mix(recorded: &Path, cleaned: &Path, noisy_share: f32, target: &Path) -> Resu
         out.write_samples(&a[..n])?;
     }
     out.finish()?;
-    std::fs::rename(&part, target)?;
+    part.keep()?;
     Ok(())
 }
