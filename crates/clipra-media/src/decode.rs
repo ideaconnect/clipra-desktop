@@ -911,6 +911,12 @@ mod tests {
         let (mut decoder, packets) = av1_as_on_the_gpu(120..121);
         let shown = numbers(&mut decoder, &packets);
         assert!(shown.iter().all(|&number| number < 120), "{shown:?}");
+
+        // In software nothing is left out.
+        let (mut decoder, packets) = av1_as_on_the_gpu(120..121);
+        decoder.as_on_gpu = false;
+        numbers(&mut decoder, &packets);
+        assert!(!decoder.until_key);
     }
 
     /// What is left out counts as refused, or a file of damage would be read to its end.
