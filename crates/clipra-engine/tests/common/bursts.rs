@@ -7,6 +7,8 @@ pub const GAP_MS: [f64; 5] = [0.0, 500.0, 1_500.0, 2_000.0, 2_500.0];
 
 /// When the bursts of `tests/media/bursts-still.mov` start in its first 1.4 s, in ms. All of its
 /// packets have the time 0 (#334).
+// The proxy's tests don't use it.
+#[allow(dead_code)]
 pub const STILL_MS: [f64; 3] = [0.0, 500.0, 1_000.0];
 
 /// When each burst in `heard`, one side at 48 kHz, starts, in ms.
