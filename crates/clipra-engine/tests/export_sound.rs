@@ -114,7 +114,9 @@ fn read_wav(path: &Path) -> Wav {
     assert_eq!(u32_at(40) as usize, bytes.len() - 44, "the data's length");
     let side = |at: usize| {
         bytes[44..]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|f| f64::from(i16::from_le_bytes([f[at], f[at + 1]])) / 32767.0)
             .collect()
     };

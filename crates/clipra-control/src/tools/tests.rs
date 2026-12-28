@@ -121,11 +121,16 @@ impl Drop for Agent {
 /// A golden test's media, as an absolute path (not canonicalized: Windows would make it a
 /// verbatim path).
 fn golden(name: &str) -> String {
+    test_file("golden", name)
+}
+
+/// As [`golden`], from any folder of `tests/`.
+fn test_file(folder: &str, name: &str) -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("tests")
-        .join("golden")
+        .join(folder)
         .join(name)
         .to_string_lossy()
         .into_owned()
@@ -824,10 +829,9 @@ fn export_starts_from_the_export_defaults_on_a_never_exported_project() {
 #[test]
 fn a_project_that_is_only_sound_exports_as_a_wav_without_a_gpu() {
     let agent = Agent::new("export-sound");
-    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/tone-late.mp4");
     let created = agent.ok(
         "create_project",
-        json!({"name": "Tone", "files": [media.to_string_lossy()]}),
+        json!({"name": "Tone", "files": [test_file("media", "tone-late.mp4")]}),
     );
     let video = created["imported"][0]["clip_id"].as_str().unwrap();
     agent.ok("detach_audio", json!({"clip_id": video}));
