@@ -4,7 +4,7 @@
 //! (docs/architecture.md, section 7).
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
@@ -62,7 +62,7 @@ impl AudioSource {
         std::thread::Builder::new()
             .name("audio source".into())
             .spawn(move || {
-                if let Err(e) = decode(demuxer, stream, start_us, &tx) {
+                if let Err(e) = decode(&path, demuxer, stream, start_us, &tx) {
                     log::warn!("audio source {}: {e}", path.display());
                 }
             })
@@ -262,12 +262,13 @@ impl RampSound {
 
 /// Sends the sound of `stream` from `start_us` on: the first sample sent is the one heard there.
 fn decode(
+    path: &Path,
     demuxer: Demuxer,
     stream: usize,
     start_us: i64,
     tx: &SyncSender<AudioChunk>,
 ) -> Result<(), MediaError> {
-    for chunk in SoundReader::new(demuxer, stream, start_us, None)? {
+    for chunk in SoundReader::new(path, demuxer, stream, start_us, None)? {
         if tx.send(chunk?).is_err() {
             break;
         }

@@ -37,7 +37,7 @@ use crate::proxy::{PROXY_SHORT_SIDE, proxy_size};
 use crate::render::project_render::MediaResolver;
 use crate::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use crate::resolver::DesktopResolver;
-use crate::sound_reader::SoundReader;
+use crate::sound_reader::{Gaps, SoundReader};
 use crate::source::{GpuFrameRef, VideoSource};
 use crate::timeline_compositor::TimelineCompositor;
 use crate::video_import::FrameImporter;
@@ -279,7 +279,8 @@ fn write_reversed(
     let rate = SAMPLE_RATE as f64;
     let frame_bytes = CHANNELS * 2;
     let mut pcm = BufWriter::with_capacity(BUFFER, File::create(forward)?);
-    let mut first_us: Option<i64> = None;
+    // Where the first sound is, and the gaps from there on.
+    let mut heard: Option<(i64, Gaps)> = None;
     let mut frames = 0usize;
     let mut bytes = Vec::new();
     // Trimmed here, to the frames inside the stretch: it is their last one that comes first.
@@ -296,8 +297,11 @@ fn write_reversed(
         if last <= first {
             continue;
         }
-        if first_us.is_none() {
-            first_us = Some(chunk.pts_us + first as i64 * 1_000_000 / SAMPLE_RATE as i64);
+        let at_us = chunk.pts_us + first as i64 * 1_000_000 / SAMPLE_RATE as i64;
+        let (_, gaps) = heard.get_or_insert_with(|| (at_us, Gaps::new(at_us)));
+        for silent in gaps.silence_before(at_us, last - first) {
+            silence(&mut pcm, silent.frames() * frame_bytes)?;
+            frames += silent.frames();
         }
         bytes.clear();
         for &sample in &chunk.samples[first * CHANNELS..last * CHANNELS] {
@@ -309,7 +313,7 @@ fn write_reversed(
     pcm.flush()?;
     drop(pcm);
     let frames_in = |us: i64| (us as f64 * rate / 1e6).round().max(0.0) as usize;
-    let head = first_us.map_or(0, |first| frames_in(first - from_us));
+    let head = heard.map_or(0, |(first_us, _)| frames_in(first_us - from_us));
     let tail = frames_in(to_us - from_us).saturating_sub(head + frames);
     let mut input = File::open(forward)?;
     let mut output = BufWriter::with_capacity(BUFFER, File::create(part)?);
@@ -784,6 +788,36 @@ fn write_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::tests::{assert_same_end, media, speech};
+
+    /// The left side of the first `to_us` of `source`'s sound, reversed and turned round again.
+    fn turned_back(source: &Path, to_us: i64) -> Vec<f32> {
+        let dir = std::env::temp_dir().join(format!("clipra-back-{}", crate::library::new_id()));
+        let out = dir.join("reversed.wav");
+        assert!(reverse_sound(source, 0, to_us, &out).unwrap());
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        let frames = bytes[44..].as_chunks::<4>().0.iter().rev();
+        frames
+            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0)
+            .collect()
+    }
+
+    /// A gap in the sound is there reversed too (#307).
+    #[test]
+    fn a_reversed_sound_keeps_its_gap() {
+        let heard = turned_back(&media("bursts-gap.mp4"), 2_900_000);
+        assert_bursts("reversed", &heard, &GAP_MS);
+    }
+
+    #[test]
+    fn a_damaged_sound_is_reversed_to_its_end() {
+        let (whole, damaged) = speech();
+        let heard = turned_back(&damaged, 10_000_000);
+        assert_same_end("reversed", &heard, &turned_back(&whole, 10_000_000));
+        std::fs::remove_file(damaged).ok();
+    }
 
     #[test]
     fn a_reversed_sound_is_named_after_its_cleaned_voice_or_its_media() {

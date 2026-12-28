@@ -323,7 +323,8 @@ impl SoundAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound_reader::tests::{assert_late, assert_whole, media};
+    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::tests::{assert_late, assert_same_end, assert_whole, media};
 
     /// What the detectors and the loudness meter get of the media at `path`, as mono.
     fn heard(path: &Path, from_us: i64, to_us: Option<i64>) -> Vec<f32> {
@@ -339,6 +340,21 @@ mod tests {
             let heard = heard(&media("tone-late.mp4"), from_us, None);
             assert_late("the analysis", &heard, from_us);
         }
+    }
+
+    /// After a gap in the sound too (#307).
+    #[test]
+    fn what_follows_a_gap_is_analysed_where_it_is() {
+        let heard = heard(&media("bursts-gap.mp4"), 0, None);
+        assert_bursts("the analysis", &heard, &GAP_MS);
+    }
+
+    #[test]
+    fn a_damaged_sound_is_analysed_to_its_end() {
+        let (whole, damaged) = crate::sound_reader::tests::speech();
+        let heard_of = |file| heard(file, 0, None);
+        assert_same_end("the analysis", &heard_of(&damaged), &heard_of(&whole));
+        std::fs::remove_file(damaged).ok();
     }
 
     #[test]

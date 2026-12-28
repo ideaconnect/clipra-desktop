@@ -1,12 +1,13 @@
 //! Where a file's sound is in its media: one reader for all that listen to it (#290, #303). The
-//! mixer, Auto captions, waveforms, speech, beats and loudness read through [`SoundReader`], so
-//! each finds a sound where it is heard.
+//! mixer, Auto captions, waveforms, speech, beats, loudness and voice cleanup read through
+//! [`SoundReader`], so each finds a sound where it is heard, after a gap or a damaged packet too
+//! (#307).
 //!
 //! Two take only a part of it: a proxy (`proxy`) reads its picture and its sound from one
-//! demuxer and follows [`LateStart`]; a reversed sound (`reversed`) trims what
-//! [`SoundReader::decoded`] gives by its own rules.
+//! demuxer and follows [`Gaps`] and [`Damage`]; a reversed sound (`reversed`) trims what
+//! [`SoundReader::decoded`] gives by its own rules and follows [`Gaps`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clipra_media::{
     AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind,
@@ -24,15 +25,24 @@ const PREROLL_US: i64 = 200_000;
 /// so there one chunk can seem to begin up to 1 ms after the one before it ended.
 const ON_TIME_US: i64 = 1_000;
 
+/// How far a sound may fall behind its file's times before silence makes it good. A phone was seen
+/// to write times up to 31 ms off, and silence at each of those would click. From 45 ms on, a sound
+/// is noticed to be early (ITU-R BT.1359).
+const GAP_US: i64 = 40_000;
+
 /// A file's sound from a moment of its media on, decoded as it is read: the first sample given
-/// is the one heard there. Ends at the first error.
+/// is the one heard there. What is missing or damaged is silent, and what follows it is heard at
+/// its time.
 pub(crate) struct SoundReader {
     demuxer: Demuxer,
     decoder: AudioDecoder,
     stream: usize,
     from_us: i64,
     to_us: Option<i64>,
-    start: LateStart,
+    gaps: Gaps,
+    damage: Damage,
+    /// Whether the decoder has given any sound.
+    heard: bool,
     /// The silence still to give before `waiting`.
     silence: Silence,
     waiting: Option<AudioChunk>,
@@ -51,11 +61,12 @@ impl SoundReader {
         let Some(stream) = demuxer.best_stream(StreamKind::Audio) else {
             return Ok(None);
         };
-        Self::new(demuxer, stream, from_us, to_us).map(Some)
+        Self::new(path, demuxer, stream, from_us, to_us).map(Some)
     }
 
-    /// The sound of `stream` of an open file.
+    /// The sound of `stream` of the file at `path`, open already.
     pub(crate) fn new(
+        path: &Path,
         mut demuxer: Demuxer,
         stream: usize,
         from_us: i64,
@@ -71,7 +82,9 @@ impl SoundReader {
             stream,
             from_us,
             to_us,
-            start: LateStart::new(from_us),
+            gaps: Gaps::new(from_us),
+            damage: Damage::new(path),
+            heard: false,
             silence: Silence::default(),
             waiting: None,
             ended: false,
@@ -79,34 +92,37 @@ impl SoundReader {
     }
 
     /// The next chunk as the decoder gives it, from before the start on and past the end; `None`
-    /// at the end of the file.
+    /// at the end of the file. Damaged packets are passed over, but a sound of which nothing can
+    /// be decoded ends with their error.
     pub(crate) fn decoded(&mut self) -> Result<Option<AudioChunk>, MediaError> {
         loop {
             match self.decoder.receive() {
-                Ok(Some(chunk)) => return Ok(Some(chunk)),
+                Ok(Some(chunk)) => {
+                    self.heard = true;
+                    return Ok(Some(chunk));
+                }
                 Ok(None) => self.feed()?,
-                Err(MediaError::Eof) => return Ok(None),
-                Err(e) => return Err(e),
+                Err(MediaError::Eof) => {
+                    let error = self.damage.first.take().filter(|_| !self.heard);
+                    return error.map_or(Ok(None), Err);
+                }
+                Err(e) => self.damage.pass_over(e),
             }
         }
     }
 
-    /// Gives the decoder the next packet of the sound.
+    /// Gives the decoder the next packet of the sound, or tells it that there are no more.
     fn feed(&mut self) -> Result<(), MediaError> {
-        while let Some(packet) = self.demuxer.read()? {
-            if packet.stream_index() != self.stream {
-                continue;
+        let packet = loop {
+            match self.demuxer.read()? {
+                Some(packet) if packet.stream_index() != self.stream => {}
+                packet => break packet,
             }
-            let at_us = self.demuxer.packet_time_us(&packet);
-            let sent = self.decoder.send(Some(&packet));
-            // A damaged packet before the start is none of this sound.
-            return if at_us.is_none_or(|us| us >= self.from_us) {
-                sent
-            } else {
-                Ok(())
-            };
+        };
+        if let Err(e) = self.decoder.send(packet.as_ref()) {
+            self.damage.pass_over(e);
         }
-        self.decoder.send(None)
+        Ok(())
     }
 
     fn read(&mut self) -> Result<Option<AudioChunk>, MediaError> {
@@ -134,7 +150,7 @@ impl SoundReader {
                 chunk.samples.drain(..skip.min(chunk.samples.len()));
                 chunk.pts_us = self.from_us;
             }
-            self.silence = self.start.silence_before(chunk.pts_us);
+            self.silence = self.gaps.silence_before(chunk.pts_us, chunk.frames());
             let Some(silent) = self.silence.next() else {
                 return Ok(Some(chunk));
             };
@@ -158,30 +174,59 @@ impl Iterator for SoundReader {
     }
 }
 
-/// Tells how much silence goes before the first chunk of a sound: a file's sound can start later
-/// than its picture, and is then heard later as well.
-pub(crate) struct LateStart {
-    from_us: i64,
-    started: bool,
+/// The packets of a file's sound that can't be decoded. Each is passed over, whether the decoder
+/// refuses it at once or tells of it a packet later (FLAC), and the first goes to the log.
+pub(crate) struct Damage {
+    file: PathBuf,
+    first: Option<MediaError>,
 }
 
-impl LateStart {
-    /// For a sound that is read from `from_us` of its media on.
-    pub(crate) fn new(from_us: i64) -> Self {
+impl Damage {
+    pub(crate) fn new(file: &Path) -> Self {
         Self {
-            from_us,
-            started: false,
+            file: file.to_path_buf(),
+            first: None,
         }
     }
 
-    /// The silence before the chunk at `pts_us`; none but before the first.
-    pub(crate) fn silence_before(&mut self, pts_us: i64) -> Silence {
-        let first = !std::mem::replace(&mut self.started, true);
-        if first && pts_us > self.from_us + ON_TIME_US {
-            Silence::between(self.from_us, pts_us)
+    pub(crate) fn pass_over(&mut self, error: MediaError) {
+        if self.first.is_none() {
+            let file = self.file.display();
+            log::warn!("{file}: a part of the sound is damaged and left out: {error}");
+            self.first = Some(error);
+        }
+    }
+}
+
+/// Tells how much silence goes before each chunk of a sound, so that it is heard at its time: a
+/// file's sound can start later than its picture, and packets can be missing or damaged.
+///
+/// A chunk's time is held against all that was given before it, not against the end of the chunk
+/// before: in times that wobble, each step forward would be made good and none taken back.
+pub(crate) struct Gaps {
+    from_us: i64,
+    /// The frames given since then, silence too. The length of a chunk in microseconds is cut off,
+    /// which adds up to 56 ms in an hour.
+    given: i64,
+}
+
+impl Gaps {
+    /// For a sound that is read from `from_us` of its media on.
+    pub(crate) fn new(from_us: i64) -> Self {
+        Self { from_us, given: 0 }
+    }
+
+    /// The silence before the next chunk, of `frames` at `pts_us`.
+    pub(crate) fn silence_before(&mut self, pts_us: i64, frames: usize) -> Silence {
+        let until_us = self.from_us + self.given * 1_000_000 / RATE;
+        let most_us = if self.given == 0 { ON_TIME_US } else { GAP_US };
+        let silence = if pts_us > until_us + most_us {
+            Silence::between(until_us, pts_us)
         } else {
             Silence::default()
-        }
+        };
+        self.given += silence.frames + frames as i64;
+        silence
     }
 }
 
@@ -222,6 +267,10 @@ impl Iterator for Silence {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/bursts.rs"]
+pub(crate) mod bursts;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -253,6 +302,41 @@ pub(crate) mod tests {
         assert_eq!(quiet, None, "{who}: a quiet 5 ms, counted from the start");
     }
 
+    /// `source` with `count` bytes from `at` on overwritten, in a file of its own.
+    pub(crate) fn overwritten(source: &Path, at: usize, count: usize) -> PathBuf {
+        let mut bytes = std::fs::read(source).unwrap();
+        for (i, byte) in bytes[at..at + count].iter_mut().enumerate() {
+            *byte = (i * 37 + 11) as u8;
+        }
+        let name = source.file_name().unwrap().to_string_lossy();
+        let file = format!("clipra-damaged-{}-{name}", crate::library::new_id());
+        let file = std::env::temp_dir().join(file);
+        std::fs::write(&file, bytes).unwrap();
+        file
+    }
+
+    /// 10 s of speech as FLAC, whose decoder tells of a damaged packet when it is asked for the
+    /// sound, not when it gets the packet; and a copy with such packets in its middle.
+    pub(crate) fn speech() -> (PathBuf, PathBuf) {
+        let whole = media("../golden/voice/speech.flac");
+        let middle = std::fs::metadata(&whole).unwrap().len() as usize / 2;
+        let damaged = overwritten(&whole, middle, 600);
+        (whole, damaged)
+    }
+
+    /// Asserts that `heard`, what `who` reads of a damaged file, ends as the `whole` one does and
+    /// when it does: the last second is the same, a frame earlier or later at most.
+    pub(crate) fn assert_same_end(who: &str, heard: &[f32], whole: &[f32]) {
+        let (frames, of) = (heard.len(), whole.len());
+        assert!(frames.abs_diff(of) <= 1, "{who}: {frames} frames, not {of}");
+        let last = of - 48_000;
+        let same = (last - 1..=last + 1).any(|from| {
+            let mut pairs = heard[from..].iter().zip(&whole[last..]);
+            pairs.all(|(a, b)| (a - b).abs() < 1e-3)
+        });
+        assert!(same, "{who}: another sound in the last second");
+    }
+
     #[test]
     fn silence_comes_in_pieces_and_fills_the_gap() {
         let pieces: Vec<_> = Silence::between(500_000, 3_000_000)
@@ -276,14 +360,65 @@ pub(crate) mod tests {
         assert!(sound.samples.iter().any(|s| *s != 0.0));
     }
 
-    /// Only the first chunk can be late: a gap between two is not filled (#307).
+    /// How long a chunk of AAC is, in ms.
+    const CHUNK_MS: f64 = 1_024.0 / 48.0;
+
+    /// The silences, in ms, before chunks of AAC that start at `times_ms`.
+    fn silences_ms(times_ms: impl Iterator<Item = f64>) -> Vec<i64> {
+        let mut gaps = Gaps::new(0);
+        times_ms
+            .map(|ms| gaps.silence_before((ms * 1e3) as i64, 1_024).frames / 48)
+            .filter(|ms| *ms > 0)
+            .collect()
+    }
+
     #[test]
-    fn only_the_first_chunk_has_silence_before_it() {
-        let mut start = LateStart::new(0);
-        assert_eq!(
-            start.silence_before(300_000).next().unwrap().frames(),
-            14_400
+    fn the_first_chunk_is_late_from_1_ms_on_and_the_others_from_40() {
+        let second = CHUNK_MS;
+        assert!(silences_ms([0.9, second].into_iter()).is_empty());
+        assert_eq!(silences_ms([2.0, 2.0 + second].into_iter()), [2]);
+        assert!(silences_ms([0.0, second + 39.0].into_iter()).is_empty());
+        assert_eq!(silences_ms([0.0, second + 41.0].into_iter()), [41]);
+    }
+
+    /// Lengths cut off to whole microseconds would be 56 ms short by the end.
+    #[test]
+    fn an_hour_without_a_gap_gets_no_silence() {
+        let times = (0..168_750).map(|n| f64::from(n) * CHUNK_MS);
+        assert!(silences_ms(times).is_empty());
+    }
+
+    /// As a phone wrote them: 10 ms late, and now and then 20.6 ms more.
+    #[test]
+    fn times_that_wobble_get_no_silence() {
+        let late = |n: i32| match n {
+            0 => 0.0,
+            n if n % 11 == 5 => 30.6,
+            _ => 10.0,
+        };
+        let times = (0..2_000).map(|n| f64::from(n) * CHUNK_MS + late(n));
+        assert!(silences_ms(times).is_empty());
+    }
+
+    /// One lost packet is shorter than the limit, but the next one is not forgotten.
+    #[test]
+    fn single_lost_packets_add_up() {
+        let kept = (0..1_200).filter(|n| n % 12 != 5);
+        let silent: i64 = silences_ms(kept.map(|n| f64::from(n) * CHUNK_MS))
+            .iter()
+            .sum();
+        let lost = (100.0 * CHUNK_MS) as i64;
+        assert!(
+            (lost - 45..=lost).contains(&silent),
+            "{silent} ms of silence for {lost}"
         );
-        assert!(start.silence_before(900_000).next().is_none());
+    }
+
+    /// The silence before one stands for the others too: the sound is not later each time.
+    #[test]
+    fn chunks_with_a_late_time_are_made_good_once() {
+        let late = |n: i32| if n % 100 == 50 { 60.0 } else { 0.0 };
+        let times = (0..1_000).map(|n| f64::from(n) * CHUNK_MS + late(n));
+        assert_eq!(silences_ms(times), [60]);
     }
 }
