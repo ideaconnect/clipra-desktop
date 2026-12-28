@@ -1,13 +1,17 @@
 //! A video source seeks and hands out the frame due at a time.
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clipra_engine::FrameImporter;
+use clipra_engine::render::{RenderClip, RenderLayer, RenderSource};
 use clipra_engine::source::VideoSource;
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
+use common::{Offscreen, gpu, timeline};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -109,4 +113,70 @@ fn every_seek_lands_on_the_frame_due() {
             );
         }
     }
+}
+
+/// `field-pictures.mp4` stores each picture as two fields in packets of their own, as AVCHD cameras
+/// do (#328; `scripts/goldens/field_pictures.py` makes it): 26 pictures, 25 a second. Picture n is
+/// one grey, luma 20 + 8n.
+#[test]
+fn a_jump_shows_both_fields_of_the_picture_due() {
+    const PICTURE_US: i64 = 40_000;
+    const LENGTH_US: i64 = 26 * PICTURE_US;
+    let Some(gpu) = gpu() else { return };
+    let video = RenderSource::Video {
+        path: media("field-pictures.mp4"),
+        in_point_us: 0,
+        duration_us: LENGTH_US,
+        has_audio: false,
+    };
+    let clip = RenderClip::new("fields", 0, LENGTH_US, video);
+    let timeline = timeline(16, 32, LENGTH_US, vec![RenderLayer::new(vec![clip])]);
+    let mut wrong = Vec::new();
+    // At both ends and in the middle of each field.
+    for offset_us in [0, 10_000, 19_990, 20_000, 30_000, 39_990] {
+        // The first one opens the file there and each of the others is earlier, so all are jumps.
+        let mut offscreen = Offscreen::new(gpu);
+        for picture in (0..25).rev() {
+            let image = offscreen.render(&timeline, picture * PICTURE_US + offset_us);
+            let grey = (4 + 8 * picture as i32) * 255 / 219;
+            // A row of the top field and one of the bottom field.
+            let rows = [16, 17].map(|row| image.rgb(8, row)[1]);
+            if rows.iter().any(|row| (row - grey).abs() > 3) {
+                wrong.push(format!(
+                    "picture {picture} + {offset_us} us: {rows:?}, not {grey}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// On the way to a jump's picture, those before it that no other refers to are not decoded: 6 of
+/// the 57 before 958 ms in `frame-numbers.mp4`, which has a key frame at 0 and B-frames.
+#[test]
+fn a_jump_leaves_out_pictures_that_no_other_needs() {
+    let Some(gpu) = gpu() else { return };
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        958_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(958_000, Duration::from_secs(30)));
+    let shown = source.frame_at(958_000).and_then(|f| f.pts_us);
+    assert_eq!(shown, Some(950_000));
+    // Until it has decoded as far ahead as it does.
+    let mut decoded = source.decoded_frames();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let now = source.decoded_frames();
+        if now == decoded {
+            break;
+        }
+        decoded = now;
+    }
+    // 61 with every picture decoded.
+    assert!(decoded <= 57, "decoded {decoded}");
 }
