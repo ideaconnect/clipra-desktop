@@ -20,6 +20,6 @@ pub use live_edits::{LiveColor, LiveEdits};
 pub use media::{CameraMotion, CutoutMasks, MASK_SIZE};
 pub use project_render::{MediaResolver, ProjectRender, built_in_lut};
 pub use timeline::{
-    Picture, Region, RenderClip, RenderCutout, RenderDuck, RenderLayer, RenderSource,
+    LayerDraw, Picture, Region, RenderClip, RenderCutout, RenderDuck, RenderLayer, RenderSource,
     RenderTimeline, RenderTransition,
 };

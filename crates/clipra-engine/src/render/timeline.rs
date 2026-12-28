@@ -40,7 +40,7 @@ pub struct RenderTimeline {
 }
 
 /// A hidden layer draws nothing; a muted layer adds nothing to the sound. `transitions` join
-/// neighbouring clips across their cuts.
+/// neighbouring clips of the project across their cuts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderLayer {
     pub clips: Vec<RenderClip>,
@@ -57,9 +57,59 @@ impl RenderLayer {
             ..Self::default()
         }
     }
+
+    /// What the layer draws at `time_us`, in order: the clips on screen, or, while a transition
+    /// plays, the transition in place of every piece of its two clips. Each side is its clip's
+    /// piece for that time: the first before the clip starts, the last once it has ended. The
+    /// frame plan and the video lookups both go by it.
+    pub fn drawn_at(&self, time_us: i64) -> Vec<LayerDraw<'_>> {
+        let side = |clip_id: &str| {
+            let mut pieces = self.clips.iter().filter(|c| c.clip_id == clip_id);
+            let first = pieces.clone().next();
+            pieces.rfind(|c| c.start_us <= time_us).or(first)
+        };
+        let joined = self
+            .transitions
+            .iter()
+            .find(|t| t.is_active_at(time_us))
+            .and_then(|t| Some((t, side(&t.from_clip_id)?, side(&t.to_clip_id)?)));
+        let mut placed = false;
+        let mut draws = Vec::new();
+        for clip in &self.clips {
+            match joined {
+                Some((transition, from, to))
+                    if clip.clip_id == from.clip_id || clip.clip_id == to.clip_id =>
+                {
+                    if !placed {
+                        draws.push(LayerDraw::Joined {
+                            transition,
+                            from,
+                            to,
+                        });
+                        placed = true;
+                    }
+                }
+                _ if clip.is_active_at(time_us) => draws.push(LayerDraw::Alone(clip)),
+                _ => {}
+            }
+        }
+        draws
+    }
 }
 
-/// A transition from clip `from_clip_id` to `to_clip_id` over `start_us` to `start_us` +
+/// One thing a layer draws at a time ([`RenderLayer::drawn_at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayerDraw<'a> {
+    Alone(&'a RenderClip),
+    /// `transition` joining its two sides, `from` going out and `to` coming in.
+    Joined {
+        transition: &'a RenderTransition,
+        from: &'a RenderClip,
+        to: &'a RenderClip,
+    },
+}
+
+/// A transition from the project's clip `from_clip_id` to `to_clip_id` over `start_us` to `start_us` +
 /// `duration_us`: the outgoing clip plays on past its end and the incoming one starts early.
 /// `region` (fractions of the frame, from the top-left) keeps it to part of the frame; `None` is
 /// the whole frame.
@@ -114,6 +164,10 @@ impl RenderTransition {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderClip {
     pub id: String,
+    /// The project's clip this is, or is a piece of: its own id, but for a caption's words and
+    /// an animating text's frames, which have ids of their own. Transitions and gestures name
+    /// clips by it.
+    pub clip_id: String,
     pub start_us: i64,
     pub duration_us: i64,
     pub source: RenderSource,
@@ -182,8 +236,10 @@ impl RenderClip {
     ) -> Self {
         let speed = Speed::default();
         let source_span_us = round_to_long(duration_us as f64 * speed.rate);
+        let id = id.into();
         Self {
-            id: id.into(),
+            clip_id: id.clone(),
+            id,
             start_us,
             duration_us,
             source,

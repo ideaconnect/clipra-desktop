@@ -328,7 +328,7 @@ fn first_shown_us(timeline: &RenderTimeline, clip: &RenderClip) -> i64 {
         .layers
         .iter()
         .flat_map(|l| &l.transitions)
-        .filter(|t| t.to_clip_id == clip.id)
+        .filter(|t| t.to_clip_id == clip.clip_id)
         .map(|t| t.start_us)
         .fold(clip.start_us, i64::min)
 }

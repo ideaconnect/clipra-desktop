@@ -10,11 +10,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use clipra_engine::cache::MediaCache;
+use clipra_engine::import::file_uri;
 use clipra_engine::read_rgba;
-use clipra_engine::render::{ProjectRender, RenderClip, RenderLayer, RenderTimeline};
+use clipra_engine::render::{Picture, ProjectRender, RenderClip, RenderLayer, RenderTimeline};
 use clipra_engine::resolver::{DesktopResolver, Purpose};
-use clipra_model::animations::Animations;
-use clipra_model::{Animation, Clip, ClipType, Project, TextColors, TextSpec, Transform};
+use clipra_model::animations::{Animations, TextMotion};
+use clipra_model::{
+    Animation, Clip, ClipType, Easing, MediaAsset, MediaKind, MediaRef, Project, TextColors,
+    TextSpec, Transform, Transition,
+};
 use clipra_text::TextRenderer;
 use common::*;
 
@@ -108,12 +112,24 @@ fn drawn(
     time: i64,
 ) -> Image {
     let motion = Animations::text_motion(Some(animation), time, DURATION);
+    card_picture(gpu, renderer, spec, motion.as_ref(), 540, 960)
+}
+
+/// The card at `motion` as the text renderer draws it on its own.
+fn card_picture(
+    gpu: &Gpu,
+    renderer: &mut TextRenderer,
+    spec: &TextSpec,
+    motion: Option<&TextMotion>,
+    width: u32,
+    height: u32,
+) -> Image {
     let texture = renderer
-        .render_text(spec, true, 540, 960, motion.as_ref())
+        .render_text(spec, true, width, height, motion)
         .expect("the text is drawn");
     Image {
-        width: 540,
-        height: 960,
+        width,
+        height,
         data: read_rgba(&gpu.shared, &texture),
     }
 }
@@ -267,4 +283,124 @@ fn every_text_animation_is_drawn_as_its_renderer_draws_it() {
         }
     }
     std::fs::remove_dir_all(&scratch).ok();
+}
+
+/// `first`, a 3 s card of `spec` with `animation` and `last`, 3 s each, with a linear 0.8 s
+/// dissolve on both cuts, as an export makes them at 30 fps and the photos' size.
+fn card_between_photos(
+    spec: &TextSpec,
+    animation: &Animation,
+    [first, last]: [&Image; 2],
+    scratch: &Path,
+) -> RenderTimeline {
+    let mut project = Project::new("titles", "Titles");
+    for (id, image) in [("first", first), ("last", last)] {
+        let Picture::Photo { path, .. } = photo(image) else {
+            unreachable!("a photo")
+        };
+        let asset = MediaAsset::new(id, file_uri(&path), MediaKind::Photo);
+        project.media.push(asset);
+    }
+    let photo_clip = |id: &str, media: &str, start: i64| Clip {
+        source: Some(MediaRef::new(media, 0, 0)),
+        ..Clip::new(id, ClipType::Photo, start, 3_000_000)
+    };
+    let mut card = Clip::new("card", ClipType::TextCard, 3_000_000, 3_000_000);
+    card.text = Some(spec.clone());
+    card.animation = Some(animation.clone());
+    let clips = [
+        photo_clip("a", "first", 0),
+        card,
+        photo_clip("c", "last", 6_000_000),
+    ];
+    project.layers[0].clips.extend(clips.map(Arc::new));
+    let layer = project.layers[0].id.clone();
+    project.transitions = [3_000_000, 6_000_000]
+        .map(|cut| Transition {
+            duration_us: 800_000,
+            easing: Easing::Linear,
+            ..Transition::new(format!("at{cut}"), layer.clone(), cut, "dissolve")
+        })
+        .into();
+    let resolver = DesktopResolver::new(
+        MediaCache::new(scratch.join("cache")),
+        scratch.join("luts"),
+        Purpose::Export,
+    );
+    let (width, height) = (first.width as i32, first.height as i32);
+    ProjectRender::timeline_with(&project, &resolver, width, height, 30)
+}
+
+/// `from * (1 - progress) + to * progress` in every channel.
+fn dissolved(from: &Image, to: &Image, progress: f32) -> Image {
+    let mix = |(&a, &b): (&u8, &u8)| {
+        (f32::from(a) * (1.0 - progress) + f32::from(b) * progress).round() as u8
+    };
+    Image {
+        width: from.width,
+        height: from.height,
+        data: from.data.iter().zip(&to.data).map(mix).collect(),
+    }
+}
+
+/// An animating text card between two photos (#319, mobile `TextTransitionRenderTest`): every
+/// frame of each dissolve, drawn in order by one compositor as playback and export draw them, is
+/// the dissolve between the photo and the card as the text renderer draws it at that moment. The
+/// expected frame is mixed on the CPU, not by the compositor under test.
+#[test]
+fn an_animating_card_dissolves_as_the_text_renderer_draws_it() {
+    let Some(gpu) = gpu() else { return };
+    let mut offscreen = Offscreen::new(gpu);
+    let mut renderer = TextRenderer::new(&gpu.shared).expect("a text renderer");
+    let spec = words();
+    let (width, height) = (270, 480);
+    let first = scenes::sunset(width, height);
+    let last = scenes::tram(width, height);
+    // A way out shorter than the second half of a dissolve, and an In of the whole card.
+    let animations = [
+        Animation {
+            enter: Some("typewriter".into()),
+            exit: Some("pop".into()),
+            exit_us: Some(100_000),
+            ..Animation::default()
+        },
+        Animation {
+            enter: Some("typewriter".into()),
+            enter_us: Some(3_000_000),
+            ..Animation::default()
+        },
+    ];
+    let scratch =
+        std::env::temp_dir().join(format!("clipra-text-transition-{}", std::process::id()));
+    let mut off = Vec::new();
+    for animation in &animations {
+        let timeline = card_between_photos(&spec, animation, [&first, &last], &scratch);
+        // 0.8 s at 30 fps around the cuts at 3 and 6 s: 24 frames each.
+        for k in (78..102).chain(168..192) {
+            let time = k * 1_000_000 / 30;
+            let into = time < 4_500_000;
+            let cut = if into { 3_000_000 } else { 6_000_000 };
+            let progress = (time - (cut - 400_000)) as f32 / 800_000.0;
+            // The card holds its first and last moment outside its clip.
+            let held = (time - 3_000_000).clamp(0, 3_000_000);
+            let motion = Animations::text_motion(Some(animation), held, 3_000_000);
+            let card = card_picture(gpu, &mut renderer, &spec, motion.as_ref(), width, height);
+            let (from, to) = if into {
+                (&first, &card)
+            } else {
+                (&card, &last)
+            };
+            let frame = offscreen.render(&timeline, time);
+            let share = matched(&dissolved(from, to, progress), &frame, 8);
+            // 25, 50 and 75% of each dissolve.
+            if [0.25, 0.5, 0.75].contains(&progress) {
+                println!("{animation:?} at {time}: {share:.4} of pixels match");
+            }
+            if share < 0.999 {
+                off.push(format!("{animation:?} at {time}: {share:.4}"));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&scratch).ok();
+    assert!(off.is_empty(), "frames off:\n{}", off.join("\n"));
 }
