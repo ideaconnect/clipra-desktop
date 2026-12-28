@@ -17,8 +17,11 @@ use clipra_media::{
 
 #[path = "common/bursts.rs"]
 mod bursts;
+#[path = "../../clipra-media/tests/common/damage.rs"]
+mod damage;
 
 use bursts::{GAP_MS, assert_bursts};
+use damage::damaged;
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -221,6 +224,42 @@ fn a_damaged_sound_still_gets_a_proxy() {
     };
     // The last burst can be in the damage.
     assert_bursts("the proxy", &heard(&proxy, 2_400_000), &GAP_MS[..4]);
+    std::fs::remove_file(proxy).ok();
+}
+
+/// A damaged packet of the picture costs its picture and no more (#325). A file of which no
+/// picture can be decoded gets no proxy.
+#[test]
+fn a_damaged_picture_still_gets_a_proxy_of_its_full_length() {
+    let Some((gpu, hw)) = proxy_maker() else {
+        return;
+    };
+    let good = media("../golden/frame-numbers.mp4");
+    let dir = folder();
+    let source = dir.join("damaged.mp4");
+    let out = dir.join("proxy.mp4");
+    let stop = AtomicBool::new(false);
+    std::fs::write(&source, damaged(&good, 60..61)).unwrap();
+    make_proxy(&gpu, hw.as_ref(), &source, &out, 120, &stop).unwrap();
+    assert_eq!(pictures_in(&out), 179);
+    let length_us = Demuxer::open(&out).unwrap().duration_us();
+    assert!((2_950_000..=3_050_000).contains(&length_us), "{length_us}");
+    std::fs::remove_file(&out).unwrap();
+
+    std::fs::write(&source, damaged(&good, 0..180)).unwrap();
+    let error = make_proxy(&gpu, hw.as_ref(), &source, &out, 120, &stop).unwrap_err();
+    assert!(matches!(error, MediaError::Damaged), "{error}");
+    assert_eq!(names(&dir), ["damaged.mp4"]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// AV1 has packets that dav1d takes only once a picture is out, and none is lost (#325).
+#[test]
+fn a_proxy_of_av1_has_every_picture() {
+    let Some(proxy) = small_proxy("av1", &media("frame-numbers-av1.mp4")) else {
+        return;
+    };
+    assert_eq!(pictures_in(&proxy), 180);
     std::fs::remove_file(proxy).ok();
 }
 

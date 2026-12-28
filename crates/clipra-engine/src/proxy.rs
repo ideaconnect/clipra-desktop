@@ -143,27 +143,30 @@ pub fn make_proxy(
         if cancel.load(Ordering::Relaxed) {
             return Err(MediaError::Unsupported("cancelled".into()));
         }
-        if !eof {
-            match demuxer.read()? {
-                Some(p) if p.stream_index() == vs => decoder.send(Some(&p))?,
-                Some(p) if Some(p.stream_index()) == audio_stream => {
-                    if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
-                        encode_sound(dec, Some(&p), enc, &mut gaps, &mut damage)?;
-                        while let Ok(Some(packet)) = enc.receive() {
-                            muxer.write(a_index.unwrap(), packet)?;
+        // A packet is read only once no picture is ready: a full decoder takes none (#325).
+        let frame = match decoder.receive() {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                if !eof {
+                    match demuxer.read()? {
+                        Some(p) if p.stream_index() == vs => decoder.send(Some(&p))?,
+                        Some(p) if Some(p.stream_index()) == audio_stream => {
+                            if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
+                                encode_sound(dec, Some(&p), enc, &mut gaps, &mut damage)?;
+                                while let Ok(Some(packet)) = enc.receive() {
+                                    muxer.write(a_index.unwrap(), packet)?;
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            decoder.send(None)?;
+                            eof = true;
                         }
                     }
                 }
-                Some(_) => {}
-                None => {
-                    decoder.send(None)?;
-                    eof = true;
-                }
+                continue;
             }
-        }
-        let frame = match decoder.receive() {
-            Ok(Some(f)) => f,
-            Ok(None) => continue,
             Err(MediaError::Eof) => break,
             Err(e) => return Err(e),
         };
