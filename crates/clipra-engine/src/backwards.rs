@@ -104,7 +104,7 @@ enum Pass {
 /// Where to start next, when decoding from `from` gave nothing up to the time asked for and the
 /// first picture from there shows at `shows`: twice that far before `from`, by at least 200 ms,
 /// as reading forwards goes back.
-fn further_back(from: i64, shows: i64) -> i64 {
+pub(crate) fn further_back(from: i64, shows: i64) -> i64 {
     (from - (2 * (shows - from)).max(200_000)).max(0)
 }
 
@@ -238,8 +238,9 @@ impl Reader<'_> {
                     // At the end of the file the last frame kept holds.
                     Err(MediaError::Eof) if !frames.is_empty() => return Ok(Pass::Kept(frames)),
                     // No picture came at all: a file can end before the decoder has recovered
-                    // from its last key frame (#327). Go back further here too.
-                    Err(MediaError::Eof) if from > 0 => {
+                    // from its last key frame (#327), or be damaged from here on (#325). Go back
+                    // further here too, as far as it takes: the clip plays that way anyway.
+                    Err(MediaError::Eof | MediaError::Damaged) if from > 0 => {
                         from = further_back(from, target);
                         (eof, key_us) = self.start(from)?;
                         break;

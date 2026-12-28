@@ -746,24 +746,20 @@ fn a_copy_whose_file_went_while_it_was_made_is_made_once_it_is_back() {
     let dir = folder("copy-pulled");
     let (project, copy, copies) = one_reversed_video(gpu, &dir);
     let video = dir.join("video.mp4");
-    // With the first tenth of its media data zeroed, the file opens and, read back to front,
-    // fails only near the end.
-    let mut bytes = std::fs::read(frame_numbers()).unwrap();
-    let kind = bytes.windows(4).position(|w| w == b"mdat").unwrap();
-    let size = u32::from_be_bytes(bytes[kind - 4..kind].try_into().unwrap()) as usize;
-    bytes[kind + 4..][..(size - 8) / 10].fill(0);
-    std::fs::write(&video, bytes).unwrap();
+    std::fs::copy(frame_numbers(), &video).unwrap();
 
+    // The whole folder goes while the copy is made: the file, and where the copy would be kept.
     let mut gone = false;
     ask_for_copy(&copies, &project, &video, || {
         if !gone && copies.making().values().any(|&done| done > 0.0) {
-            std::fs::remove_file(&video).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
             gone = true;
         }
     });
     assert!(gone, "the copy ended before its file could go");
     assert!(!copy.is_file());
 
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(frame_numbers(), &video).unwrap();
     ask_for_copy(&copies, &project, &video, || {});
     assert!(copy.is_file());

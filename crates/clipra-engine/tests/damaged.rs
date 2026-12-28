@@ -1,0 +1,202 @@
+//! A video with damaged packets (#325) shows its pictures around the damage: played on, sought
+//! and reversed. A file that broke off shows its last one.
+//!
+//! The pictures are those of `golden/frame-numbers.mp4`: 180 frames, 60 a second, with a key
+//! frame every second (see `tests/reversed.rs`). `frame-numbers-av1.mp4` holds them as AV1, and
+//! `frame-numbers-slow.mp4` three a second, over a minute. Made with ffmpeg:
+//!
+//! ```text
+//! ffmpeg -i frame-numbers.mp4 -c:v libsvtav1 -crf 20 -preset 6 -svtav1-params keyint=60:scd=0
+//!     -bitexact frame-numbers-av1.mp4
+//! ffmpeg -itsscale 20 -i frame-numbers.mp4 -c:v copy -bitexact frame-numbers-slow.mp4
+//! ```
+
+mod common;
+#[path = "../../clipra-media/tests/common/damage.rs"]
+mod damage;
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clipra_engine::source::{Kept, Playback, VideoSource};
+use clipra_media::MediaError;
+use common::*;
+use damage::damaged;
+
+const WAIT: Duration = Duration::from_secs(30);
+
+fn frame_numbers() -> PathBuf {
+    media("frame-numbers.mp4")
+}
+
+fn av1() -> PathBuf {
+    workspace().join("tests/media/frame-numbers-av1.mp4")
+}
+
+fn slow() -> PathBuf {
+    workspace().join("tests/media/frame-numbers-slow.mp4")
+}
+
+/// `bytes` in a file of this test's own.
+fn file(name: &str, bytes: Vec<u8>) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("damaged");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn open(gpu: &Gpu, path: &Path, playback: Playback, start_us: i64) -> VideoSource {
+    VideoSource::open_as(
+        path.to_path_buf(),
+        playback,
+        start_us,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap()
+}
+
+fn backwards() -> Playback {
+    Playback::Backwards(Kept::for_frame(160))
+}
+
+/// The time of the picture `source` shows at `time_us`.
+fn shown(source: &VideoSource, time_us: i64) -> i64 {
+    let ready = source.wait_for(time_us, WAIT);
+    let error = source.error();
+    assert!(ready, "nothing at {time_us} us, {error:?}");
+    source.frame_at(time_us).unwrap().pts_us.expect("its time")
+}
+
+/// The number of the picture `source` shows at `time_us`, at 60 a second.
+fn picture(source: &VideoSource, time_us: i64) -> i64 {
+    (shown(source, time_us) * 60 + 500_000) / 1_000_000
+}
+
+/// The middle of picture `number`.
+fn time_of(number: i64) -> i64 {
+    number * 1_000_000 / 60 + 8_000
+}
+
+/// Each damaged file: its packet that is overwritten, and the pictures that can show wrong or
+/// not at all for it, up to the next key frame.
+fn cases() -> [(PathBuf, usize, Range<i64>); 6] {
+    [
+        // The first packet, a key frame.
+        (frame_numbers(), 0, 0..60),
+        // A key frame.
+        (frame_numbers(), 60, 60..120),
+        // A picture between, and those before it that refer to it.
+        (frame_numbers(), 90, 85..120),
+        // The last key frame.
+        (frame_numbers(), 120, 120..180),
+        // dav1d leaves out a few pictures after the next key frame too.
+        (av1(), 60, 60..140),
+        (av1(), 120, 120..180),
+    ]
+}
+
+#[test]
+fn the_picture_due_shows_around_a_damaged_packet() {
+    let Some(gpu) = gpu() else { return };
+    for (n, (source, packet, broken)) in cases().into_iter().enumerate() {
+        let bytes = damaged(&source, packet..packet + 1);
+        let path = file(&format!("case-{n}.mp4"), bytes);
+        let numbers: Vec<i64> = (0..180)
+            .step_by(4)
+            .filter(|k| !broken.contains(k))
+            .collect();
+        let assert_due = |how: &str, source: &VideoSource, number: i64| {
+            let got = picture(source, time_of(number));
+            assert_eq!(got, number, "case {n}, {how}");
+        };
+
+        let played = open(gpu, &path, Playback::Forwards, 0);
+        for &number in &numbers {
+            assert_due("played on", &played, number);
+        }
+        for &number in numbers.iter().rev() {
+            played.seek(time_of(number));
+            assert_due("sought", &played, number);
+        }
+        let from_there = open(gpu, &path, Playback::Forwards, time_of(broken.start));
+        for &number in numbers.iter().filter(|&&k| k >= broken.end) {
+            assert_due("a clip from there on", &from_there, number);
+        }
+        let reversed = open(gpu, &path, backwards(), time_of(179));
+        for &number in numbers.iter().rev() {
+            assert_due("reversed", &reversed, number);
+        }
+    }
+}
+
+/// The slow file, 60 s long, all damaged from 20 s on.
+fn half_damaged(name: &str) -> PathBuf {
+    file(name, damaged(&slow(), 60..180))
+}
+
+/// The search for a picture stops 10 s before the time asked for, and another jump starts anew.
+#[test]
+fn a_clip_far_into_the_damage_says_so_and_can_be_sought_back() {
+    let Some(gpu) = gpu() else { return };
+    let path = half_damaged("half.mp4");
+    let source = open(gpu, &path, Playback::Forwards, 55_000_000);
+    assert!(!source.wait_for(55_000_000, WAIT));
+    assert_eq!(source.error(), Some(MediaError::Damaged.to_string()));
+
+    source.seek(10_100_000);
+    assert_eq!(shown(&source, 10_100_000), 10_000_000);
+    assert_eq!(source.error(), None);
+}
+
+/// Reversed, the clip plays towards the good part: it is looked for as far back as it is.
+#[test]
+fn a_reversed_clip_shows_the_last_good_picture_over_the_damage() {
+    let Some(gpu) = gpu() else { return };
+    let path = half_damaged("half-reversed.mp4");
+    let source = open(gpu, &path, backwards(), 55_000_000);
+    assert_eq!(shown(&source, 55_000_000), 19_666_667);
+    assert_eq!(shown(&source, 30_000_000), 19_666_667);
+    assert_eq!(shown(&source, 10_100_000), 10_000_000);
+}
+
+#[test]
+fn a_file_without_a_good_picture_ends_with_an_error() {
+    let Some(gpu) = gpu() else { return };
+    let path = file("all.mp4", damaged(&frame_numbers(), 0..180));
+    for playback in [Playback::Forwards, backwards()] {
+        for start_us in [0, 2_500_000] {
+            let source = open(gpu, &path, playback, start_us);
+            assert!(!source.wait_for(start_us, WAIT));
+            assert_eq!(
+                source.error(),
+                Some(MediaError::Damaged.to_string()),
+                "{playback:?} from {start_us} us"
+            );
+        }
+    }
+}
+
+/// A download that broke off inside a packet: the file says it is 3 s long, and its pictures end
+/// about half way.
+#[test]
+fn a_clip_of_a_file_that_broke_off_shows_its_last_picture() {
+    let Some(gpu) = gpu() else { return };
+    let bytes = std::fs::read(frame_numbers()).unwrap()[..6_700].to_vec();
+    let path = file("broke-off.mp4", bytes);
+    for playback in [Playback::Forwards, backwards()] {
+        let source = open(gpu, &path, playback, 2_999_000);
+        let last = shown(&source, 2_999_000);
+        assert!(
+            (1_300_000..=1_500_000).contains(&last),
+            "{playback:?}: {last} us"
+        );
+        for (time_us, number) in [(1_108_000, 66), (508_000, 30)] {
+            source.seek(time_us);
+            assert_eq!(picture(&source, time_us), number, "{playback:?}");
+        }
+    }
+}

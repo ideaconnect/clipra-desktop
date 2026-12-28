@@ -58,7 +58,9 @@ pub fn failure_of(error: &ExportError) -> Option<Failure> {
             NOT_FOUND => Failure::MissingMedia,
             _ => Failure::Other,
         },
-        ExportError::Media(MediaError::Eof) | ExportError::Gpu(_) => Failure::Other,
+        ExportError::Media(MediaError::Eof | MediaError::Damaged) | ExportError::Gpu(_) => {
+            Failure::Other
+        }
     })
 }
 

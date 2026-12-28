@@ -122,6 +122,18 @@ pub fn choose_decoder(op: Option<u32>, picture: Picture, support: &DecodeSupport
     }
 }
 
+/// How many packets in a row are passed over, without a picture ever, before a stream is given
+/// up: a broken file is not read to its end for each thumbnail.
+const GIVE_UP_AFTER: u32 = 600;
+
+/// Whether FFmpeg's error `code` from a video decoder means a damaged packet, which is passed
+/// over (#325). In software every error does: dav1d reports damaged data as "out of memory".
+/// While a hwaccel is in use only invalid data does: anything else is a failure of the GPU,
+/// which must not leave a proxy or a reversed copy as half a file.
+fn is_damage(code: i32, hwaccel: bool) -> bool {
+    !hwaccel || code == sys::AVERROR_INVALIDDATA
+}
+
 /// libavcodec of FFmpeg 9.1 (63.24.100), the one the app ships.
 const AVCODEC_9_1: u32 = (63 << 16) | (24 << 8) | 100;
 
@@ -152,8 +164,8 @@ pub struct VideoDecoder {
     /// For a decoder that decodes only on the GPU (FFmpeg's `av1`): what the default decoder
     /// needs to take over where the GPU refuses the stream ([`Self::fall_back`]).
     fallback: Option<Fallback>,
-    /// After a fallback, the packets kept (`None`: the end of the stream) and those sent since,
-    /// handed to the software decoder as it takes them...
+    /// The packets that wait for the decoder to take them (`None`: the end of the stream): one
+    /// sent while it was full and, after a fallback, those kept and those sent since...
     replay: VecDeque<Option<Packet>>,
     /// ...and the time of the last frame the GPU put out (the stream's time base): the software
     /// decoder's frames up to it came out already, so they are left out.
@@ -163,6 +175,14 @@ pub struct VideoDecoder {
     /// it (#306). Until a frame is out, after opening or a flush, the decoding time of the
     /// first packet sent (#323).
     next_pts: Option<i64>,
+    /// The file's name, for the log.
+    file: String,
+    /// The damaged packets passed over since opening or a flush...
+    refused: u32,
+    /// ...whether one was logged...
+    logged: bool,
+    /// ...and whether a picture ever came out.
+    gave_picture: bool,
 }
 
 unsafe impl Send for VideoDecoder {}
@@ -384,6 +404,10 @@ impl VideoDecoder {
                 replay: VecDeque::new(),
                 skip_through: None,
                 next_pts: None,
+                file: crate::demux::cstr((*demuxer.ctx).url),
+                refused: 0,
+                logged: false,
+                gave_picture: false,
             })
         }
     }
@@ -407,14 +431,14 @@ impl VideoDecoder {
             let dts = unsafe { (*packet.ptr).dts };
             self.next_pts = (dts != sys::AV_NOPTS_VALUE).then_some(dts);
         }
+        if let Some(fallback) = &mut self.fallback {
+            fallback.keep(packet)?;
+        }
         if !self.replay.is_empty() {
-            // After a fallback: behind the packets the software decoder hasn't taken yet.
+            // Behind the packets the decoder hasn't taken yet.
             self.replay
                 .push_back(packet.map(Packet::share).transpose()?);
             return Ok(());
-        }
-        if let Some(fallback) = &mut self.fallback {
-            fallback.keep(packet)?;
         }
         self.send_now(packet)
     }
@@ -423,14 +447,22 @@ impl VideoDecoder {
     fn send_now(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
         let pkt = packet.map_or(ptr::null(), |p| p.ptr as *const _);
         let r = unsafe { sys::avcodec_send_packet(self.ctx.0, pkt) };
-        if r == sys::AVERROR_EAGAIN || r == sys::AVERROR_EOF || r >= 0 {
+        if r == sys::AVERROR_EAGAIN {
+            // The decoder is full: `receive` sends it once a picture is out.
+            self.replay
+                .push_front(packet.map(Packet::share).transpose()?);
+            return Ok(());
+        }
+        if r == sys::AVERROR_EOF || r >= 0 {
             return Ok(());
         }
         self.failed(r)
     }
 
     /// The next decoded frame, `Ok(None)` when the decoder needs more packets, or
-    /// `Err(MediaError::Eof)` when it is drained.
+    /// `Err(MediaError::Eof)` when it is drained. Damaged packets are passed over; a decoder that
+    /// never put out a picture gives `Err(MediaError::Damaged)` instead once it is drained, or
+    /// after [`GIVE_UP_AFTER`] of them.
     pub fn receive(&mut self) -> Result<Option<Frame>, MediaError> {
         loop {
             let mut frame = unsafe { sys::av_frame_alloc() };
@@ -438,17 +470,23 @@ impl VideoDecoder {
             if r < 0 {
                 unsafe { sys::av_frame_free(&mut frame) };
                 match r {
-                    // After a fallback the software decoder wants the packets kept, and those
-                    // sent since, before the caller's next one.
+                    // The packets that wait go in before the caller's next one.
                     sys::AVERROR_EAGAIN => match self.replay.pop_front() {
                         Some(packet) => self.send_now(packet.as_ref())?,
+                        None if !self.gave_picture && self.refused >= GIVE_UP_AFTER => {
+                            return Err(MediaError::Damaged);
+                        }
                         None => return Ok(None),
                     },
+                    sys::AVERROR_EOF if !self.gave_picture && self.refused > 0 => {
+                        return Err(MediaError::Damaged);
+                    }
                     sys::AVERROR_EOF => return Err(MediaError::Eof),
                     r => self.failed(r)?,
                 }
                 continue;
             }
+            self.gave_picture = true;
             // SAFETY: the frame was just decoded into, and nothing else refers to it yet.
             let pts = unsafe {
                 let pts = &mut (*frame).best_effort_timestamp;
@@ -482,17 +520,27 @@ impl VideoDecoder {
     /// FFmpeg failed with `r`. A decoder that decodes only on the GPU fails without a hwaccel
     /// when the GPU refuses the stream (`AVERROR(ENOSYS)` from `av1`), or on a packet it can't
     /// read before it has one: the default decoder takes over, and has its own go at the
-    /// packets. Any other failure is the error. (The error code alone doesn't tell: ENOSYS is
-    /// 38 on Linux and 40 in Windows' C runtime.)
+    /// packets. A damaged packet ([`is_damage`]) is passed over, and the log names the file
+    /// once. Any other failure is the error. (The error code alone doesn't tell a refusal:
+    /// ENOSYS is 38 on Linux and 40 in Windows' C runtime.)
     fn failed(&mut self, r: i32) -> Result<(), MediaError> {
         let error = MediaError::ffmpeg("decode", r);
         // SAFETY: the context is open; FFmpeg clears `hwaccel` when it gives one up.
-        if self.fallback.is_some() && unsafe { (*self.ctx.0).hwaccel.is_null() } {
+        let hwaccel = unsafe { !(*self.ctx.0).hwaccel.is_null() };
+        if self.fallback.is_some() && !hwaccel {
             log::info!("decoding in software: the decoder on the GPU failed ({error})");
-            self.fall_back()
-        } else {
-            Err(error)
+            return self.fall_back();
         }
+        if !is_damage(r, hwaccel) {
+            return Err(error);
+        }
+        if !self.logged {
+            let file = &self.file;
+            log::warn!("{file}: a part of the picture is damaged and left out: {error}");
+            self.logged = true;
+        }
+        self.refused = self.refused.saturating_add(1);
+        Ok(())
     }
 
     /// The default decoder (dav1d for AV1) takes over from one that decodes only on the GPU: it
@@ -554,6 +602,7 @@ impl VideoDecoder {
         self.replay.clear();
         self.skip_through = None;
         self.next_pts = None;
+        self.refused = 0;
         if let Some(fallback) = &mut self.fallback {
             fallback.restart();
         }
@@ -731,6 +780,19 @@ mod tests {
             choose_decoder(Some(HEVC), Picture::Yuv420, &support),
             DecodePath::Vulkan
         );
+    }
+
+    /// #325: in software every error is damage, as dav1d says "out of memory" of damaged data;
+    /// on the GPU only invalid data is, so that a failure of the GPU stays one.
+    #[test]
+    fn which_errors_are_damage() {
+        let invalid = sys::AVERROR_INVALIDDATA;
+        // I/O, out of memory, invalid argument, not implemented.
+        let others = [5, 12, 22, 38].map(sys::averror);
+        for code in others.into_iter().chain([invalid]) {
+            assert!(is_damage(code, false), "{code} in software");
+            assert_eq!(is_damage(code, true), code == invalid, "{code} on the GPU");
+        }
     }
 
     fn name(codec: *const sys::AVCodec) -> String {
