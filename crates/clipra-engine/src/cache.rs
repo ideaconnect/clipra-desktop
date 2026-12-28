@@ -5,6 +5,7 @@
 //! no tone mapping (#270); waveforms, speech and beats were early where a file's sound starts
 //! after its picture (#303). A voice mix's waveform was right and keeps its name.
 
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -273,8 +274,12 @@ pub fn engine_name(engine: VoiceEngine) -> &'static str {
     }
 }
 
-/// Writes `pixels` as a JPEG at `path`, through a temporary file.
-fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaError> {
+/// Writes `image` into `out` as a JPEG of `quality`. `Ok` only once all of it is written (#330).
+pub(crate) fn encode_jpeg(
+    out: impl Write,
+    image: &RgbaImage,
+    quality: u8,
+) -> Result<(), MediaError> {
     let rgb: Vec<u8> = image
         .pixels
         .as_chunks::<4>()
@@ -282,11 +287,9 @@ fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaE
         .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
-    let part = PartialFile::beside(path)?;
-    let file = std::fs::File::create(part.path())?;
-    let mut encoder =
-        image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 85);
-    encoder
+    // The encoder writes a few bytes at a time.
+    let mut out = BufWriter::new(out);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
         .encode(
             &rgb,
             image.width,
@@ -294,7 +297,15 @@ fn write_jpeg(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), MediaE
             image::ExtendedColorType::Rgb8,
         )
         .map_err(|e| MediaError::Unsupported(e.to_string()))?;
-    drop(encoder);
+    // A drop writes what is left too, but keeps quiet when that fails.
+    out.flush()?;
+    Ok(())
+}
+
+/// Writes `image` as a JPEG at `path`, through a temporary file.
+fn write_jpeg(path: &Path, image: &RgbaImage) -> Result<(), MediaError> {
+    let part = PartialFile::beside(path)?;
+    encode_jpeg(std::fs::File::create(part.path())?, image, 85)?;
     part.keep()?;
     Ok(())
 }
@@ -599,6 +610,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::partial_file::tests::names_in;
 
     fn media(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -811,6 +823,72 @@ mod tests {
             assert!(path.exists(), "{} went", path.display());
         }
         cache.clear().unwrap();
+    }
+
+    /// A disk with `room` bytes left.
+    struct Disk {
+        written: Vec<u8>,
+        room: usize,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let fits = bytes.len().min(self.room - self.written.len());
+            if fits == 0 && !bytes.is_empty() {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.written.extend_from_slice(&bytes[..fits]);
+            Ok(fits)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The last of a small picture is written at the very end (#330).
+    #[test]
+    fn a_jpeg_whose_last_write_fails_is_an_error() {
+        let picture = RgbaImage {
+            width: 16,
+            height: 16,
+            pixels: vec![128; 16 * 16 * 4],
+        };
+        let disk = |room| Disk {
+            written: Vec::new(),
+            room,
+        };
+        let mut roomy = disk(usize::MAX);
+        encode_jpeg(&mut roomy, &picture, 85).unwrap();
+        let whole = roomy.written;
+        image::load_from_memory_with_format(&whole, image::ImageFormat::Jpeg).unwrap();
+        // Less than a `BufWriter` holds, so nothing is written before the end.
+        assert!(whole.len() < 8 * 1024, "{} bytes", whole.len());
+
+        let made = encode_jpeg(&mut disk(whole.len() - 1), &picture, 85);
+        assert!(
+            matches!(&made, Err(MediaError::Io(e)) if e.kind() == std::io::ErrorKind::StorageFull),
+            "{made:?}"
+        );
+    }
+
+    /// A picture that can't be written leaves the folder as it was (#330).
+    #[test]
+    fn a_picture_that_cant_be_written_keeps_the_older_one() {
+        let dir = std::env::temp_dir().join(format!("clipra-cache-{}", crate::library::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, old) = (dir.join("m-2.jpg"), dir.join("m.jpg"));
+        std::fs::write(&old, "older").unwrap();
+        // No JPEG is 0 x 0.
+        let picture = RgbaImage {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        };
+        let made = replace_jpeg(&new, &old, &picture);
+        assert!(made.is_err(), "{made:?}");
+        assert_eq!(names_in(&dir), ["m.jpg"]);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

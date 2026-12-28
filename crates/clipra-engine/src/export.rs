@@ -24,7 +24,7 @@ use clipra_model::{Project, Srt};
 
 use crate::TimelineCompositor;
 use crate::audio_mix::PreviewMixer;
-use crate::cache::MediaCache;
+use crate::cache::{MediaCache, encode_jpeg};
 use crate::encode_frame::EncodeBridge;
 use crate::frame_builder::{clip_read, video_clips_at, video_time_us};
 use crate::player::{Compositor, FrameRequest};
@@ -508,24 +508,8 @@ fn save_extras(
 }
 
 fn write_cover(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), String> {
-    let rgb: Vec<u8> = image
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| [p[0], p[1], p[2]])
-        .collect();
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut encoder =
-        image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 92);
-    encoder
-        .encode(
-            &rgb,
-            image.width,
-            image.height,
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| e.to_string())
+    encode_jpeg(file, image, 92).map_err(|e| e.to_string())
 }
 
 /// What [`export_project`] needs besides the project: the GPU, the caches, and the background
