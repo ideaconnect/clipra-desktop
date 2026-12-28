@@ -331,7 +331,9 @@ pub fn tools() -> Vec<Tool> {
             title: "Edit by text",
             description: "Cuts what was said by its words: the tokens of get_transcript given \
                 by id, and with fillers or pauses on, every filler (um, uh) or every pause \
-                longer than the threshold, except the ids in keep. One undo step.",
+                longer than the threshold, except the ids in keep. The words of a locked clip \
+                (one on a locked layer, or whose detached sound or video is on one) are never \
+                cut. One undo step.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -827,11 +829,14 @@ fn cut_ranges(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 
 fn edit_by_text(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let project = call.project()?;
-    let sources = TextCuts::sources(&project);
-    if sources.is_empty() {
+    let transcribed = TextCuts::transcribed(&project);
+    if transcribed.is_empty() {
         return Err("Nothing is transcribed yet: auto_captions transcribes the clips.".into());
     }
-    let known: BTreeSet<&str> = sources
+    if TextCuts::all_locked(&transcribed) {
+        return Err("The speech is on a locked layer: unlock it first (set_layer).".into());
+    }
+    let known: BTreeSet<&str> = transcribed
         .iter()
         .flat_map(|s| &s.tokens)
         .map(|t| t.id.as_str())
@@ -853,6 +858,17 @@ fn edit_by_text(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     {
         return Err(format!("There is no token {unknown:?}; get_transcript lists them.").into());
     }
+    let mut locked = transcribed
+        .iter()
+        .filter(|s| s.locked)
+        .flat_map(|s| &s.tokens);
+    if let Some(token) = locked.find(|t| cut.contains(&t.id)) {
+        return Err(format!(
+            "The token {:?} is on a locked layer: unlock it first (set_layer).",
+            token.id
+        )
+        .into());
+    }
     let threshold = args
         .opt_i64("pause_threshold_us")
         .unwrap_or(CutChoices::DEFAULT_THRESHOLD_US);
@@ -866,6 +882,7 @@ fn edit_by_text(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         restored: keep,
         cut,
     };
+    let sources = TextCuts::sources(&project);
     let ranges = TextCuts::ranges(&sources, &choices);
     if ranges.is_empty() {
         return Ok(ToolResult::text(

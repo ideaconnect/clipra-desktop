@@ -456,6 +456,112 @@ fn get_transcript_and_edit_by_text_cut_by_token() {
     assert_eq!(agent.project(), before);
 }
 
+/// Gives each of `clips` the transcript "Hello um world", a pause of 1 s, and "again".
+fn transcribe(agent: &Agent, clips: &[&str]) {
+    let words = vec![
+        clipra_model::Word::new("Hello", 0, 400_000),
+        clipra_model::Word {
+            kind: clipra_model::WordKind::Filler,
+            ..clipra_model::Word::new("um", 400_000, 700_000)
+        },
+        clipra_model::Word::new("world", 700_000, 1_000_000),
+        clipra_model::Word::new("again", 2_000_000, 2_500_000),
+    ];
+    let transcripts = clips
+        .iter()
+        .map(|clip| clipra_model::Transcript::new(*clip, "en", words.clone()))
+        .collect();
+    agent
+        .host
+        .apply(Box::new(clipra_model::SetTranscripts::new(
+            transcripts,
+            clipra_model::CaptionOptions::default(),
+        )))
+        .unwrap();
+}
+
+/// #313: the words of a clip on a locked layer can be read, but not cut.
+#[test]
+fn edit_by_text_refuses_speech_on_a_locked_layer() {
+    let agent = Agent::new("edit-by-text-locked");
+    let (clip, _media) = opened_clip(&agent);
+    transcribe(&agent, &[&clip]);
+    let layer = agent.project().layers[0].id.clone();
+    agent.ok("set_layer", json!({"layer_id": layer, "locked": true}));
+
+    let read = agent.ok("get_transcript", json!({}));
+    assert_eq!(read["clips"][0]["clip_id"], clip);
+    assert_eq!(read["clips"][0]["locked"], true);
+    assert_eq!(read["fillers"], 0);
+    assert_eq!(read["long_pauses"], 0);
+
+    for arguments in [
+        json!({"fillers": true}),
+        json!({"cut": [format!("{clip}:w2")]}),
+    ] {
+        let refusal = agent.refused("edit_by_text", arguments);
+        assert_eq!(
+            refusal,
+            "The speech is on a locked layer: unlock it first (set_layer)."
+        );
+    }
+}
+
+#[test]
+fn edit_by_text_cuts_only_the_clips_that_are_not_locked() {
+    let agent = Agent::new("edit-by-text-partly-locked");
+    let (clip, media) = opened_clip(&agent);
+    // L1 is taken at 0, so the second clip goes on a new layer.
+    let added = agent.ok("add_clip", json!({"media_id": media, "start_us": 0}));
+    let locked = added["clip_id"].as_str().unwrap().to_string();
+    transcribe(&agent, &[&clip, &locked]);
+    let layer = agent.project().find_clip(&locked).unwrap().0.id.clone();
+    agent.ok("set_layer", json!({"layer_id": layer, "locked": true}));
+
+    let read = agent.ok("get_transcript", json!({}));
+    let clips = read["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 2);
+    for listed in clips {
+        assert_eq!(listed["locked"], listed["clip_id"] == locked.as_str());
+    }
+    assert_eq!(read["fillers"], 1);
+    assert_eq!(read["long_pauses"], 1);
+
+    let id = format!("{locked}:w0");
+    let refusal = agent.refused("edit_by_text", json!({"cut": [id]}));
+    assert_eq!(
+        refusal,
+        format!("The token {id:?} is on a locked layer: unlock it first (set_layer).")
+    );
+    assert!(
+        agent
+            .refused("edit_by_text", json!({"cut": ["nope"]}))
+            .contains("There is no token")
+    );
+    let cut = agent.ok(
+        "edit_by_text",
+        json!({"fillers": true, "keep": [format!("{locked}:w1")]}),
+    );
+    assert_eq!(cut["cuts"], 1);
+}
+
+/// #313: two neighbouring words of a reversed clip are cut.
+#[test]
+fn edit_by_text_cuts_neighbouring_words_of_a_reversed_clip() {
+    let agent = Agent::new("edit-by-text-reversed");
+    let (clip, _media) = opened_clip(&agent);
+    transcribe(&agent, &[&clip]);
+    agent.ok("set_speed", json!({"clip_id": clip, "reverse": true}));
+
+    let cut = agent.ok(
+        "edit_by_text",
+        json!({"cut": [format!("{clip}:w1"), format!("{clip}:w2")]}),
+    );
+    assert_eq!(cut["cuts"], 2);
+    assert_eq!(cut["cut_us"], 600_000);
+    assert_eq!(cut["project_duration_us"], 2_400_000);
+}
+
 #[test]
 fn set_speed_retimes_linked_captions() {
     let agent = Agent::new("set-speed-captions");
