@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clipra_gpu::SharedDevice;
 use clipra_gpu::nv12::YuvToRgb;
 use clipra_media::{
-    AudioDecoder, AudioEncoder, DecodeSupport, Demuxer, HwDevice, MediaError, Muxer, Picture,
-    StreamInfo, StreamKind, VideoCodecKind, VideoDecoder, VideoEncoder, VideoEncoderConfig,
-    choose_decoder, decode_op,
+    AudioDecoder, AudioEncoder, DecodeSupport, Demuxer, HwDevice, MediaError, Muxer, Packet,
+    Picture, StreamInfo, StreamKind, VideoCodecKind, VideoDecoder, VideoEncoder,
+    VideoEncoderConfig, choose_decoder, decode_op,
 };
 
 use crate::encode_frame::EncodeBridge;
 use crate::partial_file::PartialFile;
-use crate::sound_reader::LateStart;
+use crate::sound_reader::{Damage, Gaps};
 use crate::video_import::FrameImporter;
 
 /// The Proxies setting (spec section 3).
@@ -135,7 +135,8 @@ pub fn make_proxy(
     });
     let view = target.create_view(&Default::default());
 
-    let mut start = LateStart::new(0);
+    let mut gaps = Gaps::new(0);
+    let mut damage = Damage::new(source);
     let mut eof = false;
     let mut next_index = 0i64;
     loop {
@@ -147,8 +148,7 @@ pub fn make_proxy(
                 Some(p) if p.stream_index() == vs => decoder.send(Some(&p))?,
                 Some(p) if Some(p.stream_index()) == audio_stream => {
                     if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
-                        dec.send(Some(&p))?;
-                        encode_sound(dec, enc, &mut start)?;
+                        encode_sound(dec, Some(&p), enc, &mut gaps, &mut damage)?;
                         while let Ok(Some(packet)) = enc.receive() {
                             muxer.write(a_index.unwrap(), packet)?;
                         }
@@ -211,8 +211,7 @@ pub fn make_proxy(
         }
     }
     if let (Some((_, dec)), Some(enc)) = (&mut audio_in, &mut audio_out) {
-        dec.send(None)?;
-        encode_sound(dec, enc, &mut start)?;
+        encode_sound(dec, None, enc, &mut gaps, &mut damage)?;
         enc.finish()?;
         loop {
             match enc.receive() {
@@ -227,20 +226,30 @@ pub fn make_proxy(
     Ok(video_out.name)
 }
 
-/// Gives `enc` what `dec` has decoded, with silence before a sound that starts after its picture:
-/// a proxy's own sound starts with it.
+/// Gives `enc` the sound of the next packet (`None`: what is left after the last), with silence
+/// where the file's own is late or missing: a proxy's sound starts with it and has no gaps.
 fn encode_sound(
     dec: &mut AudioDecoder,
+    packet: Option<&Packet>,
     enc: &mut AudioEncoder,
-    start: &mut LateStart,
+    gaps: &mut Gaps,
+    damage: &mut Damage,
 ) -> Result<(), MediaError> {
-    while let Ok(Some(chunk)) = dec.receive() {
-        for silent in start.silence_before(chunk.pts_us) {
-            enc.push(&silent.samples)?;
-        }
-        enc.push(&chunk.samples)?;
+    if let Err(e) = dec.send(packet) {
+        damage.pass_over(e);
     }
-    Ok(())
+    loop {
+        match dec.receive() {
+            Ok(Some(chunk)) => {
+                for silent in gaps.silence_before(chunk.pts_us, chunk.frames()) {
+                    enc.push(&silent.samples)?;
+                }
+                enc.push(&chunk.samples)?;
+            }
+            Ok(None) | Err(MediaError::Eof) => return Ok(()),
+            Err(e) => damage.pass_over(e),
+        }
+    }
 }
 
 #[cfg(test)]

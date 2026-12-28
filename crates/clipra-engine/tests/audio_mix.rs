@@ -12,6 +12,11 @@ use clipra_engine::wav::WavWriter;
 use clipra_model::speed_curve::SpeedCurve;
 use clipra_model::{Clip, ClipType, EditCommand, Layer, MediaRef, Project, SetSpeed, Speed};
 
+#[path = "common/bursts.rs"]
+mod bursts;
+
+use bursts::{GAP_MS, assert_bursts, starts_ms};
+
 const SEC: i64 = 1_000_000;
 
 /// How long the sounds made for the tests are, in seconds.
@@ -210,18 +215,7 @@ fn heard(clip: &Clip, file: &Path, from_us: i64, block: usize) -> Vec<f32> {
 /// How late each burst in the clip's media is heard against the moment its picture shows, in ms;
 /// below 0 is early. `heard` starts at `from_us` on the timeline.
 fn late_ms(clip: &Clip, heard: &[f32], from_us: i64) -> Vec<f64> {
-    let mut starts = Vec::new();
-    let mut quiet = usize::MAX;
-    for (i, sample) in heard.iter().enumerate() {
-        if sample.abs() < 0.05 {
-            quiet = quiet.saturating_add(1);
-            continue;
-        }
-        if quiet > 3_840 {
-            starts.push(from_us as f64 / 1e3 + i as f64 / 48.0);
-        }
-        quiet = 0;
-    }
+    let starts = starts_ms(heard);
     let media = clip.source.as_ref().unwrap();
     (0..2 * MADE_S)
         .map(|k| k * SEC / 2)
@@ -233,7 +227,7 @@ fn late_ms(clip: &Clip, heard: &[f32], from_us: i64) -> Vec<f64> {
         .map(|shown| {
             starts
                 .iter()
-                .map(|start| start - shown as f64 / 1e3)
+                .map(|start| start - (shown - from_us) as f64 / 1e3)
                 .min_by(|a, b| a.abs().total_cmp(&b.abs()))
                 .expect("a burst is heard")
         })
@@ -333,6 +327,42 @@ fn a_clip_after_a_damaged_stretch_is_heard() {
     );
     let clip = clip_at(Speed::default(), good * 5_000 + 100_000, SEC);
     assert_eq!(whole_after_ms(&heard(&clip, &file, 0, 480)), 0);
+}
+
+/// The sound goes on after a damaged stretch, and in step with the picture (#307).
+#[test]
+fn a_clip_is_in_step_after_a_damaged_stretch() {
+    // The hum gives every packet the size of real sound.
+    let file = made("damaged-bursts.m4a", |t| bursts(t) + sine(140.0, 0.03, t));
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 2;
+    for (i, byte) in bytes[middle..middle + 1_200].iter_mut().enumerate() {
+        *byte = (i * 37 + 11) as u8;
+    }
+    std::fs::write(&file, bytes).unwrap();
+    let clip = clip_at(Speed::default(), 0, 23 * SEC);
+    let late = late_ms(&clip, &heard(&clip, &file, 0, 480), 0);
+    assert_eq!(late.len(), 45);
+    // One burst can be in the damaged stretch itself.
+    let off = late.iter().filter(|ms| ms.abs() > 1.0).count();
+    assert!(off <= 1, "{late:.1?} ms late");
+}
+
+/// Where a part of its sound is missing a clip is silent, and what follows is heard when its
+/// picture shows (#307): 0.6 s in this one, with the burst at 1 s.
+#[test]
+fn a_clip_is_in_step_after_a_gap_in_its_sound() {
+    let file = tone().with_file_name("bursts-gap.mp4");
+    // From before the gap, and from inside it.
+    for (in_us, bursts) in [(0, &GAP_MS[..]), (900_000, &GAP_MS[2..])] {
+        let clip = clip_at(Speed::default(), in_us, 2_900_000 - in_us);
+        let want: Vec<f64> = bursts
+            .iter()
+            .map(|at| 1_000.0 + at - in_us as f64 / 1e3)
+            .collect();
+        let heard = heard(&clip, &file, 0, 480);
+        assert_bursts(&format!("the mixer from {in_us}"), &heard, &want);
+    }
 }
 
 /// Sound that starts later than its file's picture is heard later as well: 0.3 s in this one.
