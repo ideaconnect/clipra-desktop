@@ -1118,6 +1118,57 @@ fn extract_audio_detaches_a_linked_sound_clip() {
 }
 
 #[test]
+fn a_detached_sound_takes_no_keyframes() {
+    // Plain values apart from every keyframe's, so neither a default nor a frame passes.
+    let mask = Mask {
+        shape: MaskShape::Oval,
+        ..Mask::default()
+    };
+    let at_x = |x| Transform {
+        x,
+        ..Transform::default()
+    };
+    let keyed = Clip {
+        transform: Keyframed::with_keyframes(
+            at_x(0.2),
+            vec![Keyframe::new(0, at_x(0.1)), Keyframe::new(SEC, at_x(0.6))],
+        ),
+        opacity: Keyframed::with_keyframes(
+            0.8,
+            vec![Keyframe::new(0, 0.3), Keyframe::new(SEC, 0.5)],
+        ),
+        mask: Some(mask.clone()),
+        mask_keyframes: vec![
+            Keyframe::new(
+                0,
+                Mask {
+                    x: 0.1,
+                    ..mask.clone()
+                },
+            ),
+            Keyframe::new(SEC, Mask { x: 0.9, ..mask }),
+        ],
+        ..clip(&project(), "tram").clone()
+    };
+    let edited = apply_and_check_inverse_on(
+        ExtractAudio::new("tram").ids(ids(&["tram-audio", "g2"])),
+        project().replace_clip(&keyed),
+    );
+    let audio = clip(&edited, "tram-audio");
+    assert_eq!(Keyframed::new(at_x(0.2)), audio.transform);
+    assert_eq!(Keyframed::new(0.8), audio.opacity);
+    assert!(audio.mask_keyframes.is_empty());
+    let silent = Clip {
+        audio: AudioSettings {
+            volume: 0.0,
+            ..keyed.audio.clone()
+        },
+        ..keyed
+    };
+    assert_eq!(&silent, clip(&edited, "tram"));
+}
+
+#[test]
 fn replace_media_keeps_the_place_and_fits_the_length() {
     let edited = apply_and_check_inverse(ReplaceMedia::new("sunset", "tram"));
     let replaced = clip(&edited, "sunset");

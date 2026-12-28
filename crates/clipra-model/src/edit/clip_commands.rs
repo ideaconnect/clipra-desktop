@@ -751,7 +751,8 @@ impl EditCommand for FreezeFrame {
 }
 
 /// Detaches a video clip's sound onto its own audio clip, linked to the video, on the first free
-/// layer above it (or a new layer on top). The video clip goes silent.
+/// layer above it (or a new layer on top). The video clip goes silent. The sound takes no
+/// keyframes (#322): its transform and opacity keep their plain values.
 #[derive(Clone, Debug)]
 pub struct ExtractAudio {
     pub clip_id: String,
@@ -786,7 +787,10 @@ impl EditCommand for ExtractAudio {
             id: self.new_id.next(),
             r#type: ClipType::Audio,
             effects: Vec::new(),
+            transform: Keyframed::new(clip.transform.value),
+            opacity: Keyframed::new(clip.opacity.value),
             mask: None,
+            mask_keyframes: Vec::new(),
             color: None,
             stabilize: None,
             cutout: None,
