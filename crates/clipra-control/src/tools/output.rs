@@ -357,16 +357,21 @@ fn export(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     if let Some(cover) = args.opt_i64("cover_us") {
         settings.cover_us = cover;
     }
+    let extension = settings.extension(&project);
     let out = match args.opt_str("path") {
         Some(p) => {
             let path = PathBuf::from(p);
             if !path.is_absolute() {
                 return Err("path must be absolute.".into());
             }
-            picked_path(path, &settings.saved_extras(&project), Path::exists)
+            let extras = settings.saved_extras(&project);
+            picked_path(path, extension, &extras, Path::exists)
         }
         None => free_export_path(
-            engine.dirs.exports().join(file_name(&project.name)),
+            engine
+                .dirs
+                .exports()
+                .join(file_name(&project.name, extension)),
             &settings.saved_extras(&project),
             Path::exists,
         ),

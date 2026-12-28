@@ -46,6 +46,7 @@ pub fn failure_of(error: &ExportError) -> Option<Failure> {
     Some(match error {
         ExportError::Cancelled => return None,
         ExportError::ReplacesOriginal => Failure::ReplacesOriginal,
+        ExportError::MissingMedia => Failure::MissingMedia,
         ExportError::Media(MediaError::Unsupported(_)) => Failure::Unsupported,
         // The engine's own file work: the folder, the rename, the extras.
         ExportError::Media(MediaError::Io(e)) => match e.kind() {
@@ -213,6 +214,11 @@ mod tests {
             message: "No such file or directory".into(),
         });
         assert_eq!(failure_of(&gone), Some(Failure::MissingMedia));
+        // No file of a project that is only sound is there (#326).
+        assert_eq!(
+            failure_of(&ExportError::MissingMedia),
+            Some(Failure::MissingMedia)
+        );
         let folder = ExportError::Media(MediaError::Io(std::io::Error::from(
             std::io::ErrorKind::NotFound,
         )));

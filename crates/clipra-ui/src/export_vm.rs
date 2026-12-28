@@ -492,7 +492,9 @@ pub fn size_text(bytes: u64, decimal: char) -> String {
     )
 }
 
-pub use clipra_engine::export::{as_mp4, file_name, free_export_path, free_path, picked_path};
+pub use clipra_engine::export::{
+    file_name, free_export_path, free_path, picked_path, with_file_type,
+};
 
 /// The Also save chips the project offers (mobile `AlsoSave`): the cover and the project always,
 /// the captions when it has some, the sound when something plays some.
@@ -745,7 +747,7 @@ impl ExportVm {
             opening_settings(&project, defaults, playhead, &self.encodings, &self.limits);
         let folder = self.folder.clone().unwrap_or_else(|| ui.ctx.dirs.exports());
         self.out = free_export_path(
-            folder.join(file_name(&project.name)),
+            folder.join(file_name(&project.name, self.settings.extension(&project))),
             &self.settings.saved_extras(&project),
             Path::exists,
         );
@@ -852,12 +854,12 @@ impl ExportVm {
                 return;
             };
             on(|x, ui| {
-                let extras = x
-                    .project
-                    .as_ref()
-                    .map(|p| x.settings.saved_extras(p))
-                    .unwrap_or_default();
-                x.out = picked_path(picked, &extras, Path::exists);
+                let Some(project) = &x.project else {
+                    return;
+                };
+                let extras = x.settings.saved_extras(project);
+                let extension = x.settings.extension(project);
+                x.out = picked_path(picked, extension, &extras, Path::exists);
                 x.folder = x.out.parent().map(Path::to_path_buf);
                 x.show_settings(ui);
             });
@@ -1613,12 +1615,14 @@ mod tests {
     #[test]
     fn project_names_become_plain_file_names() {
         // The mobile `ExportFileNameTest`.
-        assert_eq!(file_name("Lisbon weekend"), "lisbon-weekend.mp4");
-        assert_eq!(file_name("Wycieczka do Łodzi!"), "wycieczka-do-lodzi.mp4");
-        assert_eq!(file_name("Żółta łódź"), "zolta-lodz.mp4");
-        assert_eq!(file_name("???"), "clipra.mp4");
-        assert_eq!(file_name("Café crème"), "cafe-creme.mp4");
-        assert_eq!(file_name(&"a".repeat(80)).len(), 60 + 4);
+        let mp4 = |name: &str| file_name(name, "mp4");
+        assert_eq!(mp4("Lisbon weekend"), "lisbon-weekend.mp4");
+        assert_eq!(mp4("Wycieczka do Łodzi!"), "wycieczka-do-lodzi.mp4");
+        assert_eq!(mp4("Żółta łódź"), "zolta-lodz.mp4");
+        assert_eq!(mp4("???"), "clipra.mp4");
+        assert_eq!(mp4("Café crème"), "cafe-creme.mp4");
+        assert_eq!(mp4(&"a".repeat(80)).len(), 60 + 4);
+        assert_eq!(file_name("Lisbon weekend", "wav"), "lisbon-weekend.wav");
     }
 
     #[test]
@@ -1642,11 +1646,12 @@ mod tests {
     #[test]
     fn saved_files_are_mp4() {
         let dir = Path::new("videos");
-        assert_eq!(as_mp4(dir.join("trip.mp4")), dir.join("trip.mp4"));
-        assert_eq!(as_mp4(dir.join("trip.MP4")), dir.join("trip.MP4"));
-        assert_eq!(as_mp4(dir.join("trip")), dir.join("trip.mp4"));
-        assert_eq!(as_mp4(dir.join("trip.mov")), dir.join("trip.mp4"));
-        assert_eq!(as_mp4(dir.join("trip v1.2")), dir.join("trip v1.2.mp4"));
+        let as_mp4 = |name: &str| with_file_type(dir.join(name), "mp4");
+        assert_eq!(as_mp4("trip.mp4"), dir.join("trip.mp4"));
+        assert_eq!(as_mp4("trip.MP4"), dir.join("trip.MP4"));
+        assert_eq!(as_mp4("trip"), dir.join("trip.mp4"));
+        assert_eq!(as_mp4("trip.mov"), dir.join("trip.mp4"));
+        assert_eq!(as_mp4("trip v1.2"), dir.join("trip v1.2.mp4"));
     }
 
     /// The backends come from `VideoEncoder::available`, which lists a GPU encoder only for a
