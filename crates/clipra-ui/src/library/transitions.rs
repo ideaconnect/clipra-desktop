@@ -138,9 +138,8 @@ pub(crate) fn duration_us(seconds: f32, longest_us: i64) -> i64 {
 
 /// Where the duration slider of `cut` ends: the most it sends, so the longest the commands
 /// keep in whole tenths, and 0.1 s beside a clip too short for that.
-pub(crate) fn slider_end_us(project: &Project, cut: &Cut<'_>) -> i64 {
-    let longest = Transitions::MAX_DURATION_US.min(project.max_transition_us(cut, &project.cuts()));
-    duration_us(2.0, longest)
+fn slider_end_us(project: &Project, cut: &Cut<'_>) -> i64 {
+    duration_us(2.0, project.max_transition_us(cut, &project.cuts()))
 }
 
 /// The cuts of the layers that aren't locked, which Apply to all changes.

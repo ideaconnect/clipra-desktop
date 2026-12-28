@@ -864,3 +864,57 @@ fn odd_lengths_do_not_overlap_by_a_microsecond() {
     };
     assert_eq!(second.0, first.0 + first.1);
 }
+
+#[test]
+fn a_transition_takes_no_more_of_a_clip_than_it_plays() {
+    // 2 s asked on every cut. Beside a short clip less is played, and the rest is the next one's.
+    for (clips, expected) in [
+        // 0.1 s of the second clip is taken, and 0.1 s of the fourth.
+        (
+            vec![3 * SEC, 1_500_000, 200_000, 1_500_000, 3 * SEC],
+            vec![2 * SEC, 200_000, 200_000, 2 * SEC],
+        ),
+        // The last clip gives all of its 0.4 s, so 0.6 s of the 1 s are left.
+        (vec![3 * SEC, SEC, 400_000], vec![1_200_000, 800_000]),
+    ] {
+        let mut at = 0;
+        let row = clips.iter().enumerate().map(|(i, &length)| {
+            let clip = video(&format!("v{i}"), at, length);
+            at += length;
+            clip
+        });
+        let mut history = EditHistory::new(with_l1(row.collect()));
+        let all = ApplyTransitionToAll {
+            duration_us: 2 * SEC,
+            ..ApplyTransitionToAll::new(Some("dissolve"))
+        };
+        history.apply(all).unwrap();
+        let project = history.project();
+        let set: Vec<i64> = project.transitions.iter().map(|t| t.duration_us).collect();
+        assert_eq!(expected, set);
+    }
+}
+
+#[test]
+fn a_transition_set_beside_a_very_short_clip_leaves_the_next_one_alone() {
+    // 0.6 s on a | b plays 0.2 s, so 0.1 s of b. The 1.8 s on b | c take 0.9 s of it and stay.
+    let start = with_l1(vec![
+        video("a", 0, 100_000),
+        video("b", 100_000, SEC),
+        video("c", 1_100_000, 3 * SEC),
+    ]);
+    let mut history = EditHistory::new(start.clone());
+    history.apply(dissolve(1_100_000, 1_800_000)).unwrap();
+    history.apply(dissolve(100_000, 600_000)).unwrap();
+    assert_eq!([Some(200_000), Some(1_800_000)], lengths(history.project()));
+    // The render and the slider ask a saved project, where a | b may still have its 0.6 s.
+    let saved = Project {
+        transitions: vec![Transition {
+            duration_us: 600_000,
+            ..Transition::new("t1", "L1", 100_000, "dissolve")
+        }],
+        ..start
+    };
+    let cuts = saved.cuts();
+    assert_eq!(1_800_000, saved.max_transition_us(&cuts[1], &cuts));
+}

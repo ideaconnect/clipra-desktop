@@ -161,11 +161,16 @@ impl Project {
     /// this project's.
     pub fn max_transition_us(&self, cut: &Cut<'_>, cuts: &[Cut<'_>]) -> i64 {
         let room = |clip: &Clip, other_end: Option<&Cut<'_>>| {
-            let Some(other) = other_end.and_then(|c| self.transition_on(c)) else {
+            let Some((c, other)) = other_end.and_then(|c| Some((c, self.transition_on(c)?))) else {
                 return clip.duration_us;
             };
+            // What the other one can play at most: it may come in longer than its own clips
+            // allow (mobile #530).
+            let other_us = other
+                .duration_us
+                .min(2 * c.from.duration_us.min(c.to.duration_us));
             // Rounded up: a transition's odd microsecond plays after its cut.
-            (clip.duration_us / 2).max(clip.duration_us - (other.duration_us + 1) / 2)
+            (clip.duration_us / 2).max(clip.duration_us - (other_us + 1) / 2)
         };
         let from = room(cut.from, cuts.iter().find(|c| c.to.id == cut.from.id));
         let to = room(cut.to, cuts.iter().find(|c| c.from.id == cut.to.id));
