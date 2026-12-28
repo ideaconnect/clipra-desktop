@@ -20,6 +20,11 @@ use crate::sound_reader::SoundReader;
 /// Decoded chunks queued ahead per source.
 const CHUNKS_AHEAD: usize = 16;
 
+/// A chunk is queued once it holds this many frames, as many as a packet of AAC, or at the end
+/// of the sound. The preview does not wait for sound, and 16 chunks of a file with one frame in
+/// each packet would be a third of a millisecond (#334).
+const CHUNK_FRAMES: usize = 1_024;
+
 /// One file's sound from a media time, decoded on its own thread.
 pub struct AudioSource {
     chunks: Receiver<AudioChunk>,
@@ -261,6 +266,7 @@ impl RampSound {
 }
 
 /// Sends the sound of `stream` from `start_us` on: the first sample sent is the one heard there.
+/// Small chunks are sent together ([`CHUNK_FRAMES`]).
 fn decode(
     path: &Path,
     demuxer: Demuxer,
@@ -268,12 +274,24 @@ fn decode(
     start_us: i64,
     tx: &SyncSender<AudioChunk>,
 ) -> Result<(), MediaError> {
+    let mut gathered = AudioChunk::default();
+    let mut result = Ok(());
     for chunk in SoundReader::new(path, demuxer, stream, start_us, None)? {
-        if tx.send(chunk?).is_err() {
-            break;
+        match chunk {
+            Ok(chunk) if gathered.samples.is_empty() => gathered = chunk,
+            Ok(chunk) => gathered.samples.extend(chunk.samples),
+            // The reader gives nothing more, and what came before is still sent.
+            Err(e) => result = Err(e),
+        }
+        if gathered.frames() >= CHUNK_FRAMES && tx.send(std::mem::take(&mut gathered)).is_err() {
+            return Ok(());
         }
     }
-    Ok(())
+    if !gathered.samples.is_empty() {
+        // Nobody is left to hear it when this fails.
+        let _ = tx.send(gathered);
+    }
+    result
 }
 
 /// Mixes a render timeline's sound from a playhead on.
@@ -470,6 +488,44 @@ fn in_point(clip: &RenderClip) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound_reader::tests::media;
+
+    /// The preview does not wait for sound, and its queue holds 16 chunks: the sound of a file
+    /// with one frame in each packet is queued in larger ones (#334).
+    #[test]
+    fn small_chunks_are_queued_together() {
+        let file = media("bursts-still.mov");
+        let demuxer = Demuxer::open(&file).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Audio).unwrap();
+        // Room for a chunk of each of its 35,280 packets.
+        let (tx, rx) = sync_channel(40_000);
+        decode(&file, demuxer, stream, 0, &tx).unwrap();
+        drop(tx);
+        let sent: Vec<AudioChunk> = rx.iter().collect();
+        let (_, before_last) = sent.split_last().expect("sound is sent");
+        let short = before_last.iter().find(|chunk| chunk.frames() < 1_024);
+        assert!(
+            short.is_none(),
+            "a chunk of {:?} frames",
+            short.map(AudioChunk::frames)
+        );
+
+        let reader = SoundReader::open(&file, 0, None).unwrap().unwrap();
+        let read: Vec<f32> = reader.flat_map(|chunk| chunk.unwrap().samples).collect();
+        let sent: Vec<f32> = sent.into_iter().flat_map(|chunk| chunk.samples).collect();
+        // 1.6 s, less what the resampler still holds at the end.
+        assert!(
+            sent.len() / CHANNELS > 76_700,
+            "{} frames",
+            sent.len() / CHANNELS
+        );
+        assert!(
+            sent == read,
+            "{} samples sent of {}",
+            sent.len(),
+            read.len()
+        );
+    }
 
     /// Bullet over 5 s of media: 50 steps, from 1x down to 0.1x at 1.2 s and up again from 3.8 s.
     fn bullet() -> RampSound {
