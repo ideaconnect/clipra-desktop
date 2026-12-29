@@ -1,5 +1,6 @@
 //! Damaged packets of a picture are passed over (#325): the decoder goes on with those after
-//! them, and says that a stream is damaged only where it never puts out a picture of it.
+//! them, and says that a stream is damaged only where it never puts out a picture of it. A picture
+//! with a wrong time shows where it belongs (#355).
 //!
 //! The pictures are those of `golden/frame-numbers.mp4`: 180 frames, 60 a second, with a key
 //! frame every second. `frame-numbers-av1.mp4` holds them as AV1, with hidden frames, as its
@@ -12,11 +13,16 @@
 
 #[path = "common/damage.rs"]
 mod damage;
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "common/wrong_time.rs"]
+mod wrong_time;
 
 use std::path::{Path, PathBuf};
 
 use clipra_media::{Demuxer, MediaError, Packet, StreamKind, VideoDecoder};
 use damage::damaged;
+use wrong_time::{LATE_PICTURES, late_picture, late_stretch, picture_packets, said_length};
 
 fn repository(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -121,4 +127,92 @@ fn every_picture_comes_out_when_one_is_taken_after_each_packet() {
         pictures += usize::from(decoder.receive().unwrap().is_some());
     }
     assert_eq!(pictures + drain(&mut decoder), 180);
+}
+
+/// `bytes` in a file of this test's own.
+fn copy(name: &str, bytes: Vec<u8>) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// When each picture of `path` shows, in microseconds, in the order the decoder puts them out.
+fn times_us(path: &Path) -> Vec<i64> {
+    let (mut decoder, packets) = open(path);
+    let mut times = Vec::new();
+    for packet in packets.iter().map(Some).chain([None]) {
+        decoder.send(packet).unwrap();
+        loop {
+            match decoder.receive() {
+                Ok(Some(frame)) => times.push(frame.pts_us().expect("its time")),
+                Ok(None) | Err(MediaError::Eof) => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+    times
+}
+
+/// Asserts that every picture of `path` is within 1 ms of where `whole` has it.
+fn assert_in_place(path: &Path, whole: &[i64]) {
+    let times = times_us(path);
+    let path = path.display();
+    assert_eq!(times.len(), whole.len(), "{path}: {times:?}");
+    let out: Vec<_> = (whole.iter().zip(&times).enumerate())
+        .filter(|(_, (due, got))| due.abs_diff(**got) > 1_000)
+        .collect();
+    assert!(out.is_empty(), "{path}: (picture, (due, got)) {out:?}");
+}
+
+/// A cluster of Matroska with a wrong time is late as a whole.
+#[test]
+fn a_stretch_of_pictures_with_a_wrong_time_is_in_place() {
+    let gap = repository("tests/media/bursts-gap.mkv");
+    let whole = times_us(&gap);
+    for cluster in [1, 2] {
+        let bytes = late_stretch(&gap, cluster);
+        assert_in_place(&copy(&format!("late-cluster-{cluster}.mkv"), bytes), &whole);
+    }
+}
+
+#[test]
+fn a_picture_with_a_wrong_time_is_in_place() {
+    let gap = repository("tests/media/bursts-gap.mkv");
+    let whole = times_us(&gap);
+    for (picture, block) in LATE_PICTURES {
+        let bytes = late_picture(&gap, block);
+        assert_in_place(&copy(&format!("late-picture-{picture}.mkv"), bytes), &whole);
+    }
+
+    let mts = repository("tests/media/frame-numbers.mts");
+    let whole = times_us(&mts);
+    let good = std::fs::read(&mts).unwrap();
+    let packets = picture_packets(&good);
+    assert_eq!(packets.len(), 180);
+    // Hours late: every 13th packet, from the second on.
+    let mut late = good.clone();
+    for &at in packets.iter().skip(1).step_by(13) {
+        late[at + 9] |= 0x0e;
+    }
+    assert_in_place(&copy("late-packets.mts", late), &whole);
+    // One packet 0.364 s early, which FFmpeg's own guess puts right.
+    let mut early = good;
+    let at = *packets[30..]
+        .iter()
+        .find(|&&at| early[at + 11] & 0x02 != 0)
+        .unwrap();
+    early[at + 11] &= !0x02;
+    assert_in_place(&copy("early-packet.mts", early), &whole);
+}
+
+/// A length that is too short, or none, moves no picture of a file whose times are right.
+#[test]
+fn a_file_that_says_another_length_keeps_its_times() {
+    let gap = repository("tests/media/bursts-gap.mkv");
+    let whole = times_us(&gap);
+    for ms in [0, 100, 600] {
+        let bytes = said_length(&gap, f64::from(ms));
+        let path = copy(&format!("length-{ms}.mkv"), bytes);
+        assert_eq!(times_us(&path), whole, "a length of {ms} ms");
+    }
 }

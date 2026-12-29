@@ -104,9 +104,10 @@ enum Pass {
 
 /// Where to start next, when decoding from `from` gave nothing up to the time asked for and the
 /// first picture from there shows at `shows`: twice that far before `from`, by at least 200 ms,
-/// as reading forwards goes back.
+/// as reading forwards goes back. By at most 10 s: in a damaged file `shows` can be hours late, and
+/// all from the file's start would be decoded (#355).
 pub(crate) fn further_back(from: i64, shows: i64) -> i64 {
-    (from - (2 * (shows - from)).max(200_000)).max(0)
+    (from - (2 * (shows - from)).clamp(200_000, 10_000_000)).max(0)
 }
 
 /// The decode thread of a source reading its file back to front.
@@ -212,8 +213,8 @@ impl Reader<'_> {
     /// Decodes from the key frame at or before `target` up to the first frame after it, and
     /// keeps the last slots' worth of frames at or before it. `handed`: frames from after the
     /// target went out already, so a file that has nothing before them is played to its start.
-    /// While the first picture from there shows after the target, or none comes, it starts again
-    /// further back.
+    /// While the key packet or the first picture from there shows after the target, or none comes,
+    /// it starts again further back.
     fn pass(&mut self, target: i64, handed: bool, generation: u64) -> Result<Pass, MediaError> {
         let mut from = target;
         let (mut eof, mut key_us) = self.start(from)?;
@@ -222,6 +223,14 @@ impl Reader<'_> {
             if !self.current(generation) {
                 self.release(frames);
                 return Ok(Pass::Interrupted);
+            }
+            // The key packet shows after the target, so what is due comes from an earlier one. Its
+            // time can also be wrong, after the file's end: every picture from here would then
+            // count as one that leads it, and all the file to its end be decoded for none (#355).
+            if key_us > target && from > 0 {
+                from = further_back(from, key_us);
+                (eof, key_us) = self.start(from)?;
+                continue;
             }
             if !eof {
                 match self.demuxer.read()? {
@@ -608,5 +617,13 @@ mod tests {
         assert_eq!(Kept::for_frame(2400).slots_for(3840, 2160).0, 2400);
         // A tiny picture: at most two seconds at 60 fps.
         assert_eq!(Kept::for_frame(64).slots_for(64, 36).2, Kept::MAX_SLOTS);
+    }
+
+    #[test]
+    fn a_picture_hours_late_is_looked_for_at_most_ten_seconds_back() {
+        let from = 60_000_000;
+        let hours = 23 * 3_600_000_000;
+        assert_eq!(further_back(from, from + hours), 50_000_000);
+        assert_eq!(further_back(from, from + 1_000_000), 58_000_000);
     }
 }

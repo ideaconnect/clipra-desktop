@@ -244,6 +244,12 @@ pub struct VideoDecoder {
     /// it (#306). Until a frame is out, after opening or a flush, the decoding time of the
     /// first packet sent (#323).
     next_pts: Option<i64>,
+    /// How long the file says it is (the stream's time base). 0 when it doesn't: its pictures
+    /// end after that, so all their times are taken.
+    length: i64,
+    /// How late the last time was that was not believed ([`Self::shows_at`]). `None` until there
+    /// is one, after opening or a flush.
+    late: Option<i64>,
     /// The file's name, for the log.
     file: String,
     /// The damaged packets passed over since opening or a flush...
@@ -336,17 +342,19 @@ impl Fallback {
         Ok(())
     }
 
-    /// The GPU put out a frame at `pts`: once it is one of the last key packet's or after, the
-    /// GPU decodes the stream from there and the packets kept are let go. Without both times
-    /// any frame counts: callers take every frame out (until `Ok(None)`) before they send
-    /// again, and `av1` puts a packet's frame out as it takes the packet, so a frame that comes
-    /// out after the key packet was sent is its own or a later one.
-    fn put_out(&mut self, pts: Option<i64>) {
+    /// The GPU put out a frame that shows at `pts` and whose packet said `own`: once it is one of
+    /// the last key packet's or after, the GPU decodes the stream from there and the packets kept
+    /// are let go. That goes by what the packets say, as the key packet's time can be a wrong one,
+    /// hours after any that shows (#355). Without both times any frame counts: callers take every
+    /// frame out (until `Ok(None)`) before they send again, and `av1` puts a packet's frame out as
+    /// it takes the packet, so a frame that comes out after the key packet was sent is its own or a
+    /// later one.
+    fn put_out(&mut self, pts: Option<i64>, own: Option<i64>) {
         if pts.is_some() {
             self.shown = pts;
         }
-        let since_key = match (pts, self.key_pts) {
-            (Some(pts), Some(key)) => pts >= key,
+        let since_key = match (own, self.key_pts) {
+            (Some(own), Some(key)) => own >= key,
             _ => true,
         };
         if self.keeping && since_key {
@@ -485,6 +493,12 @@ impl VideoDecoder {
                 replay: VecDeque::new(),
                 skip_through: None,
                 next_pts: None,
+                length: sys::av_rescale_q(
+                    demuxer.duration_us(),
+                    sys::AV_TIME_BASE_Q,
+                    (*st).time_base,
+                ),
+                late: None,
                 file: crate::demux::cstr((*demuxer.ctx).url),
                 refused: 0,
                 logged: false,
@@ -596,17 +610,15 @@ impl VideoDecoder {
             self.owed = self.owed.saturating_sub(1);
             // SAFETY: the frame was just decoded into, and nothing else refers to it yet.
             let pts = unsafe {
-                let pts = &mut (*frame).best_effort_timestamp;
-                if *pts == sys::AV_NOPTS_VALUE
-                    && let Some(next) = self.next_pts
-                {
-                    *pts = next;
-                }
-                (*pts != sys::AV_NOPTS_VALUE).then_some(*pts)
+                let pts = self.shows_at(&*frame);
+                (*frame).best_effort_timestamp = pts.unwrap_or(sys::AV_NOPTS_VALUE);
+                pts
             };
             self.next_pts = pts.map(|pts| pts + unsafe { (*frame).duration });
             if let Some(fallback) = &mut self.fallback {
-                fallback.put_out(pts);
+                // SAFETY: as above.
+                let own = unsafe { (*frame).pts };
+                fallback.put_out(pts, (own != sys::AV_NOPTS_VALUE).then_some(own));
             }
             match (pts, self.skip_through) {
                 // The GPU put it out before the fallback.
@@ -622,6 +634,33 @@ impl VideoDecoder {
                 time_base: self.time_base,
             }));
         }
+    }
+
+    /// When `frame`, just decoded, shows (the stream's time base); `None` when nothing says so.
+    ///
+    /// A time after the end that the file names is not believed, as in a damaged file it would
+    /// hold the picture before it for hours: the picture follows that one (#355). Where that one
+    /// ends after the end too, the file holds more than it says, and its times are taken.
+    fn shows_at(&mut self, frame: &sys::AVFrame) -> Option<i64> {
+        let known = |time: i64| (time != sys::AV_NOPTS_VALUE).then_some(time);
+        // After a wrong time FFmpeg's guess goes by the decoding times, and those it works out
+        // for Matroska are a picture late from there on.
+        let own = self.late.and(known(frame.pts));
+        let Some(said) = own.or(known(frame.best_effort_timestamp)) else {
+            return self.next_pts;
+        };
+        let end = self.length;
+        let Some(next) = self.next_pts.filter(|&next| said > end && next <= end) else {
+            return Some(said);
+        };
+        // A stretch can be late as a whole (a cluster of Matroska): its pictures keep their
+        // distances, which their lengths, rounded to milliseconds, would not.
+        let late = self
+            .late
+            .filter(|late| (next - frame.duration + 1..=end).contains(&(said - late)))
+            .unwrap_or(said - next);
+        self.late = Some(late);
+        Some(said - late)
     }
 
     /// FFmpeg failed with `r`. A decoder that decodes only on the GPU fails without a hwaccel
@@ -745,6 +784,7 @@ impl VideoDecoder {
         self.replay.clear();
         self.skip_through = None;
         self.next_pts = None;
+        self.late = None;
         self.refused = 0;
         self.until_key = false;
         self.owed = 0;
@@ -1003,8 +1043,20 @@ mod tests {
 
     /// The numbers of the pictures that come out of all of `packets`, at 60 a second.
     fn numbers(decoder: &mut VideoDecoder, packets: &[Packet]) -> Vec<i64> {
+        numbers_from(decoder, packets.iter().map(Some).chain([None]))
+    }
+
+    /// [`numbers`] of `packets` with more to come: the end of the stream is not sent.
+    fn numbers_of(decoder: &mut VideoDecoder, packets: &[Packet]) -> Vec<i64> {
+        numbers_from(decoder, packets.iter().map(Some))
+    }
+
+    fn numbers_from<'a>(
+        decoder: &mut VideoDecoder,
+        packets: impl Iterator<Item = Option<&'a Packet>>,
+    ) -> Vec<i64> {
         let mut numbers = Vec::new();
-        for packet in packets.iter().map(Some).chain([None]) {
+        for packet in packets {
             decoder.send(packet).unwrap();
             loop {
                 match decoder.receive() {
@@ -1192,6 +1244,125 @@ mod tests {
                 end.map(|frame| frame.is_some())
             );
         }
+    }
+
+    /// `decoder` as if it decoded only on the GPU, with the default decoder of `tests/media/{file}`
+    /// to take over from it.
+    fn with_fallback(mut decoder: VideoDecoder, file: &str) -> VideoDecoder {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/media")
+            .join(file);
+        let demuxer = Demuxer::open(&path).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        // SAFETY: the stream is the demuxer's, and the fallback copies its parameters.
+        let fallback = unsafe {
+            let parameters = (*demuxer.stream(stream)).codecpar;
+            Fallback::new(sys::avcodec_find_decoder(decoder.codec), parameters)
+        };
+        decoder.fallback = Some(fallback.unwrap());
+        decoder
+    }
+
+    /// Four hours in the time base of `frame-numbers-av1.mp4`, 1/15360 s.
+    const HOURS: i64 = 4 * 3600 * 15_360;
+
+    /// #355: a key packet with a wrong time is let go once its picture is out, as any other. All
+    /// packets from it to the next key packet were kept.
+    #[test]
+    fn a_late_key_packet_is_not_kept_after_its_picture() {
+        let file = "frame-numbers-av1.mp4";
+        let (decoder, mut packets) = as_on_the_gpu(file);
+        let mut decoder = with_fallback(decoder, file);
+        // SAFETY: the packet just read.
+        unsafe { (*packets[60].ptr).pts += HOURS };
+        for (n, packet) in packets.iter().enumerate() {
+            decoder.send(Some(packet)).unwrap();
+            while decoder.receive().unwrap().is_some() {}
+            let kept = decoder.fallback.as_ref().unwrap().sent.len();
+            assert_eq!(kept, 0, "after packet {n}");
+        }
+    }
+
+    /// #355: where the software decoder takes over at a key packet, pictures with a wrong time
+    /// before and after it keep their places.
+    #[test]
+    fn late_pictures_keep_their_places_when_the_software_decoder_takes_over() {
+        let file = "frame-numbers-av1.mp4";
+        for late in [57..64, 60..61, 60..90] {
+            let (decoder, mut packets) = as_on_the_gpu(file);
+            let mut decoder = with_fallback(decoder, file);
+            for packet in &mut packets[late.clone()] {
+                // SAFETY: the packet just read.
+                unsafe { (*packet.ptr).pts += HOURS };
+            }
+            let mut shown = numbers_of(&mut decoder, &packets[..60]);
+            decoder.send(Some(&packets[60])).unwrap();
+            decoder.fall_back().unwrap();
+            decoder.as_on_gpu = false;
+            shown.extend(numbers(&mut decoder, &packets[61..]));
+            assert_eq!(shown, (0..180).collect::<Vec<i64>>(), "{late:?} late");
+        }
+    }
+
+    /// When each picture of a file of 1000 units shows: its packets say `said` and last `long`,
+    /// and the first shows at 0.
+    fn places(long: i64, said: &[i64]) -> Vec<i64> {
+        let (mut decoder, _) = as_on_the_gpu("frame-numbers-av1.mp4");
+        decoder.length = 1000;
+        let frame = Frame {
+            // SAFETY: an empty frame, freed with its `Frame`.
+            ptr: unsafe { sys::av_frame_alloc() },
+            time_base: decoder.time_base,
+        };
+        let place = |&said: &i64| {
+            // SAFETY: the frame is ours alone.
+            let raw = unsafe { &mut *frame.ptr };
+            (raw.pts, raw.best_effort_timestamp, raw.duration) = (said, said, long);
+            let at = decoder.shows_at(raw).expect("a time");
+            decoder.next_pts = Some(at + long);
+            at
+        };
+        said.iter().map(place).collect()
+    }
+
+    /// #355: which times are believed, and how far from each other late pictures show.
+    #[test]
+    fn a_time_after_the_end_is_not_believed() {
+        // 60 a second in milliseconds, whose lengths are rounded: 16 or 17.
+        let right: Vec<i64> = (0..60).map(|n| (n * 1000 + 30) / 60).collect();
+        let late = |by: &dyn Fn(usize) -> i64| -> Vec<i64> {
+            (right.iter().enumerate().map(|(n, at)| at + by(n))).collect()
+        };
+        for long in [16, 17] {
+            for (what, said) in [
+                ("none", late(&|_| 0)),
+                ("a stretch", late(&|n| if n >= 5 { 5_000 } else { 0 })),
+                (
+                    "a stretch, then a later one",
+                    late(&|n| [0, 5_000, 11_000][n / 5 % 3]),
+                ),
+                (
+                    "a stretch, then a less late one",
+                    late(&|n| [0, 11_000, 5_000][n / 5 % 3]),
+                ),
+            ] {
+                let got = places(long, &said);
+                let off = got.iter().zip(&right).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(off <= Some(1), "{what}, {long} long: {got:?}");
+            }
+        }
+        // A pause inside a late stretch stays.
+        assert_eq!(
+            places(40, &[0, 5_040, 5_300, 5_340]),
+            [0, 40, 300, 340],
+            "a pause"
+        );
+        // The length can be the last picture's start: one that is late follows on there...
+        assert_eq!(places(500, &[0, 500, 5_000]), [0, 500, 1_000]);
+        // ...and one that says the end itself is right, after a pause too.
+        assert_eq!(places(40, &[0, 1_000]), [0, 1_000]);
+        // Where the one before ends after the end, the file holds more than it says.
+        assert_eq!(places(501, &[0, 501, 1_500]), [0, 501, 1_500]);
     }
 
     fn name(codec: *const sys::AVCodec) -> String {

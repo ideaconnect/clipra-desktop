@@ -96,7 +96,9 @@ impl Shared {
         let mut passed = false;
         loop {
             let done = match self.falling {
-                None => self.frames.len() > 1 && time(&self.frames[1]) <= time_us,
+                // The last one due, not only the next: one with a wrong time, minutes late, would
+                // hold up those behind it (#355).
+                None => self.frames.iter().skip(1).any(|f| time(f) <= time_us),
                 Some(rounding) => {
                     self.frames.len() > 1 && time(&self.frames[0]) > time_us + rounding
                 }

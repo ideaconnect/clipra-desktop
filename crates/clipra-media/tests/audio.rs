@@ -1,5 +1,7 @@
 //! Audio decodes to 48 kHz interleaved stereo float, whatever the source rate.
 
+// Only some of its copies are made here.
+#[allow(dead_code)]
 #[path = "common/wrong_time.rs"]
 mod wrong_time;
 
