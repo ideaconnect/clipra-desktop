@@ -122,21 +122,6 @@ impl Image {
         n
     }
 
-    /// The picture as the mobile compositor sees a drawn bitmap: Android keeps bitmaps
-    /// premultiplied, `GLUtils.texImage2D` uploads them so, and the compositor reads its
-    /// pictures as straight alpha, so semi-transparent pixels are multiplied by their alpha
-    /// twice.
-    pub fn as_uploaded_on_mobile(&self) -> Image {
-        let mut out = self.clone();
-        for p in out.data.as_chunks_mut::<4>().0 {
-            let a = p[3] as u32;
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * a + 127) / 255) as u8;
-            }
-        }
-        out
-    }
-
     pub fn from_pixmap(pixmap: &tiny_skia::Pixmap) -> Image {
         // Opaque pictures only: premultiplied and straight are the same.
         Image {

@@ -68,9 +68,7 @@ fn caption_styles_match_their_goldens() {
     let scene = common::upload(gpu, &common::scenes::sunset(WIDTH, HEIGHT));
     let mut failures = Vec::new();
     for (name, spec, current) in cases() {
-        // Composited as on mobile, where the bitmap reaches the compositor premultiplied.
-        let picture = read(gpu, &caption(gpu, &spec, current)).as_uploaded_on_mobile();
-        let picture = common::upload(gpu, &picture);
+        let picture = caption(gpu, &spec, current);
         let rendered = common::composite(gpu, WIDTH, HEIGHT, &[&scene, &picture]);
         let path = common::save(&format!("caption-{name}"), &rendered);
         let golden = common::golden(&format!("captions/{name}.png")).expect("a golden");
