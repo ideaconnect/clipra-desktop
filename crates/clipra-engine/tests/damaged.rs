@@ -307,36 +307,42 @@ fn a_reversed_clip_goes_back_from_a_late_key_picture_at_once() {
 }
 
 /// A wrong time inside the file's length is believed: its picture is not seen in its place, and
-/// those after it don't wait for it.
+/// those after it don't wait for it. Nor for two in a row: a source holds four pictures.
 #[test]
 fn a_picture_late_inside_the_file_holds_up_no_other() {
     let Some(gpu) = gpu() else { return };
-    let mut bytes = std::fs::read(workspace().join("tests/media/frame-numbers.mts")).unwrap();
-    // The 41st packet, 0.728 s late.
-    let at = picture_packets(&bytes)[40];
-    bytes[at + 11] |= 0x04;
-    let source = open(gpu, &file("late-inside.mts", bytes), Playback::Forwards, 0);
-    // The picture starts 21 ms after the file's sound. `wait_for` is content with the late
-    // picture at the end of the queue, so ask as the preview does, for up to a second.
-    let unseen: Vec<i64> = (0..180)
-        .filter(|&n| {
-            let due = 21_333 + n * 1_000_000 / 60;
-            let since = Instant::now();
-            loop {
-                let got = source.frame_at(due + 8_000).and_then(|f| f.pts_us);
-                if got.is_some_and(|got| got.abs_diff(due) <= 1_000) {
-                    return false;
+    let good = std::fs::read(workspace().join("tests/media/frame-numbers.mts")).unwrap();
+    // The 41st packet, and the two after it, whose pictures show one after the other.
+    for late in [40..41, 41..43] {
+        let mut bytes = good.clone();
+        for &at in &picture_packets(&good)[late.clone()] {
+            // 0.728 s late.
+            bytes[at + 11] |= 0x04;
+        }
+        let path = file(&format!("late-inside-{}.mts", late.start), bytes);
+        let source = open(gpu, &path, Playback::Forwards, 0);
+        // The picture starts 21 ms after the file's sound. `wait_for` is content with the late
+        // picture at the end of the queue, so ask as the preview does, for up to a second.
+        let unseen: Vec<i64> = (0..180)
+            .filter(|&n| {
+                let due = 21_333 + n * 1_000_000 / 60;
+                let since = Instant::now();
+                loop {
+                    let got = source.frame_at(due + 8_000).and_then(|f| f.pts_us);
+                    if got.is_some_and(|got| got.abs_diff(due) <= 1_000) {
+                        return false;
+                    }
+                    if since.elapsed() > Duration::from_secs(1) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
                 }
-                if since.elapsed() > Duration::from_secs(1) {
-                    return true;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        })
-        .collect();
-    assert_eq!(
-        unseen.len(),
-        1,
-        "pictures not seen in their place: {unseen:?}"
-    );
+            })
+            .collect();
+        assert_eq!(
+            unseen.len(),
+            late.len(),
+            "packets {late:?} late, pictures not seen in their place: {unseen:?}"
+        );
+    }
 }
