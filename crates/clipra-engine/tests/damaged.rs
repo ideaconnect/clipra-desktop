@@ -26,11 +26,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use clipra_engine::render::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::source::{Kept, Playback, VideoSource};
 use clipra_media::MediaError;
+use clipra_model::Speed;
 use common::*;
 use damage::damaged;
-use wrong_time::{LATE_PICTURES, late_picture, late_stretch, picture_packets};
+use wrong_time::{LATE_PICTURES, late_inside, late_picture, late_stretch, picture_packets};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -304,6 +306,69 @@ fn a_reversed_clip_goes_back_from_a_late_key_picture_at_once() {
     // start. From the key frame to the file's end there are 15.
     let decoded = source.decoded_frames();
     assert!(decoded <= 20, "{decoded} pictures decoded");
+}
+
+/// A timeline of one clip, `path`'s 3 s, at 60 pictures a second.
+fn clip_of(path: &Path, reverse: bool) -> RenderTimeline {
+    const LONG_US: i64 = 3_000_000;
+    let source = RenderSource::Video {
+        path: path.to_path_buf(),
+        in_point_us: 0,
+        duration_us: LONG_US,
+        has_audio: false,
+    };
+    let clip = RenderClip {
+        speed: Speed {
+            reverse,
+            ..Speed::default()
+        },
+        source_span_us: LONG_US,
+        ..RenderClip::new("numbers", 0, LONG_US, source)
+    };
+    let mut timeline = timeline(160, 96, LONG_US, vec![RenderLayer::new(vec![clip])]);
+    timeline.frame_rate = 60;
+    timeline
+}
+
+/// Clusters that are late inside the file's length, in `frame-numbers.mkv` (#376): every picture
+/// is the one due, by the number in it. A wrong one would have the right time.
+#[test]
+fn the_picture_due_shows_around_a_stretch_late_inside_the_file() {
+    let Some(gpu) = gpu() else { return };
+    let numbers = workspace().join("tests/media/frame-numbers.mkv");
+    // From 1 to 2 s, a key frame and all that need it, and the second half of that.
+    let cases: [&[(u16, u16)]; 2] = [&[(1_000, 32_768), (1_500, 32_768)], &[(1_500, 4_096)]];
+    for (n, late) in cases.into_iter().enumerate() {
+        let path = file(
+            &format!("late-numbers-{n}.mkv"),
+            late_inside(&numbers, late),
+        );
+        let (forwards, reversed) = (clip_of(&path, false), clip_of(&path, true));
+        let assert_due = |how: &str, drawn: Image, due: i64| {
+            assert_eq!(number(&drawn, 20), due, "case {n}, {how}");
+        };
+
+        let mut played = Offscreen::new(gpu);
+        for k in 0..180 {
+            assert_due("played on", played.render(&forwards, time_of(k)), k);
+        }
+        // Each further back is a jump.
+        for k in (0..180).rev().step_by(7) {
+            assert_due("sought", played.render(&forwards, time_of(k)), k);
+        }
+        for k in (0..180).step_by(7) {
+            assert_due("from there", render_once(gpu, &forwards, time_of(k)), k);
+        }
+        let mut played = Offscreen::new(gpu);
+        for k in 0..180 {
+            let drawn = played.render(&reversed, time_of(k));
+            assert_due("reversed", drawn, 179 - k);
+        }
+        for k in (0..180).step_by(7) {
+            let drawn = render_once(gpu, &reversed, time_of(k));
+            assert_due("reversed from there", drawn, 179 - k);
+        }
+    }
 }
 
 /// A wrong time inside the file's length is believed: its picture is not seen in its place, and

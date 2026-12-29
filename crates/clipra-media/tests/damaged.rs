@@ -22,7 +22,10 @@ use std::path::{Path, PathBuf};
 
 use clipra_media::{Demuxer, MediaError, Packet, StreamKind, VideoDecoder};
 use damage::damaged;
-use wrong_time::{LATE_PICTURES, late_picture, late_stretch, picture_packets, said_length};
+use wrong_time::{
+    CLUSTER_MS, LATE_PICTURES, late_inside, late_picture, late_stretch, picture_packets,
+    said_length,
+};
 
 fn repository(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -173,6 +176,56 @@ fn a_stretch_of_pictures_with_a_wrong_time_is_in_place() {
         let bytes = late_stretch(&gap, cluster);
         assert_in_place(&copy(&format!("late-cluster-{cluster}.mkv"), bytes), &whole);
     }
+}
+
+/// Such a cluster is late inside the file's length too (#376): by more than it is long or by less,
+/// over 2 s of the file, and twice in it, the second time by more.
+#[test]
+fn a_stretch_of_pictures_late_inside_the_file_is_in_place() {
+    let gap = repository("tests/media/bursts-gap.mkv");
+    let bytes = late_inside(&gap, &[(CLUSTER_MS[1], 32_768)]);
+    assert_in_place(&copy("late-inside-gap.mkv", bytes), &times_us(&gap));
+
+    let numbers = repository("tests/media/frame-numbers.mkv");
+    let whole = times_us(&numbers);
+    assert_eq!(whole.len(), 180);
+    let cases: [&[(u16, u16)]; 5] = [
+        &[(1_000, 32_768)],
+        &[(500, 256)],
+        &[(1_000, 512), (1_500, 512)],
+        &[(500, 4_096), (1_000, 4_096), (1_500, 4_096), (2_000, 4_096)],
+        &[(500, 2_048), (1_500, 32_768)],
+    ];
+    for (n, late) in cases.into_iter().enumerate() {
+        let path = copy(&format!("late-inside-{n}.mkv"), late_inside(&numbers, late));
+        assert_in_place(&path, &whole);
+    }
+}
+
+/// One picture every 8 s, with B-frames: where the times at which they show go back, those at
+/// which they are decoded don't, and every pause is one (#376).
+#[test]
+fn slides_keep_their_times() {
+    let times = times_us(&repository("tests/media/slides.mkv"));
+    let every_8_s: Vec<i64> = (0..77).map(|n| n * 8_000_000).collect();
+    assert_eq!(times, every_8_s);
+}
+
+/// After a late stretch FFmpeg takes the times at which pictures show for those at which they are
+/// decoded, in Matroska. A pause further on stays a pause (#376).
+#[test]
+fn a_pause_in_the_pictures_after_a_late_stretch_stays() {
+    let gap = repository("tests/media/bursts-gap.mkv");
+    let mut late = CLUSTER_MS[2..]
+        .iter()
+        .map(|&ms| (ms, 400))
+        .collect::<Vec<_>>();
+    late.insert(0, (CLUSTER_MS[1], 32_768));
+    // Cluster 2 starts with picture 23.
+    let mut whole = times_us(&gap);
+    whole[23..].iter_mut().for_each(|time| *time += 400_000);
+    let path = copy("late-inside-pause.mkv", late_inside(&gap, &late));
+    assert_in_place(&path, &whole);
 }
 
 #[test]

@@ -26,7 +26,7 @@ mod wrong_time;
 
 use bursts::{GAP_MS, assert_bursts};
 use damage::damaged;
-use wrong_time::{LATE_CLUSTERS, late_stretch, written};
+use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_inside, late_stretch, written};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -220,20 +220,36 @@ fn a_gap_in_the_sound_is_in_the_proxy() {
 #[test]
 fn a_stretch_with_a_wrong_time_is_in_place_in_the_proxy() {
     for cluster in LATE_CLUSTERS {
-        let source = written(late_stretch(&media("bursts-gap.mkv"), cluster));
-        let proxy = small_proxy(&format!("late-{cluster}"), &source);
-        std::fs::remove_file(source).ok();
-        let Some(proxy) = proxy else {
-            return;
-        };
-        assert_bursts("the proxy", &heard(&proxy, 2_900_000), &GAP_MS);
-        let length_us = Demuxer::open(&proxy).unwrap().duration_us();
-        assert!(length_us < 3_200_000, "cluster {cluster}: {length_us} us");
-        let pictures = times_in(&proxy);
-        assert_eq!(pictures.len(), 30, "cluster {cluster}: {pictures:?}");
-        assert!(pictures[29] < 1_000_000, "cluster {cluster}: {pictures:?}");
-        std::fs::remove_file(proxy).ok();
+        let bytes = late_stretch(&media("bursts-gap.mkv"), cluster);
+        assert_whole_proxy(&format!("late-{cluster}"), bytes);
     }
+}
+
+/// Nor does one inside the file's length (#376).
+#[test]
+fn a_stretch_late_inside_the_file_is_in_place_in_the_proxy() {
+    for (cluster, late_ms) in [(1, 32_768), (4, 32_768), (5, 32_768), (6, 32_768), (4, 256)] {
+        let bytes = late_inside(&media("bursts-gap.mkv"), &[(CLUSTER_MS[cluster], late_ms)]);
+        assert_whole_proxy(&format!("late-inside-{cluster}-{late_ms}"), bytes);
+    }
+}
+
+/// Asserts that a copy of `bursts-gap.mkv` of `bytes` gets a proxy as long as the whole one's,
+/// with its pictures and its sound in place. Nothing where no proxy can be made.
+fn assert_whole_proxy(name: &str, bytes: Vec<u8>) {
+    let source = written(bytes);
+    let proxy = small_proxy(name, &source);
+    std::fs::remove_file(source).ok();
+    let Some(proxy) = proxy else {
+        return;
+    };
+    assert_bursts(name, &heard(&proxy, 2_900_000), &GAP_MS);
+    let length_us = Demuxer::open(&proxy).unwrap().duration_us();
+    assert!(length_us < 3_200_000, "{name}: {length_us} us");
+    let pictures = times_in(&proxy);
+    assert_eq!(pictures.len(), 30, "{name}: {pictures:?}");
+    assert!(pictures[29] < 1_000_000, "{name}: {pictures:?}");
+    std::fs::remove_file(proxy).ok();
 }
 
 /// A damaged packet of the sound costs neither the proxy nor the sound around it (#307).

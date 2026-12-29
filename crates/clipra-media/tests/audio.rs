@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use clipra_media::{
     AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind, VideoDecoder,
 };
-use wrong_time::{LATE_CLUSTERS, late_packet, late_stretch, said_length, written};
+use wrong_time::{
+    CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, written,
+};
 
 /// A file of `tests/media`.
 fn media(name: &str) -> PathBuf {
@@ -167,10 +169,15 @@ fn times_us(path: &Path) -> Vec<i64> {
 /// do. Matroska's times are whole milliseconds, so a chunk placed after the one before it can be
 /// up to 1 ms off.
 fn assert_times_as_whole(what: &str, bytes: Vec<u8>) {
+    assert_times(what, bytes, &times_us(&media("bursts-gap.mkv")));
+}
+
+/// Asserts that the chunks of a file of `bytes` start at the times of `whole`.
+fn assert_times(what: &str, bytes: Vec<u8>, whole: &[i64]) {
     let file = written(bytes);
-    let (whole, heard) = (times_us(&media("bursts-gap.mkv")), times_us(&file));
+    let heard = times_us(&file);
     assert_eq!(heard.len(), whole.len(), "{what}: chunks");
-    for (n, (heard, whole)) in heard.iter().zip(&whole).enumerate() {
+    for (n, (heard, whole)) in heard.iter().zip(whole).enumerate() {
         assert!(
             (heard - whole).abs() <= 1_000,
             "{what}: chunk {n} at {heard} us, not at {whole}"
@@ -186,6 +193,40 @@ fn a_stretch_with_a_wrong_time_is_where_it_belongs() {
         let bytes = late_stretch(&media("bursts-gap.mkv"), cluster);
         assert_times_as_whole(&format!("cluster {cluster}"), bytes);
     }
+}
+
+/// Nor is one inside the file's length, when the times go back after it (#376): also when the
+/// stretch is late by less than it is long, and when another one is late by more.
+#[test]
+fn a_stretch_late_inside_the_file_is_where_it_belongs() {
+    let file = media("bursts-gap.mkv");
+    for cluster in [1, 4, 5, 6] {
+        for late_ms in [256, 512, 32_768] {
+            let bytes = late_inside(&file, &[(CLUSTER_MS[cluster], late_ms)]);
+            assert_times_as_whole(&format!("cluster {cluster}, {late_ms} ms"), bytes);
+        }
+    }
+    let bytes = late_inside(&file, &[(CLUSTER_MS[4], 512), (CLUSTER_MS[6], 32_768)]);
+    assert_times_as_whole("clusters 4 and 6", bytes);
+}
+
+/// A pause shortly before a late stretch, with sound between them, is no part of it (#376).
+#[test]
+fn a_pause_before_a_late_stretch_stays() {
+    const PAUSE_MS: u16 = 700;
+    let mut late = CLUSTER_MS[4..]
+        .iter()
+        .map(|&ms| (ms, PAUSE_MS))
+        .collect::<Vec<_>>();
+    late[1].1 += 2_048;
+    let file = media("bursts-gap.mkv");
+    // The sound's times are 21 ms less than the file says, for the encoder's padding.
+    let from_us = i64::from(CLUSTER_MS[4] - 22) * 1_000;
+    let mut whole = times_us(&file);
+    for time in whole.iter_mut().filter(|time| **time >= from_us) {
+        *time += i64::from(PAUSE_MS) * 1_000;
+    }
+    assert_times("cluster 5", late_inside(&file, &late), &whole);
 }
 
 /// The first sound too: a file starts at 0.

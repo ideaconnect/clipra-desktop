@@ -21,7 +21,9 @@ mod bursts;
 mod wrong_time;
 
 use bursts::{GAP_MS, STILL_MS, assert_bursts, starts_ms};
-use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_packet, late_stretch, said_length, written};
+use wrong_time::{
+    CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, written,
+};
 
 const SEC: i64 = 1_000_000;
 
@@ -712,6 +714,32 @@ fn a_stretch_with_a_wrong_time_is_heard_in_step() {
         let bytes = late_stretch(&file, cluster);
         assert_clips_as_whole(&format!("cluster {cluster}"), bytes, late_ms);
     }
+}
+
+/// Nor does one inside the file's length (#376), from wherever the clip starts.
+#[test]
+fn a_stretch_late_inside_the_file_is_heard_in_step() {
+    let file = tone().with_file_name("bursts-gap.mkv");
+    for cluster in [1, 4, 5, 6] {
+        let bytes = late_inside(&file, &[(CLUSTER_MS[cluster], 32_768)]);
+        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, 0.0..0.0);
+    }
+}
+
+/// Also where the stretch is late by less than it is long (#376). A clip that starts within the
+/// time it says it has isn't told from one of a good file.
+#[test]
+fn a_stretch_late_by_less_than_it_is_long_is_heard_in_step() {
+    let file = tone().with_file_name("bursts-gap.mkv");
+    let late = written(late_inside(&file, &[(CLUSTER_MS[4], 256)]));
+    for in_us in [0, 1_400_000] {
+        let clip = clip_at(Speed::default(), in_us, 2_900_000 - in_us);
+        let starts = |file: &Path| starts_ms(&heard(&clip, file, 0, 480));
+        let want_ms = starts(&file);
+        assert!(want_ms.len() >= 3, "{want_ms:?}");
+        assert_bursts("the clip", &heard(&clip, &late, 0, 480), &want_ms);
+    }
+    std::fs::remove_file(late).ok();
 }
 
 #[test]
