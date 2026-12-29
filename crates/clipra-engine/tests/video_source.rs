@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipra_engine::FrameImporter;
 use clipra_engine::render::{RenderClip, RenderLayer, RenderSource};
@@ -161,6 +161,14 @@ fn a_scan_back_decodes_on() {
     assert!(source.wait_for(402_000, Duration::from_secs(30)));
     let shown = source.frame_at(402_000).and_then(|f| f.pts_us);
     assert_eq!(shown, Some(400_000));
+
+    // None was left out from the first one on. A jump to a later time leaves them out again.
+    let before = decoded_once_ahead(&source);
+    source.seek(1_958_000);
+    assert!(source.wait_for(1_958_000, Duration::from_secs(30)));
+    let decoded = decoded_once_ahead(&source) - before;
+    // From the key frame at 1 s, 61 with every picture decoded.
+    assert!(decoded <= 57, "decoded {decoded}");
 }
 
 /// Wherever a scan back stops, the picture due shows, though the decoder was on its way to a later
@@ -182,22 +190,37 @@ fn a_scan_back_ends_on_the_picture_due() {
         let pts = source.frame_at(time_us).and_then(|f| f.pts_us).unwrap();
         (pts * 60 + 500_000) / 1_000_000
     };
-    for steps in 1..=60 {
-        source.seek(990_000);
-        assert!(source.wait_ready(Duration::from_secs(30)));
-        let mut time_us = 490_000;
-        for _ in 0..steps {
-            time_us -= 7_000;
-            source.seek(time_us);
-            // A picture shows meanwhile, or none.
-            drop(source.frame_at(time_us));
+    // Each step comes once a picture shows that is at most this long before the time asked for:
+    // any from the key frame on, or one of the last on the way.
+    let come_near = |time_us: i64, near_us: i64| {
+        let started = Instant::now();
+        while source
+            .frame_at(time_us)
+            .is_none_or(|f| f.pts_us.unwrap() < time_us - near_us)
+        {
+            assert!(started.elapsed() < Duration::from_secs(30), "at {time_us}");
         }
-        let due = time_us * 60 / 1_000_000;
-        assert_eq!(picture(time_us), due, "after {steps} steps");
-        for next in due + 1..due + 20 {
-            // In the middle of its time.
-            let later = next * 1_000_000 / 60 + 8_000;
-            assert_eq!(picture(later), next, "from {time_us} us on");
+    };
+    for near_us in [500_000, 100_000, 50_000] {
+        for (step_us, most) in [(7_000, 20), (40_000, 12)] {
+            for steps in 1..=most {
+                source.seek(990_000);
+                come_near(990_000, 1_000_000);
+                let mut time_us = 490_000;
+                for _ in 0..steps {
+                    time_us -= step_us;
+                    source.seek(time_us);
+                    come_near(time_us, near_us);
+                }
+                let due = time_us * 60 / 1_000_000;
+                let scan = format!("{steps} steps of {step_us} us, {near_us} us near");
+                assert_eq!(picture(time_us), due, "{scan}");
+                for next in due + 1..due + 20 {
+                    // In the middle of its time.
+                    let later = next * 1_000_000 / 60 + 8_000;
+                    assert_eq!(picture(later), next, "after {scan}");
+                }
+            }
         }
     }
 }
@@ -254,18 +277,22 @@ fn a_jump_leaves_out_pictures_that_no_other_needs() {
     assert!(source.wait_for(958_000, Duration::from_secs(30)));
     let shown = source.frame_at(958_000).and_then(|f| f.pts_us);
     assert_eq!(shown, Some(950_000));
-    // Until it has decoded as far ahead as it does.
+    // 61 with every picture decoded.
+    let decoded = decoded_once_ahead(&source);
+    assert!(decoded <= 57, "decoded {decoded}");
+}
+
+/// The source's `decoded_frames`, once it has decoded as far ahead as it does.
+fn decoded_once_ahead(source: &VideoSource) -> u64 {
     let mut decoded = source.decoded_frames();
     loop {
         std::thread::sleep(Duration::from_millis(200));
         let now = source.decoded_frames();
         if now == decoded {
-            break;
+            return decoded;
         }
         decoded = now;
     }
-    // 61 with every picture decoded.
-    assert!(decoded <= 57, "decoded {decoded}");
 }
 
 /// Opens `frame-numbers.mp4` at 958 ms, some 50 pictures after its key frame, and checks that

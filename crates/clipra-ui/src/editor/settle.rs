@@ -187,10 +187,12 @@ mod tests {
     #[test]
     fn a_late_tick_draws_what_came_meanwhile() {
         let mut preview = Preview::new();
+        preview.tick_until(1_000, false, |_| (true, 0));
         // An edit and no tick for 6 s, though a picture was decoded.
-        preview.now_ms = 6_000;
-        let last = preview.tick_until(30_000, false, |ms| (ms >= 7_000, 1));
-        assert_eq!(last, from(7_000));
+        preview.settle.restart(preview.now());
+        preview.now_ms += 6_000;
+        let last = preview.tick_until(30_000, false, |ms| (ms >= 8_000, 1));
+        assert_eq!(last, from(8_000));
         // The same while a frame is on its way.
         preview.settle.restart(preview.now());
         assert!(preview.settle.draws(preview.now(), false, false));

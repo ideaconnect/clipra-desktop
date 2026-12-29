@@ -270,19 +270,19 @@ impl VideoSource {
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
         let forwards = self.playback == Playback::Forwards;
-        let later = time_us >= s.heading_us;
-        let arrived = s.settled(s.heading_us);
+        // Back before the last jump was there.
+        let turns_back = forwards && time_us < s.heading_us && !s.settled(s.heading_us);
         let forward = forwards
-            && (later || arrived || !s.leaves_out)
+            && !(turns_back && s.leaves_out)
             && s.error.is_none()
             && s.frames.front().is_some_and(|f| time(f) <= time_us)
             && s.frames
                 .back()
                 .is_some_and(|f| time_us - time(f) <= DECODE_ON_US);
-        if later && (arrived || !forward) {
-            s.leaves_out = true;
-        } else if forwards && !later && !arrived {
+        if turns_back {
             s.leaves_out = false;
+        } else if time_us > s.heading_us {
+            s.leaves_out = true;
         }
         s.heading_us = time_us;
         if forward {
