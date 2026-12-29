@@ -304,7 +304,7 @@ fn makes_a_smaller_copy_with_sound() {
         .arg(media("small-h264.mp4"))
         .arg("-i")
         .arg(media("tone-440-44k.m4a"))
-        .args(["-c", "copy", "-shortest"])
+        .args(["-c", "copy", "-t", "1"])
         .arg(&with_sound)
         .status();
     if !status.is_ok_and(|s| s.success()) {
