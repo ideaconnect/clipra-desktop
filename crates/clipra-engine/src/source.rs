@@ -566,6 +566,12 @@ fn decode_loop(
             }
             s.frames.push_back(gpu_frame);
             cv.notify_all();
+            drop(s);
+            // wgpu frees the pictures given back only when it looks at what the GPU has
+            // finished, and on the way to the target nothing else may (#347).
+            if target.is_some() {
+                let _ = gpu.device.poll(wgpu::PollType::Poll);
+            }
         }
     }
 }
