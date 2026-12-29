@@ -212,7 +212,9 @@ impl GpuFrame {
         self.frame.is_some()
     }
 
-    /// Hands the frame back to FFmpeg once the GPU has finished the work submitted so far.
+    /// Hands the frame back to FFmpeg once the GPU has finished the work submitted so far. wgpu
+    /// notices that only at the next submission or poll, so a reader that gives pictures back
+    /// while nobody draws has to poll.
     pub fn release_after(self, queue: &wgpu::Queue) {
         queue.on_submitted_work_done(move || drop(self));
     }

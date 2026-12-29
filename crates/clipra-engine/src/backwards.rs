@@ -285,6 +285,8 @@ impl Reader<'_> {
                     && let Some(old) = frames.pop_front()
                 {
                     old.release_after(&self.gpu.queue);
+                    // As reading forwards does on its way to a jump's target (#347).
+                    let _ = self.gpu.device.poll(wgpu::PollType::Poll);
                 }
             }
         }
