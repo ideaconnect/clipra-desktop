@@ -91,6 +91,8 @@ pub struct TileGrid {
     pub background: [u8; 4],
     /// Clockwise rotation to show the picture upright (0, 90, 180, 270).
     pub rotation: i32,
+    /// The ICC profile the grid itself has, if it has one; its tiles can have one instead.
+    pub profile: Option<Vec<u8>>,
 }
 
 /// One tile of a [`TileGrid`].
@@ -432,6 +434,13 @@ impl Demuxer {
                     (*grid).nb_coded_side_data,
                     sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
                 );
+                let icc = sys::av_packet_side_data_get(
+                    (*grid).coded_side_data,
+                    (*grid).nb_coded_side_data,
+                    sys::AVPacketSideDataType::AV_PKT_DATA_ICC_PROFILE,
+                );
+                let profile = (!icc.is_null() && !(*icc).data.is_null())
+                    .then(|| std::slice::from_raw_parts((*icc).data, (*icc).size).to_vec());
                 return Some(TileGrid {
                     canvas_width: (*grid).coded_width,
                     canvas_height: (*grid).coded_height,
@@ -442,6 +451,7 @@ impl Demuxer {
                     tiles,
                     background: (*grid).background,
                     rotation: rotation_of(side),
+                    profile,
                 });
             }
             None

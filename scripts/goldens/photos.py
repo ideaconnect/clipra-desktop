@@ -17,6 +17,22 @@ dialog offers under Photos, beside the existing photo.png.
   mirror left to right), as a camera marks a portrait shot stored sideways (#110).
 - photo-exif6.tif: photo-exif6.jpg's picture as TIFF, stored 64x48 with the same orientation.
 
+The colour photos (#383) hold eight flat 32x32 patches, four across and two down (PATCHES), whose
+numbers stand for other colours than sRGB's, by an ICC profile made here or by number:
+
+- photo-patches.jpg: the patches with no profile.
+- photo-p3.jpg, photo-adobe-rgb.jpg: its bytes with a Display P3 or Adobe RGB profile.
+- photo-p3-exif6.jpg: photo-p3.jpg with EXIF orientation 6.
+- photo-srgb.jpg, photo-inks.jpg: photo-patches.jpg with a profile of sRGB, or of CMYK inks (as a
+  CMYK JPEG keeps one): both have to draw as photo-patches.jpg does.
+- photo-p3-deep.png: the patches as a PNG of 16 bits a channel, half transparent, in Display P3.
+- photo-p3-cicp.png: the patches as a PNG that names Display P3 by number (cICP), without a
+  profile.
+- photo-p3.heic: one HEVC image item with a Display P3 profile.
+- photo-p3-tiles.heic, photo-p3-grid.heic: a grid of two tiles with the profile on the tiles
+  alone, and on the grid alone.
+- photo-p3.avif: Display P3 by the number of its primaries, without a profile.
+
 FFmpeg writes no HEIF, so the HEIF boxes (the ISO/IEC 23008-12 item layout) are written here:
 the HEVC samples and their `hvcC` boxes are taken from MP4 files FFmpeg makes with libx265.
 
@@ -30,6 +46,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tests/media")
 SMALL = "testsrc2=s=64x48"
@@ -252,6 +269,154 @@ def exif_files():
     )
 
 
+# The numbers in the colour photos' files (#383): what a photo in Display P3 or Adobe RGB holds.
+PATCHES = [
+    (255, 0, 0), (234, 51, 35), (117, 251, 76), (210, 118, 55),
+    (128, 128, 128), (0, 0, 255), (0, 255, 0), (200, 150, 130),
+]
+SIDE = 32
+
+
+def s15(*values):
+    """Numbers as an ICC profile's s15Fixed16."""
+    return b"".join(struct.pack(">i", round(v * 65536)) for v in values)
+
+
+def xyz(values):
+    """An ICC profile's XYZ tag."""
+    return b"XYZ \0\0\0\0" + s15(*values)
+
+
+def profile(space, pcs, tags):
+    """An ICC profile, version 4.3, made here, so no one's rights come with it."""
+    white = (0.9642, 1.0, 0.8249)
+
+    def text(s):
+        record = struct.pack(">II4sII", 1, 12, b"enUS", 2 * len(s), 28)
+        return b"mluc\0\0\0\0" + record + s.encode("utf-16-be")
+
+    tags = {b"desc": text("Clipra test"), b"cprt": text("CC0"), b"wtpt": xyz(white), **tags}
+    table, body, start = b"", b"", 128 + 4 + 12 * len(tags)
+    for kind, data in tags.items():
+        data += b"\0" * (-len(data) % 4)
+        table += kind + struct.pack(">II", start + len(body), len(data))
+        body += data
+    head = struct.pack(">I4xI4s4s4s12x4s28x", start + len(body), 0x04300000, b"mntr", space, pcs, b"acsp")
+    return (head + s15(*white)).ljust(128, b"\0") + struct.pack(">I", len(tags)) + table + body
+
+
+def rgb_profile(red, green, blue, curve):
+    """A profile of RGB colours, by its primaries in XYZ (adapted to D50) and their curve."""
+    primaries = {k: xyz(v) for k, v in ((b"rXYZ", red), (b"gXYZ", green), (b"bXYZ", blue))}
+    return profile(b"RGB ", b"XYZ ", {**primaries, b"rTRC": curve, b"gTRC": curve, b"bTRC": curve})
+
+
+SRGB_CURVE = b"para\0\0\0\0\0\3\0\0" + s15(2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)
+P3 = rgb_profile(
+    (0.51512, 0.24120, -0.00105), (0.29198, 0.69225, 0.04189), (0.15710, 0.06657, 0.78407), SRGB_CURVE
+)
+# Its curve is a power of 563 / 256.
+ADOBE_RGB = rgb_profile(
+    (0.60974, 0.31111, 0.01947), (0.20528, 0.62567, 0.06087), (0.14919, 0.06322, 0.74457),
+    b"curv\0\0\0\0\0\0\0\1\x02\x33",
+)
+SRGB = rgb_profile(
+    (0.43604, 0.22249, 0.01392), (0.38512, 0.71690, 0.09706), (0.14305, 0.06061, 0.71391), SRGB_CURVE
+)
+# Inks to Lab through a table of two steps an ink: the more ink, the darker.
+INKS = profile(b"CMYK", b"Lab ", {
+    b"A2B0": b"mft1\0\0\0\0\4\3\2\0" + s15(1, 0, 0, 0, 1, 0, 0, 0, 1) + bytes(range(256)) * 4
+    + b"".join(bytes([255 - 60 * bin(k).count("1"), 128, 128]) for k in range(16)) + bytes(range(256)) * 3
+})
+
+
+def with_profile(jpeg, icc):
+    """A JPEG with an ICC profile, in an APP2 segment right after SOI."""
+    payload = b"ICC_PROFILE\0\1\1" + icc
+    return jpeg[:2] + b"\xff\xe2" + struct.pack(">H", 2 + len(payload)) + payload + jpeg[2:]
+
+
+def patch_rows():
+    """The two rows of patches, each a list of the colours of one line of pixels."""
+    return [[c for c in PATCHES[4 * row : 4 * row + 4] for _ in range(SIDE)] for row in range(2)]
+
+
+def png(depth, colour_type, extra, pixel):
+    """The patches as a PNG with the chunk `extra` (its type and data) and each colour as
+    `pixel` gives its bytes."""
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join((b"\0" + b"".join(pixel(c) for c in row)) * SIDE for row in patch_rows())
+    header = struct.pack(">IIBBBBB", 4 * SIDE, 2 * SIDE, depth, colour_type, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(*extra)
+        + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+    )
+
+
+def color_files(work):
+    raw = os.path.join(work, "patches.rgb")
+    with open(raw, "wb") as f:
+        for row in patch_rows():
+            f.write(b"".join(bytes(c) for c in row) * SIDE)
+    source = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (4 * SIDE, 2 * SIDE), "-i", raw]
+    plain = os.path.join(OUT, "photo-patches.jpg")
+    ffmpeg(*source, "-frames:v", "1", "-pix_fmt", "yuvj444p", "-q:v", "1", plain)
+    jpeg = open(plain, "rb").read()
+    write("photo-p3.jpg", with_profile(jpeg, P3))
+    write("photo-p3-exif6.jpg", with_profile(jpeg[:2] + exif_orientation(6) + jpeg[2:], P3))
+    write("photo-adobe-rgb.jpg", with_profile(jpeg, ADOBE_RGB))
+    write("photo-srgb.jpg", with_profile(jpeg, SRGB))
+    # Its data is RGB as every decoder hands it over; only the profile is one of inks, as in a
+    # CMYK JPEG.
+    write("photo-inks.jpg", with_profile(jpeg, INKS))
+    # 16 bits a channel with alpha 128.
+    iccp = (b"iCCP", b"icc\0\0" + zlib.compress(P3))
+    write("photo-p3-deep.png", png(16, 6, iccp, lambda c: struct.pack(">4H", *(v * 257 for v in (*c, 128)))))
+    # Display P3's primaries (12), sRGB's curve (13), RGB (0), full range (1).
+    write("photo-p3-cicp.png", png(8, 2, (b"cICP", bytes([12, 13, 0, 1])), bytes))
+
+    full_range = "scale=out_color_matrix=smpte170m:out_range=full,format=yuv420p"
+    x265 = "keyint=1:bframes=0:log-level=error:range=full:colormatrix=smpte170m"
+    single_mp4, tiles_mp4 = os.path.join(work, "colors.mp4"), os.path.join(work, "colors-tiles.mp4")
+    ffmpeg(*source, "-frames:v", "1", "-vf", full_range, *X265, "-crf", "4", "-x265-params", x265, single_mp4)
+    ffmpeg(
+        *source, "-frames:v", "2", "-vf", "untile=2x1," + full_range, *X265, "-crf", "4",
+        "-x265-params", x265, tiles_mp4,
+    )
+    colr = box("colr", b"prof" + P3)
+    hvcc, single = samples(single_mp4)
+    write("photo-p3.heic", heif(
+        items=[(1, "hvc1", False, single[0], None)], primary=1, props=[hvcc, ispe(4 * SIDE, 2 * SIDE), colr],
+        assoc=[(1, [(1, True), (2, False), (3, False)])], refs=[], idat=b"",
+    ))
+    # A grid of two tiles: the profile on the tiles alone, and on the grid alone.
+    hvcc, tiles = samples(tiles_mp4)
+    grid = struct.pack(">BBBBHH", 0, 0, 0, 1, 4 * SIDE, 2 * SIDE)
+    for name, on_tiles, on_grid in (
+        ("photo-p3-tiles.heic", [(4, False)], []),
+        ("photo-p3-grid.heic", [], [(4, False)]),
+    ):
+        write(name, heif(
+            items=[
+                (10, "hvc1", True, tiles[0], None),
+                (11, "hvc1", True, tiles[1], None),
+                (30, "grid", False, None, (0, len(grid))),
+            ],
+            primary=30, props=[hvcc, ispe(2 * SIDE, 2 * SIDE), ispe(4 * SIDE, 2 * SIDE), colr],
+            assoc=[(k, [(1, True), (2, False), *on_tiles]) for k in (10, 11)] + [(30, [(3, False), *on_grid])],
+            refs=[("dimg", 30, [10, 11])], idat=grid,
+        ))
+    # Display P3 by number, without a profile.
+    tags = "setparams=color_primaries=smpte432:color_trc=iec61966-2-1:colorspace=smpte170m:range=pc"
+    ffmpeg(
+        *source, "-frames:v", "1", "-vf", full_range + "," + tags,
+        "-c:v", "libaom-av1", "-still-picture", "1", "-crf", "4", os.path.join(OUT, "photo-p3.avif"),
+    )
+
+
 def main():
     one = ["-f", "lavfi", "-i", SMALL, "-frames:v", "1"]
     for name in ("photo.jpg", "photo.bmp", "photo.gif"):
@@ -267,6 +432,7 @@ def main():
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x96", "-frames:v", "1", os.path.join(OUT, "photo-grid-reference.png"))
     with tempfile.TemporaryDirectory() as work:
         heic_files(work)
+        color_files(work)
     exif_files()
     print("made the photos in", os.path.normpath(OUT))
 

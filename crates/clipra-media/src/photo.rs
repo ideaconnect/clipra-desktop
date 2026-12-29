@@ -7,6 +7,7 @@ use crate::demux::{Demuxer, StreamKind, TileGrid};
 use crate::error::MediaError;
 use crate::frame::Frame;
 use crate::scale::{RgbaImage, to_rgba_as_tagged};
+use crate::srgb::{icc_to_srgb, primaries_to_srgb};
 use clipra_media_sys as sys;
 
 /// The most pixels a tile grid's canvas may have (a 16384 x 16384 picture): a larger one is
@@ -20,15 +21,24 @@ const MAX_CANVAS_PIXELS: i64 = 16_384 * 16_384;
 /// (where FFmpeg puts the EXIF orientation of a JPEG, PNG, WebP or TIFF, and a HEIC's `irot`),
 /// else turned by its stream's rotation. Decoded in software, from where the demuxer is (a
 /// demuxer just opened reads from the start).
+///
+/// The colours are sRGB's (#383): converted when the file has an ICC profile that says other
+/// ones, or, in a HEIC or AVIF without a profile, the number of other primaries.
 pub fn read_photo(demuxer: &mut Demuxer) -> Result<RgbaImage, MediaError> {
     if let Some(grid) = demuxer.tile_grid() {
         let picture = grid_picture(demuxer, &grid)?;
         return Ok(Upright::turned(grid.rotation).apply(picture));
     }
     let (stream, rotation) = main_picture(demuxer)?;
+    // HEIF, HEIC and AVIF come through the MP4 demuxer.
+    let heif = demuxer.format_name().split(',').any(|f| f == "mp4");
     let mut picture = None;
     first_frames(demuxer, &[stream], |_, frame| {
-        picture = Some((to_rgba_as_tagged(&frame)?, upright_of(&frame, rotation)));
+        let mut rgba = to_rgba_as_tagged(&frame)?;
+        if let Some(colours) = Colours::of(&frame, None, heif) {
+            colours.convert(&mut rgba.pixels);
+        }
+        picture = Some((rgba, upright_of(&frame, rotation)));
         Ok(())
     })?;
     let (picture, upright) = picture.ok_or_else(|| MediaError::Unsupported("no frame".into()))?;
@@ -115,6 +125,52 @@ fn exif_orientation(matrix: &[i32; 9]) -> i32 {
     ORIENTATIONS[mirrored as usize][quarters as usize]
 }
 
+/// What a decoded picture says its numbers stand for, to convert them to sRGB from.
+#[derive(Debug, PartialEq, Eq)]
+enum Colours {
+    /// The colours of an ICC profile.
+    Profile(Vec<u8>),
+    /// The primaries with this number.
+    Primaries(u8),
+}
+
+impl Colours {
+    /// What `frame` says: `grid_profile` (a tile grid's own) before the frame's ICC profile,
+    /// and without either the number of its primaries, when `by_number`. That is for HEIF and
+    /// AVIF only: `image`, which draws JPEG and PNG, doesn't pass a PNG's number on. `None` for
+    /// PQ and HLG, which stay as they are.
+    fn of(frame: &Frame, grid_profile: Option<&[u8]>, by_number: bool) -> Option<Self> {
+        if frame.color().is_hdr() {
+            return None;
+        }
+        // SAFETY: the frame is valid, and its side data lives as long as it; the profile is
+        // copied out at once.
+        let profile = grid_profile.map(<[u8]>::to_vec).or_else(|| unsafe {
+            let side = sys::av_frame_get_side_data(
+                frame.raw(),
+                sys::AVFrameSideDataType::AV_FRAME_DATA_ICC_PROFILE,
+            );
+            (!side.is_null() && !(*side).data.is_null())
+                .then(|| std::slice::from_raw_parts((*side).data, (*side).size).to_vec())
+        });
+        match profile {
+            Some(profile) => Some(Self::Profile(profile)),
+            None if by_number => u8::try_from(frame.color().primaries)
+                .ok()
+                .map(Self::Primaries),
+            None => None,
+        }
+    }
+
+    /// Converts `pixels` (RGBA) to sRGB.
+    fn convert(&self, pixels: &mut [u8]) {
+        match self {
+            Self::Profile(profile) => icc_to_srgb(pixels, profile),
+            Self::Primaries(primaries) => primaries_to_srgb(pixels, *primaries),
+        }
+    }
+}
+
 /// How a stored picture is shown upright: turned clockwise first, then mirrored left to right
 /// (mobile `Thumbnails.readPhoto`: `setRotate`, then `postScale(-1, 1)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,14 +237,21 @@ fn grid_picture(demuxer: &mut Demuxer, grid: &TileGrid) -> Result<RgbaImage, Med
     let mut streams: Vec<usize> = grid.tiles.iter().map(|t| t.stream).collect();
     streams.sort_unstable();
     streams.dedup();
+    // The grid's own profile, else what the first tile decoded says.
+    let mut colours = None;
     first_frames(demuxer, &streams, |stream, frame| {
+        colours.get_or_insert_with(|| Colours::of(&frame, grid.profile.as_deref(), true));
         let tile = to_rgba_as_tagged(&frame)?;
         for at in grid.tiles.iter().filter(|t| t.stream == stream) {
             place(&mut canvas, &tile, at.x, at.y);
         }
         Ok(())
     })?;
-    Ok(cut(&canvas, grid.left, grid.top, grid.width, grid.height))
+    let mut picture = cut(&canvas, grid.left, grid.top, grid.width, grid.height);
+    if let Some(colours) = colours.flatten() {
+        colours.convert(&mut picture.pixels);
+    }
+    Ok(picture)
 }
 
 /// Decodes the first frame of each of `streams` and hands it to `each`, reading the file once.
@@ -335,6 +398,42 @@ mod tests {
     fn at(image: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * image.width + x) * 4) as usize;
         image.pixels[i..i + 4].try_into().unwrap()
+    }
+
+    /// What a frame says of its colours: a tile grid's own profile before the frame's, its
+    /// primaries' number only where it counts (HEIF and AVIF), and nothing of PQ's or HLG's.
+    #[test]
+    fn a_frame_s_colours_are_a_profile_or_where_it_counts_a_number() {
+        use sys::AVColorTransferCharacteristic as Transfer;
+        let frame = Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_RGBA, 2, 2).unwrap();
+        // SAFETY: the frame is the test's own.
+        unsafe { (*frame.raw()).color_primaries = sys::AVColorPrimaries::AVCOL_PRI_SMPTE432 };
+        let profile = |bytes: &[u8]| Some(Colours::Profile(bytes.to_vec()));
+        assert_eq!(
+            Colours::of(&frame, None, true),
+            Some(Colours::Primaries(12))
+        );
+        assert_eq!(Colours::of(&frame, None, false), None);
+        assert_eq!(Colours::of(&frame, Some(b"grid"), false), profile(b"grid"));
+        // SAFETY: the side data is made for the frame with room for the three bytes.
+        unsafe {
+            let side = sys::av_frame_new_side_data(
+                frame.raw(),
+                sys::AVFrameSideDataType::AV_FRAME_DATA_ICC_PROFILE,
+                3,
+            );
+            std::ptr::copy_nonoverlapping(b"own".as_ptr(), (*side).data, 3);
+        }
+        assert_eq!(Colours::of(&frame, None, false), profile(b"own"));
+        assert_eq!(Colours::of(&frame, Some(b"grid"), true), profile(b"grid"));
+        for transfer in [
+            Transfer::AVCOL_TRC_SMPTE2084,
+            Transfer::AVCOL_TRC_ARIB_STD_B67,
+        ] {
+            // SAFETY: the frame is the test's own.
+            unsafe { (*frame.raw()).color_trc = transfer };
+            assert_eq!(Colours::of(&frame, Some(b"grid"), true), None);
+        }
     }
 
     #[test]

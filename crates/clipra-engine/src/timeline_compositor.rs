@@ -637,7 +637,9 @@ fn upright(turn: i32) -> Mat4 {
 /// PNG are read with the `image` crate; the other types the import dialog offers (WebP, BMP,
 /// TIFF, GIF, AVIF, HEIC and HEIF) with FFmpeg ([`clipra_media::read_photo`]: a HEIC grid
 /// whole and turned by its `irot`, a single picture turned and mirrored by its decoded frame's
-/// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept.
+/// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept. The colours are sRGB's
+/// (#383): a JPEG or PNG with an ICC profile is converted by it here, and `read_photo`'s
+/// pictures are converted already.
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
@@ -648,13 +650,15 @@ pub(crate) fn decode_photo(
     let decoded = image::ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder();
-    let (mut picture, orientation) = match decoded {
+    let (mut picture, orientation, profile) = match decoded {
         Ok(mut decoder) => {
             let orientation = decoder
                 .orientation()
                 .unwrap_or(image::metadata::Orientation::NoTransforms);
+            // A profile that can't be read leaves the pixels as they are.
+            let profile = decoder.icc_profile().ok().flatten();
             let picture = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
-            (picture, orientation)
+            (picture, orientation, profile)
         }
         Err(image::ImageError::Unsupported(_)) => {
             let photo = clipra_media::read_photo(&mut Demuxer::open(path)?)?;
@@ -663,6 +667,7 @@ pub(crate) fn decode_photo(
             (
                 image::DynamicImage::ImageRgba8(picture),
                 image::metadata::Orientation::NoTransforms,
+                None,
             )
         }
         Err(e) => return Err(image_error(e)),
@@ -681,7 +686,12 @@ pub(crate) fn decode_photo(
         );
     }
     picture.apply_orientation(orientation);
-    Ok(picture.into_rgba8())
+    let mut picture = picture.into_rgba8();
+    // Last, when the picture is small already.
+    if let Some(profile) = profile {
+        clipra_media::icc_to_srgb(&mut picture, &profile);
+    }
+    Ok(picture)
 }
 
 fn image_error(e: image::ImageError) -> MediaError {
@@ -828,6 +838,89 @@ mod tests {
             let off = mean_difference(&photo, &want);
             assert!(off < most, "{name}: {off}");
         }
+    }
+
+    /// `name` as drawing reads it and as a still reads it (thumbnails, stills, Color's Auto).
+    fn both_readers(name: &str) -> [(&'static str, image::RgbaImage); 2] {
+        let path = media(name);
+        let drawn = decode_photo(&path, 4096, 16384).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let still =
+            crate::cache::still(&path, 0, 128).unwrap_or_else(|e| panic!("{name} still: {e}"));
+        let still = image::RgbaImage::from_raw(still.width, still.height, still.pixels).unwrap();
+        [("drawn", drawn), ("still", still)]
+    }
+
+    /// The colour photos of `scripts/goldens/photos.py` (#383): eight flat patches, four across
+    /// and two down, whose numbers are in Display P3 or Adobe RGB, come out in sRGB.
+    #[test]
+    fn a_photo_in_other_colours_comes_out_in_srgb() {
+        const P3: [[u8; 3]; 8] = [
+            [255, 0, 0],
+            [255, 0, 0],
+            [3, 255, 0],
+            [224, 112, 33],
+            [128, 128, 128],
+            [0, 0, 255],
+            [0, 255, 0],
+            [209, 147, 126],
+        ];
+        const ADOBE_RGB: [[u8; 3]; 8] = [
+            [255, 0, 0],
+            [255, 48, 29],
+            [0, 251, 50],
+            [236, 119, 46],
+            [129, 129, 129],
+            [0, 0, 255],
+            [0, 255, 0],
+            [217, 151, 130],
+        ];
+        let mut off = Vec::new();
+        for (name, want, alpha, turned) in [
+            ("photo-p3.jpg", P3, 255, false),
+            ("photo-p3-exif6.jpg", P3, 255, true),
+            ("photo-adobe-rgb.jpg", ADOBE_RGB, 255, false),
+            ("photo-p3-deep.png", P3, 128, false),
+            ("photo-p3.heic", P3, 255, false),
+            ("photo-p3-tiles.heic", P3, 255, false),
+            ("photo-p3-grid.heic", P3, 255, false),
+            ("photo-p3.avif", P3, 255, false),
+        ] {
+            for (reader, picture) in both_readers(name) {
+                for (i, want) in want.iter().enumerate() {
+                    // The middle of the patch as stored, 64 pixels high; EXIF orientation 6
+                    // turns that a quarter clockwise.
+                    let (x, y) = (16 + 32 * (i as u32 % 4), 16 + 32 * (i as u32 / 4));
+                    let (x, y) = if turned { (63 - y, x) } else { (x, y) };
+                    let got = picture.get_pixel(x, y).0;
+                    if got[..3].iter().zip(want).any(|(a, b)| a.abs_diff(*b) > 8)
+                        || got[3].abs_diff(alpha) > 1
+                    {
+                        off.push(format!("{name} {reader} patch {i}: {got:?}, not {want:?}"));
+                    }
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    /// A profile of sRGB, and one of CMYK inks (a CMYK JPEG is RGB once decoded), change nothing
+    /// (#383).
+    #[test]
+    fn a_photo_with_a_profile_of_srgb_or_of_inks_keeps_its_bytes() {
+        let plain = both_readers("photo-patches.jpg");
+        for name in ["photo-srgb.jpg", "photo-inks.jpg"] {
+            for ((reader, picture), (_, want)) in both_readers(name).iter().zip(&plain) {
+                assert!(picture == want, "{name} {reader}");
+            }
+        }
+    }
+
+    /// `image`, which draws a PNG, doesn't pass its primaries number on, so a still doesn't go
+    /// by it either (#383): the two show it alike.
+    #[test]
+    fn a_png_photo_that_names_its_colours_by_number_is_drawn_and_shown_alike() {
+        let [(_, drawn), (_, still)] = both_readers("photo-p3-cicp.png");
+        assert!(drawn == still);
     }
 
     /// A photo is drawn at the size it was imported at, so the panels that lay a clip out by
