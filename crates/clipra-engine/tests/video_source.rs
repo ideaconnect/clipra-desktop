@@ -115,6 +115,93 @@ fn every_seek_lands_on_the_frame_due() {
     }
 }
 
+/// Once a jump is there, one back to an earlier time of the same picture keeps it, and decodes
+/// nothing again: a slowed down clip stepped back by a frame of the project (#364).
+#[test]
+fn a_jump_back_within_the_picture_showing_keeps_it() {
+    let Some(gpu) = gpu() else { return };
+    // Three pictures a second.
+    let source = VideoSource::open(
+        media("frame-numbers-slow.mp4"),
+        5_300_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(5_300_000, Duration::from_secs(30)));
+    for time_us in [5_200_000, 5_100_000, 5_000_000] {
+        source.seek(time_us);
+        let shown = source.frame_at(time_us).and_then(|f| f.pts_us);
+        assert_eq!(shown, Some(5_000_000), "at {time_us} us");
+    }
+}
+
+/// A scan back jumps again before the last jump is there. Only the first one goes back to the key
+/// frame: the next ones keep the picture showing and decode on, or none would get there (#364).
+#[test]
+fn a_scan_back_decodes_on() {
+    let Some(gpu) = gpu() else { return };
+    // Past the file's end, so it is not there whatever is decoded by the next jump.
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        10_000_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    // All of them are times of picture 24, so each can decode on from any picture before it.
+    source.seek(414_000);
+    assert!(source.wait_ready(Duration::from_secs(30)));
+    for time_us in [411_000, 408_000, 405_000, 402_000] {
+        source.seek(time_us);
+        assert!(source.frame_at(time_us).is_some(), "at {time_us} us");
+    }
+    assert!(source.wait_for(402_000, Duration::from_secs(30)));
+    let shown = source.frame_at(402_000).and_then(|f| f.pts_us);
+    assert_eq!(shown, Some(400_000));
+}
+
+/// Wherever a scan back stops, the picture due shows, though the decoder was on its way to a later
+/// one, and so do the pictures after it (#364).
+#[test]
+fn a_scan_back_ends_on_the_picture_due() {
+    let Some(gpu) = gpu() else { return };
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        990_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    // 60 pictures a second.
+    let picture = |time_us: i64| {
+        assert!(source.wait_for(time_us, Duration::from_secs(30)));
+        let pts = source.frame_at(time_us).and_then(|f| f.pts_us).unwrap();
+        (pts * 60 + 500_000) / 1_000_000
+    };
+    for steps in 1..=60 {
+        source.seek(990_000);
+        assert!(source.wait_ready(Duration::from_secs(30)));
+        let mut time_us = 490_000;
+        for _ in 0..steps {
+            time_us -= 7_000;
+            source.seek(time_us);
+            // A picture shows meanwhile, or none.
+            drop(source.frame_at(time_us));
+        }
+        let due = time_us * 60 / 1_000_000;
+        assert_eq!(picture(time_us), due, "after {steps} steps");
+        for next in due + 1..due + 20 {
+            // In the middle of its time.
+            let later = next * 1_000_000 / 60 + 8_000;
+            assert_eq!(picture(later), next, "from {time_us} us on");
+        }
+    }
+}
+
 /// `field-pictures.mp4` stores each picture as two fields in packets of their own, as AVCHD cameras
 /// do (#328; `scripts/goldens/field_pictures.py` makes it): 26 pictures, 25 a second. Picture n is
 /// one grey, luma 20 + 8n.
