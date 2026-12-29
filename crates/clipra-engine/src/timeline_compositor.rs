@@ -918,7 +918,7 @@ mod tests {
     /// `image`, which draws a PNG, doesn't pass its primaries number on, so a still doesn't go
     /// by it either (#383): the two show it alike.
     #[test]
-    fn a_png_that_names_its_colours_by_number_is_drawn_and_shown_alike() {
+    fn a_png_photo_that_names_its_colours_by_number_is_drawn_and_shown_alike() {
         let [(_, drawn), (_, still)] = both_readers("photo-p3-cicp.png");
         assert!(drawn == still);
     }
