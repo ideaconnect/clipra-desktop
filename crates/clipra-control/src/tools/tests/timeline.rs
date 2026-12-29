@@ -538,6 +538,11 @@ fn edit_by_text_cuts_only_the_clips_that_are_not_locked() {
             .refused("edit_by_text", json!({"cut": ["nope"]}))
             .contains("There is no token")
     );
+    // Both clips say "um"; only the one that is not locked loses it.
+    let cut = agent.ok("edit_by_text", json!({"fillers": true}));
+    assert_eq!(cut["cuts"], 1);
+    agent.ok("undo", json!({}));
+
     let cut = agent.ok(
         "edit_by_text",
         json!({"fillers": true, "keep": [format!("{locked}:w1")]}),
