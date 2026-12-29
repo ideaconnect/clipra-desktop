@@ -5158,24 +5158,42 @@ fn a_value_entered_is_not_reported_again_for_the_clip_clicked_next() {
     });
 }
 
-/// A field nobody typed in reports nothing when it is left after its clip's value changed (the
-/// playhead moved on a clip with keyframes), and shows the new value (#335). The old one used to
-/// become a keyframe there.
+/// A field left after its clip's value changed (the playhead moved on a clip with keyframes)
+/// reports nothing when nobody typed in it, and shows the new value (#335). The old one used to
+/// become a keyframe there. The same once what was typed is reported, with Enter or by leaving.
 #[test]
 fn an_untouched_field_reports_nothing_after_its_clips_value_changed() {
     for_each_typed_field(|field| {
         let name = TYPED_FIELDS[field];
         let (app, _keys) = window();
         let photos = two_photos_sample(&app);
+        let leave = || {
+            app.invoke_focus_shortcuts();
+            settle(&app);
+        };
+        let change_and_leave = |value: &str| {
+            assert_eq!(focused_label(&app), name);
+            photos.borrow_mut().values[0][field] = value.into();
+            show_photo(&app, &photos.borrow());
+            settle(&app);
+            leave();
+            assert_eq!(field_text(&app, name, 0), value, "{name}");
+        };
         click_nth(&app, name, AccessibleRole::TextInput, 0);
-        assert_eq!(focused_label(&app), name);
-        photos.borrow_mut().values[0][field] = "7".into();
-        show_photo(&app, &photos.borrow());
-        settle(&app);
-        app.invoke_focus_shortcuts();
-        settle(&app);
+        change_and_leave("7");
         assert_eq!(photos.borrow().reports, [], "{name}");
-        assert_eq!(field_text(&app, name, 0), "7", "{name}");
+
+        type_into(&app, name, 0, "30");
+        press(&app, Key::Return);
+        change_and_leave("8");
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+
+        type_into(&app, name, 0, "31");
+        leave();
+        click_nth(&app, name, AccessibleRole::TextInput, 0);
+        change_and_leave("9");
+        let reports = [(0, "30".into()), (0, "31".into())];
+        assert_eq!(photos.borrow().reports, reports, "{name}");
     });
 }
 
@@ -5197,9 +5215,14 @@ fn another_clip_shown_drops_the_text_typed_for_the_one_before() {
             show_photo(&app, &photos.borrow());
             settle(&app);
             assert_eq!(field_text(&app, name, 0), value, "{name}");
+            // Nothing is typed for the new clip: its value can change before the field is left.
+            photos.borrow_mut().values[1][field] = "7".into();
+            show_photo(&app, &photos.borrow());
+            settle(&app);
             app.invoke_focus_shortcuts();
             settle(&app);
             assert_eq!(photos.borrow().reports, [], "{name}, {value}");
+            assert_eq!(field_text(&app, name, 0), "7", "{name}, {value}");
         }
     });
 }

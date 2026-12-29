@@ -17,7 +17,7 @@ use clipra_model::export::{ExportDefaults, VideoCodec};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::app::{Ui, post, post_leaving, with_ui};
+use crate::app::{Ui, leave_after_event, post, with_ui};
 use crate::export_vm::{CAPTION_MODES, QUALITIES};
 use crate::links;
 use crate::tr::{tr, trf};
@@ -525,7 +525,7 @@ pub fn key(ui: &Rc<Ui>, text: &str, control: bool, alt: bool) -> bool {
     let screen = ui.window.get_screen();
     if control && !alt && text == "," {
         if matches!(screen, Screen::Home | Screen::Editor) {
-            post_leaving(open);
+            leave_after_event(open);
         }
         return true;
     }

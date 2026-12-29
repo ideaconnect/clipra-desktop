@@ -17,7 +17,7 @@ use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::HasWindowHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 
-use crate::app::{Ui, post, with_ui};
+use crate::app::{Ui, post, run_waiting, with_ui};
 use crate::editor::{import_files, with_editor};
 use crate::{EditorState, Screen};
 
@@ -39,6 +39,8 @@ pub fn bind(ui: &Rc<Ui>) {
     // X11, Windows and macOS. The window has one such handler, so the other winit events the app
     // takes come through here too.
     ui.window.window().on_winit_window_event(|_, event| {
+        // What the last event left to do comes before this one.
+        run_waiting();
         match event {
             WindowEvent::DroppedFile(path) => gather(path.clone()),
             // The window lost focus while `\` was held (spec section 3.1): Slint sends no key
