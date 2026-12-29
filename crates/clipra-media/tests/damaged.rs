@@ -24,7 +24,7 @@ use clipra_media::{Demuxer, MediaError, Packet, StreamKind, VideoDecoder};
 use damage::damaged;
 use wrong_time::{
     CLUSTER_MS, LATE_PICTURES, late_inside, late_picture, late_stretch, picture_packets,
-    said_length,
+    said_length, ten_times_slower,
 };
 
 fn repository(path: &str) -> PathBuf {
@@ -212,20 +212,26 @@ fn slides_keep_their_times() {
 }
 
 /// After a late stretch FFmpeg takes the times at which pictures show for those at which they are
-/// decoded, in Matroska. A pause further on stays a pause (#376).
+/// decoded, in Matroska: they go back in good parts too then, by a third of a second at 6 pictures a
+/// second. All but those of the stretch keep their times (#376).
 #[test]
-fn a_pause_in_the_pictures_after_a_late_stretch_stays() {
-    let gap = repository("tests/media/bursts-gap.mkv");
-    let mut late = CLUSTER_MS[2..]
-        .iter()
-        .map(|&ms| (ms, 400))
-        .collect::<Vec<_>>();
-    late.insert(0, (CLUSTER_MS[1], 32_768));
-    // Cluster 2 starts with picture 23.
-    let mut whole = times_us(&gap);
-    whole[23..].iter_mut().for_each(|time| *time += 400_000);
-    let path = copy("late-inside-pause.mkv", late_inside(&gap, &late));
-    assert_in_place(&path, &whole);
+fn slow_pictures_after_a_late_stretch_keep_their_times() {
+    let numbers = repository("tests/media/frame-numbers.mkv");
+    let slow = |late: &[(u16, u16)]| ten_times_slower(late_inside(&numbers, late));
+    let whole = times_us(&copy("slow.mkv", slow(&[])));
+    assert_eq!((whole.len(), whole[179]), (180, 29_830_000));
+    // From 5 to 10 s, 20 s late.
+    let times = times_us(&copy("slow-late.mkv", slow(&[(500, 2_000)])));
+    assert_eq!(times[..30], whole[..30]);
+    assert_eq!(times[60..], whole[60..]);
+    // Their distances are right. The first follows the one before it, which shows for 16 ms.
+    for (n, (time, whole)) in times.iter().zip(&whole).enumerate().skip(30).take(30) {
+        let early_us = whole - time;
+        assert!(
+            (0..170_000).contains(&early_us),
+            "picture {n}: {early_us} us early"
+        );
+    }
 }
 
 #[test]

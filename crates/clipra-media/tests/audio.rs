@@ -210,23 +210,23 @@ fn a_stretch_late_inside_the_file_is_where_it_belongs() {
     assert_times_as_whole("clusters 4 and 6", bytes);
 }
 
-/// A pause shortly before a late stretch, with sound between them, is no part of it (#376).
+/// A pause shortly before a late stretch, with sound between them, is no part of it (#376), be it
+/// shorter than the stretch is late or longer.
 #[test]
 fn a_pause_before_a_late_stretch_stays() {
-    const PAUSE_MS: u16 = 700;
-    let mut late = CLUSTER_MS[4..]
-        .iter()
-        .map(|&ms| (ms, PAUSE_MS))
-        .collect::<Vec<_>>();
-    late[1].1 += 2_048;
     let file = media("bursts-gap.mkv");
     // The sound's times are 21 ms less than the file says, for the encoder's padding.
     let from_us = i64::from(CLUSTER_MS[4] - 22) * 1_000;
-    let mut whole = times_us(&file);
-    for time in whole.iter_mut().filter(|time| **time >= from_us) {
-        *time += i64::from(PAUSE_MS) * 1_000;
+    for pause_ms in [700, 3_000] {
+        let mut late: Vec<_> = CLUSTER_MS[4..].iter().map(|&ms| (ms, pause_ms)).collect();
+        late[1].1 += 2_048;
+        let mut whole = times_us(&file);
+        for time in whole.iter_mut().filter(|time| **time >= from_us) {
+            *time += i64::from(pause_ms) * 1_000;
+        }
+        let what = format!("cluster 5, after a pause of {pause_ms} ms");
+        assert_times(&what, late_inside(&file, &late), &whole);
     }
-    assert_times("cluster 5", late_inside(&file, &late), &whole);
 }
 
 /// The first sound too: a file starts at 0.
@@ -250,6 +250,28 @@ fn without_a_length_every_time_is_taken_as_it_is() {
     let late = written(late_packet(&media("bursts-gap.mkv"), 1));
     let file = written(said_length(&late, 0.0));
     assert_eq!(times_us(&file)[0], 16_384_000);
+    std::fs::remove_file(late).ok();
+    std::fs::remove_file(file).ok();
+}
+
+/// Nor is one told from the times after it once the file holds more than it says (#376).
+#[test]
+fn after_a_short_length_every_time_is_taken_as_it_is() {
+    let late = written(late_inside(
+        &media("bursts-gap.mkv"),
+        &[(CLUSTER_MS[5], 32_768)],
+    ));
+    let file = written(said_length(&late, 600.0));
+    let first = times_us(&media("bursts-gap.mkv"))
+        .iter()
+        .position(|&us| us > i64::from(CLUSTER_MS[5] - 22) * 1_000);
+    // 21 ms are the encoder's padding.
+    let said_us = i64::from(CLUSTER_MS[5] - 21 + 32_768) * 1_000;
+    let got_us = times_us(&file)[first.unwrap()];
+    assert!(
+        (got_us - said_us).abs() <= 1_000,
+        "{got_us} us, not {said_us}"
+    );
     std::fs::remove_file(late).ok();
     std::fs::remove_file(file).ok();
 }

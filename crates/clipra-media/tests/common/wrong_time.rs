@@ -94,6 +94,14 @@ pub fn late_inside(path: &Path, late: &[(u16, u16)]) -> Vec<u8> {
     bytes
 }
 
+/// `bytes` of a Matroska file with every time in it ten times as late.
+pub fn ten_times_slower(mut bytes: Vec<u8>) -> Vec<u8> {
+    // `TimestampScale`, what one is in ns: 1 ms.
+    let at = find(&bytes, &[0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40]) + 4;
+    bytes[at..at + 3].copy_from_slice(&10_000_000_u32.to_be_bytes()[1..]);
+    bytes
+}
+
 /// `bytes` in a Matroska file of their own.
 pub fn written(bytes: Vec<u8>) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
