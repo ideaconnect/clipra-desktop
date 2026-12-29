@@ -75,7 +75,9 @@ impl SoundReader {
         to_us: Option<i64>,
     ) -> Result<Self, MediaError> {
         let mut decoder = AudioDecoder::new(&demuxer, stream)?;
-        if from_us > PREROLL_US {
+        // A seek finds nothing in a file whose times stand still: it is read from its start, and
+        // what comes before the clip is dropped (#359).
+        if from_us > PREROLL_US && !demuxer.times_stand_still(stream) {
             demuxer.seek(stream, from_us - PREROLL_US)?;
         }
         // From after the end that the file names, there are only its own times to go by.
@@ -421,6 +423,40 @@ pub(crate) mod tests {
             assert!(read.is_err(), "from {from_us}: {read:?}");
         }
         std::fs::remove_file(file).ok();
+    }
+
+    /// The time of the next packet of the sound that the demuxer of a reader of `name` from
+    /// `from_us` gives.
+    fn lands_at_us(name: &str, from_us: i64) -> i64 {
+        let mut reader = SoundReader::open(&media(name), from_us, None)
+            .unwrap()
+            .unwrap();
+        loop {
+            let packet = reader.demuxer.read().unwrap().expect("a packet is left");
+            if packet.stream_index() == reader.stream {
+                return reader.demuxer.packet_time_us(&packet).unwrap();
+            }
+        }
+    }
+
+    /// Only a file whose times stand still is read from its start (#359). The others are still
+    /// sought, to 250 ms before the clip at most: no other test would notice the seek gone.
+    #[test]
+    fn a_file_with_times_is_sought() {
+        for (name, from_us) in [
+            ("tone-440-44k.m4a", 900_000),
+            ("tone-ms.mkv", 900_000),
+            ("bursts-16k.mp3", 1_500_000),
+            ("bursts-gap.mkv", 2_000_000),
+            ("speech-english-16k.wav", 20_000_000),
+        ] {
+            let early_us = from_us - lands_at_us(name, from_us);
+            assert!(
+                (0..=250_000).contains(&early_us),
+                "{name}: {early_us} us before the clip"
+            );
+        }
+        assert_eq!(lands_at_us("bursts-still.mov", 1_000_000), 0);
     }
 
     /// How long a chunk of AAC is, in ms.

@@ -480,6 +480,14 @@ mod tests {
         assert!(heard.len().abs_diff(67_200) <= 1, "{} frames", heard.len());
     }
 
+    /// And a clip from inside it, though a seek finds nothing there (#359).
+    #[test]
+    fn captions_hear_a_clip_from_inside_a_sound_whose_times_stand_still() {
+        let heard = heard(&media("bursts-still.mov"), 600_000, 1_400_000);
+        assert_bursts("captions", &heard, &[400.0]);
+        assert!(heard.len().abs_diff(38_400) <= 1, "{} frames", heard.len());
+    }
+
     #[test]
     fn captions_hear_a_damaged_sound_to_its_end() {
         let (whole, damaged) = speech();
