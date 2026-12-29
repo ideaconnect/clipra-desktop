@@ -225,8 +225,24 @@ fn a_sound_whose_times_stand_still_goes_on() {
         );
         frames += chunk.frames();
     }
-    // 1.6 s, less what the resampler still holds at the end.
-    assert!((76_700..=76_800).contains(&frames), "{frames} frames");
+    // 1.6 s.
+    assert_eq!(frames, 76_800);
+}
+
+/// A sound is decoded to its last sample: at another rate than 48 kHz the resampler holds some
+/// back until it is asked for them at the end (#357).
+#[test]
+fn a_sound_is_decoded_to_its_last_sample() {
+    for (name, length) in [
+        ("tone-440-44k.m4a", 48_000),
+        ("tone-32k.mp3", 96_000),
+        ("bursts-16k.mp3", 96_000),
+        ("bursts-still.mov", 76_800),
+        ("speech-english-16k.wav", 2_016_000),
+    ] {
+        let frames: usize = chunks(open(name)).iter().map(AudioChunk::frames).sum();
+        assert_eq!(frames, length, "{name}");
+    }
 }
 
 /// A flush forgets the last time too (#334): what a seek lands on a second time is at its time

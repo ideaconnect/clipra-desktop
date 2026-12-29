@@ -513,12 +513,8 @@ mod tests {
         let reader = SoundReader::open(&file, 0, None).unwrap().unwrap();
         let read: Vec<f32> = reader.flat_map(|chunk| chunk.unwrap().samples).collect();
         let sent: Vec<f32> = sent.into_iter().flat_map(|chunk| chunk.samples).collect();
-        // 1.6 s, less what the resampler still holds at the end.
-        assert!(
-            sent.len() / CHANNELS > 76_700,
-            "{} frames",
-            sent.len() / CHANNELS
-        );
+        // 1.6 s.
+        assert_eq!(sent.len() / CHANNELS, 76_800);
         assert!(
             sent == read,
             "{} samples sent of {}",
