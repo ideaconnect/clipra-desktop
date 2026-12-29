@@ -778,7 +778,7 @@ unsafe fn map_to_surface(
 fn receive_packet(ctx: *mut sys::AVCodecContext) -> Result<Option<Packet>, MediaError> {
     unsafe {
         let pkt = sys::av_packet_alloc();
-        let packet = Packet { ptr: pkt };
+        let packet = Packet::new(pkt);
         let r = sys::avcodec_receive_packet(ctx, pkt);
         if r == sys::AVERROR_EAGAIN {
             return Ok(None);
