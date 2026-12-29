@@ -24,7 +24,7 @@ use clipra_media::{Demuxer, MediaError, Packet, StreamKind, VideoDecoder};
 use damage::damaged;
 use wrong_time::{
     CLUSTER_MS, LATE_PICTURES, late_inside, late_picture, late_stretch, picture_packets,
-    said_length, ten_times_slower,
+    said_length, slower,
 };
 
 fn repository(path: &str) -> PathBuf {
@@ -217,7 +217,7 @@ fn a_stretch_that_begins_or_ends_between_b_frames_is_in_place() {
             assert_in_place(&copy(&name, late(start_ms, late_ms)), &whole);
         }
 
-        let slow = ten_times_slower(late(start_ms, 512));
+        let slow = slower(late(start_ms, 512), 10);
         let times = times_us(&copy(&format!("late-between-slow-{start_ms}.mkv"), slow));
         assert_eq!(times.len(), whole.len());
         for (n, (time, whole)) in times.iter().zip(&whole).enumerate() {
@@ -246,7 +246,7 @@ fn slides_keep_their_times() {
 #[test]
 fn slow_pictures_after_a_late_stretch_keep_their_times() {
     let numbers = repository("tests/media/frame-numbers.mkv");
-    let slow = |late: &[(u16, u16)]| ten_times_slower(late_inside(&numbers, late));
+    let slow = |late: &[(u16, u16)]| slower(late_inside(&numbers, late), 10);
     let whole = times_us(&copy("slow.mkv", slow(&[])));
     assert_eq!((whole.len(), whole[179]), (180, 29_830_000));
     // From 5 to 10 s, 20 s late.

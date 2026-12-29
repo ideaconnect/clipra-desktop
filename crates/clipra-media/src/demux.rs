@@ -530,7 +530,7 @@ impl Demuxer {
         let reordered = unsafe { (*(*self.stream(stream)).codecpar).video_delay }.max(0) as usize;
         // When the packets from this one on show and until when, in the order in which they show.
         let mut shown = vec![(from_us, until_us)];
-        // When the first of those after the stretch shows, once the times went back.
+        // The first to show of those after the stretch, once the times went back.
         let mut back_to_us = None;
         let (mut count, mut bytes) = (0, 0);
         for i in 0.. {
@@ -582,10 +582,9 @@ impl Demuxer {
         let back_us = shown[shown.len() - 1].1.saturating_sub(back_to_us?);
         let mut gaps = gaps(&shown, given_us);
         gaps.retain(|&(long_us, _)| long_us >= back_us / BACK_GAPS);
-        let (_, stretch_us) = (gaps.into_iter())
-            .min_by_key(|&(long_us, _)| long_us.abs_diff(back_us))
-            .filter(|&(_, us)| us <= from_us)?;
-        Some((count, stretch_us))
+        let nearest = |&(long_us, _): &(i64, i64)| long_us.abs_diff(back_us);
+        let (_, stretch_us) = gaps.into_iter().min_by_key(nearest)?;
+        (stretch_us <= from_us).then_some((count, stretch_us))
     }
 
     /// The file's next packet, with the file's start taken off its times.
@@ -794,7 +793,7 @@ mod wrong_time;
 mod tests {
     use std::path::PathBuf;
 
-    use super::wrong_time::{CLUSTER_MS, late_inside, ten_times_slower, written};
+    use super::wrong_time::{CLUSTER_MS, late_inside, slower, written};
     use super::*;
 
     fn media(name: &str) -> PathBuf {
@@ -821,7 +820,7 @@ mod tests {
     #[test]
     fn a_picture_is_read_past_by_its_own_b_frames() {
         let numbers = late_inside(&media("frame-numbers.mkv"), &[]);
-        let file = written(ten_times_slower(numbers));
+        let file = written(slower(numbers, 10));
         let mut demuxer = Demuxer::open(&file).unwrap();
         let mut most = 0;
         while demuxer.read().unwrap().is_some() {
@@ -830,6 +829,63 @@ mod tests {
         drop(demuxer);
         std::fs::remove_file(file).ok();
         assert!((1..=3).contains(&most), "{most} packets in memory");
+    }
+
+    /// Which packets of the picture are found late, of those from here to the file's end.
+    fn late_from_here(demuxer: &mut Demuxer) -> Vec<usize> {
+        let picture = demuxer.best_stream(StreamKind::Video);
+        let mut late = Vec::new();
+        while let Some(packet) = demuxer.read().unwrap() {
+            if Some(packet.stream_index()) == picture {
+                late.push(packet.late);
+            }
+        }
+        (0..late.len()).filter(|&n| late[n]).collect()
+    }
+
+    /// Those of a Matroska file of `bytes`, ten times slower.
+    fn late_when_slower(bytes: Vec<u8>) -> Vec<usize> {
+        let file = written(slower(bytes, 10));
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        let late = late_from_here(&mut demuxer);
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+        late
+    }
+
+    /// The pictures from 1 to 1.5 s are 1.2 s late. After a seek that is told from what is read
+    /// since then, not before, and also where the first packet is a late one, well before the time
+    /// sought (#376).
+    #[test]
+    fn a_late_stretch_is_told_after_a_seek() {
+        let late = late_inside(&media("frame-numbers.mkv"), &[(1_000, 1_200)]);
+        let file = written(late);
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        for (sought_us, late) in [(0, 60..90), (0, 60..90), (1_900_000, 0..30)] {
+            demuxer.seek(0, sought_us).unwrap();
+            let found = late_from_here(&mut demuxer);
+            assert!(found.iter().copied().eq(late), "{sought_us} us: {found:?}");
+        }
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+    }
+
+    /// A stretch from between two B-frames to between two others, at six pictures a second. It is
+    /// late by half a second, little more than twice the time that the B-frames take: the gap before
+    /// it is less than half as long as the times go back (#376).
+    #[test]
+    fn a_stretch_late_by_little_more_than_its_b_frames_is_told() {
+        let late = late_inside(&media("frame-numbers-between.mkv"), &[(400, 52)]);
+        assert!(late_when_slower(late).into_iter().eq(25..64));
+    }
+
+    /// Three pictures a second that say they show for 33 ms: there is a gap before each. A stretch
+    /// is 2.2 s late, and what is decoded first after it shows four pictures later, after its
+    /// B-frames. Counted from there the times go back by hardly more than such a gap (#376).
+    #[test]
+    fn slow_pictures_before_a_late_stretch_are_not_late() {
+        let late = late_inside(&media("bursts-gap.mkv"), &[(CLUSTER_MS[1], 218)]);
+        assert!(late_when_slower(late).into_iter().eq(13..23));
     }
 
     /// The length of a file that starts late is read from its last packets. One that is late is

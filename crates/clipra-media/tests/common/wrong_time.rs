@@ -83,23 +83,24 @@ pub fn said_length(path: &Path, ms: f64) -> Vec<u8> {
 }
 
 /// The file at `path` saying that it is 40 s long, with each cluster of `late` as late as it says:
-/// (when the cluster starts, by how much it is moved), in ms. No time is after the file's end.
+/// (when the cluster starts, by how much it is moved), in ms. No time is after the file's end. One
+/// moved by `0 - ms` in wrapping numbers is that much too early.
 pub fn late_inside(path: &Path, late: &[(u16, u16)]) -> Vec<u8> {
     let mut bytes = said_length(path, 40_000.0);
     // The last first, as a moved one can say what a later one does.
     for &(start_ms, late_ms) in late.iter().rev() {
         let [high, low] = start_ms.to_be_bytes();
         let at = find(&bytes, &[0xe7, 0x82, high, low]) + 2;
-        bytes[at..at + 2].copy_from_slice(&(start_ms + late_ms).to_be_bytes());
+        bytes[at..at + 2].copy_from_slice(&start_ms.wrapping_add(late_ms).to_be_bytes());
     }
     bytes
 }
 
-/// `bytes` of a Matroska file with every time in it ten times as late.
-pub fn ten_times_slower(mut bytes: Vec<u8>) -> Vec<u8> {
+/// `bytes` of a Matroska file with every time in it `times` as late, 16 at most.
+pub fn slower(mut bytes: Vec<u8>, times: u32) -> Vec<u8> {
     // `TimestampScale`, what one is in ns: 1 ms.
     let at = find(&bytes, &[0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40]) + 4;
-    bytes[at..at + 3].copy_from_slice(&10_000_000_u32.to_be_bytes()[1..]);
+    bytes[at..at + 3].copy_from_slice(&(times * 1_000_000).to_be_bytes()[1..]);
     bytes
 }
 

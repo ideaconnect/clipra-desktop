@@ -229,6 +229,30 @@ fn a_pause_before_a_late_stretch_stays() {
     }
 }
 
+/// Nor is a pause late because of a stretch after it that is much too early (#376).
+#[test]
+fn a_pause_before_an_early_stretch_stays() {
+    let file = media("bursts-gap.mkv");
+    let pause_ms = 700_u16;
+    let mut late: Vec<_> = CLUSTER_MS[4..].iter().map(|&ms| (ms, pause_ms)).collect();
+    late[2].1 = pause_ms.wrapping_sub(2_400);
+    let copy = written(late_inside(&file, &late));
+    let (whole, heard) = (times_us(&file), times_us(&copy));
+    std::fs::remove_file(copy).ok();
+    // The sound's times are 21 ms less than the file says, for the encoder's padding.
+    let from_us = |cluster: usize| i64::from(CLUSTER_MS[cluster] - 22) * 1_000;
+    for (n, whole) in whole.iter().enumerate() {
+        if (from_us(4)..from_us(6)).contains(whole) {
+            let due = whole + i64::from(pause_ms) * 1_000;
+            assert!(
+                heard[n].abs_diff(due) <= 1_000,
+                "chunk {n}: {} us",
+                heard[n]
+            );
+        }
+    }
+}
+
 /// The first sound too: a file starts at 0.
 #[test]
 fn a_first_sound_with_a_wrong_time_is_at_the_start() {
