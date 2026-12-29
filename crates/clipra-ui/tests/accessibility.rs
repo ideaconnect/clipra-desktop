@@ -66,6 +66,7 @@ fn window() -> (AppWindow, Rc<RefCell<Vec<String>>>) {
     app.window()
         .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
     app.show().unwrap();
+    app::bind_keyboard(&app);
     let keys = Rc::new(RefCell::new(Vec::new()));
     let log = keys.clone();
     app.on_key_pressed(move |text, control, shift, _| {
@@ -2610,10 +2611,10 @@ fn assert_shortcuts(app: &AppWindow, keys: &RefCell<Vec<String>>, step: &str) {
     assert_eq!(*keys.borrow(), [" "], "{step}");
 }
 
-/// None clicked while the In or Out `Length` field has the keyboard takes the field away and
-/// drops the typed length; the shortcuts then take the keyboard, so Space plays (#211). Slint
-/// drops the focus with the field, and without the fallback no control would get keys. Again
-/// after another animation brings the field back.
+/// None clicked while the In or Out `Length` field has the keyboard takes the field away; the
+/// shortcuts then have the keyboard, so Space plays (#211): the click gives it back (#361). Slint
+/// drops the focus with the field, and no control would get keys. Again after another animation
+/// brings the field back.
 #[test]
 fn none_taking_an_animation_length_away_gives_the_keyboard_to_the_shortcuts() {
     let (app, keys) = window();
@@ -2655,18 +2656,25 @@ fn none_taking_a_text_animation_length_away_gives_the_keyboard_to_the_shortcuts(
 }
 
 /// None leaves a keyboard elsewhere where it is (#211): only the field's own keyboard goes to
-/// the shortcuts, not the other row's `Length` field's.
+/// the shortcuts, not a chip's of the other row, reached with Tab.
 #[test]
-fn none_leaves_the_other_length_its_keyboard() {
+fn none_leaves_the_other_rows_chip_its_keyboard() {
     let (app, keys) = window();
     animate_sample(&app);
-    type_length(&app, 0);
-    let field = focus(&app).unwrap();
-    // Out's None, a Loop, and another animation in: In's field stays, and keeps the keyboard.
+    tab_to(&app, |app| {
+        controls_named(app, "Spin", AccessibleRole::RadioButton).remove(0)
+    });
+    let chip = focus(&app).unwrap();
+    // Out's None takes a `Length` away, a Loop and another animation in leave it: the chip stays,
+    // and keeps the keyboard.
     click_nth(&app, "None", AccessibleRole::RadioButton, 1);
+    assert_eq!(
+        controls_named(&app, "Length", AccessibleRole::TextInput).len(),
+        1
+    );
     click_on(&app, "Pulse", AccessibleRole::RadioButton);
     click_on(&app, "Slide up", AccessibleRole::RadioButton);
-    assert_eq!(focus(&app).as_ref(), Some(&field));
+    assert_eq!(focus(&app).as_ref(), Some(&chip));
     keys.borrow_mut().clear();
     press(&app, " ");
     assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
@@ -4434,14 +4442,14 @@ fn type_bitrate(app: &AppWindow, typed: &str) {
     }
 }
 
-/// A Custom bitrate counts as it is typed (#207): typed and not confirmed with Enter, Export
-/// still takes it. A click on Export takes no keyboard, so a number that waited for Enter or for
-/// the keyboard to leave would reach the settings only after the export had started.
+/// A Custom bitrate counts as it is typed (#207): the settings have it, and with them the
+/// estimate, before Enter and before the field is left, and Export takes it.
 #[test]
 fn export_takes_the_bitrate_as_it_is_typed() {
     let (app, _keys) = window();
     let calls = custom_bitrate_sample(&app);
     type_bitrate(&app, "35");
+    assert_eq!(app.global::<ExportState>().get_custom_mbps(), "35.0");
     click_on(&app, "Export", AccessibleRole::Button);
     assert_eq!(calls.borrow().started, [35.0]);
 }
@@ -4825,14 +4833,6 @@ fn inspector_tab(app: &AppWindow, label: &str) -> ElementHandle {
     )
 }
 
-/// In's `Length` field: the higher of the two.
-fn in_length(app: &AppWindow) -> ElementHandle {
-    controls_named(app, "Length", AccessibleRole::TextInput)
-        .into_iter()
-        .next()
-        .expect("In's Length field")
-}
-
 /// `el` has the keyboard.
 fn has_keyboard(app: &AppWindow, el: &ElementHandle) -> bool {
     let p = el.absolute_position();
@@ -4939,17 +4939,26 @@ fn another_inspector_tab_clicked_gives_the_keyboard_to_the_shortcuts() {
     check("a chip");
 }
 
-/// A click on the tab shown leaves the keyboard where it is (#212): nothing goes, so a typed
-/// `Length` keeps it.
+/// A click on the tab shown leaves the keyboard where it is (#212): nothing goes, so a chip keeps
+/// it. A typed `Length` gives it back, as at any click, and counts (#361).
 #[test]
-fn the_inspector_tab_shown_clicked_leaves_the_keyboard_where_it_is() {
-    let (app, _keys) = window();
+fn the_inspector_tab_shown_clicked_takes_the_keyboard_from_a_value_field_only() {
+    let (app, keys) = window();
     let (calls, _lists) = animate_tabs_sample(&app);
+    let click_animate = || {
+        inspector_tab(&app, "Animate").mock_single_click(PointerEventButton::Left);
+        settle(&app);
+        assert!(calls.borrow().tabs_picked.is_empty());
+    };
+    let chip = |app: &AppWindow| animation_chip(app, "In", "Slide");
+    tab_to(&app, chip);
+    click_animate();
+    assert!(has_keyboard(&app, &chip(&app)), "{:?}", focus(&app));
+
     type_length(&app, 0);
-    inspector_tab(&app, "Animate").mock_single_click(PointerEventButton::Left);
-    settle(&app);
-    assert!(calls.borrow().tabs_picked.is_empty());
-    assert!(has_keyboard(&app, &in_length(&app)), "{:?}", focus(&app));
+    click_animate();
+    assert_eq!(calls.borrow().lengths[0], "1.2");
+    assert_shortcuts(&app, &keys, "a typed Length");
 }
 
 /// With Search and replace open, or a word being edited, the transcript column keeps room for
@@ -5174,6 +5183,7 @@ fn show_photo(app: &AppWindow, photos: &TwoPhotos) {
         kind: ClipKind::Photo,
         x: x.into(),
         opacity_text: opacity.into(),
+        takes_effects: true,
         ..Default::default()
     });
 }
@@ -5458,4 +5468,604 @@ fn a_typed_value_is_reported_before_the_click_on_another_clip_ends() {
         assert_eq!(photos.borrow().reports.len(), 1, "{name}");
         assert_eq!(field_text(&app, name, 0), photos.borrow().values[1][field]);
     });
+}
+
+/// The controls clicked while a value is typed: the name, the role, and what the click asks for
+/// (`log_clicks`). Between them they put another panel or screen in the field's place, show
+/// another clip, or act on the value.
+const CLICKED: [(&str, AccessibleRole, &str); 16] = [
+    ("Effects", AccessibleRole::Tab, "tool"),
+    ("Transitions", AccessibleRole::Tab, "tool"),
+    ("Captions", AccessibleRole::Tab, "tool"),
+    ("Speed", AccessibleRole::Button, "timeline tool"),
+    ("Stabilize", AccessibleRole::Button, "timeline tool"),
+    ("Split", AccessibleRole::Button, "timeline tool"),
+    ("Duplicate", AccessibleRole::Button, "timeline tool"),
+    ("Mask", AccessibleRole::Button, "mask"),
+    ("Cutout", AccessibleRole::Button, "cutout"),
+    ("Exporting · 42%", AccessibleRole::Button, "export"),
+    ("stamp.png, photo", AccessibleRole::Button, "media"),
+    ("Mine", AccessibleRole::RadioButton, "template"),
+    ("Next frame", AccessibleRole::Button, "next frame"),
+    ("Undo", AccessibleRole::Button, "undo"),
+    ("Flip horizontally", AccessibleRole::Button, "flip"),
+    ("Speed", AccessibleRole::Tab, "tab"),
+];
+
+/// What was asked for, and how many values the fields had reported by then.
+type Asked = Rc<RefCell<Vec<(&'static str, usize)>>>;
+
+/// Shows all of `CLICKED` with the first photo of `photos`, and takes their clicks as the view
+/// models do: each changes what is shown inside its callback, before Slint runs a change handler.
+fn log_clicks(app: &AppWindow, photos: &Rc<RefCell<TwoPhotos>>) -> Asked {
+    let asked = Asked::default();
+    let log = |what: &'static str| {
+        let (asked, photos) = (asked.clone(), photos.clone());
+        move || {
+            let reports = photos.borrow().reports.len();
+            asked.borrow_mut().push((what, reports));
+        }
+    };
+    let show_the_other = || {
+        let (weak, photos) = (app.as_weak(), photos.clone());
+        move || {
+            photos.borrow_mut().shown = 1;
+            show_photo(&weak.unwrap(), &photos.borrow());
+        }
+    };
+    let e = app.global::<EditorState>();
+    let i = app.global::<InspectorState>();
+    let l = app.global::<LibraryState>();
+    let x = app.global::<ExportState>();
+    i.set_tabs(model(
+        INSPECTOR_TABS
+            .iter()
+            .map(|(_, name)| SegmentItem {
+                label: (*name).into(),
+                detail: SharedString::new(),
+            })
+            .collect(),
+    ));
+    x.set_status(ExportStatus::Running);
+    x.set_status_label("Exporting · 42%".into());
+    // A saved template has a menu, and with it a touch area of its own.
+    l.set_templates(model(vec![TemplateView {
+        name: "Mine".into(),
+        tile: picture(),
+        selected: false,
+        saved: true,
+    }]));
+
+    let (ask, weak) = (log("tool"), app.as_weak());
+    e.on_tool_changed(move |tool| {
+        ask();
+        // Captions has an inspector of its own: the rail alone puts it in the field's place.
+        let inspector = match tool {
+            EditorTool::Effects => LibraryInspector::EffectStack,
+            EditorTool::Transitions => LibraryInspector::Transition,
+            _ => LibraryInspector::None,
+        };
+        weak.unwrap()
+            .global::<LibraryState>()
+            .set_inspector(inspector);
+    });
+    let (ask, weak, show) = (log("timeline tool"), app.as_weak(), show_the_other());
+    e.on_timeline_tool(move |tool| {
+        ask();
+        let app = weak.unwrap();
+        match tool {
+            TimelineTool::Speed => app.global::<InspectorState>().set_tab(InspectorTab::Speed),
+            TimelineTool::Stabilize => app.global::<StabilizeState>().set_shown(true),
+            // The new part, or the copy.
+            _ => show(),
+        }
+    });
+    let (ask, weak) = (log("tab"), app.as_weak());
+    i.on_tab_picked(move |tab| {
+        ask();
+        weak.unwrap()
+            .global::<InspectorState>()
+            .set_tab(INSPECTOR_TABS[tab as usize].0);
+    });
+    let (ask, weak) = (log("mask"), app.as_weak());
+    app.global::<MaskState>().on_open_requested(move |_| {
+        ask();
+        weak.unwrap().global::<MaskState>().set_open(true);
+    });
+    let (ask, weak) = (log("cutout"), app.as_weak());
+    app.global::<CutoutState>().on_open_requested(move || {
+        ask();
+        weak.unwrap().global::<CutoutState>().set_open(true);
+    });
+    let (ask, weak) = (log("export"), app.as_weak());
+    x.on_status_clicked(move || {
+        ask();
+        weak.unwrap().set_screen(Screen::Export);
+    });
+    let (ask, show) = (log("media"), show_the_other());
+    e.on_media_activated(move |_| {
+        ask();
+        show();
+    });
+    let (ask, show) = (log("media dropped"), show_the_other());
+    e.on_media_dropped(move |_| {
+        ask();
+        show();
+    });
+    let (ask, weak) = (log("template"), app.as_weak());
+    l.on_template_clicked(move |_| {
+        ask();
+        weak.unwrap()
+            .global::<LibraryState>()
+            .set_inspector(LibraryInspector::Text);
+    });
+    // The clip shown has keyframes: another time shows another value.
+    let (ask, weak, held) = (log("next frame"), app.as_weak(), photos.clone());
+    e.on_next_frame(move || {
+        ask();
+        held.borrow_mut().values[0] = ["7".into(), "7%".into()];
+        show_photo(&weak.unwrap(), &held.borrow());
+    });
+    e.on_undo(log("undo"));
+    i.on_flip(log("flip"));
+    settle(app);
+    asked
+}
+
+/// How a control is clicked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Click {
+    Pointer,
+    ScreenReader,
+}
+
+/// Each of `CLICKED` clicked by `click` while each of `TYPED_FIELDS` has the keyboard, with `30`
+/// typed and not entered, or with nothing `typed`: what went wrong. The value goes to the clip it
+/// was typed for, once and before the control acts, and the shortcuts have the keyboard after.
+fn click_beside_a_field(typed: bool, click: Click) -> Vec<String> {
+    let mut problems = Vec::new();
+    for field in TYPED_FIELDS {
+        for (label, role, what) in CLICKED {
+            // A thread of its own: `window` works once per thread.
+            let case = std::thread::spawn(move || {
+                let (app, keys) = window();
+                let photos = two_photos_sample(&app);
+                let asked = log_clicks(&app, &photos);
+                if what == "template" {
+                    app.global::<EditorState>().set_tool(EditorTool::Text);
+                    settle(&app);
+                }
+                if typed {
+                    type_into(&app, field, 0, "30");
+                } else {
+                    click_nth(&app, field, AccessibleRole::TextInput, 0);
+                    assert_eq!(focused_label(&app), field);
+                }
+                let control = controls_named(&app, label, role);
+                let control = control
+                    .first()
+                    .unwrap_or_else(|| panic!("no {role:?} named {label}"));
+                match click {
+                    Click::Pointer => control.mock_single_click(PointerEventButton::Left),
+                    Click::ScreenReader => control.invoke_accessible_default_action(),
+                }
+                settle(&app);
+
+                let reports = photos.borrow().reports.clone();
+                let expected: &[(usize, String)] = if typed { &[(0, "30".into())] } else { &[] };
+                let shortcuts = focus(&app).is_some_and(|f| f.is_shortcuts());
+                keys.borrow_mut().clear();
+                press(&app, " ");
+                let right = *asked.borrow() == [(what, expected.len())]
+                    && reports == expected
+                    && shortcuts
+                    && *keys.borrow() == [" "];
+                (!right).then(|| {
+                    format!(
+                        "{field}, {label} ({role:?}): asked for {:?}, reported {reports:?}, \
+                         the shortcuts have the keyboard: {shortcuts}, Space {:?}",
+                        asked.borrow(),
+                        keys.borrow()
+                    )
+                })
+            });
+            match case.join() {
+                Ok(problem) => problems.extend(problem),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    }
+    problems
+}
+
+/// A value typed without Enter is reported before a click on a control acts (#361), so it is not
+/// lost with the panel, and goes to the clip and the time it was typed for.
+#[test]
+fn a_typed_value_is_reported_before_a_clicked_control_acts() {
+    let problems = click_beside_a_field(true, Click::Pointer);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The same when a screen reader presses the control, which has no press of the pointer (#361).
+#[test]
+fn a_typed_value_is_reported_before_a_screen_readers_press_acts() {
+    let problems = click_beside_a_field(true, Click::ScreenReader);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// A field left untouched gives the keyboard back at a click too, and reports nothing (#361):
+/// kept, it would go with the panel, and no shortcut would work.
+#[test]
+fn a_click_beside_an_untouched_field_gives_the_keyboard_to_the_shortcuts() {
+    let problems = click_beside_a_field(false, Click::Pointer);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Each of two fields typed in turn reports its value (#361): the second one has the keyboard
+/// before the first says that it lost it.
+#[test]
+fn two_values_typed_in_turn_are_both_reported_before_a_click_acts() {
+    let (app, _keys) = window();
+    let photos = two_photos_sample(&app);
+    let asked = log_clicks(&app, &photos);
+    type_into(&app, "X", 0, "30");
+    type_into(&app, "Opacity", 0, "40");
+    click_on(&app, "Effects", AccessibleRole::Tab);
+    assert_eq!(*asked.borrow(), [("tool", 2)]);
+    let reports = [(0, "30".into()), (0, "40".into())];
+    assert_eq!(photos.borrow().reports, reports);
+}
+
+/// A photo dragged out of the library with a value typed: the value is reported before the drop
+/// (#361), which shows the photo added.
+#[test]
+fn a_typed_value_is_reported_before_a_drop_from_the_library() {
+    let (app, _keys) = window();
+    let photos = two_photos_sample(&app);
+    let asked = log_clicks(&app, &photos);
+    type_into(&app, "X", 0, "30");
+    let tile = &controls_named(&app, "stamp.png, photo", AccessibleRole::Button)[0];
+    let from = middle(tile);
+    let to = slint::LogicalPosition::new(from.x + 200.0, from.y + 200.0);
+    drag(&app, from, to);
+    assert_eq!(*asked.borrow(), [("media dropped", 1)]);
+    assert_eq!(photos.borrow().reports, [(0, "30".into())]);
+}
+
+/// The middle of a control.
+fn middle(el: &ElementHandle) -> slint::LogicalPosition {
+    let (p, s) = (el.absolute_position(), el.size());
+    slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0)
+}
+
+/// Drags with the left button from `from` to `to`.
+fn drag(app: &AppWindow, from: slint::LogicalPosition, to: slint::LogicalPosition) {
+    let button = PointerEventButton::Left;
+    let halfway = slint::LogicalPosition::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+    let w = app.window();
+    w.dispatch_event(WindowEvent::PointerMoved { position: from });
+    w.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button,
+    });
+    w.dispatch_event(WindowEvent::PointerMoved { position: halfway });
+    w.dispatch_event(WindowEvent::PointerMoved { position: to });
+    w.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button,
+    });
+    settle(app);
+}
+
+/// Only a value field gives the keyboard up for a click (#361): a control reached with Tab keeps
+/// it, whether it is pressed itself or another one is clicked. So it does after a field went with
+/// its panel and no click (an agent opened another one), which leaves the keyboard nowhere.
+#[test]
+fn a_control_reached_with_tab_keeps_the_keyboard_when_another_is_clicked() {
+    let (app, _keys) = window();
+    let photos = two_photos_sample(&app);
+    let asked = log_clicks(&app, &photos);
+    let check = |case: &str| {
+        for (other, role) in [
+            ("Transitions", AccessibleRole::Tab),
+            ("Next frame", AccessibleRole::Button),
+            ("Undo", AccessibleRole::Button),
+        ] {
+            click_on(&app, other, role);
+            assert_eq!(focused_label(&app), "Effects", "{case}, {other}");
+        }
+    };
+    type_into(&app, "X", 0, "30");
+    tab_to(&app, |app| {
+        controls_named(app, "Effects", AccessibleRole::Tab).remove(0)
+    });
+    press(&app, Key::Return);
+    assert_eq!(*asked.borrow(), [("tool", 1)]);
+    assert_eq!(focused_label(&app), "Effects", "pressed");
+    check("Tab");
+
+    for back in [false, true] {
+        app.global::<LibraryState>()
+            .set_inspector(LibraryInspector::None);
+        app.global::<StabilizeState>().set_shown(false);
+        settle(&app);
+        type_into(&app, "X", 0, "31");
+        app.global::<StabilizeState>().set_shown(true);
+        settle(&app);
+        assert_eq!(focus(&app), None);
+        for step in 0.. {
+            assert!(step < 200, "Tab never reached Effects");
+            if back {
+                press_with(&app, Key::Shift, Key::Backtab);
+            } else {
+                press(&app, Key::Tab);
+            }
+            if focused_label(&app) == "Effects" {
+                break;
+            }
+        }
+        check(if back { "Shift+Tab" } else { "Tab again" });
+    }
+}
+
+/// Any other text field keeps the keyboard at a click (#361): the words of a text typed on after
+/// it must not reach the shortcuts, where S cuts the clip.
+#[test]
+fn the_words_of_a_text_keep_the_keyboard_when_a_control_is_clicked() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let l = app.global::<LibraryState>();
+    l.set_text(TextClipView {
+        words: "Day two".into(),
+        revision: 1,
+        ..Default::default()
+    });
+    l.set_inspector(LibraryInspector::Text);
+    settle(&app);
+    click_nth(&app, "Text", AccessibleRole::TextInput, 0);
+    assert_eq!(focused_label(&app), "Text");
+    click_on(&app, "Next frame", AccessibleRole::Button);
+    press(&app, "s");
+    assert_eq!(*keys.borrow(), [""; 0]);
+    assert_eq!(focused_label(&app), "Text");
+}
+
+/// What the window asks of its fields before it closes (#361): the value typed is reported by the
+/// time it is answered, without an event after it.
+#[test]
+fn a_typed_value_is_reported_at_once_when_the_window_asks_for_it() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        type_into(&app, name, 0, "30");
+        app.invoke_leave_value_field();
+        // Not settled: Slint runs no change handler for a request to close.
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+        assert!(focus(&app).is_some_and(|f| f.is_shortcuts()), "{name}");
+        app.invoke_leave_value_field();
+        assert_eq!(photos.borrow().reports.len(), 1, "{name}");
+    });
+}
+
+/// A slider pressed beside its own value, typed and not entered: the value is reported before the
+/// slider moves (#361). Reported after, it would take the place of the one the slider was left at.
+#[test]
+fn a_typed_value_is_reported_before_its_slider_moves() {
+    let (app, _keys) = window();
+    let _photos = two_photos_sample(&app);
+    let i = app.global::<InspectorState>();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (weak, seen) = (app.as_weak(), log.clone());
+    i.on_slider_typed(move |_, text| {
+        seen.borrow_mut().push(format!("typed {text}"));
+        let app = weak.unwrap();
+        let i = app.global::<InspectorState>();
+        let mut clip = i.get_clip();
+        clip.opacity = 0.4;
+        clip.opacity_text = "40%".into();
+        i.set_revision(i.get_revision() + 1);
+        i.set_clip(clip);
+    });
+    let seen = log.clone();
+    i.on_slider_moved(move |_, v| seen.borrow_mut().push(format!("moved {v:.1}")));
+    let seen = log.clone();
+    i.on_slider_released(move |_, v| seen.borrow_mut().push(format!("released {v:.1}")));
+    type_into(&app, "Opacity", 0, "40");
+    let slider = &controls_named(&app, "Opacity", AccessibleRole::Slider)[0];
+    let (left, width) = (slider.absolute_position().x, slider.size().width);
+    // The knob is 18 px wide and stays inside the slider.
+    let at = slint::LogicalPosition::new(left + 9.0 + 0.8 * (width - 18.0), middle(slider).y);
+    drag(&app, at, at);
+    assert_eq!(*log.borrow(), ["typed 40", "moved 0.8", "released 0.8"]);
+}
+
+/// A photo with keyframes at the start and at two thirds, the playhead between them or on the
+/// first, and what was asked for, in order. A value typed adds a keyframe at the playhead, as the
+/// view model does.
+struct KeyedPhoto {
+    keys: Vec<f32>,
+    playhead: f32,
+    asked: Vec<String>,
+}
+
+/// Fills the Clip tab and the timeline with it.
+fn show_keyed(app: &AppWindow, marks: &Rc<VecModel<KeyframeMarkView>>, photo: &KeyedPhoto) {
+    let keyed = photo.keys.contains(&photo.playhead);
+    let i = app.global::<InspectorState>();
+    i.set_revision(i.get_revision() + 1);
+    i.set_clip(ClipInspectorView {
+        kind: ClipKind::Photo,
+        x: "0".into(),
+        opacity: 1.0,
+        opacity_text: "100%".into(),
+        keyed,
+        can_key: true,
+        keyframes: clipra_ui::lists::keep(
+            marks,
+            photo
+                .keys
+                .iter()
+                .map(|&at| KeyframeMarkView {
+                    at,
+                    current: at == photo.playhead,
+                })
+                .collect(),
+        ),
+        playhead: photo.playhead,
+        ..Default::default()
+    });
+    app.global::<EditorState>()
+        .set_clips(model(vec![TimelineClipView {
+            x: 0.0,
+            width: 300.0,
+            kind: ClipKind::Photo,
+            label: "one".into(),
+            duration: "3 seconds".into(),
+            selected: true,
+            keyframes: model(photo.keys.iter().map(|at| at * 300.0).collect()),
+            ..Default::default()
+        }]));
+}
+
+/// The Clip tab of a `KeyedPhoto` with the playhead at `playhead`, 30 typed as its X and not
+/// entered, and stand-ins that ask for the value where the view model does: a marker's once it
+/// knows which keyframe the number stands for (`editor::find_then`).
+fn keyed_photo_sample(app: &AppWindow, playhead: f32) -> Rc<RefCell<KeyedPhoto>> {
+    editor_sample(app);
+    let photo = Rc::new(RefCell::new(KeyedPhoto {
+        keys: vec![0.0, 0.7],
+        playhead,
+        asked: Vec::new(),
+    }));
+    let marks = Rc::<VecModel<KeyframeMarkView>>::default();
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Clip);
+    show_keyed(app, &marks, &photo.borrow());
+    settle(app);
+
+    // Changes the photo and shows it again, inside the callback.
+    let change = {
+        let (weak, photo) = (app.as_weak(), photo.clone());
+        move |what: String, change: &dyn Fn(&mut KeyedPhoto)| {
+            let mut photo = photo.borrow_mut();
+            photo.asked.push(what);
+            change(&mut photo);
+            photo.keys.sort_by(f32::total_cmp);
+            show_keyed(&weak.unwrap(), &marks, &photo);
+        }
+    };
+    let set = change.clone();
+    i.on_transform_edited(move |_, text| {
+        set(format!("X {text}"), &|p| {
+            if !p.keys.contains(&p.playhead) {
+                p.keys.push(p.playhead);
+            }
+        })
+    });
+    let toggle = change.clone();
+    i.on_toggle_keyframe(move || {
+        toggle("toggle".into(), &|p| {
+            if p.keys.contains(&p.playhead) {
+                p.keys.retain(|k| *k != p.playhead);
+            } else {
+                p.keys.push(p.playhead);
+            }
+        })
+    });
+    let flip = change.clone();
+    i.on_flip(move || flip("flip".into(), &|_| {}));
+    let find = {
+        let (weak, photo) = (app.as_weak(), photo.clone());
+        move |k: i32| {
+            let time = photo.borrow().keys[k as usize];
+            weak.unwrap().invoke_leave_value_field();
+            time
+        }
+    };
+    let (go, found) = (change.clone(), find.clone());
+    i.on_keyframe_clicked(move |k| go(format!("go to {}", found(k)), &|_| {}));
+    let (go, found) = (change.clone(), find.clone());
+    i.on_keyframe_moved(move |k, _| go(format!("move {}", found(k)), &|_| {}));
+    let e = app.global::<EditorState>();
+    let (go, found) = (change.clone(), find.clone());
+    e.on_timeline_keyframe_clicked(move |_, k| go(format!("go to {}", found(k)), &|_| {}));
+    let (go, found) = (change, find);
+    e.on_timeline_keyframe_moved(move |_, k, _| go(format!("move {}", found(k)), &|_| {}));
+
+    type_into(app, "X", 0, "30");
+    photo
+}
+
+/// The value typed between two keyframes becomes a keyframe there, which shows Easing above the
+/// fields: the button clicked moves down, and the click still counts (#361). Reported at the
+/// press, the value would move it from under the pointer before the release.
+#[test]
+fn a_click_counts_when_the_value_it_reports_moves_the_control() {
+    let (app, _keys) = window();
+    let photo = keyed_photo_sample(&app, 0.3);
+    let flip = || controls_named(&app, "Flip horizontally", AccessibleRole::Button).remove(0);
+    let before = flip().absolute_position().y;
+    click_on(&app, "Flip horizontally", AccessibleRole::Button);
+    assert_eq!(photo.borrow().asked, ["X 30", "flip"]);
+    let moved = flip().absolute_position().y - before;
+    assert!(moved > flip().size().height / 2.0, "{moved}");
+}
+
+/// Add keyframe comes before the value typed, which goes into the new keyframe (#361): the other
+/// way round the value would add the keyframe, and the click delete it. Delete keyframe comes
+/// after the value, which would add the keyframe again.
+#[test]
+fn a_typed_value_neither_undoes_add_keyframe_nor_delete_keyframe() {
+    for (playhead, button, asked, keys) in [
+        (
+            0.3,
+            "Add keyframe",
+            ["toggle", "X 30"],
+            &[0.0, 0.3, 0.7][..],
+        ),
+        (0.0, "Delete keyframe", ["X 30", "toggle"], &[0.7][..]),
+    ] {
+        std::thread::spawn(move || {
+            let (app, keys_pressed) = window();
+            let photo = keyed_photo_sample(&app, playhead);
+            click_on(&app, button, AccessibleRole::Button);
+            assert_eq!(photo.borrow().asked, asked, "{button}");
+            assert_eq!(photo.borrow().keys, keys, "{button}");
+            assert_shortcuts(&app, &keys_pressed, button);
+        })
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+}
+
+/// A keyframe's marker clicked or dragged with a value typed before it (#361): the value is
+/// reported before the playhead or the keyframe moves, and the marker's number still stands for
+/// the keyframe pressed, though the value adds one before it. In the Clip tab and on the timeline.
+#[test]
+fn a_typed_value_leaves_a_keyframes_marker_its_keyframe() {
+    for (label, dragged, asked) in [
+        ("Keyframe", false, "go to 0.7"),
+        ("Keyframe", true, "move 0.7"),
+        ("Keyframe 2", false, "go to 0.7"),
+        ("Keyframe 2", true, "move 0.7"),
+    ] {
+        std::thread::spawn(move || {
+            let (app, _keys) = window();
+            let photo = keyed_photo_sample(&app, 0.3);
+            // The Clip tab's markers share a name; the last is the one at 0.7.
+            let markers = controls_named(&app, label, AccessibleRole::Button);
+            let at = middle(markers.last().expect("a marker"));
+            let by = if dragged { 12.0 } else { 0.0 };
+            drag(&app, at, slint::LogicalPosition::new(at.x + by, at.y));
+            assert_eq!(
+                photo.borrow().asked,
+                ["X 30", asked],
+                "{label}, dragged: {dragged}"
+            );
+            assert_eq!(photo.borrow().keys, [0.0, 0.3, 0.7]);
+        })
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
 }

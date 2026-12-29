@@ -38,7 +38,7 @@ use clipra_model::{
 };
 use slint::{ComponentHandle, SharedString, VecModel};
 
-use super::{EditorVm, later, with_editor};
+use super::{EditorVm, find_then, later, with_editor};
 use crate::app::{Ui, with_ui};
 use crate::lists::keep;
 use crate::tr::tr;
@@ -712,8 +712,18 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_toggle_keyframe(|| with_editor(|e, ui| e.toggle_keyframe(ui)));
     state.on_previous_keyframe(|| with_editor(|e, ui| e.jump_to_keyframe(ui, false)));
     state.on_next_keyframe(|| with_editor(|e, ui| e.jump_to_keyframe(ui, true)));
-    state.on_keyframe_clicked(|i| with_editor(|e, ui| e.keyframe_clicked(ui, i)));
-    state.on_keyframe_moved(|i, at| with_editor(|e, ui| e.keyframe_moved(ui, i, at)));
+    state.on_keyframe_clicked(|i| {
+        find_then(
+            |e| e.marker(i),
+            |e, ui, (clip, time)| e.keyframe_clicked(ui, &clip, time),
+        );
+    });
+    state.on_keyframe_moved(|i, at| {
+        find_then(
+            |e| e.marker(i),
+            |e, ui, (clip, from)| e.keyframe_moved(ui, &clip, from, at),
+        );
+    });
     state.on_easing_picked(|i| with_editor(|e, ui| e.easing_picked(ui, i)));
     state.on_effect_clicked(|_| open_effects());
     state.on_add_effect(open_effects);

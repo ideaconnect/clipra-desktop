@@ -1174,19 +1174,15 @@ impl EditorVm {
         Some((clip.clone(), time))
     }
 
-    /// A keyframe marker clicked: the playhead goes to it (mobile `onSeek`).
-    fn timeline_keyframe_clicked(&mut self, index: i32, keyframe: i32) {
-        if let Some((clip, time)) = self.keyframe_of(index, keyframe) {
-            self.seek(clip.start_us + time);
-        }
+    /// The marker of `clip`'s keyframe at `time` clicked: the playhead goes to it (mobile
+    /// `onSeek`).
+    fn timeline_keyframe_clicked(&mut self, clip: &Clip, time: i64) {
+        self.seek(clip.start_us + time);
     }
 
-    /// A keyframe marker dragged `dx` pixels: it moves there, snapped (mobile
-    /// `onMoveKeyframe`).
-    fn timeline_keyframe_moved(&mut self, ui: &Rc<Ui>, index: i32, keyframe: i32, dx: f32) {
-        let Some((clip, time)) = self.keyframe_of(index, keyframe) else {
-            return;
-        };
+    /// The marker of `clip`'s keyframe at `time` dragged `dx` pixels: it moves there, snapped
+    /// (mobile `onMoveKeyframe`).
+    fn timeline_keyframe_moved(&mut self, ui: &Rc<Ui>, clip: &Clip, time: i64, dx: f32) {
         let project = self.project();
         let targets = Snapping::targets(&project, self.playhead(), Some(&clip.id), &[]);
         let to = Snapping::snap(
@@ -1860,6 +1856,22 @@ pub(crate) fn later(f: impl FnOnce(&mut EditorVm, &Rc<Ui>) + 'static) {
     after_event(move |_| with_editor(f));
 }
 
+/// Runs `act` with the open editor and what `find` finds in it, for a control that names a row of
+/// a list by its number. A value typed without Enter is reported between the two: before `act`,
+/// as for any click (`KeyboardFocus.leave-value-field`), and after `find`, since it can add a row
+/// before that one (#361): a value typed between two keyframes becomes a keyframe there.
+pub(crate) fn find_then<T>(
+    find: impl FnOnce(&EditorVm) -> Option<T>,
+    act: impl FnOnce(&mut EditorVm, &Rc<Ui>, T),
+) {
+    let mut found = None;
+    with_editor(|e, _| found = find(e));
+    with_ui(|ui| ui.window.invoke_leave_value_field());
+    if let Some(found) = found {
+        with_editor(|e, ui| act(e, ui, found));
+    }
+}
+
 /// Connects the editor's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
@@ -1948,10 +1960,16 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_layer_moved(|lane, to| with_editor(|e, ui| e.layer_moved(ui, lane, to)));
     state.on_media_show_file(|index| with_editor(|e, _| e.media_show_file(index)));
     state.on_timeline_keyframe_clicked(|index, k| {
-        with_editor(|e, _| e.timeline_keyframe_clicked(index, k));
+        find_then(
+            |e| e.keyframe_of(index, k),
+            |e, _, (clip, time)| e.timeline_keyframe_clicked(&clip, time),
+        );
     });
     state.on_timeline_keyframe_moved(|index, k, dx| {
-        with_editor(|e, ui| e.timeline_keyframe_moved(ui, index, k, dx));
+        find_then(
+            |e| e.keyframe_of(index, k),
+            |e, ui, (clip, time)| e.timeline_keyframe_moved(ui, &clip, time, dx),
+        );
     });
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
