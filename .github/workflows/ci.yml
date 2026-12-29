@@ -47,10 +47,40 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # rust-cache never holds what clipra-ml's build script builds. The script keeps Marian's
+      # finished libraries in the developer cache (crates/clipra-ml/build/kept.rs), and these
+      # steps carry them from run to run. This key only has to change whenever the script's own
+      # does: the script takes nothing that was kept under another key.
+      - name: What Marian's libraries are made of
+        id: marian-key
+        run: |
+          { cat crates/clipra-ml/build.rs crates/clipra-ml/build/* crates/clipra-ml/native/marian/*
+            cc --version; c++ --version; cmake --version; } > "$RUNNER_TEMP/marian-parts"
+          echo "hash=$(sha256sum < "$RUNNER_TEMP/marian-parts" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+      - name: Marian's libraries from an earlier run
+        id: marian
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/clipra-dev/marian-built
+          key: marian-linux-x64-${{ steps.marian-key.outputs.hash }}
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Right after the first build of them, so a red test or a newer push doesn't lose them.
+      - name: Keep Marian's libraries
+        if: steps.marian.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/clipra-dev/marian-built
+          key: ${{ steps.marian.outputs.cache-primary-key }}
+      # Only a warning: a damaged cache entry would otherwise turn every run red.
+      - name: Marian came from the cache
+        if: steps.marian.outputs.cache-hit == 'true'
+        run: |
+          if [ -n "$(find target/debug/build -name marian-build)" ]; then
+            echo "::warning::Marian was built although the cache had it: this key and the one in build.rs differ"
+          fi
       - name: Open source licenses list in step with the dependency tree
         run: cargo xtask licenses --check
       - name: Test (software Vulkan through lavapipe)

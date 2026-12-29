@@ -15,7 +15,7 @@
 //!   already downloaded.
 //! - `CLIPRA_DEV_CACHE=<folder>`: where the tarballs are downloaded once and kept (default:
 //!   `clipra-dev` in the user's cache folder), so clean builds and other checkouts don't fetch
-//!   them again.
+//!   them again. Marian's built libraries are kept there too (below).
 //!
 //! It also builds Marian NMT (browsermt/marian-dev, MIT) for offline caption translation on the
 //! CPU, with Clipra's bridge (`native/marian/clipra_marian.cpp`), from the GitHub archives of
@@ -26,6 +26,15 @@
 //! - `CLIPRA_MARIAN_SOURCE=<folder>`: Marian's source tree with its submodules in place, to
 //!   build as it is (offline and Flatpak builds).
 //!
+//! Marian takes minutes to compile, so its finished libraries are kept in the developer cache
+//! (`marian-built/<key>`, `build/kept.rs`) and taken from there by the next build: clippy's after
+//! the tests', another checkout's, CI's next run. The key covers this script, `native/marian`,
+//! the compilers, CMake, the target and the compiler flags; when one of them changes, Marian is
+//! compiled again from nothing. `marian-built` can be deleted at any time, and `cargo clean`
+//! (`make clean`) leaves it. MSVC builds and builds with `CLIPRA_MARIAN_SOURCE` neither keep nor
+//! take libraries. To work on the bridge, point `CLIPRA_MARIAN_SOURCE` at an unpacked tree:
+//! CMake then compiles only what changed.
+//!
 //! The Flatpak builds without network: its manifest (`packaging/flatpak/tech.idct.Clipra.yml`,
 //! module `clipra`) unpacks the archives pinned here and sets the `_SOURCE` variables to them;
 //! `cargo test -p xtask` checks that it pins the same archives.
@@ -35,11 +44,13 @@
 //! - `CLIPRA_NO_RNNOISE=1`: no RNNoise; `RnNoise::new` says it is not available.
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sha2::{Digest, Sha256};
+#[path = "build/kept.rs"]
+mod kept;
 
 /// A source release, pinned by SHA-256.
 struct Release {
@@ -128,6 +139,9 @@ const MARIAN_PARTS: [Part; 6] = [
 /// What Marian reports as its version: the pinned commit and its date.
 const MARIAN_REVISION: &str = "2781d735 2024-05-12";
 
+/// The variables CMake takes the compilers and their flags from.
+const COMPILER_VARS: [&str; 4] = ["CC", "CXX", "CFLAGS", "CXXFLAGS"];
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(clipra_whisper)");
     println!("cargo::rustc-check-cfg=cfg(clipra_marian)");
@@ -143,10 +157,14 @@ fn main() {
         WHISPER.tarball_var,
         SPIRV_HEADERS.source_var,
         SPIRV_HEADERS.tarball_var,
-    ] {
+    ]
+    .into_iter()
+    .chain(COMPILER_VARS)
+    {
         println!("cargo::rerun-if-env-changed={var}");
     }
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=build/kept.rs");
     println!("cargo::rerun-if-changed=native");
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
@@ -165,8 +183,7 @@ fn main() {
     if is_set("CLIPRA_NO_MARIAN") {
         println!("cargo::warning=CLIPRA_NO_MARIAN is set: building without Marian");
     } else {
-        let tree = marian_source(&out);
-        let lib = build_marian(&tree, &out);
+        let lib = marian(&out);
         link_marian(&lib);
         println!("cargo::rustc-cfg=clipra_marian");
         cpp = true;
@@ -289,11 +306,7 @@ fn download(release: &Release) -> PathBuf {
 /// The file `name` in the dev cache's `folder`, downloaded from `url` the first time and
 /// checked against `sha256`; `hint` says what else to do when it can't be downloaded.
 fn fetch(folder: &str, name: &str, url: &str, sha: &str, hint: &str) -> PathBuf {
-    let cache = env::var_os("CLIPRA_DEV_CACHE")
-        .map(PathBuf::from)
-        .or_else(|| user_cache().map(|c| c.join("clipra-dev")))
-        .unwrap_or_else(|| PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")));
-    let folder = cache.join(folder);
+    let folder = dev_cache().join(folder);
     let tarball = folder.join(name);
     if tarball.is_file() && sha256(&tarball) == sha {
         return tarball;
@@ -328,6 +341,15 @@ fn fetch(folder: &str, name: &str, url: &str, sha: &str, hint: &str) -> PathBuf 
     tarball
 }
 
+/// The developer cache: `$CLIPRA_DEV_CACHE`, else `clipra-dev` in the user's cache folder, else
+/// `OUT_DIR`.
+fn dev_cache() -> PathBuf {
+    env::var_os("CLIPRA_DEV_CACHE")
+        .map(PathBuf::from)
+        .or_else(|| user_cache().map(|c| c.join("clipra-dev")))
+        .unwrap_or_else(|| PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")))
+}
+
 /// The user's cache folder: `$XDG_CACHE_HOME`, `~/.cache` or `%LOCALAPPDATA%`.
 fn user_cache() -> Option<PathBuf> {
     let var = |name: &str| {
@@ -342,11 +364,7 @@ fn user_cache() -> Option<PathBuf> {
 }
 
 fn sha256(file: &Path) -> String {
-    let bytes = fs::read(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
-    Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    kept::sha256(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()))
 }
 
 /// Configures and builds with CMake; returns the folder of the static libraries.
@@ -514,6 +532,85 @@ fn link_cpp_runtime() {
     }
 }
 
+/// The folder of Marian's static libraries, in `OUT_DIR`: the ones the developer cache keeps from
+/// an earlier build of the same, else built now and kept there.
+fn marian(out: &Path) -> PathBuf {
+    let kept = marian_key().map(|key| dev_cache().join("marian-built").join(key));
+    if let Some(kept) = &kept {
+        // Linked from a copy in OUT_DIR: Cargo doesn't run this script again when the developer
+        // cache is emptied, and would then link against nothing.
+        let lib = out.join("marian-kept");
+        match kept::take(kept, &lib) {
+            Ok(true) => return lib,
+            Ok(false) => {}
+            Err(e) => println!(
+                "cargo::warning=Marian's libraries in {} can't be used, compiling them again: {e}",
+                kept.display()
+            ),
+        }
+        // Libraries that are kept are built from nothing: CMake remembers a flag this script no
+        // longer passes, and the unpacked sources a change it no longer makes.
+        for old in [out.join("marian-build"), out.join("src").join("marian")] {
+            kept::delete(&old).unwrap_or_else(|e| panic!("delete {}: {e}", old.display()));
+        }
+    }
+    let tree = marian_source(out);
+    let lib = build_marian(&tree, out);
+    if let Some(kept) = &kept
+        && let Err(e) = kept::keep(&lib, kept)
+    {
+        println!(
+            "cargo::warning=Marian's libraries can't be kept in {}, so the next build compiles them again: {e}",
+            kept.display()
+        );
+    }
+    lib
+}
+
+/// The key Marian's libraries are kept under. `None` when they are not kept: built from sources
+/// that are not the pinned ones, by MSVC (the Visual Studio generator picks the compiler), or by
+/// a compiler that doesn't give its version.
+fn marian_key() -> Option<String> {
+    if env::var_os("CLIPRA_MARIAN_SOURCE").is_some()
+        || env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        return None;
+    }
+    let native = marian_native();
+    let compiler_vars = COMPILER_VARS.map(|var| env::var_os(var).unwrap_or_default());
+    let version = |i: usize, default: &str| {
+        let tool = compiler_vars[i].as_os_str();
+        kept::version(if tool.is_empty() {
+            OsStr::new(default)
+        } else {
+            tool
+        })
+    };
+    let recipe = kept::Recipe {
+        scripts: [
+            include_bytes!("build.rs").to_vec(),
+            include_bytes!("build/kept.rs").to_vec(),
+        ],
+        versions: [
+            version(0, "cc")?,
+            version(1, "c++")?,
+            kept::version(OsStr::new("cmake"))?,
+        ],
+        target: env::var_os("TARGET").expect("TARGET"),
+        compiler_vars,
+        native,
+    };
+    let key = recipe.key();
+    Some(key.unwrap_or_else(|e| panic!("read {}: {e}", recipe.native.display())))
+}
+
+/// The CMake project of Marian and Clipra's bridge to it.
+fn marian_native() -> PathBuf {
+    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("native")
+        .join("marian")
+}
+
 /// Marian's source tree with its submodules in place, prepared to build.
 fn marian_source(out: &Path) -> PathBuf {
     let tree = match env::var_os("CLIPRA_MARIAN_SOURCE") {
@@ -602,12 +699,13 @@ fn prepare_marian(tree: &Path) {
 /// Configures and builds Marian and the bridge with CMake; returns the folder of the static
 /// libraries.
 fn build_marian(tree: &Path, out: &Path) -> PathBuf {
-    let native = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-        .join("native")
-        .join("marian");
     let build = out.join("marian-build");
     let mut configure = Command::new("cmake");
-    configure.arg("-S").arg(&native).arg("-B").arg(&build);
+    configure
+        .arg("-S")
+        .arg(marian_native())
+        .arg("-B")
+        .arg(&build);
     if !build.join("CMakeCache.txt").is_file() && use_ninja() {
         configure.args(["-G", "Ninja"]);
     }
