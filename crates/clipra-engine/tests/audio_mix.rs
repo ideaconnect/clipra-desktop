@@ -15,6 +15,8 @@ use clipra_model::{Clip, ClipType, EditCommand, Layer, MediaRef, Project, SetSpe
 
 #[path = "common/bursts.rs"]
 mod bursts;
+// Only some of its copies are made here.
+#[allow(dead_code)]
 #[path = "../../clipra-media/tests/common/wrong_time.rs"]
 mod wrong_time;
 
