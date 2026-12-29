@@ -2262,8 +2262,8 @@ fn the_zoom_chip_going_gives_the_keyboard_back() {
 
 /// Detach audio ends its own condition: once pressed, the video has no sound left to take
 /// (#349). The button stays and turns off, so the keyboard stays on it and Ctrl+Z still reaches
-/// the shortcuts. `editor_sample` with `label` pressed from the keyboard; the callbacks change
-/// the state inside the click, as the editor does.
+/// the shortcuts, while Enter and Space do nothing (#367). `editor_sample` with `label` pressed
+/// from the keyboard; the callbacks change the state inside the click, as the editor does.
 fn detach_audio_from_the_keyboard(label: &str) {
     let (app, keys) = window();
     editor_sample(&app);
@@ -2316,7 +2316,17 @@ fn detach_audio_from_the_keyboard(label: &str) {
         "{label}: {:?}",
         focus(&app)
     );
+    // Off, it takes Enter and Space: no press, and neither reaches the shortcuts.
     keys.borrow_mut().clear();
+    press(&app, Key::Return);
+    press(&app, " ");
+    assert_eq!(*pressed.borrow(), 1, "{label}");
+    assert!(keys.borrow().is_empty(), "{label}: {:?}", keys.borrow());
+    assert!(
+        has_keyboard(&app, &button(label)),
+        "{label}: {:?}",
+        focus(&app)
+    );
     press_with(&app, Key::Control, "z");
     // The Control key itself comes through first.
     assert_eq!(
@@ -2325,6 +2335,13 @@ fn detach_audio_from_the_keyboard(label: &str) {
         "{label}"
     );
     assert_eq!(button("Freeze").accessible_enabled(), Some(true), "{label}");
+
+    // On again (the toolbar's button and the tab's), Space presses it.
+    app.global::<EditorState>().set_can_detach_audio(true);
+    i.set_audio(audio(true));
+    settle(&app);
+    press(&app, " ");
+    assert_eq!(*pressed.borrow(), 2, "{label}");
 }
 
 #[test]
@@ -2335,6 +2352,53 @@ fn the_toolbars_detach_audio_turns_off_and_keeps_the_keyboard() {
 #[test]
 fn the_audio_tabs_detach_audio_turns_off_and_keeps_the_keyboard() {
     detach_audio_from_the_keyboard("Detach audio to a free layer");
+}
+
+/// A slider that is off keeps the keyboard, and its keys do nothing on it (#367): the report
+/// that follows a step is not sent either, also when the slider turns off before it is due.
+/// Strength in the Stabilize panel, which the switch turns off.
+#[test]
+fn a_slider_that_is_off_reports_no_step() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let s = app.global::<StabilizeState>();
+    s.set_shown(true);
+    s.set_on(true);
+    s.set_strength(50.0);
+    let released = Rc::new(RefCell::new(Vec::new()));
+    let log = released.clone();
+    s.on_strength_released(move |strength| log.borrow_mut().push(strength));
+    settle(&app);
+    let strength =
+        |app: &AppWindow| controls_named(app, "Strength", AccessibleRole::Slider).remove(0);
+
+    tab_to(&app, strength);
+    press(&app, Key::RightArrow);
+    assert_eq!(*released.borrow(), [51.0]);
+
+    // Off within the 400 ms after a step (`press` would wait them out): no report.
+    let right = SharedString::from(Key::RightArrow);
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: right.clone(),
+    });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: right });
+    assert_eq!(s.get_strength(), 52.0);
+    s.set_on(false);
+    settle(&app);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+    settle(&app);
+    assert_eq!(*released.borrow(), [51.0]);
+
+    // Off, the keys that step it stop here.
+    keys.borrow_mut().clear();
+    for key in [Key::RightArrow, Key::LeftArrow, Key::Home, Key::End] {
+        press(&app, key);
+    }
+    assert_eq!(*released.borrow(), [51.0]);
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+    assert_eq!(s.get_strength(), 52.0);
+    assert!(has_keyboard(&app, &strength(&app)), "{:?}", focus(&app));
 }
 
 /// The compare button going while it has the keyboard (Ctrl+Z undoing the filter, Delete
