@@ -192,8 +192,10 @@ pub fn tools() -> Vec<Tool> {
             description: "Plays another file, or other media of the project, in a video, photo \
                 or sound clip, as the editor's Replace does: the clip keeps its place and its \
                 length (a shorter video or sound shortens it), its effects, color and the rest; \
-                its speed goes back to normal and the new media plays from its start. Give path \
-                (imported in the same undo step) or media_id.",
+                its speed goes back to normal and the new media plays from its start. Other \
+                media takes the clip's transcript away (auto_captions makes a new one); the \
+                captions made from it stay. A loudnessTarget stays, and the export measures the \
+                clip on the new media. Give path (imported in the same undo step) or media_id.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
