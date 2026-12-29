@@ -14,7 +14,8 @@ use clipra_engine::resolver::{DesktopResolver, Purpose};
 use clipra_engine::sound_analysis::{SoundAnalyzer, beats, cached_beats, cached_speech, speech};
 use clipra_engine::wav::WavWriter;
 use clipra_model::{
-    AudioSettings, Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project,
+    AudioSettings, Clip, ClipType, EditCommand, ExtractAudio, Layer, MediaAsset, MediaKind,
+    MediaRef, Project, SetLayerMuted,
 };
 
 const RATE: usize = 48_000;
@@ -264,6 +265,83 @@ fn music_ducks_under_the_speech_it_asks_for() {
         "{:?}",
         duck.speech
     );
+}
+
+/// A clip turned all the way down is heard by nobody (#373): its speech isn't looked for. That
+/// of a muted layer is, so that it is there when the layer is turned on again.
+#[test]
+fn speech_nobody_hears_is_not_looked_for() {
+    let s = set_up("silent", &spoken(1));
+    let talk = MediaAsset {
+        kind: MediaKind::Video,
+        ..s.asset.clone()
+    };
+    let song = MediaAsset {
+        has_audio: true,
+        ..MediaAsset::new("silent-song", "file://song", MediaKind::Audio)
+    };
+    let clip = |audio| Clip {
+        source: Some(MediaRef::new(&talk.id, 0, 1_000_000)),
+        audio,
+        ..Clip::new("talk", ClipType::Video, 0, 1_000_000)
+    };
+    let music = |volume| Clip {
+        source: Some(MediaRef::new(&song.id, 0, 1_000_000)),
+        audio: AudioSettings {
+            volume,
+            duck_under_speech: Some(12.0),
+            ..AudioSettings::default()
+        },
+        ..Clip::new("music", ClipType::Audio, 0, 1_000_000)
+    };
+    let project = |clips: Vec<Clip>| Project {
+        media: vec![talk.clone(), song.clone()],
+        layers: clips
+            .into_iter()
+            .enumerate()
+            .map(|(i, clip)| Layer {
+                clips: vec![Arc::new(clip)],
+                ..Layer::new(format!("L{}", i + 1))
+            })
+            .collect(),
+        ..Project::new("silent", "Silent")
+    };
+    let wanted = |project: &Project| -> Vec<String> {
+        let assets = s.analyzer.speech_wanted(project);
+        assets.iter().map(|a| a.id.clone()).collect()
+    };
+    let just_talk = [talk.id.clone()];
+    let nothing: [String; 0] = [];
+
+    // A clip that ducks the others.
+    let ducking = AudioSettings {
+        ducking: Some(12.0),
+        ..AudioSettings::default()
+    };
+    let ducks = project(vec![clip(ducking.clone())]);
+    assert_eq!(wanted(&ducks), just_talk);
+    let silent = AudioSettings {
+        volume: 0.0,
+        ..ducking
+    };
+    assert_eq!(wanted(&project(vec![clip(silent)])), nothing);
+
+    // After Detach audio the sound plays the media, the silent video doesn't.
+    let detached = ExtractAudio::new("talk").apply(&ducks).unwrap();
+    assert_eq!(wanted(&detached), just_talk);
+
+    let muted = SetLayerMuted::new("L1", true).apply(&ducks).unwrap();
+    assert_eq!(wanted(&muted), just_talk);
+
+    // Auto-duck under speech on the music.
+    let plain = clip(AudioSettings::default());
+    assert_eq!(wanted(&project(vec![music(1.0), plain.clone()])), just_talk);
+    assert_eq!(wanted(&project(vec![music(0.0), plain])), nothing);
+    let silent = clip(AudioSettings {
+        volume: 0.0,
+        ..AudioSettings::default()
+    });
+    assert_eq!(wanted(&project(vec![music(1.0), silent])), nothing);
 }
 
 /// Beat markers on a clip: its beats are found in the background once, and not asked for again.
