@@ -1810,7 +1810,13 @@ pub fn bind(ui: &Rc<Ui>) {
     // Slint keeps one handler: quitting asks about a running export first, then saves (#230).
     ui.window.window().on_close_requested(|| {
         let mut answer = slint::CloseRequestResponse::HideWindow;
-        with_ui(|ui| answer = ui.quit_requested(is_exporting()));
+        with_ui(|ui| {
+            // Reported now, a value typed without Enter is saved with the rest, and a save that
+            // fails keeps the window with it. Posted, it would come after the window is gone:
+            // Slint runs no change handler for a request to close (#361).
+            ui.window.invoke_leave_value_field();
+            answer = ui.quit_requested(is_exporting());
+        });
         answer
     });
 }

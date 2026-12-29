@@ -25,7 +25,9 @@ use crate::editor::EditorVm;
 use crate::home::HomeVm;
 use crate::models_vm::ModelsVm;
 use crate::openh264_vm::OpenH264Vm;
-use crate::{AppWindow, EditorMessage, ExportQuestion, ExportState, HomeMessage, Screen};
+use crate::{
+    AppWindow, EditorMessage, ExportQuestion, ExportState, HomeMessage, KeyboardFocus, Screen,
+};
 
 /// What the whole app shares: the GPU, the folders, the library, background jobs, settings.
 pub struct AppContext {
@@ -148,6 +150,16 @@ pub(crate) fn run_waiting() {
 pub(crate) fn leave_after_event(f: impl FnOnce(&Rc<Ui>) + 'static) {
     with_ui(|ui| ui.window.invoke_focus_shortcuts());
     after_event(f);
+}
+
+/// Lets a click have the value typed in a field reported before it acts
+/// (`KeyboardFocus.leave-value-field`, #361): the change handler the field reports from runs at
+/// once, and not after the event at hand. The timers that are due run with it, so this must not
+/// be asked for while the editor is borrowed.
+pub fn bind_keyboard(window: &AppWindow) {
+    window
+        .global::<KeyboardFocus>()
+        .on_run_change_handlers(slint::platform::update_timers_and_animations);
 }
 
 /// Why the editor didn't open a project.
@@ -405,6 +417,7 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
         images: RefCell::new(HashMap::new()),
     });
     UI.with(|u| *u.borrow_mut() = Some(ui.clone()));
+    bind_keyboard(&window);
     crate::home::bind(&ui);
     crate::editor::bind(&ui);
     crate::models_vm::bind(&ui);

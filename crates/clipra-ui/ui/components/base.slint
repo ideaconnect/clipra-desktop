@@ -127,9 +127,32 @@ export component FocusRing inherits Rectangle {
 // again after a click on the preview or the timeline.
 export global KeyboardFocus {
     in-out property <int> shortcuts-requests;
+    // Whether a text field has the keyboard: set by the app window, which can read it from Slint.
+    in-out property <bool> in-text-field;
+    // Counts the requests of `leave-value-field`: the value fields watch it.
+    in-out property <int> value-field-requests;
+    // Runs Slint's change handlers at once (`app::bind_keyboard`). Slint itself runs them after
+    // the event at hand, and a field reports what was typed in one.
+    callback run-change-handlers();
 
     public function to-shortcuts() {
         self.shortcuts-requests += 1;
+    }
+
+    // Before a control acts, and before the window closes (#361): a value field (`NumericField`,
+    // `ValueField`) that has the keyboard gives it back to the shortcuts and has reported what
+    // was typed in it when this returns. The control then acts on that value, and a panel that
+    // takes the field's place drops nothing. Any other control keeps the keyboard, and so does
+    // any other text field: words typed on after a click must not reach the shortcuts.
+    //
+    // Each field looks at itself, so nothing here has to know which one it is: a field left for
+    // another one says so after that one has the keyboard, and one that goes with its panel says
+    // nothing.
+    public function leave-value-field() {
+        if self.in-text-field {
+            self.value-field-requests += 1;
+            self.run-change-handlers();
+        }
     }
 }
 
@@ -223,6 +246,10 @@ export component Pressable inherits Rectangle {
     out property <bool> pressed: touch.pressed;
     out property <bool> has-focus: focus.has-focus;
     callback clicked();
+    // Whether a value field that has the keyboard reports its value before `clicked`
+    // (`KeyboardFocus.leave-value-field`). Off for a control whose click the value would change
+    // the meaning of: that one leaves the field itself.
+    in property <bool> leaves-value-field: true;
     // The Menu key or Shift+F10 while it has the focus: open its right-click menu, if it has one.
     callback menu-requested();
     // Dragging (off unless `draggable`): past a few pixels a press becomes a drag, which reports
@@ -233,12 +260,22 @@ export component Pressable inherits Rectangle {
     callback drag-ended();
     private property <bool> dropped;
 
+    // Every click comes through here: the pointer's, a key's and a screen reader's. At the click
+    // and not at the press: the value can move the controls below it (a keyframe it adds shows
+    // Easing) or make a list again, and the release would then miss the control pressed.
+    protected function activate() {
+        if root.leaves-value-field {
+            KeyboardFocus.leave-value-field();
+        }
+        root.clicked();
+    }
+
     forward-focus: focus;
     accessible-role: button;
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if root.enabled {
-            root.clicked();
+            root.activate();
         }
     }
 
@@ -250,7 +287,7 @@ export component Pressable inherits Rectangle {
                 root.dropped = false;
                 return;
             }
-            root.clicked();
+            root.activate();
         }
         moved => {
             if !root.draggable || !self.pressed {
@@ -270,13 +307,15 @@ export component Pressable inherits Rectangle {
             if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) && root.dragging {
                 root.dragging = false;
                 root.dropped = true;
+                KeyboardFocus.leave-value-field();
                 root.drag-ended();
             }
         }
     }
 
     // Zero-sized, so a click does not move the keyboard focus (desktop toolbars keep it where
-    // it was, for example on the timeline); Tab still reaches it.
+    // it was, for example on the timeline; only a value field gives it up, in `activate`); Tab
+    // still reaches it.
     focus := FocusScope {
         x: 0;
         y: 0;
@@ -288,7 +327,7 @@ export component Pressable inherits Rectangle {
                 // Off, it still takes the key and does nothing with it (#367): passed on, a Space
                 // meant for the button would play the video.
                 if root.enabled {
-                    root.clicked();
+                    root.activate();
                 }
                 return accept;
             }

@@ -403,31 +403,22 @@ impl EditorVm {
         }
     }
 
-    pub(super) fn keyframe_clicked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        if let Some(k) = usize::try_from(index)
-            .ok()
-            .and_then(|i| keyframes(&clip).get(i).copied())
-        {
-            self.player.pause();
-            self.seek(clip.start_us + k);
-            self.refresh_inspector(ui);
-        }
+    /// The marker `index`: the clip shown and the keyframe's time in it.
+    pub(super) fn marker(&self, index: i32) -> Option<(Clip, i64)> {
+        let (_, clip) = self.selected_clip()?;
+        let time = *keyframes(&clip).get(usize::try_from(index).ok()?)?;
+        Some((clip, time))
     }
 
-    /// A marker dragged to `at` (0..1 of the clip).
-    pub(super) fn keyframe_moved(&mut self, ui: &Rc<Ui>, index: i32, at: f32) {
-        let Some((_, clip)) = self.selected_clip() else {
-            return;
-        };
-        let Some(from) = usize::try_from(index)
-            .ok()
-            .and_then(|i| keyframes(&clip).get(i).copied())
-        else {
-            return;
-        };
+    /// The marker of `clip`'s keyframe at `time` clicked: the playhead goes to it.
+    pub(super) fn keyframe_clicked(&mut self, ui: &Rc<Ui>, clip: &Clip, time: i64) {
+        self.player.pause();
+        self.seek(clip.start_us + time);
+        self.refresh_inspector(ui);
+    }
+
+    /// The marker of `clip`'s keyframe at `from` dragged to `at` (0..1 of the clip).
+    pub(super) fn keyframe_moved(&mut self, ui: &Rc<Ui>, clip: &Clip, from: i64, at: f32) {
         let to = (at.clamp(0.0, 1.0) as f64 * clip.duration_us as f64).round() as i64;
         if to != from {
             self.edit(ui, MoveKeyframe::new(clip.id.clone(), from, to));

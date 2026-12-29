@@ -1174,19 +1174,23 @@ impl EditorVm {
         Some((clip.clone(), time))
     }
 
-    /// A keyframe marker clicked: the playhead goes to it (mobile `onSeek`).
-    fn timeline_keyframe_clicked(&mut self, index: i32, keyframe: i32) {
-        if let Some((clip, time)) = self.keyframe_of(index, keyframe) {
-            self.seek(clip.start_us + time);
-        }
+    /// The keyframe `keyframe` of `before`, at `time` in it, once a value typed was reported: the
+    /// clip as it is now, and the keyframe's time in it (`keyframe_now`).
+    fn keyframe_again(&self, before: &Clip, keyframe: i32, time: i64) -> Option<(Clip, i64)> {
+        let project = self.project();
+        let (_, now) = project.find_clip(&before.id)?;
+        Some((now.clone(), keyframe_now(before, now, keyframe, time)?))
     }
 
-    /// A keyframe marker dragged `dx` pixels: it moves there, snapped (mobile
-    /// `onMoveKeyframe`).
-    fn timeline_keyframe_moved(&mut self, ui: &Rc<Ui>, index: i32, keyframe: i32, dx: f32) {
-        let Some((clip, time)) = self.keyframe_of(index, keyframe) else {
-            return;
-        };
+    /// The marker of `clip`'s keyframe at `time` clicked: the playhead goes to it (mobile
+    /// `onSeek`).
+    fn timeline_keyframe_clicked(&mut self, clip: &Clip, time: i64) {
+        self.seek(clip.start_us + time);
+    }
+
+    /// The marker of `clip`'s keyframe at `time` dragged `dx` pixels: it moves there, snapped
+    /// (mobile `onMoveKeyframe`).
+    fn timeline_keyframe_moved(&mut self, ui: &Rc<Ui>, clip: &Clip, time: i64, dx: f32) {
         let project = self.project();
         let targets = Snapping::targets(&project, self.playhead(), Some(&clip.id), &[]);
         let to = Snapping::snap(
@@ -1716,6 +1720,19 @@ fn clip_keyframes(clip: &Clip) -> Vec<i64> {
         .collect()
 }
 
+/// Where the keyframe `index` of `before`, at `time` in it, is in `now`, the same clip once a value
+/// typed was reported (#361). A speed moves every keyframe of the clip (#312) and of its captions
+/// (#338) and adds none, so the number holds. Any other value moves none and can add one, so the
+/// time does.
+fn keyframe_now(before: &Clip, now: &Clip, index: i32, time: i64) -> Option<i64> {
+    let times = clip_keyframes(now);
+    if times.len() == clip_keyframes(before).len() {
+        times.get(usize::try_from(index).ok()?).copied()
+    } else {
+        Some(time)
+    }
+}
+
 /// A new clip of all of `asset` at `start_us` (photos 3 s) in a project on `background`: shown
 /// whole on Blur (#93), covering the frame otherwise.
 fn clip_of(asset: &MediaAsset, start_us: i64, background: Background) -> Clip {
@@ -1860,6 +1877,40 @@ pub(crate) fn later(f: impl FnOnce(&mut EditorVm, &Rc<Ui>) + 'static) {
     after_event(move |_| with_editor(f));
 }
 
+/// Runs `act` with the open editor and what `find` finds in it, for a control that names a row of
+/// a list by its number. A value typed without Enter is reported between the two: before `act`,
+/// as for any click (`KeyboardFocus.leave-value-field`), and after `find`, since it can add a row
+/// before that one (#361): a value typed between two keyframes becomes a keyframe there.
+pub(crate) fn find_then<T>(
+    find: impl FnOnce(&EditorVm) -> Option<T>,
+    act: impl FnOnce(&mut EditorVm, &Rc<Ui>, T),
+) {
+    let mut found = None;
+    with_editor(|e, _| found = find(e));
+    with_ui(|ui| ui.window.invoke_leave_value_field());
+    if let Some(found) = found {
+        with_editor(|e, ui| act(e, ui, found));
+    }
+}
+
+/// Runs `act` for the marker of keyframe `keyframe` of clip `index` on the timeline, with the clip
+/// and the keyframe's time as a value typed leaves them (`find_then`): unlike in the Clip tab, that
+/// can be a speed, which moves the keyframes.
+fn with_timeline_keyframe(
+    index: i32,
+    keyframe: i32,
+    act: impl FnOnce(&mut EditorVm, &Rc<Ui>, &Clip, i64),
+) {
+    find_then(
+        |e| e.keyframe_of(index, keyframe),
+        |e, ui, (before, time)| {
+            if let Some((clip, time)) = e.keyframe_again(&before, keyframe, time) {
+                act(e, ui, &clip, time);
+            }
+        },
+    );
+}
+
 /// Connects the editor's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
@@ -1948,10 +1999,14 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_layer_moved(|lane, to| with_editor(|e, ui| e.layer_moved(ui, lane, to)));
     state.on_media_show_file(|index| with_editor(|e, _| e.media_show_file(index)));
     state.on_timeline_keyframe_clicked(|index, k| {
-        with_editor(|e, _| e.timeline_keyframe_clicked(index, k));
+        with_timeline_keyframe(index, k, |e, _, clip, time| {
+            e.timeline_keyframe_clicked(clip, time);
+        });
     });
     state.on_timeline_keyframe_moved(|index, k, dx| {
-        with_editor(|e, ui| e.timeline_keyframe_moved(ui, index, k, dx));
+        with_timeline_keyframe(index, k, |e, ui, clip, time| {
+            e.timeline_keyframe_moved(ui, clip, time, dx);
+        });
     });
     state.on_layer_lock_toggled(|lane| {
         with_editor(|e, ui| e.layer_toggled(ui, lane, LayerToggle::Locked));
@@ -2117,6 +2172,8 @@ fn selection_after_split(
 
 #[cfg(test)]
 mod tests {
+    use clipra_model::{KeyframeTarget, MediaRef, SetSpeed, Speed, ToggleKeyframe};
+
     use super::*;
 
     #[test]
@@ -2228,6 +2285,49 @@ mod tests {
 
     fn photo(id: &str) -> MediaAsset {
         MediaAsset::new(id, format!("file:///home/me/{id}.jpg"), MediaKind::Photo)
+    }
+
+    /// #361: a marker pressed with a value typed keeps its keyframe, whether the value adds a
+    /// keyframe before it or, as a speed, moves them all.
+    #[test]
+    fn a_marker_keeps_its_keyframe_when_a_typed_value_is_reported() {
+        let clip = |project: &Project| project.find_clip("v").unwrap().1.clone();
+        let keyed = |project: &Project, at_us| {
+            ToggleKeyframe::new("v", at_us, KeyframeTarget::Transform)
+                .apply(project)
+                .unwrap()
+        };
+        let mut project = one_video();
+        Arc::make_mut(&mut project.layers[0].clips[0]).source =
+            Some(MediaRef::new("m", 0, 4_000_000));
+        for at_us in [0, 1_000_000, 2_000_000] {
+            project = keyed(&project, at_us);
+        }
+        let before = clip(&project);
+        // The marker at 1 s.
+        let now = |now: &Clip| keyframe_now(&before, now, 1, 1_000_000);
+
+        // Twice as fast: another keyframe is at 1 s now.
+        let speed = Speed {
+            rate: 2.0,
+            ..Speed::default()
+        };
+        let fast = clip(&SetSpeed::new("v", speed).apply(&project).unwrap());
+        assert_eq!(clip_keyframes(&fast), [0, 500_000, 1_000_000]);
+        assert_eq!(now(&fast), Some(500_000));
+        // A caption's keyframes move with the clip it was said in, and its own speed stays (#338).
+        let caption = Clip {
+            speed: before.speed.clone(),
+            ..fast
+        };
+        assert_eq!(now(&caption), Some(500_000));
+
+        // A value typed at 0.5 s: the one at 1 s is the third now.
+        let added = clip(&keyed(&project, 500_000));
+        assert_eq!(clip_keyframes(&added), [0, 500_000, 1_000_000, 2_000_000]);
+        assert_eq!(now(&added), Some(1_000_000));
+        // A value typed on a keyframe changes neither.
+        assert_eq!(now(&before), Some(1_000_000));
     }
 
     fn one_video() -> Project {

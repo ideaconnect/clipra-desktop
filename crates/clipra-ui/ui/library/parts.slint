@@ -3,7 +3,7 @@
 // its small button, colour swatches.
 
 import { Theme } from "../theme.slint";
-import { FocusRing, Pressable } from "../components/base.slint";
+import { FocusRing, KeyboardFocus, Pressable } from "../components/base.slint";
 
 // Icons only the library panels use (the shared set is `Icons` in components/base.slint).
 export global LibraryIcons {
@@ -110,6 +110,7 @@ export component LiveSlider inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                KeyboardFocus.leave-value-field();
                 root.dragging = true;
                 root.drag-value = root.value-at(self.mouse-x);
                 root.moved(root.drag-value);
@@ -440,7 +441,7 @@ export component LookTile inherits Pressable {
         TouchArea {
             mouse-cursor: MouseCursor.pointer;
             clicked => {
-                root.clicked();
+                root.activate();
             }
         }
     }
