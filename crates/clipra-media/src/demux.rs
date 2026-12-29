@@ -19,8 +19,8 @@ const KEY_FRAME_BACK_US: [i64; 7] = [
 const LATE_US: i64 = 100_000;
 
 /// How long after the end of what its stream gave before a packet can show and be taken as it is.
-/// One further on comes after a pause, or its time is wrong ([`Demuxer::late_with`]): 0.1 s would
-/// change a good file of FFmpeg's tests, and what is less late than this stays so.
+/// One further on comes after a pause, or its time is wrong ([`Demuxer::late_with`]). What is late
+/// by less stays so: the times go back after it by no more than those of good files can.
 const STEP_US: i64 = 200_000;
 
 /// How far the times have to go back to tell that they were wrong. FFmpeg works out those of some
@@ -32,8 +32,7 @@ const BACK_US: i64 = STEP_US / 2;
 const TELL_US: i64 = 10_000_000;
 
 /// ...and how much of the file: 5 s of what a phone records in 4K (50 Mbit/s), and six times the
-/// 5 MB after which FFmpeg closes a cluster. A file with a real pause has as much in memory, once
-/// for each reader.
+/// 5 MB after which FFmpeg closes a cluster. At a real pause each reader has as much in memory.
 const TELL_BYTES: usize = 32 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +181,7 @@ pub struct Demuxer {
     end_us: i64,
     /// The time of the last seek...
     sought_us: i64,
-    /// ...and when what each stream gave since then ends.
+    /// ...and when what each stream gave since then ends, but for late stretches.
     given_us: HashMap<usize, i64>,
 }
 
@@ -487,12 +486,11 @@ impl Demuxer {
         } else {
             None
         };
-        let Some((count, long_us)) = late else {
+        let Some(count) = late else {
             let given_us = given_us.map_or(until_us, |given_us| given_us.max(until_us));
             self.given_us.insert(stream, given_us);
             return;
         };
-        self.given_us.insert(stream, before_us + long_us);
         // Every late stretch begins at the same time, so a decoder that held the last one's
         // against this one would have it earlier than what came before, and doesn't.
         let begins = self.in_stream(stream, self.end_us.saturating_mul(2));
@@ -510,14 +508,14 @@ impl Demuxer {
     /// `packet` shows `step_us` after the end of what its stream gave before it. That is a pause,
     /// or its time is wrong, and that of the packets after it too when a cluster of Matroska has
     /// the wrong one. Reads on to tell: after a wrong stretch the times go back, by about as much
-    /// as they jumped ahead. Gives how many of the stream's packets after this one are late with
-    /// it, and how long the stretch is. `None` when nothing tells that its time is wrong.
+    /// as they jumped ahead. Gives how many of the stream's packets after this one the stretch
+    /// takes, or `None` when nothing tells that its time is wrong.
     ///
     /// In a good file the times at which pictures show go back too (B-frames), but not those at
     /// which they are decoded. Matroska doesn't say the latter: FFmpeg works them out, and after a
     /// late stretch it gives the former. So a picture also has to show before more of those decoded
     /// before it than one of the stream ever does.
-    fn late_with(&mut self, packet: &Packet, step_us: i64) -> Option<(usize, i64)> {
+    fn late_with(&mut self, packet: &Packet, step_us: i64) -> Option<usize> {
         let stream = packet.stream_index();
         let (from_us, mut until_us) = self.span_us(packet)?;
         let mut decoded_us = self.decoded_us(packet);
@@ -554,7 +552,7 @@ impl Demuxer {
                     // The stretch began where they jumped at least as far ahead, by the least.
                     let began_here = step_us >= back_us
                         && !steps_us.iter().any(|s| (back_us..step_us).contains(s));
-                    return began_here.then_some((count, until_us - from_us));
+                    return began_here.then_some(count);
                 }
                 if shows_us > from_us.saturating_add(TELL_US) {
                     break;

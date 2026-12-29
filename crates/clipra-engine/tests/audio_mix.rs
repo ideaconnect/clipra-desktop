@@ -709,20 +709,24 @@ fn a_file_with_no_length_or_a_short_one_plays_as_the_whole_one() {
 fn a_stretch_with_a_wrong_time_is_heard_in_step() {
     let file = tone().with_file_name("bursts-gap.mkv");
     for cluster in LATE_CLUSTERS {
-        let end_ms = CLUSTER_MS.get(cluster + 1).copied().unwrap_or(3_100);
-        let late_ms = f64::from(CLUSTER_MS[cluster])..f64::from(end_ms);
         let bytes = late_stretch(&file, cluster);
-        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, late_ms);
+        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, stretch_ms(cluster));
     }
 }
 
-/// Nor does one inside the file's length (#376), from wherever the clip starts.
+/// Where `cluster` of `bursts-gap.mkv` is in it.
+fn stretch_ms(cluster: usize) -> Range<f64> {
+    let end_ms = CLUSTER_MS.get(cluster + 1).copied().unwrap_or(3_100);
+    f64::from(CLUSTER_MS[cluster])..f64::from(end_ms)
+}
+
+/// Nor does one inside the file's length (#376), from wherever the clip starts, but for the same.
 #[test]
 fn a_stretch_late_inside_the_file_is_heard_in_step() {
     let file = tone().with_file_name("bursts-gap.mkv");
     for cluster in [1, 4, 5, 6] {
         let bytes = late_inside(&file, &[(CLUSTER_MS[cluster], 32_768)]);
-        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, 0.0..0.0);
+        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, stretch_ms(cluster));
     }
 }
 
