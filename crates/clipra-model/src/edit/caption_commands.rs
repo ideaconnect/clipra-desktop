@@ -370,7 +370,8 @@ impl EditCommand for EditCaptionWord {
 }
 
 /// Splits caption `clip_id` where the word at `index` starts (#46): the second caption starts
-/// with that word, and stays linked to the same source.
+/// with that word, and stays linked to the same source. Both keep every keyframe, so each goes on
+/// with the animation (#338).
 #[derive(Clone, Debug)]
 pub struct SplitCaption {
     pub clip_id: String,
@@ -442,7 +443,8 @@ impl EditCommand for SplitCaption {
                 ..caption.clone()
             }),
             ..clip.clone()
-        };
+        }
+        .with_keyframes_shifted(-cut);
         let mut edited = project
             .clone()
             .replace_clip(&left)

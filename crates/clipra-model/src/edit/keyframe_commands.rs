@@ -183,7 +183,7 @@ impl Clip {
     /// Every keyframe where this clip plays its picture now, after a new speed or Reverse (#312).
     /// `before` is the clip as it was. Keyframes in the clip stay in it; those a split or trim
     /// left outside stay outside.
-    pub(crate) fn with_keyframes_retimed(mut self, before: &Clip) -> Clip {
+    pub(crate) fn with_keyframes_retimed(self, before: &Clip) -> Clip {
         // The speed it has already: rounding alone would move keyframes, as an undo step.
         if self.speed == before.speed && self.duration_us == before.duration_us {
             return self;
@@ -204,12 +204,15 @@ impl Clip {
                 moved
             }
         };
-        let transform = keyframes_retimed(&self.transform.keyframes, time, turned);
-        let opacity = keyframes_retimed(&self.opacity.keyframes, time, turned);
-        let mask = keyframes_retimed(&self.mask_keyframes, time, turned);
-        self.transform.keyframes = transform;
-        self.opacity.keyframes = opacity;
-        self.mask_keyframes = mask;
+        self.clone().with_keyframe_times(time, turned)
+    }
+
+    /// Every keyframe at the time `time` gives for its own, in clip time; `turned` round, in the
+    /// opposite order.
+    pub(crate) fn with_keyframe_times(mut self, time: impl Fn(i64) -> i64, turned: bool) -> Clip {
+        self.transform.keyframes = keyframes_retimed(&self.transform.keyframes, &time, turned);
+        self.opacity.keyframes = keyframes_retimed(&self.opacity.keyframes, &time, turned);
+        self.mask_keyframes = keyframes_retimed(&self.mask_keyframes, &time, turned);
         self
     }
 }
