@@ -662,8 +662,13 @@ impl VideoDecoder {
     /// out as it takes the packet, and each AV1 packet shows one. Of zeros in its place, as in a
     /// part of a file that was never written, it says nothing (#353). The packets are counted,
     /// as one can be sent before the picture of the one ahead of it is taken.
+    ///
+    /// Only from FFmpeg 9.1 on. Before it, a good file trimmed without re-encoding can lose a
+    /// picture that way: one decoded, hidden, in a packet to be discarded is dropped also when
+    /// a later packet shows it.
     fn picture_lost(&self) -> bool {
-        let on_gpu = self.fallback.is_some();
+        // SAFETY: reads a constant.
+        let on_gpu = self.fallback.is_some() && unsafe { sys::avcodec_version() } >= AVCODEC_9_1;
         #[cfg(test)]
         let on_gpu = on_gpu || (self.as_on_gpu && self.codec == sys::AVCodecID::AV_CODEC_ID_AV1);
         on_gpu && self.owed > 0
