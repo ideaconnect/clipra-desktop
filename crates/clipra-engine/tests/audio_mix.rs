@@ -21,7 +21,9 @@ mod bursts;
 mod wrong_time;
 
 use bursts::{GAP_MS, STILL_MS, assert_bursts, starts_ms};
-use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_packet, late_stretch, said_length, written};
+use wrong_time::{
+    CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, written,
+};
 
 const SEC: i64 = 1_000_000;
 
@@ -707,11 +709,54 @@ fn a_file_with_no_length_or_a_short_one_plays_as_the_whole_one() {
 fn a_stretch_with_a_wrong_time_is_heard_in_step() {
     let file = tone().with_file_name("bursts-gap.mkv");
     for cluster in LATE_CLUSTERS {
-        let end_ms = CLUSTER_MS.get(cluster + 1).copied().unwrap_or(3_100);
-        let late_ms = f64::from(CLUSTER_MS[cluster])..f64::from(end_ms);
         let bytes = late_stretch(&file, cluster);
-        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, late_ms);
+        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, stretch_ms(cluster));
     }
+}
+
+/// Where `cluster` of `bursts-gap.mkv` is in it.
+fn stretch_ms(cluster: usize) -> Range<f64> {
+    let end_ms = CLUSTER_MS.get(cluster + 1).copied().unwrap_or(3_100);
+    f64::from(CLUSTER_MS[cluster])..f64::from(end_ms)
+}
+
+/// Nor does one inside the file's length (#376), from wherever the clip starts, but for the same.
+#[test]
+fn a_stretch_late_inside_the_file_is_heard_in_step() {
+    let file = tone().with_file_name("bursts-gap.mkv");
+    for cluster in [1, 4, 5, 6] {
+        let bytes = late_inside(&file, &[(CLUSTER_MS[cluster], 32_768)]);
+        assert_clips_as_whole(&format!("cluster {cluster}"), bytes, stretch_ms(cluster));
+    }
+}
+
+/// Also where the stretch is late by less than it is long (#376). A clip that starts within the
+/// time it says it has isn't told from one of a good file.
+#[test]
+fn a_stretch_late_by_less_than_it_is_long_is_heard_in_step() {
+    assert_as_unchanged("bursts-gap.mkv", (CLUSTER_MS[4], 256), &[0, 1_400]);
+}
+
+/// Matroska lists where the clusters of a file that is only sound are, so a clip that starts just
+/// after the stretch is read from inside it on: its first packet has the wrong time (#376).
+#[test]
+fn a_clip_read_from_inside_a_late_stretch_goes_on_after_it() {
+    assert_as_unchanged("bursts-gap.mka", (CLUSTER_MS[4], 32_768), &[2_100, 2_280]);
+}
+
+/// Asserts that clips of the media `name` from each of `from_ms` have their bursts where they are
+/// when the cluster of `late` is late.
+fn assert_as_unchanged(name: &str, late: (u16, u16), from_ms: &[i64]) {
+    let file = tone().with_file_name(name);
+    let copy = written(late_inside(&file, &[late]));
+    for from_ms in from_ms {
+        let clip = clip_at(Speed::default(), from_ms * 1_000, (2_900 - from_ms) * 1_000);
+        let want_ms = starts_ms(&heard(&clip, &file, 0, 480));
+        assert!(!want_ms.is_empty());
+        let who = format!("{name} from {from_ms} ms");
+        assert_bursts(&who, &heard(&clip, &copy, 0, 480), &want_ms);
+    }
+    std::fs::remove_file(copy).ok();
 }
 
 #[test]

@@ -22,7 +22,10 @@ use std::path::{Path, PathBuf};
 
 use clipra_media::{Demuxer, MediaError, Packet, StreamKind, VideoDecoder};
 use damage::damaged;
-use wrong_time::{LATE_PICTURES, late_picture, late_stretch, picture_packets, said_length};
+use wrong_time::{
+    CLUSTER_MS, LATE_PICTURES, late_inside, late_picture, late_stretch, picture_packets,
+    said_length, slower,
+};
 
 fn repository(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -172,6 +175,92 @@ fn a_stretch_of_pictures_with_a_wrong_time_is_in_place() {
     for cluster in [1, 2] {
         let bytes = late_stretch(&gap, cluster);
         assert_in_place(&copy(&format!("late-cluster-{cluster}.mkv"), bytes), &whole);
+    }
+}
+
+/// Such a cluster is late inside the file's length too (#376): by more than it is long or by less,
+/// over 2 s of the file, and twice in it, the second time by more.
+#[test]
+fn a_stretch_of_pictures_late_inside_the_file_is_in_place() {
+    let gap = repository("tests/media/bursts-gap.mkv");
+    let bytes = late_inside(&gap, &[(CLUSTER_MS[1], 32_768)]);
+    assert_in_place(&copy("late-inside-gap.mkv", bytes), &times_us(&gap));
+
+    let numbers = repository("tests/media/frame-numbers.mkv");
+    let whole = times_us(&numbers);
+    assert_eq!(whole.len(), 180);
+    let cases: [&[(u16, u16)]; 5] = [
+        &[(1_000, 32_768)],
+        &[(500, 256)],
+        &[(1_000, 512), (1_500, 512)],
+        &[(500, 4_096), (1_000, 4_096), (1_500, 4_096), (2_000, 4_096)],
+        &[(500, 2_048), (1_500, 32_768)],
+    ];
+    for (n, late) in cases.into_iter().enumerate() {
+        let path = copy(&format!("late-inside-{n}.mkv"), late_inside(&numbers, late));
+        assert_in_place(&path, &whole);
+    }
+}
+
+/// A program ends a cluster where it is full, also between two B-frames. A picture that shows after
+/// them is then in the cluster before, so the times jump ahead by less than the stretch is late and
+/// go back by more (#376). In a file ten times slower those are up to 0.7 s.
+#[test]
+fn a_stretch_that_begins_or_ends_between_b_frames_is_in_place() {
+    let between = repository("tests/media/frame-numbers-between.mkv");
+    assert_in_place(&between, &times_us(&good()));
+    let whole = times_us(&between);
+    let late = |start_ms, late_ms| late_inside(&between, &[(start_ms, late_ms)]);
+    // The first begins and ends between two, the second only begins there.
+    for start_ms in [400, 1_050] {
+        for late_ms in [512, 4_096, 32_768] {
+            let name = format!("late-between-{start_ms}-{late_ms}.mkv");
+            assert_in_place(&copy(&name, late(start_ms, late_ms)), &whole);
+        }
+
+        let slow = slower(late(start_ms, 512), 10);
+        let times = times_us(&copy(&format!("late-between-slow-{start_ms}.mkv"), slow));
+        assert_eq!(times.len(), whole.len());
+        for (n, (time, whole)) in times.iter().zip(&whole).enumerate() {
+            // The first late one follows the one before it, which shows for 16 ms.
+            let early_us = whole * 10 - time;
+            assert!(
+                (-10_000..170_000).contains(&early_us),
+                "slow, {start_ms} ms: picture {n} is {early_us} us early"
+            );
+        }
+    }
+}
+
+/// One picture every 8 s, with B-frames: where the times at which they show go back, those at
+/// which they are decoded don't, and every pause is one (#376).
+#[test]
+fn slides_keep_their_times() {
+    let times = times_us(&repository("tests/media/slides.mkv"));
+    let every_8_s: Vec<i64> = (0..77).map(|n| n * 8_000_000).collect();
+    assert_eq!(times, every_8_s);
+}
+
+/// After a late stretch FFmpeg takes the times at which pictures show for those at which they are
+/// decoded, in Matroska: they go back in good parts too then, by a third of a second at 6 pictures a
+/// second. All but those of the stretch keep their times (#376).
+#[test]
+fn slow_pictures_after_a_late_stretch_keep_their_times() {
+    let numbers = repository("tests/media/frame-numbers.mkv");
+    let slow = |late: &[(u16, u16)]| slower(late_inside(&numbers, late), 10);
+    let whole = times_us(&copy("slow.mkv", slow(&[])));
+    assert_eq!((whole.len(), whole[179]), (180, 29_830_000));
+    // From 5 to 10 s, 20 s late.
+    let times = times_us(&copy("slow-late.mkv", slow(&[(500, 2_000)])));
+    assert_eq!(times[..30], whole[..30]);
+    assert_eq!(times[60..], whole[60..]);
+    // Their distances are right. The first follows the one before it, which shows for 16 ms.
+    for (n, (time, whole)) in times.iter().zip(&whole).enumerate().skip(30).take(30) {
+        let early_us = whole - time;
+        assert!(
+            (0..170_000).contains(&early_us),
+            "picture {n}: {early_us} us early"
+        );
     }
 }
 

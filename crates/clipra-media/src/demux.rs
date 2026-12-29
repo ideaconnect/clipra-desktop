@@ -1,6 +1,6 @@
 //! Opening media files and reading their packets.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
@@ -17,6 +17,29 @@ const KEY_FRAME_BACK_US: [i64; 7] = [
 
 /// A file whose times start this late may count its length from 0 ([`Demuxer::length_us`]).
 const LATE_US: i64 = 100_000;
+
+/// How long after the end of what its stream gave before a packet can show and be taken as it is.
+/// One further on comes after a pause, or its time is wrong ([`Demuxer::late_with`]). What is late
+/// by less stays so: the times go back after it by no more than those of good files can.
+const STEP_US: i64 = 200_000;
+
+/// How far the times have to go back to tell that they were wrong. FFmpeg works out those of some
+/// files and puts them right on the way: the sound of an NSV by up to 76 ms.
+const BACK_US: i64 = STEP_US / 2;
+
+/// After a late stretch the times go back by at most this many times the gap before it. Where the
+/// stretch begins between two B-frames, that gap is shorter than the stretch is late, and where it
+/// ends between two they go back further: each by the time from one P-frame to the next at most. So
+/// a stretch that is late by twice that time is told.
+const BACK_GAPS: i64 = 3;
+
+/// How much of the stream is read ahead to tell, from the packet on. What is late as a whole is a
+/// cluster of Matroska, and those are of 5 s at most where FFmpeg or mkvmerge writes them...
+const TELL_US: i64 = 10_000_000;
+
+/// ...and how much of the file: 5 s of what a phone records in 4K (50 Mbit/s), and six times the
+/// 5 MB after which FFmpeg closes a cluster. At a real pause each reader has as much in memory.
+const TELL_BYTES: usize = 32 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
@@ -81,11 +104,19 @@ pub struct GridTile {
 /// A packet read from a file.
 pub struct Packet {
     pub(crate) ptr: *mut sys::AVPacket,
+    /// Whether its time was found wrong ([`Demuxer::late_with`]). It is one after the file's end
+    /// now, which the decoders don't believe.
+    late: bool,
 }
 
 unsafe impl Send for Packet {}
 
 impl Packet {
+    /// The packet at `ptr`, which it owns from here on.
+    pub(crate) fn new(ptr: *mut sys::AVPacket) -> Self {
+        Self { ptr, late: false }
+    }
+
     pub fn stream_index(&self) -> usize {
         // SAFETY: ptr is a valid packet for the packet's life.
         unsafe { (*self.ptr).stream_index as usize }
@@ -113,7 +144,23 @@ impl Packet {
         if ptr.is_null() {
             return Err(MediaError::Unsupported("out of memory".into()));
         }
-        Ok(Packet { ptr })
+        Ok(Packet {
+            ptr,
+            late: self.late,
+        })
+    }
+
+    /// Puts it `by` later (the stream's time base), as one whose time is wrong.
+    fn put_off(&mut self, by: i64) {
+        self.late = true;
+        // SAFETY: ptr is a valid packet, and only this one refers to its times.
+        unsafe {
+            for time in [&mut (*self.ptr).pts, &mut (*self.ptr).dts] {
+                if *time != sys::AV_NOPTS_VALUE {
+                    *time = time.saturating_add(by);
+                }
+            }
+        }
     }
 }
 
@@ -132,9 +179,16 @@ pub struct Demuxer {
     /// below 0 too when its clock starts anew on the way (#306). It is the file's start, not each
     /// stream's: a sound that starts after its picture still does.
     origin_us: i64,
-    /// The packets that a seek read on its way to the time ([`Self::seek`]), given before the
-    /// file's next ones.
-    ahead: VecDeque<Packet>,
+    /// The packets read before they were asked for, given before the file's next ones: by a seek
+    /// on its way to the time ([`Self::seek`]), and to tell whether a time is wrong
+    /// ([`Self::late_with`]). The end of the file or an error, met on the way, keeps its place.
+    ahead: VecDeque<Result<Option<Packet>, MediaError>>,
+    /// When the file says that it ends; 0 when it doesn't.
+    end_us: i64,
+    /// The time of the last seek...
+    sought_us: i64,
+    /// ...and when what each stream gave since then ends, but for late stretches.
+    given_us: HashMap<usize, i64>,
 }
 
 unsafe impl Send for Demuxer {}
@@ -152,6 +206,9 @@ impl Demuxer {
             ctx,
             origin_us: 0,
             ahead: VecDeque::new(),
+            end_us: 0,
+            sought_us: 0,
+            given_us: HashMap::new(),
         };
         check("find stream info", unsafe {
             sys::avformat_find_stream_info(ctx, ptr::null_mut())
@@ -161,6 +218,7 @@ impl Demuxer {
         if start_us != sys::AV_NOPTS_VALUE {
             demuxer.origin_us = start_us;
         }
+        demuxer.end_us = demuxer.duration_us();
         Ok(demuxer)
     }
 
@@ -199,12 +257,10 @@ impl Demuxer {
         let mut end_us = 0;
         if self.seek(stream, said).is_ok() {
             while let Ok(Some(packet)) = self.read() {
-                // SAFETY: the packet was just read, from one of the file's streams.
-                let long_us = unsafe {
-                    let tb = (*self.stream(packet.stream_index())).time_base;
-                    sys::av_rescale_q((*packet.ptr).duration, tb, sys::AV_TIME_BASE_Q)
-                };
-                end_us = end_us.max(self.packet_time_us(&packet).unwrap_or(0) + long_us);
+                // Its stream goes on after one that is late.
+                if !packet.late {
+                    end_us = end_us.max(self.span_us(&packet).map_or(0, |(_, until_us)| until_us));
+                }
             }
         }
         if end_us > 0 { end_us } else { said }
@@ -393,17 +449,148 @@ impl Demuxer {
     }
 
     /// The next packet, or `None` at the end of the file. Its times count from the file's start.
+    /// Where they are wrong and nothing but the packets after it tells, they are put after the
+    /// file's end (#376).
     pub fn read(&mut self) -> Result<Option<Packet>, MediaError> {
-        match self.ahead.pop_front() {
-            Some(packet) => Ok(Some(packet)),
+        let next = match self.ahead.pop_front() {
+            Some(next) => next,
             None => self.read_file(),
+        };
+        let Some(mut packet) = next? else {
+            return Ok(None);
+        };
+        if !packet.late {
+            self.judge(&mut packet);
         }
+        Ok(Some(packet))
+    }
+
+    /// Puts `packet`, about to be given, after the file's end when its time is wrong, with those
+    /// read ahead that are late with it: the decoders then have them follow what came before
+    /// (#333, #355), as they do for a time that is after the end by itself. In a file that says no
+    /// length, or once it holds more than it says, they take every time, so none is changed.
+    fn judge(&mut self, packet: &mut Packet) {
+        let stream = packet.stream_index();
+        // SAFETY: the stream and its parameters live as long as the demuxer.
+        let kind = unsafe { (*(*self.stream(stream)).codecpar).codec_type };
+        // Nothing reads the other streams, and subtitles have pauses everywhere.
+        if kind != sys::AVMediaType::AVMEDIA_TYPE_VIDEO
+            && kind != sys::AVMediaType::AVMEDIA_TYPE_AUDIO
+        {
+            return;
+        }
+        let Some((shows_us, until_us)) = self.span_us(packet) else {
+            return;
+        };
+        let given_us = self.given_us.get(&stream).copied();
+        // The first packet after a seek is one from before the time, how far isn't known.
+        let before_us = given_us.unwrap_or(self.sought_us);
+        let late = if shows_us > before_us.saturating_add(STEP_US) && before_us.max(0) < self.end_us
+        {
+            self.late_with(packet, given_us)
+        } else {
+            None
+        };
+        let Some((count, stretch_us)) = late else {
+            let given_us = given_us.map_or(until_us, |given_us| given_us.max(until_us));
+            self.given_us.insert(stream, given_us);
+            return;
+        };
+        // Every late stretch begins at the same time, so a decoder that held the last one's
+        // against this one would have it earlier than what came before, and doesn't.
+        let begins = self.in_stream(stream, self.end_us.saturating_mul(2));
+        let by = begins.saturating_sub(packet.pts());
+        // One late picture alone is only told by a few after it, which are in place: before the gap.
+        let least = self.in_stream(stream, stretch_us - STEP_US / 2);
+        packet.put_off(by);
+        let ahead = self.ahead.iter_mut().flatten().flatten();
+        let ours = ahead.filter(|next| next.stream_index() == stream);
+        for next in ours.take(count).filter(|next| next.pts() >= least) {
+            next.put_off(by);
+        }
+    }
+
+    /// `packet` shows well after `given_us`, the end of what its stream gave before it (`None`:
+    /// nothing since the last seek). That is a pause, or its time is wrong, and that of the packets
+    /// after it too when a cluster of Matroska has the wrong one. Reads on to tell: after a wrong
+    /// stretch the times go back, by about as much as they jumped ahead. Gives how many of the
+    /// stream's packets were read up to there, and when the stretch begins by its wrong times: those
+    /// that show from then on are late. `None` when nothing tells that this one's time is wrong.
+    ///
+    /// In a good file the times at which pictures show go back too (B-frames), but not those at
+    /// which they are decoded. Matroska doesn't say the latter: FFmpeg works them out, and after a
+    /// late stretch it gives the former. So a picture also has to show before more of those decoded
+    /// before it than one of the stream ever does.
+    fn late_with(&mut self, packet: &Packet, given_us: Option<i64>) -> Option<(usize, i64)> {
+        let stream = packet.stream_index();
+        let given_us = given_us.unwrap_or(i64::MIN);
+        let (from_us, until_us) = self.span_us(packet)?;
+        let mut decoded_us = self.decoded_us(packet);
+        // SAFETY: the stream and its parameters live as long as the demuxer.
+        let reordered = unsafe { (*(*self.stream(stream)).codecpar).video_delay }.max(0) as usize;
+        // When the packets from this one on show and until when, in the order in which they show.
+        let mut shown = vec![(from_us, until_us)];
+        // The first to show of those after the stretch, once the times went back.
+        let mut back_to_us = None;
+        let (mut count, mut bytes) = (0, 0);
+        for i in 0.. {
+            if i == self.ahead.len() {
+                if bytes >= TELL_BYTES {
+                    break;
+                }
+                let next = self.read_file();
+                self.ahead.push_back(next);
+            }
+            let Ok(Some(next)) = &self.ahead[i] else {
+                break;
+            };
+            // SAFETY: ptr is a valid packet for the packet's life.
+            bytes += unsafe { (*next.ptr).size } as usize;
+            if next.stream_index() != stream {
+                continue;
+            }
+            let was_decoded_us = decoded_us;
+            decoded_us = self.decoded_us(next).or(was_decoded_us);
+            if let Some((shows_us, ends_us)) = self.span_us(next) {
+                if back_to_us.is_some_and(|us| us <= shows_us) {
+                    break;
+                }
+                let place = shown.partition_point(|&(us, _)| us <= shows_us);
+                let back_us = shown[shown.len() - 1].0.saturating_sub(shows_us);
+                let before = shown.len() - place > reordered;
+                if back_to_us.is_some()
+                    || before && back_us > BACK_US && decoded_us < was_decoded_us
+                {
+                    // One decoded next can show before it.
+                    back_to_us = Some(shows_us);
+                    continue;
+                }
+                if shows_us > from_us.saturating_add(TELL_US) {
+                    break;
+                }
+                shown.insert(place, (shows_us, ends_us));
+                // Its own B-frames can fill the time before it: then it jumped over nothing.
+                let filled = || gaps(&shown, given_us).iter().all(|&(_, us)| us > from_us);
+                if shows_us < from_us && filled() {
+                    return None;
+                }
+            }
+            count += 1;
+        }
+        // A pause can come shortly before the stretch, or be inside it: the stretch begins after the
+        // gap that is nearest to as long as the times go back.
+        let back_us = shown[shown.len() - 1].1.saturating_sub(back_to_us?);
+        let mut gaps = gaps(&shown, given_us);
+        gaps.retain(|&(long_us, _)| long_us >= back_us / BACK_GAPS);
+        let nearest = |&(long_us, _): &(i64, i64)| long_us.abs_diff(back_us);
+        let (_, stretch_us) = gaps.into_iter().min_by_key(nearest)?;
+        (stretch_us <= from_us).then_some((count, stretch_us))
     }
 
     /// The file's next packet, with the file's start taken off its times.
     fn read_file(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };
-        let packet = Packet { ptr: pkt };
+        let packet = Packet::new(pkt);
         let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
         if r == sys::AVERROR_EOF {
             return Ok(None);
@@ -424,12 +611,31 @@ impl Demuxer {
     /// When `packet` shows, in microseconds from the start of the file; `None` when the file
     /// doesn't say.
     pub fn packet_time_us(&self, packet: &Packet) -> Option<i64> {
-        let pts = unsafe { (*packet.ptr).pts };
-        if pts == sys::AV_NOPTS_VALUE {
+        self.known_us(packet, packet.pts())
+    }
+
+    /// When `packet` is decoded, as [`Self::packet_time_us`].
+    fn decoded_us(&self, packet: &Packet) -> Option<i64> {
+        self.known_us(packet, unsafe { (*packet.ptr).dts })
+    }
+
+    /// When `packet` shows and until when, as [`Self::packet_time_us`]. It shows for no time when
+    /// the file doesn't say how long.
+    fn span_us(&self, packet: &Packet) -> Option<(i64, i64)> {
+        let shows_us = self.packet_time_us(packet)?;
+        // SAFETY: ptr is a valid packet for the packet's life.
+        let long_us = self.known_us(packet, unsafe { (*packet.ptr).duration })?;
+        Some((shows_us, shows_us.saturating_add(long_us)))
+    }
+
+    /// `time`, one of `packet`'s own in its stream's time base, in microseconds.
+    fn known_us(&self, packet: &Packet, time: i64) -> Option<i64> {
+        if time == sys::AV_NOPTS_VALUE {
             return None;
         }
+        // SAFETY: the stream lives as long as the demuxer.
         let tb = unsafe { (*self.stream(packet.stream_index())).time_base };
-        Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) })
+        Some(unsafe { sys::av_rescale_q(time, tb, sys::AV_TIME_BASE_Q) })
     }
 
     /// Whether the times of `stream` stand still: the file's index of its packets has more than
@@ -455,6 +661,8 @@ impl Demuxer {
     /// that key frame where FFmpeg finds none before the time.
     pub fn seek(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
         self.ahead.clear();
+        self.sought_us = time_us.max(0);
+        self.given_us.clear();
         // A transport or program stream has no list of its key frames: FFmpeg lands on whatever
         // packet is there, and a decoder shows nothing before the next key frame (#306).
         let listed = !matches!(self.format_name().as_str(), "mpegts" | "mpeg");
@@ -509,7 +717,7 @@ impl Demuxer {
                 ahead.clear();
             }
             if key || !ahead.is_empty() {
-                ahead.push_back(packet);
+                ahead.push_back(Ok(Some(packet)));
             }
             if past {
                 break;
@@ -530,6 +738,20 @@ impl Drop for Demuxer {
     fn drop(&mut self) {
         unsafe { sys::avformat_close_input(&mut self.ctx) };
     }
+}
+
+/// Where nothing shows for more than [`STEP_US`] between `until_us` and the last of `shown`, which
+/// is when packets show and until when, in order: how long each gap is and when it ends.
+fn gaps(shown: &[(i64, i64)], mut until_us: i64) -> Vec<(i64, i64)> {
+    let mut gaps = Vec::new();
+    for &(shows_us, ends_us) in shown {
+        let long_us = shows_us.saturating_sub(until_us);
+        if long_us > STEP_US {
+            gaps.push((long_us, shows_us));
+        }
+        until_us = until_us.max(ends_us);
+    }
+    gaps
 }
 
 pub(crate) fn cstr(p: *const std::ffi::c_char) -> String {
@@ -558,5 +780,133 @@ unsafe fn rotation_of(side: *const sys::AVPacketSideData) -> i32 {
         } else {
             ((-angle).round() as i32).rem_euclid(360)
         }
+    }
+}
+
+#[cfg(test)]
+// The unit tests make only some of its copies.
+#[allow(dead_code)]
+#[path = "../tests/common/wrong_time.rs"]
+mod wrong_time;
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::wrong_time::{CLUSTER_MS, late_inside, slower, written};
+    use super::*;
+
+    fn media(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/media")
+            .join(name)
+    }
+
+    /// One picture every 8 s: to tell that it is a pause takes the packets of 10 s, not all of the
+    /// file's (#376).
+    #[test]
+    fn a_pause_is_read_past_by_10_s() {
+        let mut demuxer = Demuxer::open(&media("slides.mkv")).unwrap();
+        let mut most = 0;
+        while demuxer.read().unwrap().is_some() {
+            most = most.max(demuxer.ahead.len());
+        }
+        // Up to the first one more than 10 s on: B-frames come before it.
+        assert!((1..=4).contains(&most), "{most} packets in memory");
+    }
+
+    /// Six pictures a second: each P-frame shows half a second after the one before it, and the
+    /// B-frames between them, decoded next, tell that it is no pause. No more is read (#376).
+    #[test]
+    fn a_picture_is_read_past_by_its_own_b_frames() {
+        let numbers = late_inside(&media("frame-numbers.mkv"), &[]);
+        let file = written(slower(numbers, 10));
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        let mut most = 0;
+        while demuxer.read().unwrap().is_some() {
+            most = most.max(demuxer.ahead.len());
+        }
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+        assert!((1..=3).contains(&most), "{most} packets in memory");
+    }
+
+    /// Which packets of the picture are found late, of those from here to the file's end.
+    fn late_from_here(demuxer: &mut Demuxer) -> Vec<usize> {
+        let picture = demuxer.best_stream(StreamKind::Video);
+        let mut late = Vec::new();
+        while let Some(packet) = demuxer.read().unwrap() {
+            if Some(packet.stream_index()) == picture {
+                late.push(packet.late);
+            }
+        }
+        (0..late.len()).filter(|&n| late[n]).collect()
+    }
+
+    /// Those of a Matroska file of `bytes`, ten times slower.
+    fn late_when_slower(bytes: Vec<u8>) -> Vec<usize> {
+        let file = written(slower(bytes, 10));
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        let late = late_from_here(&mut demuxer);
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+        late
+    }
+
+    /// The pictures from 1 to 1.5 s are 1.2 s late. After a seek that is told from what is read
+    /// since then, not before, and also where the first packet is a late one, well before the time
+    /// sought (#376).
+    #[test]
+    fn a_late_stretch_is_told_after_a_seek() {
+        let late = late_inside(&media("frame-numbers.mkv"), &[(1_000, 1_200)]);
+        let file = written(late);
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        for (sought_us, late) in [(0, 60..90), (0, 60..90), (1_900_000, 0..30)] {
+            demuxer.seek(0, sought_us).unwrap();
+            let found = late_from_here(&mut demuxer);
+            assert!(found.iter().copied().eq(late), "{sought_us} us: {found:?}");
+        }
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+    }
+
+    /// A stretch from between two B-frames to between two others, at six pictures a second. It is
+    /// late by half a second, little more than twice the time that the B-frames take: the gap before
+    /// it is less than half as long as the times go back (#376).
+    #[test]
+    fn a_stretch_late_by_little_more_than_its_b_frames_is_told() {
+        let late = late_inside(&media("frame-numbers-between.mkv"), &[(400, 52)]);
+        assert!(late_when_slower(late).into_iter().eq(25..64));
+    }
+
+    /// Three pictures a second that say they show for 33 ms: there is a gap before each. A stretch
+    /// is 2.2 s late, and what is decoded first after it shows four pictures later, after its
+    /// B-frames. Counted from there the times go back by hardly more than such a gap (#376).
+    #[test]
+    fn slow_pictures_before_a_late_stretch_are_not_late() {
+        let late = late_inside(&media("bursts-gap.mkv"), &[(CLUSTER_MS[1], 218)]);
+        assert!(late_when_slower(late).into_iter().eq(13..23));
+    }
+
+    /// The length of a file that starts late is read from its last packets. One that is late is
+    /// not the last (#376).
+    #[test]
+    fn a_late_stretch_makes_no_file_longer() {
+        let length_of = |late: &[(u16, u16)]| {
+            let mut bytes = late_inside(&media("bursts-gap.mkv"), late);
+            // The first cluster's time, of one byte: the file starts 0.2 s late.
+            let at = bytes.windows(3).position(|w| w == [0xe7, 0x81, 0x00]);
+            bytes[at.unwrap() + 2] = 200;
+            let file = written(bytes);
+            let mut demuxer = Demuxer::open(&file).unwrap();
+            assert!(demuxer.origin_us >= LATE_US, "{} us", demuxer.origin_us);
+            let length_us = demuxer.length_us();
+            drop(demuxer);
+            std::fs::remove_file(file).ok();
+            length_us
+        };
+        let whole_us = length_of(&[]);
+        assert!((2_700_000..2_900_000).contains(&whole_us), "{whole_us} us");
+        assert_eq!(length_of(&[(CLUSTER_MS[5], 32_768)]), whole_us);
     }
 }
