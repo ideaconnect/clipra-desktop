@@ -342,17 +342,19 @@ impl Fallback {
         Ok(())
     }
 
-    /// The GPU put out a frame at `pts`: once it is one of the last key packet's or after, the
-    /// GPU decodes the stream from there and the packets kept are let go. Without both times
-    /// any frame counts: callers take every frame out (until `Ok(None)`) before they send
-    /// again, and `av1` puts a packet's frame out as it takes the packet, so a frame that comes
-    /// out after the key packet was sent is its own or a later one.
-    fn put_out(&mut self, pts: Option<i64>) {
+    /// The GPU put out a frame that shows at `pts` and whose packet said `own`: once it is one of
+    /// the last key packet's or after, the GPU decodes the stream from there and the packets kept
+    /// are let go. That goes by what the packets say, as the key packet's time can be a wrong one,
+    /// hours after any that shows (#355). Without both times any frame counts: callers take every
+    /// frame out (until `Ok(None)`) before they send again, and `av1` puts a packet's frame out as
+    /// it takes the packet, so a frame that comes out after the key packet was sent is its own or a
+    /// later one.
+    fn put_out(&mut self, pts: Option<i64>, own: Option<i64>) {
         if pts.is_some() {
             self.shown = pts;
         }
-        let since_key = match (pts, self.key_pts) {
-            (Some(pts), Some(key)) => pts >= key,
+        let since_key = match (own, self.key_pts) {
+            (Some(own), Some(key)) => own >= key,
             _ => true,
         };
         if self.keeping && since_key {
@@ -614,7 +616,9 @@ impl VideoDecoder {
             };
             self.next_pts = pts.map(|pts| pts + unsafe { (*frame).duration });
             if let Some(fallback) = &mut self.fallback {
-                fallback.put_out(pts);
+                // SAFETY: as above.
+                let own = unsafe { (*frame).pts };
+                fallback.put_out(pts, (own != sys::AV_NOPTS_VALUE).then_some(own));
             }
             match (pts, self.skip_through) {
                 // The GPU put it out before the fallback.
@@ -1227,6 +1231,43 @@ mod tests {
                 "{file}: {:?}",
                 end.map(|frame| frame.is_some())
             );
+        }
+    }
+
+    /// `decoder` as if it decoded only on the GPU, with the default decoder of `tests/media/{file}`
+    /// to take over from it.
+    fn with_fallback(mut decoder: VideoDecoder, file: &str) -> VideoDecoder {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/media")
+            .join(file);
+        let demuxer = Demuxer::open(&path).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        // SAFETY: the stream is the demuxer's, and the fallback copies its parameters.
+        let fallback = unsafe {
+            let parameters = (*demuxer.stream(stream)).codecpar;
+            Fallback::new(sys::avcodec_find_decoder(decoder.codec), parameters)
+        };
+        decoder.fallback = Some(fallback.unwrap());
+        decoder
+    }
+
+    /// Four hours in the time base of `frame-numbers-av1.mp4`, 1/15360 s.
+    const HOURS: i64 = 4 * 3600 * 15_360;
+
+    /// #355: a key packet with a wrong time is let go once its picture is out, as any other. All
+    /// packets from it to the next key packet were kept.
+    #[test]
+    fn a_late_key_packet_is_not_kept_after_its_picture() {
+        let file = "frame-numbers-av1.mp4";
+        let (decoder, mut packets) = as_on_the_gpu(file);
+        let mut decoder = with_fallback(decoder, file);
+        // SAFETY: the packet just read.
+        unsafe { (*packets[60].ptr).pts += HOURS };
+        for (n, packet) in packets.iter().enumerate() {
+            decoder.send(Some(packet)).unwrap();
+            while decoder.receive().unwrap().is_some() {}
+            let kept = decoder.fallback.as_ref().unwrap().sent.len();
+            assert_eq!(kept, 0, "after packet {n}");
         }
     }
 
