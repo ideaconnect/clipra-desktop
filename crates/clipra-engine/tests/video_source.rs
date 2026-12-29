@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clipra_engine::FrameImporter;
 use clipra_engine::render::{RenderClip, RenderLayer, RenderSource};
-use clipra_engine::source::VideoSource;
+use clipra_engine::source::{Kept, Playback, VideoSource};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 use common::{Offscreen, gpu, timeline};
@@ -179,4 +179,53 @@ fn a_jump_leaves_out_pictures_that_no_other_needs() {
     }
     // 61 with every picture decoded.
     assert!(decoded <= 57, "decoded {decoded}");
+}
+
+/// Opens `frame-numbers.mp4` at 958 ms, some 50 pictures after its key frame, and checks that
+/// few of them are still held once the one due is there. Nothing draws meanwhile, as while the
+/// export waits for a clip's first picture (#347).
+fn assert_pictures_on_the_way_are_freed(playback: Playback) {
+    // A device of its own: on a shared one, other tests' submissions free the pictures.
+    let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+        Ok(g) => Arc::new(g),
+        Err(e) => return eprintln!("no GPU to test on: {e}"),
+    };
+    let importer = Arc::new(FrameImporter::new(gpu.clone()).unwrap());
+    // No hardware decoder: each picture is uploaded to textures of its own.
+    let source = VideoSource::open_as(
+        common::media("frame-numbers.mp4"),
+        playback,
+        958_000,
+        gpu.clone(),
+        None,
+        importer,
+    )
+    .unwrap();
+    assert!(source.wait_for(958_000, Duration::from_secs(30)));
+    // Counted before anything else submits or polls, which would free them.
+    let report = gpu.device.generate_allocator_report().unwrap();
+    let held = report
+        .allocations
+        .iter()
+        .filter(|a| a.name == "luma")
+        .count();
+    // More than 50 when all are held; none would mean the uploads are named otherwise.
+    assert!((1..25).contains(&held), "{held} pictures held");
+    let decoded = source.decoded_frames();
+    assert!(decoded >= 50, "decoded {decoded}");
+}
+
+#[test]
+fn a_jump_frees_the_pictures_on_the_way() {
+    assert_pictures_on_the_way_are_freed(Playback::Forwards);
+}
+
+#[test]
+fn a_reversed_jump_frees_the_pictures_on_the_way() {
+    // Four pictures at their own size: a scaled one is copied with a submission, which would
+    // free the others without a poll.
+    assert_pictures_on_the_way_are_freed(Playback::Backwards(Kept {
+        frame_side: 0,
+        budget_bytes: 4 * 160 * 96 * 4,
+    }));
 }
