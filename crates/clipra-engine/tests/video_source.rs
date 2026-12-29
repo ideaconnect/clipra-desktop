@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipra_engine::FrameImporter;
 use clipra_engine::render::{RenderClip, RenderLayer, RenderSource};
@@ -115,6 +115,146 @@ fn every_seek_lands_on_the_frame_due() {
     }
 }
 
+/// Once a jump is there, one back to an earlier time of the same picture keeps it, and decodes
+/// nothing again: a slowed down clip stepped back by a frame of the project (#364).
+#[test]
+fn a_jump_back_within_the_picture_showing_keeps_it() {
+    let Some(gpu) = gpu() else { return };
+    // Three pictures a second.
+    let source = VideoSource::open(
+        media("frame-numbers-slow.mp4"),
+        5_300_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(5_300_000, Duration::from_secs(30)));
+    for time_us in [5_200_000, 5_100_000, 5_000_000] {
+        source.seek(time_us);
+        let shown = source.frame_at(time_us).and_then(|f| f.pts_us);
+        assert_eq!(shown, Some(5_000_000), "at {time_us} us");
+    }
+}
+
+/// So does one from a later time of the file's last picture, though no later one comes to show that
+/// the jump there arrived (#364).
+#[test]
+fn a_jump_back_within_the_files_last_picture_keeps_it() {
+    let Some(gpu) = gpu() else { return };
+    // Three pictures a second for a minute.
+    let source = VideoSource::open(
+        media("frame-numbers-slow.mp4"),
+        59_950_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(59_950_000, Duration::from_secs(30)));
+    let decoded = source.decoded_frames();
+    for time_us in [59_900_000, 59_800_000, 59_700_000] {
+        source.seek(time_us);
+        let shown = source.frame_at(time_us).and_then(|f| f.pts_us);
+        assert_eq!(shown, Some(59_666_667), "at {time_us} us");
+    }
+    assert_eq!(source.decoded_frames(), decoded);
+}
+
+/// A scan back jumps again before the last jump is there. Only the first one goes back to the key
+/// frame: the next ones keep the picture showing and decode on, or none would get there (#364).
+#[test]
+fn a_scan_back_decodes_on() {
+    let Some(gpu) = gpu() else { return };
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        10_000_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    // All of them are times of picture 24, so each can decode on from any picture before it. The
+    // second one goes back to the key frame too when the file had ended before the first.
+    for time_us in [414_000, 411_000] {
+        source.seek(time_us);
+        assert!(source.wait_ready(Duration::from_secs(30)));
+    }
+    for time_us in [408_000, 405_000, 402_000] {
+        source.seek(time_us);
+        assert!(source.frame_at(time_us).is_some(), "at {time_us} us");
+    }
+    assert!(source.wait_for(402_000, Duration::from_secs(30)));
+    let shown = source.frame_at(402_000).and_then(|f| f.pts_us);
+    assert_eq!(shown, Some(400_000));
+
+    // None was left out since the first jump that came too early. One to a later time leaves them
+    // out again.
+    decoded_once_ahead(&source);
+    source.seek(1_958_000);
+    // Counted from here: under load the decoder can still have been at work for the last jump.
+    let before = source.decoded_frames();
+    assert!(source.wait_for(1_958_000, Duration::from_secs(30)));
+    let decoded = source.decoded_frames() - before;
+    // From the key frame at 1 s on: at most 57 with those it decodes ahead, and 60 or more with
+    // every one decoded.
+    assert!(decoded <= 58, "decoded {decoded}");
+}
+
+/// Wherever a scan back stops, the picture due shows, though the decoder was on its way to a later
+/// one, and so do the pictures after it (#364).
+#[test]
+fn a_scan_back_ends_on_the_picture_due() {
+    let Some(gpu) = gpu() else { return };
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        990_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    // 60 pictures a second.
+    let picture = |time_us: i64| {
+        assert!(source.wait_for(time_us, Duration::from_secs(30)));
+        let pts = source.frame_at(time_us).and_then(|f| f.pts_us).unwrap();
+        (pts * 60 + 500_000) / 1_000_000
+    };
+    // Each step comes once a picture shows that is at most this long before the time asked for:
+    // any from the key frame on, or one of the last on the way.
+    let come_near = |time_us: i64, near_us: i64| {
+        let started = Instant::now();
+        while source
+            .frame_at(time_us)
+            .is_none_or(|f| f.pts_us.unwrap() < time_us - near_us)
+        {
+            assert!(started.elapsed() < Duration::from_secs(30), "at {time_us}");
+        }
+    };
+    for near_us in [500_000, 100_000, 50_000] {
+        for (step_us, most) in [(7_000, 20), (40_000, 12)] {
+            for steps in 1..=most {
+                source.seek(990_000);
+                come_near(990_000, 1_000_000);
+                let mut time_us = 490_000;
+                for _ in 0..steps {
+                    time_us -= step_us;
+                    source.seek(time_us);
+                    come_near(time_us, near_us);
+                }
+                let due = time_us * 60 / 1_000_000;
+                let scan = format!("{steps} steps of {step_us} us, {near_us} us near");
+                assert_eq!(picture(time_us), due, "{scan}");
+                for next in due + 1..due + 20 {
+                    // In the middle of its time.
+                    let later = next * 1_000_000 / 60 + 8_000;
+                    assert_eq!(picture(later), next, "after {scan}");
+                }
+            }
+        }
+    }
+}
+
 /// `field-pictures.mp4` stores each picture as two fields in packets of their own, as AVCHD cameras
 /// do (#328; `scripts/goldens/field_pictures.py` makes it): 26 pictures, 25 a second. Picture n is
 /// one grey, luma 20 + 8n.
@@ -167,18 +307,46 @@ fn a_jump_leaves_out_pictures_that_no_other_needs() {
     assert!(source.wait_for(958_000, Duration::from_secs(30)));
     let shown = source.frame_at(958_000).and_then(|f| f.pts_us);
     assert_eq!(shown, Some(950_000));
-    // Until it has decoded as far ahead as it does.
+    // 61 with every picture decoded.
+    let decoded = decoded_once_ahead(&source);
+    assert!(decoded <= 57, "decoded {decoded}");
+}
+
+/// A jump back from the file's end leaves out as many: the jump there has arrived, though no later
+/// picture shows it (#364).
+#[test]
+fn a_jump_back_from_the_files_end_leaves_out_pictures() {
+    let Some(gpu) = gpu() else { return };
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        2_995_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
+    let before = source.decoded_frames();
+    source.seek(958_000);
+    assert!(source.wait_for(958_000, Duration::from_secs(30)));
+    let shown = source.frame_at(958_000).and_then(|f| f.pts_us);
+    assert_eq!(shown, Some(950_000));
+    // 61 with every picture decoded.
+    let decoded = decoded_once_ahead(&source) - before;
+    assert!(decoded <= 57, "decoded {decoded}");
+}
+
+/// The source's `decoded_frames`, once it has decoded as far ahead as it does.
+fn decoded_once_ahead(source: &VideoSource) -> u64 {
     let mut decoded = source.decoded_frames();
     loop {
         std::thread::sleep(Duration::from_millis(200));
         let now = source.decoded_frames();
         if now == decoded {
-            break;
+            return decoded;
         }
         decoded = now;
     }
-    // 61 with every picture decoded.
-    assert!(decoded <= 57, "decoded {decoded}");
 }
 
 /// Opens `frame-numbers.mp4` at 958 ms, some 50 pictures after its key frame, and checks that
