@@ -498,7 +498,7 @@ fn a_44k_sound_placed_twice_has_no_hole_between() {
             .enumerate()
             .map(|(i, s)| (s - sine(hz, 0.3, i as f64 / 48_000.0) as f32).abs())
             .fold(0.0, f32::max);
-        // The resampler's own error is 0.001. A hole of 15 frames is 0.23.
+        // The resampler's own error is under 0.001. Without the end of the sound it is 0.23.
         assert!(differs < 0.01, "{hz} Hz: {differs} off");
     }
 }
