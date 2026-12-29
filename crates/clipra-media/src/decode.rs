@@ -244,6 +244,12 @@ pub struct VideoDecoder {
     /// it (#306). Until a frame is out, after opening or a flush, the decoding time of the
     /// first packet sent (#323).
     next_pts: Option<i64>,
+    /// How long the file says it is (the stream's time base). 0 when it doesn't: its pictures
+    /// end after that, so all their times are taken.
+    length: i64,
+    /// How late the last time was that was not believed ([`Self::shows_at`]). `None` until there
+    /// is one, after opening or a flush.
+    late: Option<i64>,
     /// The file's name, for the log.
     file: String,
     /// The damaged packets passed over since opening or a flush...
@@ -481,6 +487,12 @@ impl VideoDecoder {
                 replay: VecDeque::new(),
                 skip_through: None,
                 next_pts: None,
+                length: sys::av_rescale_q(
+                    demuxer.duration_us(),
+                    sys::AV_TIME_BASE_Q,
+                    (*st).time_base,
+                ),
+                late: None,
                 file: crate::demux::cstr((*demuxer.ctx).url),
                 refused: 0,
                 logged: false,
@@ -581,13 +593,9 @@ impl VideoDecoder {
             self.gave_picture = true;
             // SAFETY: the frame was just decoded into, and nothing else refers to it yet.
             let pts = unsafe {
-                let pts = &mut (*frame).best_effort_timestamp;
-                if *pts == sys::AV_NOPTS_VALUE
-                    && let Some(next) = self.next_pts
-                {
-                    *pts = next;
-                }
-                (*pts != sys::AV_NOPTS_VALUE).then_some(*pts)
+                let pts = self.shows_at(&*frame);
+                (*frame).best_effort_timestamp = pts.unwrap_or(sys::AV_NOPTS_VALUE);
+                pts
             };
             self.next_pts = pts.map(|pts| pts + unsafe { (*frame).duration });
             if let Some(fallback) = &mut self.fallback {
@@ -607,6 +615,33 @@ impl VideoDecoder {
                 time_base: self.time_base,
             }));
         }
+    }
+
+    /// When `frame`, just decoded, shows (the stream's time base); `None` when nothing says so.
+    ///
+    /// A time after the end that the file names is not believed, as in a damaged file it would
+    /// hold the picture before it for hours: the picture follows that one (#355). Where that one
+    /// ends after the end too, the file holds more than it says, and its times are taken.
+    fn shows_at(&mut self, frame: &sys::AVFrame) -> Option<i64> {
+        let known = |time: i64| (time != sys::AV_NOPTS_VALUE).then_some(time);
+        // After a wrong time FFmpeg's guess goes by the decoding times, and those it works out
+        // for Matroska are a picture late from there on.
+        let own = self.late.and(known(frame.pts));
+        let Some(said) = own.or(known(frame.best_effort_timestamp)) else {
+            return self.next_pts;
+        };
+        let end = self.length;
+        let Some(next) = self.next_pts.filter(|&next| said > end && next <= end) else {
+            return Some(said);
+        };
+        // A stretch can be late as a whole (a cluster of Matroska): its pictures keep their
+        // distances, which their lengths, rounded to milliseconds, would not.
+        let late = self
+            .late
+            .filter(|late| (next - frame.duration + 1..=end).contains(&(said - late)))
+            .unwrap_or(said - next);
+        self.late = Some(late);
+        Some(said - late)
     }
 
     /// FFmpeg failed with `r`. A decoder that decodes only on the GPU fails without a hwaccel
@@ -701,6 +736,7 @@ impl VideoDecoder {
         self.replay.clear();
         self.skip_through = None;
         self.next_pts = None;
+        self.late = None;
         self.refused = 0;
         self.until_key = false;
         self.before_target = BeforeTarget::default();

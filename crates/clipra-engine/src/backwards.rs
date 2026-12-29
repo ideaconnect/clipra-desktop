@@ -104,9 +104,10 @@ enum Pass {
 
 /// Where to start next, when decoding from `from` gave nothing up to the time asked for and the
 /// first picture from there shows at `shows`: twice that far before `from`, by at least 200 ms,
-/// as reading forwards goes back.
+/// as reading forwards goes back. By at most 10 s: in a damaged file `shows` can be hours late, and
+/// all from the file's start would be decoded (#355).
 pub(crate) fn further_back(from: i64, shows: i64) -> i64 {
-    (from - (2 * (shows - from)).max(200_000)).max(0)
+    (from - (2 * (shows - from)).clamp(200_000, 10_000_000)).max(0)
 }
 
 /// The decode thread of a source reading its file back to front.
@@ -608,5 +609,13 @@ mod tests {
         assert_eq!(Kept::for_frame(2400).slots_for(3840, 2160).0, 2400);
         // A tiny picture: at most two seconds at 60 fps.
         assert_eq!(Kept::for_frame(64).slots_for(64, 36).2, Kept::MAX_SLOTS);
+    }
+
+    #[test]
+    fn a_picture_hours_late_is_looked_for_at_most_ten_seconds_back() {
+        let from = 60_000_000;
+        let hours = 23 * 3_600_000_000;
+        assert_eq!(further_back(from, from + hours), 50_000_000);
+        assert_eq!(further_back(from, from + 1_000_000), 58_000_000);
     }
 }

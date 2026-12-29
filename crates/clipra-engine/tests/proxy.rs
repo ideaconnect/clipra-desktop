@@ -26,7 +26,7 @@ mod wrong_time;
 
 use bursts::{GAP_MS, assert_bursts};
 use damage::damaged;
-use wrong_time::{late_stretch, written};
+use wrong_time::{LATE_CLUSTERS, late_stretch, written};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -90,10 +90,15 @@ fn names(dir: &Path) -> Vec<String> {
 
 /// How many pictures `path` decodes to.
 fn pictures_in(path: &Path) -> usize {
+    times_in(path).len()
+}
+
+/// When each picture of `path` shows, in microseconds.
+fn times_in(path: &Path) -> Vec<i64> {
     let mut demuxer = Demuxer::open(path).unwrap();
     let stream = demuxer.best_stream(StreamKind::Video).unwrap();
     let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
-    let (mut count, mut eof) = (0, false);
+    let (mut times, mut eof) = (Vec::new(), false);
     loop {
         if !eof {
             match demuxer.read().unwrap() {
@@ -106,9 +111,9 @@ fn pictures_in(path: &Path) -> usize {
             }
         }
         match decoder.receive() {
-            Ok(Some(_)) => count += 1,
+            Ok(Some(frame)) => times.push(frame.pts_us().expect("its time")),
             Ok(None) => {}
-            Err(MediaError::Eof) => return count,
+            Err(MediaError::Eof) => return times,
             Err(e) => panic!("{}: {e}", path.display()),
         }
     }
@@ -210,11 +215,11 @@ fn a_gap_in_the_sound_is_in_the_proxy() {
     std::fs::remove_file(proxy).ok();
 }
 
-/// A time after the file's end makes the proxy no longer (#333). Clusters 4 to 7 hold sound only:
-/// a wrong time of a picture is another matter (#355).
+/// A time after the file's end makes the proxy no longer (#333, #355). Clusters 1 and 2 hold
+/// pictures and sound, 4 to 7 sound only.
 #[test]
 fn a_stretch_with_a_wrong_time_is_in_place_in_the_proxy() {
-    for cluster in 4..8 {
+    for cluster in LATE_CLUSTERS {
         let source = written(late_stretch(&media("bursts-gap.mkv"), cluster));
         let proxy = small_proxy(&format!("late-{cluster}"), &source);
         std::fs::remove_file(source).ok();
@@ -224,6 +229,9 @@ fn a_stretch_with_a_wrong_time_is_in_place_in_the_proxy() {
         assert_bursts("the proxy", &heard(&proxy, 2_900_000), &GAP_MS);
         let length_us = Demuxer::open(&proxy).unwrap().duration_us();
         assert!(length_us < 3_200_000, "cluster {cluster}: {length_us} us");
+        let pictures = times_in(&proxy);
+        assert_eq!(pictures.len(), 30, "cluster {cluster}: {pictures:?}");
+        assert!(pictures[29] < 1_000_000, "cluster {cluster}: {pictures:?}");
         std::fs::remove_file(proxy).ok();
     }
 }

@@ -1,5 +1,6 @@
 //! Copies of `tests/media/bursts-gap.mkv` with one wrong time, or another length (#333). Its
-//! audio clusters start at [`CLUSTER_MS`].
+//! audio clusters start at [`CLUSTER_MS`]. Copies with a wrong time of a picture (#355) are made
+//! of it and of `tests/media/frame-numbers.mts`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,6 +38,36 @@ pub fn late_packet(path: &Path, packet: usize) -> Vec<u8> {
     let at = find(&bytes, &[0x82, 0x00, [0x00, 0x15][packet], 0x80]);
     bytes[at + 1] |= 0x40;
     bytes
+}
+
+/// The pictures of `bursts-gap.mkv` whose time the tests make wrong, at 30 a second: each with
+/// its block, which is its track, its time after the cluster's in two bytes, and its flags.
+/// Picture 15 is a key frame and 29 the last.
+pub const LATE_PICTURES: [(usize, [u8; 4]); 4] = [
+    (4, [0x81, 0x00, 0x85, 0x00]),
+    (10, [0x81, 0x01, 0x4d, 0x00]),
+    (15, [0x81, 0x00, 0x74, 0x80]),
+    (29, [0x81, 0x01, 0x07, 0x00]),
+];
+
+/// The file at `path` with the picture of `block` ([`LATE_PICTURES`]) 16.384 s late.
+pub fn late_picture(path: &Path, block: [u8; 4]) -> Vec<u8> {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = find(&bytes, &block);
+    bytes[at + 1] |= 0x40;
+    bytes
+}
+
+/// Where each packet of the picture starts in the bytes of `frame-numbers.mts`, in decoding
+/// order. From there, bytes 9 to 13 hold the time it shows at: `0x0e` in byte 9 is its top
+/// three bits (hours), `0x04` in byte 11 is 0.728 s and `0x02` there 0.364 s.
+pub fn picture_packets(bytes: &[u8]) -> Vec<usize> {
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == [0x00, 0x00, 0x01, 0xe0])
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// The file at `path` saying that it is `ms` long (0: saying nothing).

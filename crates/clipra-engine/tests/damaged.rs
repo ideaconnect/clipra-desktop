@@ -1,5 +1,6 @@
 //! A video with damaged packets (#325) shows its pictures around the damage: played on, sought
-//! and reversed. A file that broke off shows its last one.
+//! and reversed. A file that broke off shows its last one. A wrong time holds up no picture
+//! (#355).
 //!
 //! The pictures are those of `golden/frame-numbers.mp4`: 180 frames, 60 a second, with a key
 //! frame every second (see `tests/reversed.rs`). `frame-numbers-av1.mp4` holds them as AV1,
@@ -16,15 +17,20 @@
 mod common;
 #[path = "../../clipra-media/tests/common/damage.rs"]
 mod damage;
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipra_engine::source::{Kept, Playback, VideoSource};
 use clipra_media::MediaError;
 use common::*;
 use damage::damaged;
+use wrong_time::{LATE_PICTURES, late_picture, late_stretch, picture_packets};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -234,4 +240,86 @@ fn a_clip_of_a_file_that_broke_off_shows_its_last_picture() {
             assert_eq!(picture(&source, time_us), number, "{playback:?}");
         }
     }
+}
+
+/// Stretches and single pictures with a time after the file's end, in `bursts-gap.mkv`: each of
+/// its 30 pictures, 30 a second, still shows when it does in the unchanged file (within 1 ms),
+/// however the copy is read.
+#[test]
+fn a_picture_with_a_wrong_time_shows_when_it_is_due() {
+    let Some(gpu) = gpu() else { return };
+    let gap = workspace().join("tests/media/bursts-gap.mkv");
+    let middle = |n: usize| n as i64 * 1_000_000 / 30 + 16_000;
+    let unchanged = open(gpu, &gap, Playback::Forwards, 0);
+    let due: Vec<i64> = (0..30).map(|n| shown(&unchanged, middle(n))).collect();
+    let stretches = [1, 2].map(|c| (format!("cluster-{c}"), late_stretch(&gap, c)));
+    let pictures =
+        LATE_PICTURES.map(|(n, block)| (format!("picture-{n}"), late_picture(&gap, block)));
+    for (name, bytes) in stretches.into_iter().chain(pictures) {
+        let path = file(&format!("late-{name}.mkv"), bytes);
+        let assert_due = |how: &str, source: &VideoSource, n: usize| {
+            let got = shown(source, middle(n));
+            assert!(
+                got.abs_diff(due[n]) <= 1_000,
+                "{name}, {how}: picture {n} shows the one at {got} us"
+            );
+        };
+
+        let played = open(gpu, &path, Playback::Forwards, 0);
+        for n in 0..30 {
+            assert_due("played on", &played, n);
+        }
+        for n in (0..30).rev() {
+            played.seek(middle(n));
+            assert_due("sought", &played, n);
+        }
+        // A clip that starts at the picture, as a trim would.
+        for (n, &due) in due.iter().enumerate() {
+            let from_there = open(gpu, &path, Playback::Forwards, due + 1_000);
+            let got = shown(&from_there, due + 1_000);
+            assert!(
+                got.abs_diff(due) <= 1_000,
+                "{name}, a clip from there: picture {n} shows the one at {got} us"
+            );
+        }
+        let reversed = open(gpu, &path, backwards(), middle(29));
+        for n in (0..30).rev() {
+            assert_due("reversed", &reversed, n);
+        }
+    }
+}
+
+/// A wrong time inside the file's length is believed: its picture is not seen in its place, and
+/// those after it don't wait for it.
+#[test]
+fn a_picture_late_inside_the_file_holds_up_no_other() {
+    let Some(gpu) = gpu() else { return };
+    let mut bytes = std::fs::read(workspace().join("tests/media/frame-numbers.mts")).unwrap();
+    // The 41st packet, 0.728 s late.
+    let at = picture_packets(&bytes)[40];
+    bytes[at + 11] |= 0x04;
+    let source = open(gpu, &file("late-inside.mts", bytes), Playback::Forwards, 0);
+    // The picture starts 21 ms after the file's sound. `wait_for` is content with the late
+    // picture at the end of the queue, so ask as the preview does, for up to a second.
+    let unseen: Vec<i64> = (0..180)
+        .filter(|&n| {
+            let due = 21_333 + n * 1_000_000 / 60;
+            let since = Instant::now();
+            loop {
+                let got = source.frame_at(due + 8_000).and_then(|f| f.pts_us);
+                if got.is_some_and(|got| got.abs_diff(due) <= 1_000) {
+                    return false;
+                }
+                if since.elapsed() > Duration::from_secs(1) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+        .collect();
+    assert_eq!(
+        unseen.len(),
+        1,
+        "pictures not seen in their place: {unseen:?}"
+    );
 }
