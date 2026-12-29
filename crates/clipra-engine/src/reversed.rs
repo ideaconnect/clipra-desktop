@@ -771,11 +771,12 @@ mod tests {
     use crate::sound_reader::tests::{assert_same_end, media, speech};
     use crate::sound_reader::wrong_time::{LATE_CLUSTERS, late_stretch, written};
 
-    /// The left side of the first `to_us` of `source`'s sound, reversed and turned round again.
-    fn turned_back(source: &Path, to_us: i64) -> Vec<f32> {
+    /// The left side of `source`'s sound from `from_us` to `to_us`, reversed and turned round
+    /// again.
+    fn turned_back(source: &Path, from_us: i64, to_us: i64) -> Vec<f32> {
         let dir = std::env::temp_dir().join(format!("clipra-back-{}", crate::library::new_id()));
         let out = dir.join("reversed.wav");
-        assert!(reverse_sound(source, 0, to_us, &out).unwrap());
+        assert!(reverse_sound(source, from_us, to_us, &out).unwrap());
         let bytes = std::fs::read(&out).unwrap();
         std::fs::remove_dir_all(dir).ok();
         let frames = bytes[44..].as_chunks::<4>().0.iter().rev();
@@ -787,7 +788,7 @@ mod tests {
     /// A gap in the sound is there reversed too (#307).
     #[test]
     fn a_reversed_sound_keeps_its_gap() {
-        let heard = turned_back(&media("bursts-gap.mp4"), 2_900_000);
+        let heard = turned_back(&media("bursts-gap.mp4"), 0, 2_900_000);
         assert_bursts("reversed", &heard, &GAP_MS);
     }
 
@@ -796,7 +797,7 @@ mod tests {
     fn a_stretch_with_a_wrong_time_is_reversed_where_it_belongs() {
         for cluster in LATE_CLUSTERS {
             let file = written(late_stretch(&media("bursts-gap.mkv"), cluster));
-            let heard = turned_back(&file, 2_900_000);
+            let heard = turned_back(&file, 0, 2_900_000);
             assert_bursts(&format!("reversed, cluster {cluster}"), &heard, &GAP_MS);
             std::fs::remove_file(file).ok();
         }
@@ -805,15 +806,22 @@ mod tests {
     /// A file whose packets all have the time 0 is reversed from its start (#334).
     #[test]
     fn a_sound_whose_times_stand_still_is_reversed() {
-        let heard = turned_back(&media("bursts-still.mov"), 1_400_000);
+        let heard = turned_back(&media("bursts-still.mov"), 0, 1_400_000);
         assert_bursts("reversed", &heard, &STILL_MS);
+    }
+
+    /// And a stretch from inside it, though a seek finds nothing there (#359).
+    #[test]
+    fn a_stretch_from_inside_a_sound_whose_times_stand_still_is_reversed() {
+        let heard = turned_back(&media("bursts-still.mov"), 600_000, 1_400_000);
+        assert_bursts("reversed", &heard, &[400.0]);
     }
 
     #[test]
     fn a_damaged_sound_is_reversed_to_its_end() {
         let (whole, damaged) = speech();
-        let heard = turned_back(&damaged, 10_000_000);
-        assert_same_end("reversed", &heard, &turned_back(&whole, 10_000_000));
+        let heard = turned_back(&damaged, 0, 10_000_000);
+        assert_same_end("reversed", &heard, &turned_back(&whole, 0, 10_000_000));
         std::fs::remove_file(damaged).ok();
     }
 

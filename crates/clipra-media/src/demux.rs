@@ -432,6 +432,24 @@ impl Demuxer {
         Some(unsafe { sys::av_rescale_q(pts, tb, sys::AV_TIME_BASE_Q) })
     }
 
+    /// Whether the times of `stream` stand still: the file's index of its packets has more than
+    /// one entry, and the first and the last have the same time, as in QuickTime files that give
+    /// every packet of their sound the time 0 (#334). A seek finds nothing in such a stream.
+    pub fn times_stand_still(&self, stream: usize) -> bool {
+        let stream = self.stream(stream);
+        // SAFETY: the stream lives as long as the demuxer, and its index does not change while
+        // the entries are read.
+        unsafe {
+            let count = sys::avformat_index_get_entries_count(stream);
+            if count < 2 {
+                return false;
+            }
+            let first = sys::avformat_index_get_entry(stream, 0);
+            let last = sys::avformat_index_get_entry(stream, count - 1);
+            !first.is_null() && !last.is_null() && (*first).timestamp == (*last).timestamp
+        }
+    }
+
     /// Seeks to the key frame at or before `time_us` in `stream`, a time as
     /// [`Self::packet_time_us`] gives it. Before the first key frame it is the file's start, or
     /// that key frame where FFmpeg finds none before the time.
