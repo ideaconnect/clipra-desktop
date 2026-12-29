@@ -406,6 +406,7 @@ fn editor_sample(app: &AppWindow) {
     e.set_duration("00:42.00".into());
     e.set_zoom_label("Fit · 14%".into());
     e.set_clip_tools_enabled(true);
+    e.set_can_detach_audio(true);
     let clip = |x: f32, width: f32, lane: i32, kind, label: &str, selected| TimelineClipView {
         x,
         width,
@@ -2257,6 +2258,83 @@ fn the_zoom_chip_going_gives_the_keyboard_back() {
     keys.borrow_mut().clear();
     press(&app, " ");
     assert_eq!(*keys.borrow(), [" "]);
+}
+
+/// Detach audio ends its own condition: once pressed, the video has no sound left to take
+/// (#349). The button stays and turns off, so the keyboard stays on it and Ctrl+Z still reaches
+/// the shortcuts. `editor_sample` with `label` pressed from the keyboard; the callbacks change
+/// the state inside the click, as the editor does.
+fn detach_audio_from_the_keyboard(label: &str) {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let audio = |can_detach| AudioTabView {
+        detach_shown: true,
+        can_detach,
+        ..Default::default()
+    };
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Audio);
+    i.set_audio(audio(true));
+    let pressed = Rc::new(RefCell::new(0));
+    let (weak, count) = (app.as_weak(), pressed.clone());
+    app.global::<EditorState>().on_timeline_tool(move |tool| {
+        assert_eq!(tool, TimelineTool::DetachAudio);
+        *count.borrow_mut() += 1;
+        let app = weak.unwrap();
+        app.global::<EditorState>().set_can_detach_audio(false);
+    });
+    let (weak, count) = (app.as_weak(), pressed.clone());
+    i.on_detach_audio(move || {
+        *count.borrow_mut() += 1;
+        weak.unwrap()
+            .global::<InspectorState>()
+            .set_audio(audio(false));
+    });
+    settle(&app);
+
+    app.invoke_focus_shortcuts();
+    settle(&app);
+    for _ in 0..400 {
+        press(&app, Key::Tab);
+        if focused_label(&app) == label {
+            break;
+        }
+    }
+    assert_eq!(focused_label(&app), label);
+    press(&app, Key::Return);
+    assert_eq!(*pressed.borrow(), 1, "{label}");
+
+    let button = |name: &str| {
+        controls_named(&app, name, AccessibleRole::Button)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no button {name}"))
+    };
+    assert_eq!(button(label).accessible_enabled(), Some(false), "{label}");
+    assert!(
+        has_keyboard(&app, &button(label)),
+        "{label}: {:?}",
+        focus(&app)
+    );
+    keys.borrow_mut().clear();
+    press_with(&app, Key::Control, "z");
+    // The Control key itself comes through first.
+    assert_eq!(
+        keys.borrow().last().map(String::as_str),
+        Some("Ctrl+z"),
+        "{label}"
+    );
+    assert_eq!(button("Freeze").accessible_enabled(), Some(true), "{label}");
+}
+
+#[test]
+fn the_toolbars_detach_audio_turns_off_and_keeps_the_keyboard() {
+    detach_audio_from_the_keyboard("Detach audio");
+}
+
+#[test]
+fn the_audio_tabs_detach_audio_turns_off_and_keeps_the_keyboard() {
+    detach_audio_from_the_keyboard("Detach audio to a free layer");
 }
 
 /// The compare button going while it has the keyboard (Ctrl+Z undoing the filter, Delete

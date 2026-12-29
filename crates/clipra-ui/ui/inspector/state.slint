@@ -196,7 +196,9 @@ export struct AudioTabView {
     // Beat markers (#40): on, and the tempo once it is known.
     beats: bool,
     beats-detail: string,
-    // A video's own sound can be detached to a free layer.
+    // A video's own sound can be detached to a free layer: the button shows for a video, and is
+    // on while a clip the change would go to has a sound to take.
+    detach-shown: bool,
     can-detach: bool,
 }
 

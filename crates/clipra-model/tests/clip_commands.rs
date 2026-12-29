@@ -32,9 +32,11 @@ fn layer(id: &str, clips: Vec<Clip>) -> Layer {
     }
 }
 
+/// A video has a sound track.
 fn asset(id: &str, uri: &str, kind: MediaKind, duration: i64) -> MediaAsset {
     MediaAsset {
         duration_us: duration,
+        has_audio: kind == MediaKind::Video,
         ..MediaAsset::new(id, uri, kind)
     }
 }
@@ -1074,8 +1076,8 @@ fn replacing_a_stills_media_makes_it_no_still() {
 
 #[test]
 fn copies_of_a_still_keep_its_part() {
-    // Split and Trim cut the still with `Clip::played`; Duplicate and Extract audio copy it
-    // (#143). Each keeps the part it was frozen from.
+    // Split and Trim cut the still with `Clip::played`; Duplicate copies it (#143). Each keeps
+    // the part it was frozen from.
     let frozen = freeze_sunset().apply(&project()).unwrap();
     let part = Some(MediaRef::new("sunset", SEC, 3 * SEC));
 
@@ -1097,12 +1099,6 @@ fn copies_of_a_still_keep_its_part() {
         .apply(&frozen)
         .unwrap();
     assert_eq!(part, clip(&duplicated, "still-copy").frozen_from);
-
-    let extracted = ExtractAudio::new("still")
-        .ids(ids(&["still-audio", "g9"]))
-        .apply(&frozen)
-        .unwrap();
-    assert_eq!(part, clip(&extracted, "still-audio").frozen_from);
 }
 
 #[test]
@@ -1166,6 +1162,67 @@ fn a_detached_sound_takes_no_keyframes() {
         ..keyed
     };
     assert_eq!(&silent, clip(&edited, "tram"));
+}
+
+/// Detach audio on clip `id` is refused, and neither the project nor the undo history changes.
+fn detach_is_refused(project: Project, id: &str, row: &str) {
+    let mut history = EditHistory::new(project.clone());
+    let refused = history.apply(ExtractAudio::new(id)).expect_err(row);
+    assert_eq!(Reason::OutOfRange, refused.reason, "{row}");
+    assert_eq!(project, **history.project(), "{row}");
+    assert!(!history.can_undo(), "{row}");
+}
+
+#[test]
+fn extract_audio_is_refused_without_a_sound_to_take() {
+    // #349: each of these used to add a silent clip.
+    let mut silent = project();
+    silent.media[1].has_audio = false;
+    detach_is_refused(silent, "tram", "a video without a sound track");
+
+    let detached = ExtractAudio::new("tram")
+        .ids(ids(&["tram-audio", "g2"]))
+        .apply(&project())
+        .unwrap();
+    detach_is_refused(detached.clone(), "tram", "detached already");
+    detach_is_refused(detached.clone(), "tram-audio", "the detached sound itself");
+    let unlinked = UnlinkClip::new("tram").apply(&detached).unwrap();
+    assert!(unlinked.linked_partners("tram").is_empty());
+    detach_is_refused(unlinked, "tram", "detached, then unlinked");
+
+    let frozen = freeze_sunset().apply(&project()).unwrap();
+    detach_is_refused(frozen, "still", "a frozen frame");
+}
+
+#[test]
+fn extract_audio_takes_a_sound_at_any_speed_and_from_a_muted_layer() {
+    // The sound goes to another layer, so a muted one doesn't keep it from being heard.
+    let ramp = |reverse| Speed {
+        ramp: Some("hero".into()),
+        ..reversed(reverse)
+    };
+    let speeds = [
+        ("normal speed", reversed(false)),
+        ("reversed", reversed(true)),
+        ("a ramp", ramp(false)),
+        ("a reversed ramp", ramp(true)),
+    ];
+    for (name, speed) in speeds {
+        for muted in [false, true] {
+            let row = format!("{name}, muted layer: {muted}");
+            let mut project = sunset_as(|c| Clip {
+                speed: speed.clone(),
+                ..c
+            });
+            project.layers[0].muted = muted;
+            let edited = apply_and_check_inverse_on(
+                ExtractAudio::new("sunset").ids(ids(&["sunset-audio", "g2"])),
+                project,
+            );
+            assert_eq!(1.0, clip(&edited, "sunset-audio").audio.volume, "{row}");
+            assert_eq!(0.0, clip(&edited, "sunset").audio.volume, "{row}");
+        }
+    }
 }
 
 #[test]

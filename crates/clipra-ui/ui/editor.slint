@@ -159,6 +159,8 @@ export global EditorState {
     // Timeline toolbar.
     // Clip tools (Split to Detach audio) need a selected clip.
     in property <bool> clip-tools-enabled;
+    // Detach audio also needs that clip to have a sound to take.
+    in property <bool> can-detach-audio;
     // The selected clip is in a link group.
     in property <bool> linked;
     in-out property <bool> snap: true;
@@ -877,7 +879,8 @@ component TimelineToolbar inherits Rectangle {
             icon: tool.icon;
             show-label: !root.compact;
             checked: tool.tool == TimelineTool.linked && EditorState.linked;
-            enabled: tool.tool == TimelineTool.add-layer || EditorState.clip-tools-enabled;
+            enabled: tool.tool == TimelineTool.add-layer
+                || (tool.tool == TimelineTool.detach-audio ? EditorState.can-detach-audio : EditorState.clip-tools-enabled);
             clicked => {
                 EditorState.timeline-tool(tool.tool);
             }

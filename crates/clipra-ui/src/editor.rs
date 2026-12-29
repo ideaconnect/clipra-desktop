@@ -1495,6 +1495,7 @@ impl EditorVm {
                 .find_map(|(i, l)| l.clips.iter().find(|c| c.id == id).map(|c| (i, c)))
         });
         state.set_clip_tools_enabled(current.is_some());
+        state.set_can_detach_audio(current.is_some_and(|(_, c)| project.can_detach_audio(c)));
         state.set_current_layer(current.map_or(-1, |(i, _)| i as i32));
         state.set_linked(current.is_some_and(|(_, c)| linked.contains(c.id.as_str())));
         self.refresh_inspector(ui);

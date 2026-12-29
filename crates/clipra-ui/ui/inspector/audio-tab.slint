@@ -349,10 +349,13 @@ export component AudioTab inherits VerticalLayout {
         }
     }
 
-    if InspectorState.audio.can-detach: SecondaryButton {
+    if InspectorState.audio.detach-shown: SecondaryButton {
         height: 44px;
         border-radius: Theme.radius-segment + 2px;
         text: @tr("Detach audio to a free layer");
+        // Off, not gone, without a sound to take: a button that goes while it has the keyboard
+        // leaves nothing with it.
+        enabled: InspectorState.audio.can-detach;
         clicked => {
             InspectorState.detach-audio();
         }
