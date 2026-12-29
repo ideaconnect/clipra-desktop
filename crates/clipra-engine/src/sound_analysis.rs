@@ -322,7 +322,7 @@ impl SoundAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::bursts::{GAP_MS, STILL_MS, assert_bursts};
     use crate::sound_reader::tests::{assert_late, assert_same_end, assert_whole, media};
 
     /// What the detectors and the loudness meter get of the media at `path`, as mono.
@@ -346,6 +346,14 @@ mod tests {
     fn what_follows_a_gap_is_analysed_where_it_is() {
         let heard = heard(&media("bursts-gap.mp4"), 0, None);
         assert_bursts("the analysis", &heard, &GAP_MS);
+    }
+
+    /// A file whose packets all have the time 0 is heard from its start (#334).
+    #[test]
+    fn a_sound_whose_times_stand_still_is_analysed() {
+        let heard = heard(&media("bursts-still.mov"), 0, Some(1_400_000));
+        assert_bursts("the analysis", &heard, &STILL_MS);
+        assert!(heard.len().abs_diff(67_200) <= 1, "{} frames", heard.len());
     }
 
     #[test]
