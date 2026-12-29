@@ -256,6 +256,8 @@ pub struct VideoDecoder {
     until_key: bool,
     /// How many packets FFmpeg took whose pictures are still to come ([`Self::picture_lost`]).
     owed: u32,
+    /// Whether the end of the stream was sent: a flush in [`Self::failed`] forgets it.
+    ended: bool,
     /// Set by a test, which decodes in software: leave packets out as on the GPU.
     #[cfg(test)]
     as_on_gpu: bool,
@@ -489,6 +491,7 @@ impl VideoDecoder {
                 gave_picture: false,
                 until_key: false,
                 owed: 0,
+                ended: false,
                 #[cfg(test)]
                 as_on_gpu: false,
                 before_target: BeforeTarget::default(),
@@ -553,6 +556,7 @@ impl VideoDecoder {
             if packet.is_some_and(|packet| !packet.is_discarded()) {
                 self.owed = self.owed.saturating_add(1);
             }
+            self.ended |= packet.is_none();
             return Ok(());
         }
         self.failed(r)
@@ -652,7 +656,12 @@ impl VideoDecoder {
             // FFmpeg may still hold a part of the packet: one of VP9 can have a hidden picture and
             // a shown one, which are decoded one after the other (#353).
             // SAFETY: the context is open.
-            unsafe { sys::avcodec_flush_buffers(self.ctx.0) };
+            unsafe {
+                sys::avcodec_flush_buffers(self.ctx.0);
+                if self.ended {
+                    sys::avcodec_send_packet(self.ctx.0, ptr::null());
+                }
+            }
         }
         Ok(())
     }
@@ -739,6 +748,7 @@ impl VideoDecoder {
         self.refused = 0;
         self.until_key = false;
         self.owed = 0;
+        self.ended = false;
         self.before_target = BeforeTarget::default();
         if let Some(fallback) = &mut self.fallback {
             fallback.restart();
@@ -1162,6 +1172,25 @@ mod tests {
             assert!(decoder.until_key);
             decoder.flush();
             assert!(!decoder.until_key);
+        }
+    }
+
+    /// The end of the stream still comes when the last packet is refused after the end was sent.
+    #[test]
+    fn a_packet_refused_after_the_end_was_sent_keeps_the_end() {
+        for file in ["frame-numbers-av1.mp4", "frame-numbers-vp9.mp4"] {
+            let (mut decoder, mut packets) = as_on_the_gpu(file);
+            bytes(&mut packets[61])[..8].fill(0xff);
+            for packet in [Some(&packets[60]), Some(&packets[61]), None] {
+                decoder.send(packet).unwrap();
+            }
+            assert!(decoder.receive().unwrap().is_some(), "{file}");
+            let end = decoder.receive();
+            assert!(
+                matches!(end, Err(MediaError::Eof)),
+                "{file}: {:?}",
+                end.map(|frame| frame.is_some())
+            );
         }
     }
 
