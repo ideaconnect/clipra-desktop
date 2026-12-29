@@ -176,12 +176,15 @@ impl SoundAnalyzer {
 
     /// The media whose speech the project's ducking needs and that is not known: every voice
     /// that ducks the others, and, once a clip ducks under all speech, every other clip with
-    /// sound (mobile `requestSpeech` and the export's `prepareVoices`).
+    /// sound (mobile `requestSpeech` and the export's `prepareVoices`). A clip at volume 0
+    /// neither ducks nor asks for ducking. One on a muted layer counts, so that its speech is
+    /// ready when the layer is turned on again.
     pub fn speech_wanted<'a>(&self, project: &'a Project) -> Vec<&'a MediaAsset> {
         let clips: Vec<&Clip> = project
             .layers
             .iter()
             .flat_map(|l| l.clips.iter().map(Arc::as_ref))
+            .filter(|c| c.audio.volume > 0.0)
             .collect();
         let under_all = clips.iter().any(|c| c.audio.duck_under_speech.is_some());
         let mut wanted: Vec<&MediaAsset> = Vec::new();

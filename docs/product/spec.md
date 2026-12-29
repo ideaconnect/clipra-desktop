@@ -175,7 +175,7 @@ Screens: `TabletAudio`, `TabletAudio--music-selected`, `Audio`, `Audio--before`.
 - Loudness normalization per clip: -14 LUFS (Social, YouTube), -16 LUFS (Podcast, voice), -23 LUFS (Broadcast, EBU R128); true peak limited to -1 dBTP.
 - Noise reduction: spectral gate for steady hum and hiss, with strength.
 - AI voice cleanup on the machine: DeepFilterNet 3 (best, about 8 MB) or RNNoise (lite, built in), with strength.
-- Ducking: lower other clips under speech (default -12 dB, range -3 to -24 dB). On a voice it lowers the other clips while that voice speaks; on music it is "Auto-duck under speech", which lowers the music while any other clip speaks.
+- Ducking: lower other clips under speech (default -12 dB, range -3 to -24 dB). On a voice it lowers the other clips while that voice speaks; on music it is "Auto-duck under speech", which lowers the music while any other clip speaks. A clip nobody hears (at volume 0 or on a muted layer) ducks nothing, and a cut in the music doesn't change how far it is ducked.
 - Beat markers on music; cuts snap to beats.
 - Record voiceover onto the first free layer at the playhead (desktop: from the system's default or a chosen input device). Detach audio from a video clip to a free layer. Detach audio is off where there is no sound to take: a video without a sound track, one at volume 0 (as after a detach) and a frozen frame (#349). With several clips selected, the Audio tab's button takes those that have a sound and leaves the others.
 - Detach audio, unlink the two and delete the video, and the project is only sound: Export then makes a sound file (section 16).
