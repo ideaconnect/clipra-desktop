@@ -17,12 +17,15 @@ export component SelectionNote inherits Text {
 }
 
 // A value shown in Geist Mono that can be clicked and typed over (desktop: typed values). It
-// reports the text on Enter or when focus leaves it, and shows `text` again after.
+// reports the typed text on Enter or when focus leaves it, and shows `text` again after.
 export component ValueField inherits Rectangle {
     in property <string> text;
     // The accessible name ("Opacity").
     in property <string> label;
     in property <bool> enabled: true;
+    // As in `NumericField` (#335): the text typed and not reported yet, and the clip it is for.
+    private property <bool> pending;
+    private property <string> clip-id: InspectorState.clip-id;
     callback typed(text: string);
 
     border-radius: 6px;
@@ -33,6 +36,10 @@ export component ValueField inherits Rectangle {
         if !input.has-focus {
             input.text = root.text;
         }
+    }
+    changed clip-id => {
+        root.pending = false;
+        input.text = root.text;
     }
 
     TextKeys {
@@ -50,7 +57,11 @@ export component ValueField inherits Rectangle {
             vertical-alignment: center;
             single-line: true;
             accessible-label: root.label;
+            edited => {
+                root.pending = true;
+            }
             accepted => {
+                root.pending = false;
                 root.typed(self.text);
                 self.text = root.text;
                 self.select-all();
@@ -59,7 +70,9 @@ export component ValueField inherits Rectangle {
                 if self.has-focus {
                     self.select-all();
                 } else {
-                    if self.text != root.text {
+                    let typed = root.pending;
+                    root.pending = false;
+                    if typed && self.text != root.text {
                         root.typed(self.text);
                     }
                     self.text = root.text;

@@ -5007,3 +5007,313 @@ fn the_captions_list_keeps_room_while_searching_or_editing() {
     app.window()
         .set_size(slint::LogicalSize::new(WIDTH, HEIGHT));
 }
+
+/// The Clip tab's two kinds of typed field: X is a `NumericField`, Opacity a `ValueField`.
+const TYPED_FIELDS: [&str; 2] = ["X", "Opacity"];
+
+/// Two photos on L1, and what the stand-ins for the inspector's callbacks show and were told.
+struct TwoPhotos {
+    /// The photo shown: 0 is "one", 1 is "two".
+    shown: usize,
+    /// What each photo's `TYPED_FIELDS` show.
+    values: [[String; 2]; 2],
+    /// What the fields reported: the photo shown then, which a change goes to, and the text.
+    reports: Vec<(usize, String)>,
+}
+
+/// Fills the inspector with the photo shown, as `refresh_inspector` does. It does not settle: the
+/// view model's refresh runs before Slint runs the change handlers.
+fn show_photo(app: &AppWindow, photos: &TwoPhotos) {
+    let i = app.global::<InspectorState>();
+    let [x, opacity] = &photos.values[photos.shown];
+    i.set_revision(i.get_revision() + 1);
+    i.set_clip_id(["id-one", "id-two"][photos.shown].into());
+    i.set_clip(ClipInspectorView {
+        kind: ClipKind::Photo,
+        x: x.into(),
+        opacity_text: opacity.into(),
+        ..Default::default()
+    });
+}
+
+/// The editor with two photos and the Clip tab of the first, X 0 and Opacity 100%; the second has
+/// X 192 and 50%. A field that reports changes the photo shown, and a click on a photo shows it at
+/// once, inside the click. Both photos have been shown before: a field that never showed another
+/// value still follows its value by itself, with the keyboard too, which hides #335.
+fn two_photos_sample(app: &AppWindow) -> Rc<RefCell<TwoPhotos>> {
+    editor_sample(app);
+    let photo = |x: f32, label: &str| TimelineClipView {
+        x,
+        width: 300.0,
+        kind: ClipKind::Photo,
+        label: label.into(),
+        duration: "3 seconds".into(),
+        ..Default::default()
+    };
+    let e = app.global::<EditorState>();
+    e.set_clips(model(vec![photo(0.0, "one"), photo(310.0, "two")]));
+    let photos = Rc::new(RefCell::new(TwoPhotos {
+        shown: 0,
+        values: [["0", "100%"], ["192", "50%"]].map(|v| v.map(String::from)),
+        reports: Vec::new(),
+    }));
+    let i = app.global::<InspectorState>();
+    i.set_tab(InspectorTab::Clip);
+    for shown in [0, 1, 0] {
+        photos.borrow_mut().shown = shown;
+        show_photo(app, &photos.borrow());
+        settle(app);
+    }
+
+    let report = |field: usize| {
+        let (weak, held) = (app.as_weak(), photos.clone());
+        move |text: SharedString| {
+            let mut p = held.borrow_mut();
+            let shown = p.shown;
+            p.reports.push((shown, text.to_string()));
+            p.values[shown][field] = text.to_string();
+            show_photo(&weak.unwrap(), &p);
+        }
+    };
+    let (x, opacity) = (report(0), report(1));
+    i.on_transform_edited(move |_, text| x(text));
+    i.on_slider_typed(move |_, text| opacity(text));
+    let (weak, held) = (app.as_weak(), photos.clone());
+    e.on_clip_clicked(move |index| {
+        held.borrow_mut().shown = index as usize;
+        show_photo(&weak.unwrap(), &held.borrow());
+    });
+    photos
+}
+
+/// Runs `test` for each of `TYPED_FIELDS`, by its place there. Each has a thread of its own:
+/// `window` works once per thread.
+fn for_each_typed_field(test: fn(usize)) {
+    for field in 0..TYPED_FIELDS.len() {
+        if let Err(panic) = std::thread::spawn(move || test(field)).join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// What the `n`th field named `label` shows.
+fn field_text(app: &AppWindow, label: &str, n: usize) -> String {
+    controls_named(app, label, AccessibleRole::TextInput)[n]
+        .accessible_value()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Clicks the `n`th field named `label`, selects what it shows and types `text`, without Enter.
+fn type_into(app: &AppWindow, label: &str, n: usize, text: &str) {
+    click_nth(app, label, AccessibleRole::TextInput, n);
+    assert_eq!(focused_label(app), label);
+    press_with(app, Key::Control, "a");
+    for c in text.chars() {
+        press(app, c.to_string());
+    }
+    assert_eq!(field_text(app, label, n), text);
+}
+
+/// Clicks photo `name` on the timeline.
+fn click_photo(app: &AppWindow, name: &str) {
+    ElementHandle::find_by_accessible_label(app, &format!("Photo {name}, 3 seconds, layer L1"))
+        .next()
+        .unwrap_or_else(|| panic!("no photo {name}"))
+        .mock_single_click(PointerEventButton::Left);
+}
+
+/// A field clicked and left untouched reports nothing when another clip is clicked, and shows that
+/// clip's value (#335). It used to compare its text with the new clip's value, and gave that clip
+/// the value of the one before.
+#[test]
+fn an_untouched_field_reports_nothing_when_another_clip_is_clicked() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        click_nth(&app, name, AccessibleRole::TextInput, 0);
+        assert_eq!(focused_label(&app), name);
+        click_photo(&app, "two");
+        settle(&app);
+        assert_eq!(photos.borrow().reports, [], "{name}");
+        assert_eq!(field_text(&app, name, 0), photos.borrow().values[1][field]);
+    });
+}
+
+/// A value reported with Enter is not reported again, for the clip clicked next (#335).
+#[test]
+fn a_value_entered_is_not_reported_again_for_the_clip_clicked_next() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        type_into(&app, name, 0, "30");
+        press(&app, Key::Return);
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+        click_photo(&app, "two");
+        settle(&app);
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+        assert_eq!(field_text(&app, name, 0), photos.borrow().values[1][field]);
+    });
+}
+
+/// A field left after its clip's value changed (the playhead moved on a clip with keyframes)
+/// reports nothing when nobody typed in it, and shows the new value (#335). The old one used to
+/// become a keyframe there. The same once what was typed is reported, with Enter or by leaving.
+#[test]
+fn an_untouched_field_reports_nothing_after_its_clips_value_changed() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        let leave = || {
+            app.invoke_focus_shortcuts();
+            settle(&app);
+        };
+        let change_and_leave = |value: &str| {
+            assert_eq!(focused_label(&app), name);
+            photos.borrow_mut().values[0][field] = value.into();
+            show_photo(&app, &photos.borrow());
+            settle(&app);
+            leave();
+            assert_eq!(field_text(&app, name, 0), value, "{name}");
+        };
+        click_nth(&app, name, AccessibleRole::TextInput, 0);
+        change_and_leave("7");
+        assert_eq!(photos.borrow().reports, [], "{name}");
+
+        type_into(&app, name, 0, "30");
+        press(&app, Key::Return);
+        change_and_leave("8");
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+
+        type_into(&app, name, 0, "31");
+        leave();
+        click_nth(&app, name, AccessibleRole::TextInput, 0);
+        change_and_leave("9");
+        let reports = [(0, "30".into()), (0, "31".into())];
+        assert_eq!(photos.borrow().reports, reports, "{name}");
+    });
+}
+
+/// Another clip shown while a field has the keyboard drops the text typed for the one before, and
+/// the field shows the new clip's value, also when both clips have the same one (#335).
+#[test]
+fn another_clip_shown_drops_the_text_typed_for_the_one_before() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        for value in ["55", "0"] {
+            photos.borrow_mut().values = [["0".into(), "0".into()], [value.into(), value.into()]];
+            photos.borrow_mut().shown = 0;
+            show_photo(&app, &photos.borrow());
+            settle(&app);
+            type_into(&app, name, 0, "30");
+            photos.borrow_mut().shown = 1;
+            show_photo(&app, &photos.borrow());
+            settle(&app);
+            assert_eq!(field_text(&app, name, 0), value, "{name}");
+            // Nothing is typed for the new clip: its value can change before the field is left.
+            photos.borrow_mut().values[1][field] = "7".into();
+            show_photo(&app, &photos.borrow());
+            settle(&app);
+            app.invoke_focus_shortcuts();
+            settle(&app);
+            assert_eq!(photos.borrow().reports, [], "{name}, {value}");
+            assert_eq!(field_text(&app, name, 0), "7", "{name}, {value}");
+        }
+    });
+}
+
+/// The same in every `NumericField` of the inspectors, each told the clip shown where it is used:
+/// the Clip, Audio and Animate tabs and the Text inspector (#335).
+#[test]
+fn every_number_field_drops_its_text_when_another_clip_is_shown() {
+    let (app, _keys) = window();
+    let i = app.global::<InspectorState>();
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let log = |what: &'static str| {
+        let reports = reports.clone();
+        move |text: SharedString| reports.borrow_mut().push((what, text.to_string()))
+    };
+    let (transform, fade) = (log("transform"), log("fade"));
+    let (length, text_length) = (log("length"), log("text length"));
+    i.on_transform_edited(move |_, text| transform(text));
+    i.on_fade_edited(move |_, text| fade(text));
+    i.on_animation_length_edited(move |_, text| length(text));
+    app.global::<LibraryState>()
+        .on_animation_length_edited(move |_, text| text_length(text));
+
+    let check = |screen: &str, fields: &[(&str, usize)]| {
+        for &(label, n) in fields {
+            i.set_clip_id("id-one".into());
+            settle(&app);
+            let shown = field_text(&app, label, n);
+            type_into(&app, label, n, "1.2");
+            i.set_clip_id("id-two".into());
+            settle(&app);
+            assert_eq!(field_text(&app, label, n), shown, "{screen}, {label} {n}");
+            app.invoke_focus_shortcuts();
+            settle(&app);
+            assert_eq!(*reports.borrow(), [], "{screen}, {label} {n}");
+        }
+    };
+    editor_sample(&app);
+    i.set_tab(InspectorTab::Clip);
+    settle(&app);
+    check("Clip", &[("X", 0), ("Y", 0), ("Scale", 0), ("Rotate", 0)]);
+    i.set_tab(InspectorTab::Audio);
+    settle(&app);
+    check("Audio", &[("Fade in", 0), ("Fade out", 0)]);
+    animate_sample(&app);
+    check("Animate", &[("Length", 0), ("Length", 1)]);
+    text_animation_sample(&app);
+    check("Text", &[("Length", 0), ("Length", 1)]);
+}
+
+/// Text being typed stays when its own clip's value changes, and is reported once when the field
+/// is left.
+#[test]
+fn typed_text_stays_while_its_clips_value_changes() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        type_into(&app, name, 0, "30");
+        photos.borrow_mut().values[0][field] = "7".into();
+        show_photo(&app, &photos.borrow());
+        settle(&app);
+        assert_eq!(field_text(&app, name, 0), "30", "{name}");
+        app.invoke_focus_shortcuts();
+        settle(&app);
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+    });
+}
+
+/// A value typed without Enter is reported by the time the click on another clip is handled, so a
+/// view model that selects the clip after that (`editor::later`) changes the one it was typed for
+/// (#335). The view model itself has no test: nothing here has an event loop.
+#[test]
+fn a_typed_value_is_reported_before_the_click_on_another_clip_ends() {
+    for_each_typed_field(|field| {
+        let name = TYPED_FIELDS[field];
+        let (app, _keys) = window();
+        let photos = two_photos_sample(&app);
+        let clicked = Rc::new(RefCell::new(Vec::new()));
+        let log = clicked.clone();
+        app.global::<EditorState>()
+            .on_clip_clicked(move |index| log.borrow_mut().push(index));
+        type_into(&app, name, 0, "30");
+        click_photo(&app, "two");
+        // Not settled: the app has nothing between the click and what it posted.
+        assert_eq!(*clicked.borrow(), [1]);
+        assert_eq!(photos.borrow().reports, [(0, "30".into())], "{name}");
+        photos.borrow_mut().shown = 1;
+        show_photo(&app, &photos.borrow());
+        settle(&app);
+        assert_eq!(photos.borrow().reports.len(), 1, "{name}");
+        assert_eq!(field_text(&app, name, 0), photos.borrow().values[1][field]);
+    });
+}

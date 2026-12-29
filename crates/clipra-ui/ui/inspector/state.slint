@@ -296,6 +296,9 @@ export global InspectorState {
     // How many clips are selected: with more than one, the changes go to each of them that has
     // them (#261).
     in property <int> selected-count;
+    // The id of the clip shown, empty without one: a field with text typed for another clip
+    // drops it (#335).
+    in property <string> clip-id;
     in property <ClipInspectorView> clip;
     // The tabs the clip has (mobile `tabsFor`), the one shown and its place among them.
     in property <[SegmentItem]> tabs: [{ label: @tr("Clip") }, { label: @tr("Color") }, { label: @tr("Audio") }, { label: @tr("Speed") }, { label: @tr("Animate") }];

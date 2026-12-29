@@ -35,7 +35,7 @@ use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::app::{Ui, post, with_ui};
+use crate::app::{Ui, after_event, leave_after_event, post, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
@@ -1861,6 +1861,14 @@ pub fn with_editor(f: impl FnOnce(&mut EditorVm, &Rc<Ui>)) {
     });
 }
 
+/// Runs `f` with the open editor once the event at hand is handled (`after_event`). For a click
+/// that gives the keyboard back to the shortcuts and changes what the inspector shows, both in one
+/// handler: the clip, the tab or the time. A field left with a value typed and no Enter reports it
+/// after that handler, and has to find the clip it was typed for still selected (#335).
+pub(crate) fn later(f: impl FnOnce(&mut EditorVm, &Rc<Ui>) + 'static) {
+    after_event(move |_| with_editor(f));
+}
+
 /// Connects the editor's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
@@ -1868,7 +1876,7 @@ pub fn bind(ui: &Rc<Ui>) {
     rename::bind(&state);
     replace::bind(ui);
     stabilize::bind(ui);
-    state.on_close(|| with_ui(crate::export_vm::close_project));
+    state.on_close(|| leave_after_event(crate::export_vm::close_project));
     state.on_undo(|| with_editor(|e, ui| e.undo(ui)));
     state.on_redo(|| with_editor(|e, ui| e.redo(ui)));
     state.on_export(crate::export_vm::open_later);
@@ -1919,13 +1927,13 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_timeline_zoom_changed(|zoom| with_editor(|e, ui| e.set_zoom(ui, zoom)));
     state.on_zoom_in(|| with_editor(|e, ui| e.set_zoom(ui, e.zoom + 0.1)));
     state.on_zoom_out(|| with_editor(|e, ui| e.set_zoom(ui, e.zoom - 0.1)));
-    state.on_clip_clicked(|index| with_editor(|e, ui| e.clip_clicked(ui, index)));
-    state.on_clip_toggled(|index| with_editor(|e, ui| e.clip_toggled(ui, index)));
+    state.on_clip_clicked(|index| later(move |e, ui| e.clip_clicked(ui, index)));
+    state.on_clip_toggled(|index| later(move |e, ui| e.clip_toggled(ui, index)));
     state.on_marquee_selected(|from, to, low, high, add| {
         with_editor(|e, ui| e.marquee_selected(ui, (from, to), (low, high), add));
     });
     state.on_seek(|x| {
-        with_editor(|e, _| e.seek((x / pixels_per_second(e.zoom) * 1e6) as i64));
+        later(move |e, _| e.seek((x / pixels_per_second(e.zoom) * 1e6) as i64));
     });
     state.on_transition_clicked(|index| with_editor(|e, ui| e.transition_clicked(ui, index)));
     state.on_layer_visibility_toggled(|lane| {
