@@ -38,7 +38,7 @@ use clipra_model::{
 };
 use slint::{ComponentHandle, SharedString, VecModel};
 
-use super::{EditorVm, with_editor};
+use super::{EditorVm, later, with_editor};
 use crate::app::{Ui, with_ui};
 use crate::lists::keep;
 use crate::tr::tr;
@@ -442,6 +442,7 @@ impl EditorVm {
         self.inspector.revision = self.inspector.revision.wrapping_add(1);
         self.inspector.filled_at = Some((self.playhead(), self.player.is_playing()));
         state.set_revision(self.inspector.revision);
+        state.set_clip_id(self.inspector.shown.clone().unwrap_or_default().into());
         state.set_has_selection(current.is_some());
         state.set_selected_count(self.selection.len() as i32);
         ui.window
@@ -695,7 +696,7 @@ fn open_effects() {
 /// Connects the inspector's and the handles' callbacks.
 pub(super) fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<InspectorState>();
-    state.on_tab_picked(|i| with_editor(|e, ui| e.tab_picked(ui, i)));
+    state.on_tab_picked(|i| later(move |e, ui| e.tab_picked(ui, i)));
     state.on_slider_moved(|s, v| with_editor(|e, ui| e.slider_moved(ui, s, v)));
     state.on_slider_released(|s, v| with_editor(|e, ui| e.slider_released(ui, s, v)));
     state.on_slider_typed(|s, t| with_editor(|e, ui| e.slider_typed(ui, s, &t)));
@@ -770,9 +771,10 @@ pub(super) fn bind(ui: &Rc<Ui>) {
             with_editor(|e, ui| e.overlay_resized(ui, viewport));
         },
     );
-    state.on_overlay_pressed(|x, y| with_editor(|e, ui| e.overlay_pressed(ui, Point::new(x, y))));
-    state.on_overlay_moved(|x, y| with_editor(|e, ui| e.overlay_moved(ui, Point::new(x, y))));
-    state.on_overlay_released(|x, y| with_editor(|e, ui| e.overlay_released(ui, Point::new(x, y))));
+    // All three `later`, so that they stay in order.
+    state.on_overlay_pressed(|x, y| later(move |e, ui| e.overlay_pressed(ui, Point::new(x, y))));
+    state.on_overlay_moved(|x, y| later(move |e, ui| e.overlay_moved(ui, Point::new(x, y))));
+    state.on_overlay_released(|x, y| later(move |e, ui| e.overlay_released(ui, Point::new(x, y))));
     state.on_overlay_hovered(|x, y| with_editor(|e, ui| e.overlay_hovered(ui, Point::new(x, y))));
 }
 

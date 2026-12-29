@@ -241,6 +241,7 @@ export component ClipTab inherits VerticalLayout {
                 min-width: 0;
                 preferred-width: 0;
                 label: "X";
+                clip-id: InspectorState.clip-id;
                 value: InspectorState.clip.x;
                 unit: "px";
                 edited(text) => {
@@ -253,6 +254,7 @@ export component ClipTab inherits VerticalLayout {
                 min-width: 0;
                 preferred-width: 0;
                 label: "Y";
+                clip-id: InspectorState.clip-id;
                 value: InspectorState.clip.y;
                 unit: "px";
                 edited(text) => {
@@ -267,6 +269,7 @@ export component ClipTab inherits VerticalLayout {
                 min-width: 0;
                 preferred-width: 0;
                 label: @tr("Scale");
+                clip-id: InspectorState.clip-id;
                 value: InspectorState.clip.scale;
                 unit: "%";
                 edited(text) => {
@@ -279,6 +282,7 @@ export component ClipTab inherits VerticalLayout {
                 min-width: 0;
                 preferred-width: 0;
                 label: @tr("Rotate");
+                clip-id: InspectorState.clip-id;
                 value: InspectorState.clip.rotation;
                 unit: "°";
                 edited(text) => {

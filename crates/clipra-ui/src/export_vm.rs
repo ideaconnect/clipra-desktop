@@ -41,7 +41,7 @@ use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 
-use crate::app::{Ui, post, with_ui};
+use crate::app::{Ui, post_leaving, with_ui};
 use crate::export_run::{self, Failure};
 use crate::labels;
 use crate::tr::{tr, tr_n, trf};
@@ -1586,7 +1586,7 @@ fn notify_unless_focused(ui: &Rc<Ui>, title: String, body: String) {
 /// Opens Export (the header's Export, Ctrl+E) once the event at hand is handled, as it needs the
 /// editor.
 pub fn open_later() {
-    post(open);
+    post_leaving(open);
 }
 
 fn open(ui: &Rc<Ui>) {

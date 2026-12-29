@@ -25,7 +25,7 @@ use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 
-use crate::app::{Ui, post, with_ui};
+use crate::app::{Ui, post, post_leaving, with_ui};
 use crate::export_run;
 use crate::labels;
 use crate::tr::{tr, trf};
@@ -651,7 +651,7 @@ fn now_millis() -> i64 {
 /// Opens Auto-reframe on the open project (the format pill) once the event at hand is handled,
 /// as it needs the editor.
 pub fn open_later() {
-    post(|ui| {
+    post_leaving(|ui| {
         let Some((project, playhead)) = ui.editor.borrow_mut().as_mut().map(|e| {
             e.pause();
             (e.project(), e.playhead())

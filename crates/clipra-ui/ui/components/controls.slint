@@ -220,8 +220,14 @@ export component NumericField inherits Rectangle {
     in property <string> unit;
     in property <bool> enabled: true;
     in property <bool> live;
+    // The clip the value is of (`InspectorState.clip-id`): another one drops the text typed for
+    // the one before, also while the field has the keyboard (#335). Empty outside the inspector.
+    in property <string> clip-id;
     // Whether the value has the keyboard, for a `FocusFallback` beside a field under an `if`.
     out property <bool> has-keyboard: input.has-focus;
+    // Text typed and not reported yet. A field left reports no other text: the value can have
+    // changed under a field nobody typed in, whose text then is an old value (#335).
+    private property <bool> pending;
     callback edited(text: string);
 
     height: 40px;
@@ -233,6 +239,11 @@ export component NumericField inherits Rectangle {
         if !input.has-focus {
             input.text = root.value;
         }
+    }
+    // Not left to `changed value`: the other clip can have the same value.
+    changed clip-id => {
+        root.pending = false;
+        input.text = root.value;
     }
 
     // A click anywhere in the field, its label too, goes to the value.
@@ -281,16 +292,20 @@ export component NumericField inherits Rectangle {
                     input-type: InputType.decimal;
                     accessible-label: root.label;
                     accepted => {
+                        root.pending = false;
                         root.edited(self.text);
                     }
                     edited => {
+                        root.pending = true;
                         if root.live {
                             root.edited(self.text);
                         }
                     }
                     changed has-focus => {
                         if !self.has-focus {
-                            if self.text != root.value {
+                            let typed = root.pending || root.live;
+                            root.pending = false;
+                            if typed && self.text != root.value {
                                 root.edited(self.text);
                             }
                             self.text = root.value;

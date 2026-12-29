@@ -22,7 +22,7 @@ use clipra_model::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::app::Ui;
-use crate::editor::{EditorVm, with_editor};
+use crate::editor::{EditorVm, later, with_editor};
 use crate::library::{clip_name, filter_name};
 use crate::reframe::{FollowStatus, follow_note, follow_status};
 use crate::tr::{tr, trf};
@@ -799,9 +799,10 @@ pub(crate) fn bind(ui: &Rc<Ui>) {
             with_editor(|e, ui| e.mask_overlay_resized(ui, view));
         },
     );
-    s.on_overlay_pressed(|x, y| with_editor(|e, ui| e.mask_pressed(ui, Point::new(x, y))));
-    s.on_overlay_moved(|x, y| with_editor(|e, ui| e.mask_moved(ui, Point::new(x, y))));
-    s.on_overlay_released(|_, _| with_editor(|e, ui| e.mask_released(ui)));
+    // All three `later`, as the clip's handles.
+    s.on_overlay_pressed(|x, y| later(move |e, ui| e.mask_pressed(ui, Point::new(x, y))));
+    s.on_overlay_moved(|x, y| later(move |e, ui| e.mask_moved(ui, Point::new(x, y))));
+    s.on_overlay_released(|_, _| later(|e, ui| e.mask_released(ui)));
     s.on_overlay_hovered(|x, y| with_editor(|e, ui| e.mask_hovered(ui, Point::new(x, y))));
 }
 

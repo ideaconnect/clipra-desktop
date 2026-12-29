@@ -113,6 +113,14 @@ pub fn post(f: impl FnOnce(&Rc<Ui>) + Send + 'static) {
     slint::invoke_from_event_loop(move || with_ui(f)).ok();
 }
 
+/// Runs `f`, which leaves the editor, once the event at hand is handled, with the keyboard given
+/// back to the shortcuts first: a field of the inspector with a value typed and no Enter reports
+/// it when it loses the keyboard, but not when it goes with the screen (#335).
+pub fn post_leaving(f: impl FnOnce(&Rc<Ui>) + Send + 'static) {
+    with_ui(|ui| ui.window.invoke_focus_shortcuts());
+    post(f);
+}
+
 /// Why the editor didn't open a project.
 #[derive(Debug)]
 pub enum OpenRefused {

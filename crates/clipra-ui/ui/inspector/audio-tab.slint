@@ -151,6 +151,7 @@ export component AudioTab inherits VerticalLayout {
             preferred-width: 0;
             height: 44px;
             label: @tr("Fade in");
+            clip-id: InspectorState.clip-id;
             value: InspectorState.audio.fade-in;
             unit: "s";
             edited(text) => {
@@ -164,6 +165,7 @@ export component AudioTab inherits VerticalLayout {
             preferred-width: 0;
             height: 44px;
             label: @tr("Fade out");
+            clip-id: InspectorState.clip-id;
             value: InspectorState.audio.fade-out;
             unit: "s";
             edited(text) => {

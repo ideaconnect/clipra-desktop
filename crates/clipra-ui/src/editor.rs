@@ -35,7 +35,7 @@ use clipra_platform::{FileKind, pick_files};
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::app::{Ui, post, with_ui};
+use crate::app::{Ui, post, post_leaving, with_ui};
 use crate::labels;
 use crate::tr::{tr, trf};
 use crate::{
@@ -688,14 +688,7 @@ impl EditorVm {
         }
     }
 
-    fn clip_clicked(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some(id) = usize::try_from(index)
-            .ok()
-            .and_then(|i| self.clip_ids.get(i))
-            .cloned()
-        else {
-            return;
-        };
+    fn clip_clicked(&mut self, ui: &Rc<Ui>, id: String) {
         if let Some(first) = self.linking.take()
             && first != id
         {
@@ -706,10 +699,7 @@ impl EditorVm {
 
     /// Ctrl or Shift with a click on a clip, or with Enter or Space on it (#261): it joins the
     /// selection, first, so the inspector shows it, or leaves it.
-    fn clip_toggled(&mut self, ui: &Rc<Ui>, index: i32) {
-        let Some(id) = self.clip_at(index) else {
-            return;
-        };
+    fn clip_toggled(&mut self, ui: &Rc<Ui>, id: String) {
         self.selection = toggled(&self.selection, &id);
         self.refresh(ui);
     }
@@ -1861,6 +1851,26 @@ pub fn with_editor(f: impl FnOnce(&mut EditorVm, &Rc<Ui>)) {
     });
 }
 
+/// Runs `f` with the open editor once the event at hand is handled. For a click that gives the
+/// keyboard back to the shortcuts and changes what the inspector shows, both in one handler: the
+/// clip, the tab or the time. A field left with a value typed and no Enter reports it only after
+/// that handler, and has to find the clip it was typed for still selected (#335). Posted and not
+/// a timer of no length: several of those can run in another order than they were started, and a
+/// press on the preview has to come before its drag and its release.
+pub(crate) fn later(f: impl FnOnce(&mut EditorVm, &Rc<Ui>) + Send + 'static) {
+    post(move |_| with_editor(f));
+}
+
+/// `later` with the clip at place `index` of the timeline now: by then the clips can have other
+/// places.
+fn later_on_clip(index: i32, f: impl FnOnce(&mut EditorVm, &Rc<Ui>, String) + Send + 'static) {
+    with_editor(|e, _| {
+        if let Some(id) = e.clip_at(index) {
+            later(move |e, ui| f(e, ui, id));
+        }
+    });
+}
+
 /// Connects the editor's callbacks.
 pub fn bind(ui: &Rc<Ui>) {
     let state = ui.window.global::<EditorState>();
@@ -1868,7 +1878,7 @@ pub fn bind(ui: &Rc<Ui>) {
     rename::bind(&state);
     replace::bind(ui);
     stabilize::bind(ui);
-    state.on_close(|| with_ui(crate::export_vm::close_project));
+    state.on_close(|| post_leaving(crate::export_vm::close_project));
     state.on_undo(|| with_editor(|e, ui| e.undo(ui)));
     state.on_redo(|| with_editor(|e, ui| e.redo(ui)));
     state.on_export(crate::export_vm::open_later);
@@ -1919,13 +1929,13 @@ pub fn bind(ui: &Rc<Ui>) {
     state.on_timeline_zoom_changed(|zoom| with_editor(|e, ui| e.set_zoom(ui, zoom)));
     state.on_zoom_in(|| with_editor(|e, ui| e.set_zoom(ui, e.zoom + 0.1)));
     state.on_zoom_out(|| with_editor(|e, ui| e.set_zoom(ui, e.zoom - 0.1)));
-    state.on_clip_clicked(|index| with_editor(|e, ui| e.clip_clicked(ui, index)));
-    state.on_clip_toggled(|index| with_editor(|e, ui| e.clip_toggled(ui, index)));
+    state.on_clip_clicked(|index| later_on_clip(index, EditorVm::clip_clicked));
+    state.on_clip_toggled(|index| later_on_clip(index, EditorVm::clip_toggled));
     state.on_marquee_selected(|from, to, low, high, add| {
         with_editor(|e, ui| e.marquee_selected(ui, (from, to), (low, high), add));
     });
     state.on_seek(|x| {
-        with_editor(|e, _| e.seek((x / pixels_per_second(e.zoom) * 1e6) as i64));
+        later(move |e, _| e.seek((x / pixels_per_second(e.zoom) * 1e6) as i64));
     });
     state.on_transition_clicked(|index| with_editor(|e, ui| e.transition_clicked(ui, index)));
     state.on_layer_visibility_toggled(|lane| {
