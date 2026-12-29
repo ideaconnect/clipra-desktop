@@ -167,6 +167,15 @@ impl Player {
         &self.timeline
     }
 
+    /// How many pictures the decoders of the clips on screen have put out, shown or not. While
+    /// it changes, a frame that is not complete yet is on its way.
+    pub fn decoded_frames(&self) -> u64 {
+        self.sources
+            .values()
+            .map(|(_, source)| source.decoded_frames())
+            .sum()
+    }
+
     /// A new render timeline after an edit: the playhead stays, sound restarts from it.
     pub fn set_timeline(&mut self, timeline: Arc<RenderTimeline>) {
         let at = self.position_us();
@@ -237,8 +246,10 @@ impl Player {
 
     /// Draws the frame at the playhead into `target`.
     ///
-    /// Returns whether every video clip on screen had its frame; `false` while a decoder is
-    /// still on its way to the time shown (after opening or seeking), so the caller draws again.
+    /// Returns whether the frame is complete: every video clip on screen had the picture due at
+    /// the time shown, or none better comes, as its file ended or failed. `false` while a decoder
+    /// is still on its way there (after opening or seeking), though a picture from the way is
+    /// drawn, so the caller draws again. `false` also for a clip whose file can't be opened.
     pub fn render(
         &mut self,
         compositor: &mut dyn Compositor,
@@ -249,15 +260,18 @@ impl Player {
         let timeline = self.timeline.clone();
         self.update_sources(&timeline, t);
         let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = Vec::new();
-        let on_screen = video_clips_at(&timeline, t);
-        let wanted = on_screen.len();
-        for clip in on_screen {
-            if let Some((_, source)) = self.sources.get(&clip.id)
-                && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
-                && let Some(frame) = source.frame_at(time)
-            {
-                frames.push((clip, frame));
-            }
+        let mut complete = true;
+        for clip in video_clips_at(&timeline, t) {
+            let Some((_, source)) = self.sources.get(&clip.id) else {
+                complete = false;
+                continue;
+            };
+            let Some(time) = video_time_us(clip, timeline.frame_rate, t) else {
+                continue;
+            };
+            let (frame, is_final) = source.frame_and_final(time);
+            complete &= is_final;
+            frames.extend(frame.map(|frame| (clip, frame)));
         }
         let request = FrameRequest {
             gpu: &self.gpu,
@@ -268,7 +282,6 @@ impl Player {
             target,
             size,
         };
-        let complete = frames.len() == wanted;
         compositor.draw(&request, &mut frames);
         complete
     }
