@@ -137,9 +137,9 @@ impl TextCuts {
         sources
     }
 
-    /// Whether there are `sources`, and every one is locked.
-    pub fn all_locked(sources: &[TranscriptSource]) -> bool {
-        !sources.is_empty() && sources.iter().all(|s| s.locked)
+    /// Whether there are `transcribed` clips, and every one is locked.
+    pub fn all_locked(transcribed: &[TranscriptSource]) -> bool {
+        !transcribed.is_empty() && transcribed.iter().all(|s| s.locked)
     }
 
     pub fn summary(sources: &[TranscriptSource], choices: &CutChoices) -> CutSummary {
