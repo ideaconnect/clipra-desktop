@@ -2612,18 +2612,25 @@ fn assert_shortcuts(app: &AppWindow, keys: &RefCell<Vec<String>>, step: &str) {
 }
 
 /// None clicked while the In or Out `Length` field has the keyboard takes the field away; the
-/// shortcuts then have the keyboard, so Space plays (#211): the click gives it back (#361). Slint
-/// drops the focus with the field, and no control would get keys. Again after another animation
-/// brings the field back.
+/// shortcuts then have the keyboard, so Space plays (#211). Slint drops the focus with the field,
+/// and no control would get keys. Again after another animation brings the field back, and with no
+/// click, as when an agent takes the animation away: a click gives the keyboard back by itself
+/// (#361), and only the fallback does it then.
 #[test]
 fn none_taking_an_animation_length_away_gives_the_keyboard_to_the_shortcuts() {
     let (app, keys) = window();
     animate_sample(&app);
     // The In row's controls come first, then the Out row's.
     for (row, name) in [(0, "In"), (1, "Out")] {
-        for pass in ["first", "again"] {
+        for pass in ["first", "again", "no click"] {
             type_length(&app, row);
-            click_nth(&app, "None", AccessibleRole::RadioButton, row);
+            if pass == "no click" {
+                let i = app.global::<InspectorState>();
+                i.invoke_animation_picked(row as i32, 0);
+                settle(&app);
+            } else {
+                click_nth(&app, "None", AccessibleRole::RadioButton, row);
+            }
             assert_eq!(
                 controls_named(&app, "Length", AccessibleRole::TextInput).len(),
                 1,
@@ -2641,9 +2648,19 @@ fn none_taking_a_text_animation_length_away_gives_the_keyboard_to_the_shortcuts(
     let (app, keys) = window();
     text_animation_sample(&app);
     for (row, name, back) in [(0, "in", "Typewriter"), (1, "out", "Fade")] {
-        for pass in ["first", "again"] {
+        for pass in ["first", "again", "no click"] {
             type_length(&app, row);
-            click_nth(&app, "None", AccessibleRole::RadioButton, row);
+            if pass == "no click" {
+                let l = app.global::<LibraryState>();
+                if row == 0 {
+                    l.invoke_enter_picked(0);
+                } else {
+                    l.invoke_exit_picked(0);
+                }
+                settle(&app);
+            } else {
+                click_nth(&app, "None", AccessibleRole::RadioButton, row);
+            }
             assert_eq!(
                 controls_named(&app, "Length", AccessibleRole::TextInput).len(),
                 1,
@@ -4454,21 +4471,26 @@ fn export_takes_the_bitrate_as_it_is_typed() {
     assert_eq!(calls.borrow().started, [35.0]);
 }
 
-/// A preset clicked while the Bitrate field has the keyboard takes the field away and drops
-/// the typed number; the shortcuts then take the keyboard, so Space plays (#207). Slint drops
-/// the focus with the field, and without the fallback no control would get keys.
+/// A preset clicked while the Bitrate field has the keyboard takes the field away; the shortcuts
+/// then have the keyboard, so Space plays (#207). Slint drops the focus with the field, and no
+/// control would get keys. The same with no click, where only the fallback gives it back (#361).
 #[test]
 fn a_preset_taking_the_bitrate_away_gives_the_keyboard_to_the_shortcuts() {
     let (app, keys) = window();
     let calls = custom_bitrate_sample(&app);
     let x = app.global::<ExportState>();
-    for (preset, row) in [("High", 2), ("Smaller", 0)] {
+    for (preset, row, clicked) in [("High", 2, true), ("Smaller", 0, true), ("High", 2, false)] {
         if x.get_quality() != 3 {
             click_on(&app, "Custom", AccessibleRole::RadioButton);
         }
         type_bitrate(&app, "35");
         calls.borrow_mut().picked.clear();
-        click_on(&app, preset, AccessibleRole::RadioButton);
+        if clicked {
+            click_on(&app, preset, AccessibleRole::RadioButton);
+        } else {
+            x.invoke_quality_changed(row);
+            settle(&app);
+        }
         assert_eq!(calls.borrow().picked, [row], "{preset}");
         assert_eq!(x.get_quality(), row, "{preset}");
         assert!(
@@ -6028,10 +6050,11 @@ fn a_click_counts_when_the_value_it_reports_moves_the_control() {
     let (app, _keys) = window();
     let photo = keyed_photo_sample(&app, 0.3);
     let flip = || controls_named(&app, "Flip horizontally", AccessibleRole::Button).remove(0);
-    let before = flip().absolute_position().y;
-    click_on(&app, "Flip horizontally", AccessibleRole::Button);
+    // The pointer stays where it is, which `mock_single_click` does not do.
+    let at = middle(&flip());
+    drag(&app, at, at);
     assert_eq!(photo.borrow().asked, ["X 30", "flip"]);
-    let moved = flip().absolute_position().y - before;
+    let moved = middle(&flip()).y - at.y;
     assert!(moved > flip().size().height / 2.0, "{moved}");
 }
 
