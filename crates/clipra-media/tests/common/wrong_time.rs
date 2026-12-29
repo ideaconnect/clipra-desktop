@@ -1,8 +1,9 @@
 //! Copies of `tests/media/bursts-gap.mkv` with one wrong time, or another length (#333). Its
 //! audio clusters start at [`CLUSTER_MS`]. Copies with a wrong time of a picture (#355) are made
 //! of it and of `tests/media/frame-numbers.mts`, and those with a wrong time inside the file's
-//! length (#376) of it and of `tests/media/frame-numbers.mkv`, whose clusters start at every half
-//! second.
+//! length (#376) of it, of `tests/media/frame-numbers.mkv`, whose clusters start at every half
+//! second, and of `tests/media/frame-numbers-between.mkv`, whose clusters can start and end between
+//! two B-frames.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

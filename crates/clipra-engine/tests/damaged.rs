@@ -330,15 +330,20 @@ fn clip_of(path: &Path, reverse: bool) -> RenderTimeline {
     timeline
 }
 
-/// Clusters that are late inside the file's length, in `frame-numbers.mkv` (#376): every picture
-/// is the one due, by the number in it. A wrong one would have the right time.
+/// Clusters that are late inside the file's length (#376): every picture is the one due, by the
+/// number in it. A wrong one would have the right time.
 #[test]
 fn the_picture_due_shows_around_a_stretch_late_inside_the_file() {
     let Some(gpu) = gpu() else { return };
-    let numbers = workspace().join("tests/media/frame-numbers.mkv");
-    // From 1 to 2 s, a key frame and all that need it, and the second half of that.
-    let cases: [&[(u16, u16)]; 2] = [&[(1_000, 32_768), (1_500, 32_768)], &[(1_500, 4_096)]];
-    for (n, late) in cases.into_iter().enumerate() {
+    let cases: [(&str, &[(u16, u16)]); 3] = [
+        // From 1 to 2 s, a key frame and all that need it, and the second half of that.
+        ("frame-numbers.mkv", &[(1_000, 32_768), (1_500, 32_768)]),
+        ("frame-numbers.mkv", &[(1_500, 4_096)]),
+        // From between two B-frames to between two others.
+        ("frame-numbers-between.mkv", &[(400, 32_768)]),
+    ];
+    for (n, (numbers, late)) in cases.into_iter().enumerate() {
+        let numbers = workspace().join("tests/media").join(numbers);
         let path = file(
             &format!("late-numbers-{n}.mkv"),
             late_inside(&numbers, late),

@@ -234,6 +234,22 @@ fn a_stretch_late_inside_the_file_is_in_place_in_the_proxy() {
     }
 }
 
+/// Also where it begins and ends between two B-frames (#376).
+#[test]
+fn a_stretch_late_between_b_frames_is_in_place_in_the_proxy() {
+    let numbers = media("frame-numbers-between.mkv");
+    let source = written(late_inside(&numbers, &[(400, 32_768)]));
+    let proxies = small_proxy("between", &numbers).zip(small_proxy("late-between", &source));
+    std::fs::remove_file(source).ok();
+    let Some((whole, late)) = proxies else {
+        return;
+    };
+    assert_eq!(times_in(&whole).len(), 180);
+    assert_eq!(times_in(&late), times_in(&whole));
+    std::fs::remove_file(whole).ok();
+    std::fs::remove_file(late).ok();
+}
+
 /// Asserts that a copy of `bursts-gap.mkv` of `bytes` gets a proxy as long as the whole one's,
 /// with its pictures and its sound in place. Nothing where no proxy can be made.
 fn assert_whole_proxy(name: &str, bytes: Vec<u8>) {

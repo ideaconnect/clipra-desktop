@@ -202,6 +202,35 @@ fn a_stretch_of_pictures_late_inside_the_file_is_in_place() {
     }
 }
 
+/// A program ends a cluster where it is full, also between two B-frames. A picture that shows after
+/// them is then in the cluster before, so the times jump ahead by less than the stretch is late and
+/// go back by more (#376). In a file ten times slower those are up to 0.7 s.
+#[test]
+fn a_stretch_that_begins_or_ends_between_b_frames_is_in_place() {
+    let between = repository("tests/media/frame-numbers-between.mkv");
+    let whole = times_us(&good());
+    let late = |start_ms, late_ms| late_inside(&between, &[(start_ms, late_ms)]);
+    // The first begins and ends between two, the second only begins there.
+    for start_ms in [400, 1_050] {
+        for late_ms in [512, 4_096, 32_768] {
+            let name = format!("late-between-{start_ms}-{late_ms}.mkv");
+            assert_in_place(&copy(&name, late(start_ms, late_ms)), &whole);
+        }
+
+        let slow = ten_times_slower(late(start_ms, 512));
+        let times = times_us(&copy(&format!("late-between-slow-{start_ms}.mkv"), slow));
+        assert_eq!(times.len(), whole.len());
+        for (n, (time, whole)) in times.iter().zip(&whole).enumerate() {
+            // The first late one follows the one before it, which shows for 16 ms.
+            let early_us = whole * 10 - time;
+            assert!(
+                (-10_000..170_000).contains(&early_us),
+                "slow, {start_ms} ms: picture {n} is {early_us} us early"
+            );
+        }
+    }
+}
+
 /// One picture every 8 s, with B-frames: where the times at which they show go back, those at
 /// which they are decoded don't, and every pause is one (#376).
 #[test]
