@@ -528,6 +528,26 @@ fn transcribe(agent: &Agent, clips: &[&str]) {
         .unwrap();
 }
 
+/// #374: `replace_media` keeps the transcript with the clip's own media and takes it away with
+/// another file.
+#[test]
+fn replace_media_takes_the_old_medias_transcript_away() {
+    let agent = Agent::new("replace-transcript");
+    let (clip, media) = opened_clip(&agent);
+    transcribe(&agent, &[&clip]);
+
+    agent.ok("replace_media", json!({"clip_id": clip, "media_id": media}));
+    assert_eq!(agent.project().transcripts.len(), 1);
+
+    agent.ok(
+        "replace_media",
+        json!({"clip_id": clip, "path": golden("quadrants.mp4")}),
+    );
+    assert!(agent.project().transcripts.is_empty());
+    let refused = agent.refused("edit_by_text", json!({"fillers": true}));
+    assert!(refused.contains("Nothing is transcribed yet"), "{refused}");
+}
+
 /// #313: the words of a clip on a locked layer can be read, but not cut.
 #[test]
 fn edit_by_text_refuses_speech_on_a_locked_layer() {

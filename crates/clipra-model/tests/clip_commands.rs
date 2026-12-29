@@ -1238,6 +1238,104 @@ fn replace_media_keeps_the_place_and_fits_the_length() {
     assert_eq!(4 * SEC, clip(&photo, "sunset").duration_us);
 }
 
+/// [`captioned`] with a transcript for each of its two videos.
+fn transcribed() -> Project {
+    let mut project = captioned();
+    for id in ["talk", "tram"] {
+        project.transcripts.push(Arc::new(Transcript::new(
+            id,
+            "en",
+            vec![Word::new("Hi", 0, 500_000)],
+        )));
+    }
+    project.media.extend([
+        asset("sea", "content://sea", MediaKind::Video, 30 * SEC),
+        MediaAsset::new("stamp", "content://3", MediaKind::Photo),
+    ]);
+    project
+}
+
+fn transcripts_of(project: &Project) -> Vec<&str> {
+    project
+        .transcripts
+        .iter()
+        .map(|t| t.clip_id.as_str())
+        .collect()
+}
+
+/// #374: the words are the old media's, so Edit by text must not cut the new one by them.
+#[test]
+fn replacing_the_media_takes_the_clips_transcript_away() {
+    for media in ["sea", "stamp"] {
+        let edited = apply_and_check_inverse_on(ReplaceMedia::new("talk", media), transcribed());
+        assert_eq!(vec!["tram"], transcripts_of(&edited), "{media}");
+        let sources: Vec<String> = TextCuts::sources(&edited)
+            .into_iter()
+            .map(|s| s.clip.id.clone())
+            .collect();
+        assert_eq!(vec!["tram"], sources, "{media}");
+        // The captions made from the old media stay.
+        assert_eq!(clip(&transcribed(), "c1"), clip(&edited, "c1"), "{media}");
+    }
+}
+
+/// #374: the words are timed on the media, so they still fit another stretch of it.
+#[test]
+fn replacing_the_media_with_itself_keeps_the_transcript() {
+    let mut project = transcribed();
+    let later = Clip {
+        source: Some(MediaRef::new("talk", SEC, 9 * SEC)),
+        ..talk_clip(10 * SEC, 0, 8 * SEC)
+    };
+    project = project.replace_clip(&later);
+    let edited = apply_and_check_inverse_on(ReplaceMedia::new("talk", "talk"), project);
+    assert_eq!(
+        Some(MediaRef::new("talk", 0, 8 * SEC)),
+        clip(&edited, "talk").source
+    );
+    assert_eq!(vec!["talk", "tram"], transcripts_of(&edited));
+}
+
+/// #374: a loudness measurement is of one file and one stretch of it.
+#[test]
+fn a_loudness_measurement_goes_with_the_stretch_it_was_taken_on() {
+    let normalized = |clip: Clip| Clip {
+        audio: AudioSettings {
+            loudness_target: Some(-14),
+            measured_lufs: Some(-30.0),
+            true_peak_db: Some(-9.0),
+            ..AudioSettings::default()
+        },
+        ..clip
+    };
+    let measured = sunset_as(normalized);
+    for (media, project) in [
+        ("tram", measured.clone()),
+        ("stamp", measured.clone()),
+        // Another part of the same video: the clip played it from 1 s, now from its start.
+        ("sunset", measured),
+    ] {
+        let edited = apply_and_check_inverse_on(ReplaceMedia::new("sunset", media), project);
+        let audio = &clip(&edited, "sunset").audio;
+        assert_eq!(Some(-14), audio.loudness_target, "{media}");
+        assert_eq!(None, audio.measured_lufs, "{media}");
+        assert_eq!(None, audio.true_peak_db, "{media}");
+        assert_eq!(0.0, audio.normalize_db(), "{media}");
+    }
+
+    // The part it plays already: nothing changes, so there is nothing to undo.
+    let from_the_start = sunset_as(|c| Clip {
+        source: Some(MediaRef::new("sunset", 0, 4 * SEC)),
+        ..normalized(c)
+    });
+    let mut history = EditHistory::new(from_the_start.clone());
+    let same = history
+        .apply(ReplaceMedia::new("sunset", "sunset"))
+        .unwrap();
+    assert_eq!(from_the_start, *same);
+    assert!(!history.can_undo());
+}
+
 #[test]
 fn a_rejected_edit_changes_nothing_and_is_not_recorded() {
     let mut history = EditHistory::new(SetLayerLocked::new("L1", true).apply(&project()).unwrap());

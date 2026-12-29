@@ -820,7 +820,9 @@ impl EditCommand for ExtractAudio {
 }
 
 /// Swaps a clip's media for `media_id`, keeping its place and length; a shorter video or sound
-/// shortens the clip to fit.
+/// shortens the clip to fit. With other media the clip's transcript goes (the captions made from
+/// it stay), and with another file or stretch its measured loudness goes; the loudness target
+/// stays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplaceMedia {
     pub clip_id: String,
@@ -853,18 +855,26 @@ impl EditCommand for ReplaceMedia {
         } else {
             clip.duration_us.min(asset.duration_us)
         };
+        let source = Some(MediaRef::new(
+            self.media_id.clone(),
+            0,
+            if asset.kind == MediaKind::Photo {
+                0
+            } else {
+                length
+            },
+        ));
+        // A loudness measurement is of one file and one stretch of it.
+        let mut audio = clip.audio.clone();
+        if source != clip.source {
+            audio.measured_lufs = None;
+            audio.true_peak_db = None;
+        }
         let replaced = Clip {
             r#type,
             duration_us: length,
-            source: Some(MediaRef::new(
-                self.media_id.clone(),
-                0,
-                if asset.kind == MediaKind::Photo {
-                    0
-                } else {
-                    length
-                },
-            )),
+            source,
+            audio,
             speed: Speed::default(),
             // It plays the new media from its start: no longer a still (#143).
             frozen_from: None,
@@ -872,7 +882,12 @@ impl EditCommand for ReplaceMedia {
             stabilize: clip.stabilize.filter(|_| r#type == ClipType::Video),
             ..clip.clone()
         };
-        Ok(project.clone().replace_clip(&replaced))
+        let mut edited = project.clone().replace_clip(&replaced);
+        // The words are timed on the media, so they stay only with that media.
+        if clip.source.as_ref().map(|s| &s.media_id) != Some(&self.media_id) {
+            edited.transcripts.retain(|t| t.clip_id != self.clip_id);
+        }
+        Ok(edited)
     }
 }
 
