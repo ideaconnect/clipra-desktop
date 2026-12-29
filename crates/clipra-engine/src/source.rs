@@ -494,8 +494,16 @@ fn decode_loop(
         if !eof {
             match demuxer.read()? {
                 Some(p) if p.stream_index() == stream => {
-                    let leaves_out = shared.0.lock().unwrap().leaves_out;
-                    decoder.skip_before(&p, target.filter(|_| leaves_out));
+                    // By the newest jump's time, as below, and read under one lock with whether
+                    // any is left out. A jump back and one to a later time can both have come since
+                    // the last command was read: left out for its target, the frame due would be
+                    // missing (#364).
+                    let before = {
+                        let s = shared.0.lock().unwrap();
+                        (target.is_some() && s.leaves_out)
+                            .then(|| file_time(playback, s.heading_us))
+                    };
+                    decoder.skip_before(&p, before);
                     decoder.send(Some(&p))?
                 }
                 Some(_) => continue,
