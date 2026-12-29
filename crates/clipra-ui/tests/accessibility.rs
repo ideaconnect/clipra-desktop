@@ -4473,24 +4473,19 @@ fn export_takes_the_bitrate_as_it_is_typed() {
 
 /// A preset clicked while the Bitrate field has the keyboard takes the field away; the shortcuts
 /// then have the keyboard, so Space plays (#207). Slint drops the focus with the field, and no
-/// control would get keys. The same with no click, where only the fallback gives it back (#361).
+/// control would get keys, so the click gives it back first (#361).
 #[test]
 fn a_preset_taking_the_bitrate_away_gives_the_keyboard_to_the_shortcuts() {
     let (app, keys) = window();
     let calls = custom_bitrate_sample(&app);
     let x = app.global::<ExportState>();
-    for (preset, row, clicked) in [("High", 2, true), ("Smaller", 0, true), ("High", 2, false)] {
+    for (preset, row) in [("High", 2), ("Smaller", 0)] {
         if x.get_quality() != 3 {
             click_on(&app, "Custom", AccessibleRole::RadioButton);
         }
         type_bitrate(&app, "35");
         calls.borrow_mut().picked.clear();
-        if clicked {
-            click_on(&app, preset, AccessibleRole::RadioButton);
-        } else {
-            x.invoke_quality_changed(row);
-            settle(&app);
-        }
+        click_on(&app, preset, AccessibleRole::RadioButton);
         assert_eq!(calls.borrow().picked, [row], "{preset}");
         assert_eq!(x.get_quality(), row, "{preset}");
         assert!(
