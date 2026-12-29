@@ -24,6 +24,9 @@ clipra-model.workspace = true
 clipra-media.workspace = true
 clipra-ml.workspace = true
 clipra-platform.workspace = true
+# Slint's internals, pinned to its release: what has the keyboard and which popups are open
+# (`app::keep_keyboard`), which Slint has no public call for.
+i-slint-core.workspace = true
 image.workspace = true
 log.workspace = true
 jiff.workspace = true
@@ -34,5 +37,4 @@ slint-build.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 i-slint-backend-testing.workspace = true
-i-slint-core.workspace = true
 png = "0.18"

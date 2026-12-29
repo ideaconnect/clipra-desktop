@@ -19,6 +19,7 @@ use clipra_engine::{FrameImporter, ImportError};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 use clipra_platform::AppDirs;
+use i_slint_core::window::{WindowInner, WindowKind};
 use slint::ComponentHandle;
 
 use crate::editor::EditorVm;
@@ -148,6 +149,26 @@ pub(crate) fn run_waiting() {
 pub(crate) fn leave_after_event(f: impl FnOnce(&Rc<Ui>) + 'static) {
     with_ui(|ui| ui.window.invoke_focus_shortcuts());
     after_event(f);
+}
+
+/// Gives the shortcuts the keyboard when nothing has it, before each key (`file_drop::bind`):
+/// Slint drops the focus with a control that goes, such as a panel closed from inside or from
+/// outside, and keys would then reach nothing. An open popup keeps the keys, also once the
+/// entry that had them is gone; a tooltip takes none.
+pub fn keep_keyboard(window: &AppWindow) {
+    let inner = WindowInner::from_pub(window.window());
+    // A control a change has taken away stays until the next frame, or until the key's own
+    // handling, which drops it first: drop it now, so a key that comes before the frame finds
+    // the shortcuts.
+    inner.ensure_tree_instantiated();
+    let taken = inner.focus_item.borrow().upgrade().is_some()
+        || inner
+            .active_popups()
+            .iter()
+            .any(|p| !matches!(p.window_kind, WindowKind::ToolTip));
+    if !taken {
+        window.invoke_focus_shortcuts();
+    }
 }
 
 /// Why the editor didn't open a project.

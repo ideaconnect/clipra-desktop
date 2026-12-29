@@ -23,10 +23,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use clipra_model::export::ExportSettings;
+use clipra_ui::app::keep_keyboard;
 use clipra_ui::*;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 use i_slint_core::accessibility::{AccessibleStringProperty, nearest_accessible_item};
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{WindowInner, WindowKind};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
@@ -2690,6 +2691,201 @@ fn none_in_the_text_inspector_leaves_a_chip_its_keyboard() {
     click_nth(&app, "None", AccessibleRole::RadioButton, 0);
     assert_eq!(app.global::<LibraryState>().get_text().enter, 0);
     assert_eq!(focused_label(&app), "Typewriter");
+}
+
+/// `press` as the app's window takes a key: `keep_keyboard` before the press and before the
+/// release (`file_drop::bind`).
+fn press_in_app(app: &AppWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    keep_keyboard(app);
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    keep_keyboard(app);
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+    settle(app);
+}
+
+/// The next Space, as the app takes it, reaches the shortcuts.
+fn assert_space_plays(app: &AppWindow, keys: &RefCell<Vec<String>>, step: &str) {
+    keys.borrow_mut().clear();
+    press_in_app(app, " ");
+    assert_eq!(*keys.borrow(), [" "], "{step}: {:?}", focus(app));
+    assert!(
+        focus(app).is_some_and(|f| f.is_shortcuts()),
+        "{step}: {:?}",
+        focus(app)
+    );
+}
+
+/// Tab until the control named `label` with `role` has the keyboard.
+fn tab_to_named(app: &AppWindow, label: &str, role: AccessibleRole) {
+    tab_to(app, |app| controls_named(app, label, role).remove(0));
+}
+
+/// A control that goes while it has the keyboard takes the keyboard with it. `keep_keyboard`
+/// gives it to the shortcuts before the next key, whatever took the control away (#380).
+#[test]
+fn the_shortcuts_take_the_keyboard_of_a_control_that_goes() {
+    let (app, keys) = window();
+    editor_sample(&app);
+    let stabilize = app.global::<StabilizeState>();
+    let mask = app.global::<MaskState>();
+    let cutout = app.global::<CutoutState>();
+    let weak = app.as_weak();
+    stabilize.on_done(move || weak.unwrap().global::<StabilizeState>().set_shown(false));
+    let weak = app.as_weak();
+    mask.on_done(move || weak.unwrap().global::<MaskState>().set_open(false));
+    let weak = app.as_weak();
+    cutout.on_done(move || weak.unwrap().global::<CutoutState>().set_open(false));
+
+    // Done with Enter in each panel, which goes inside the callback.
+    stabilize.set_shown(true);
+    settle(&app);
+    tab_to_named(&app, "Done", AccessibleRole::Button);
+    press_in_app(&app, Key::Return);
+    assert!(!stabilize.get_shown());
+    assert_space_plays(&app, &keys, "Stabilize, Done");
+    mask.set_open(true);
+    settle(&app);
+    tab_to_named(&app, "Done", AccessibleRole::Button);
+    press_in_app(&app, Key::Return);
+    assert!(!mask.get_open());
+    assert_space_plays(&app, &keys, "Mask, Done");
+    cutout.set_open(true);
+    settle(&app);
+    tab_to_named(&app, "Done", AccessibleRole::Button);
+    press_in_app(&app, Key::Return);
+    assert!(!cutout.get_open());
+    assert_space_plays(&app, &keys, "Cutout, Done");
+
+    // Stabilize closed from outside, as when an agent deletes the clip: with a frame drawn
+    // before the next key, and with the key coming first.
+    stabilize.set_on(true);
+    for drawn in [true, false] {
+        stabilize.set_shown(true);
+        settle(&app);
+        tab_to_named(&app, "Strength", AccessibleRole::Slider);
+        stabilize.set_shown(false);
+        if drawn {
+            settle(&app);
+            assert_eq!(focus(&app), None, "Strength took the keyboard with it");
+        }
+        assert_space_plays(&app, &keys, &format!("closed from outside, drawn: {drawn}"));
+    }
+
+    // Cancel goes when the analysis ends.
+    stabilize.set_shown(true);
+    stabilize.set_analysis(StabilizeAnalysis::Working);
+    settle(&app);
+    tab_to_named(&app, "Cancel", AccessibleRole::Button);
+    stabilize.set_analysis(StabilizeAnalysis::Ready);
+    settle(&app);
+    assert_eq!(focus(&app), None, "Cancel took the keyboard with it");
+    assert_space_plays(&app, &keys, "the analysis ended");
+    stabilize.set_shown(false);
+    settle(&app);
+
+    // Mask opens in the inspector's place while Opacity has the keyboard.
+    tab_to_named(&app, "Opacity", AccessibleRole::Slider);
+    mask.set_open(true);
+    settle(&app);
+    assert_eq!(focus(&app), None, "Opacity took the keyboard with it");
+    assert_space_plays(&app, &keys, "Mask opened over Opacity");
+    mask.set_open(false);
+
+    // A library inspector: Remove transition, and the cut's inspector goes.
+    let library = app.global::<LibraryState>();
+    library.set_cut(CutView {
+        has_transition: true,
+        ..Default::default()
+    });
+    library.set_inspector(LibraryInspector::Transition);
+    let weak = app.as_weak();
+    library.on_remove_transition(move || {
+        weak.unwrap()
+            .global::<LibraryState>()
+            .set_inspector(LibraryInspector::None);
+    });
+    settle(&app);
+    tab_to_named(&app, "Remove transition", AccessibleRole::Button);
+    press_in_app(&app, Key::Return);
+    assert_eq!(library.get_inspector(), LibraryInspector::None);
+    assert_space_plays(&app, &keys, "Remove transition");
+
+    // A captions panel: Edit by text takes the Captions panels away.
+    app.global::<EditorState>().set_tool(EditorTool::Captions);
+    let captions = app.global::<CaptionsState>();
+    let weak = app.as_weak();
+    captions.on_open_edit_by_text(move || {
+        weak.unwrap()
+            .global::<CaptionsState>()
+            .set_edit_by_text(true);
+    });
+    settle(&app);
+    tab_to_named(&app, "Edit by text", AccessibleRole::Button);
+    press_in_app(&app, Key::Return);
+    assert!(captions.get_edit_by_text());
+    assert_space_plays(&app, &keys, "Edit by text");
+}
+
+/// `keep_keyboard` takes nothing from a control that stays, or from an open dropdown, also
+/// once its focused entry is gone. A tooltip is a popup too, but takes no key (#380).
+#[test]
+fn a_control_and_an_open_dropdown_keep_their_keyboard() {
+    let (app, keys) = window();
+    editor_sample(&app);
+
+    // Split, outside the panel, keeps the keyboard while Stabilize opens and closes.
+    let stabilize = app.global::<StabilizeState>();
+    tab_to_named(&app, "Split", AccessibleRole::Button);
+    for shown in [true, false] {
+        stabilize.set_shown(shown);
+        settle(&app);
+        keep_keyboard(&app);
+        assert_eq!(focused_label(&app), "Split", "Stabilize shown: {shown}");
+    }
+    keys.borrow_mut().clear();
+    press_in_app(&app, " ");
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+
+    // An open dropdown keeps the keys, and Esc closes it after its entries were built again.
+    tab_to_named(&app, "Blend", AccessibleRole::Combobox);
+    press_in_app(&app, Key::Return);
+    assert_eq!(focused_label(&app), "Normal");
+    press_in_app(&app, Key::Tab);
+    assert_eq!(focused_label(&app), "Multiply");
+    app.global::<InspectorState>()
+        .set_blends(strings(&["Normal", "Multiply", "Screen", "Overlay"]));
+    settle(&app);
+    assert_eq!(focus(&app), None, "the focused entry was built again");
+    press_in_app(&app, Key::Escape);
+    assert_eq!(focused_label(&app), "Blend");
+    assert!(keys.borrow().is_empty(), "{:?}", keys.borrow());
+
+    // A panel closed while a tooltip shows.
+    app.global::<MaskState>().set_open(true);
+    settle(&app);
+    tab_to_named(&app, "Done", AccessibleRole::Button);
+    let close = controls_named(&app, "Close project", AccessibleRole::Button).remove(0);
+    let (at, size) = (close.absolute_position(), close.size());
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0),
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+    settle(&app);
+    let tooltip_shows = || {
+        WindowInner::from_pub(app.window())
+            .active_popups()
+            .iter()
+            .any(|p| matches!(p.window_kind, WindowKind::ToolTip))
+    };
+    assert!(tooltip_shows(), "no tooltip");
+    app.global::<MaskState>().set_open(false);
+    settle(&app);
+    assert!(tooltip_shows(), "the tooltip went with the panel");
+    assert_space_plays(&app, &keys, "a tooltip shows");
 }
 
 /// With several clips selected, the tabbed inspector and the Text inspector each say how many,
