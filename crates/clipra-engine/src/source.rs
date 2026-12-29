@@ -77,7 +77,8 @@ pub(crate) struct Shared {
     /// Bumped by each seek; frames decoded for an older seek are dropped.
     pub(crate) generation: u64,
     /// The time last asked for, by opening or a seek (media time). The decoder is on its way to
-    /// it until its frame is settled.
+    /// it until no better frame comes for it ([`Self::is_final`]): at the file's end none is ever
+    /// settled.
     heading_us: i64,
     /// Whether the decoder leaves out the frames on its way that no other refers to. Not from a
     /// jump back before it was there until the next one to a later time ([`VideoSource::seek`]).
@@ -271,7 +272,7 @@ impl VideoSource {
         let mut s = lock.lock().unwrap();
         let forwards = self.playback == Playback::Forwards;
         // Back before the last jump was there.
-        let turns_back = forwards && time_us < s.heading_us && !s.settled(s.heading_us);
+        let turns_back = forwards && time_us < s.heading_us && !s.is_final(s.heading_us);
         let forward = forwards
             && !(turns_back && s.leaves_out)
             && s.error.is_none()

@@ -137,12 +137,35 @@ fn a_jump_back_within_the_picture_showing_keeps_it() {
     }
 }
 
+/// So does one from a later time of the file's last picture, though no later one comes to show that
+/// the jump there arrived (#364).
+#[test]
+fn a_jump_back_within_the_files_last_picture_keeps_it() {
+    let Some(gpu) = gpu() else { return };
+    // Three pictures a second for a minute.
+    let source = VideoSource::open(
+        media("frame-numbers-slow.mp4"),
+        59_950_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(59_950_000, Duration::from_secs(30)));
+    let decoded = source.decoded_frames();
+    for time_us in [59_900_000, 59_800_000, 59_700_000] {
+        source.seek(time_us);
+        let shown = source.frame_at(time_us).and_then(|f| f.pts_us);
+        assert_eq!(shown, Some(59_666_667), "at {time_us} us");
+    }
+    assert_eq!(source.decoded_frames(), decoded);
+}
+
 /// A scan back jumps again before the last jump is there. Only the first one goes back to the key
 /// frame: the next ones keep the picture showing and decode on, or none would get there (#364).
 #[test]
 fn a_scan_back_decodes_on() {
     let Some(gpu) = gpu() else { return };
-    // Past the file's end, so it is not there whatever is decoded by the next jump.
     let source = VideoSource::open(
         common::media("frame-numbers.mp4"),
         10_000_000,
@@ -151,10 +174,13 @@ fn a_scan_back_decodes_on() {
         gpu.importer.clone(),
     )
     .unwrap();
-    // All of them are times of picture 24, so each can decode on from any picture before it.
-    source.seek(414_000);
-    assert!(source.wait_ready(Duration::from_secs(30)));
-    for time_us in [411_000, 408_000, 405_000, 402_000] {
+    // All of them are times of picture 24, so each can decode on from any picture before it. The
+    // second one goes back to the key frame too when the file had ended before the first.
+    for time_us in [414_000, 411_000] {
+        source.seek(time_us);
+        assert!(source.wait_ready(Duration::from_secs(30)));
+    }
+    for time_us in [408_000, 405_000, 402_000] {
         source.seek(time_us);
         assert!(source.frame_at(time_us).is_some(), "at {time_us} us");
     }
@@ -162,7 +188,8 @@ fn a_scan_back_decodes_on() {
     let shown = source.frame_at(402_000).and_then(|f| f.pts_us);
     assert_eq!(shown, Some(400_000));
 
-    // None was left out from the first one on. A jump to a later time leaves them out again.
+    // None was left out since the first jump that came too early. One to a later time leaves them
+    // out again.
     decoded_once_ahead(&source);
     source.seek(1_958_000);
     // Counted from here: under load the decoder can still have been at work for the last jump.
@@ -282,6 +309,30 @@ fn a_jump_leaves_out_pictures_that_no_other_needs() {
     assert_eq!(shown, Some(950_000));
     // 61 with every picture decoded.
     let decoded = decoded_once_ahead(&source);
+    assert!(decoded <= 57, "decoded {decoded}");
+}
+
+/// A jump back from the file's end leaves out as many: the jump there has arrived, though no later
+/// picture shows it (#364).
+#[test]
+fn a_jump_back_from_the_files_end_leaves_out_pictures() {
+    let Some(gpu) = gpu() else { return };
+    let source = VideoSource::open(
+        common::media("frame-numbers.mp4"),
+        2_995_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
+    let before = source.decoded_frames();
+    source.seek(958_000);
+    assert!(source.wait_for(958_000, Duration::from_secs(30)));
+    let shown = source.frame_at(958_000).and_then(|f| f.pts_us);
+    assert_eq!(shown, Some(950_000));
+    // 61 with every picture decoded.
+    let decoded = decoded_once_ahead(&source) - before;
     assert!(decoded <= 57, "decoded {decoded}");
 }
 
