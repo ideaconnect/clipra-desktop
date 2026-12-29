@@ -540,6 +540,7 @@ fn captioned() -> Project {
         media: vec![
             MediaAsset {
                 duration_us: 30 * SEC,
+                has_audio: true,
                 ..MediaAsset::new("talk", "content://4", MediaKind::Video)
             },
             MediaAsset {

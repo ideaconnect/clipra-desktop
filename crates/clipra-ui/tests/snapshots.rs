@@ -384,6 +384,7 @@ fn editor_sample(app: &AppWindow) {
     inspector_sample(app);
 
     e.set_clip_tools_enabled(true);
+    e.set_can_detach_audio(true);
     e.set_linked(true);
     e.set_snap(true);
     e.set_ripple(true);
@@ -651,6 +652,7 @@ fn inspector_sample(app: &AppWindow) {
         duck_depth_text: "-12 dB".into(),
         duck_detail: "Other clips drop 12 dB while it speaks".into(),
         beats_detail: "Marks the beat; cuts snap to it".into(),
+        detach_shown: true,
         can_detach: true,
         ..Default::default()
     });

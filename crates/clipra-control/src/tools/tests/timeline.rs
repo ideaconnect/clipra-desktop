@@ -292,6 +292,54 @@ fn freeze_frame_holds_a_frame_and_pushes_the_rest_later() {
 }
 
 #[test]
+fn detach_audio_says_why_it_is_refused() {
+    let agent = Agent::new("detach-refused");
+    // `frame-numbers.mp4` has no sound track, `bursts-gap.mp4` has one.
+    let (silent, _) = opened_clip(&agent);
+    let imported = agent.ok(
+        "import_media",
+        json!({"paths": [test_file("media", "bursts-gap.mp4")]}),
+    );
+    let video = imported["imported"][0]["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let why = |id: &str| agent.refused("detach_audio", json!({"clip_id": id}));
+    let says = |id: &str, words: &str| {
+        let answer = why(id);
+        assert!(answer.contains(words), "{words:?} not in {answer:?}");
+    };
+
+    says(&silent, "its video has no sound");
+
+    let start_us = agent.project().find_clip(&video).unwrap().1.start_us;
+    agent.ok(
+        "freeze_frame",
+        json!({"clip_id": video, "at_us": start_us + 1_000_000}),
+    );
+    let project = agent.project();
+    let still = project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .find(|c| c.speed.rate == 0.0)
+        .expect("the frozen frame")
+        .id
+        .clone();
+    says(&still, "it holds a frame");
+
+    agent.ok("detach_audio", json!({"clip_id": video}));
+    says(&video, "it is at volume 0");
+    says(&video, "update_clip's audio.volume");
+
+    let sound = agent.project().linked_partners(&video)[0].clone();
+    says(&sound, "takes a video clip");
+    says(&sound, "is of type audio");
+
+    says("nope", "there is no clip with that id");
+}
+
+#[test]
 fn link_clips_and_unlink_clip() {
     let agent = Agent::new("links");
     let (clip, _media) = opened_clip(&agent);

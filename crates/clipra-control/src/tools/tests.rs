@@ -894,7 +894,7 @@ fn delete_clips_takes_a_video_and_its_detached_sound_together() {
     let agent = Agent::new("delete-clips-linked");
     let created = agent.ok(
         "create_project",
-        json!({"name": "Frames", "files": [golden("frame-numbers.mp4")]}),
+        json!({"name": "Bursts", "files": [test_file("media", "bursts-gap.mp4")]}),
     );
     let video = created["imported"][0]["clip_id"]
         .as_str()
@@ -920,7 +920,14 @@ fn delete_clips_takes_a_video_and_its_detached_sound_together() {
 #[test]
 fn split_clip_without_an_id_takes_a_video_and_its_detached_sound_together() {
     let agent = Agent::new("split-clip-linked");
-    let (video, _) = opened_clip(&agent);
+    let created = agent.ok(
+        "create_project",
+        json!({"name": "Bursts", "files": [test_file("media", "bursts-gap.mp4")]}),
+    );
+    let video = created["imported"][0]["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     agent.ok("detach_audio", json!({"clip_id": video.clone()}));
     let sound = agent.project().linked_partners(&video)[0].clone();
 

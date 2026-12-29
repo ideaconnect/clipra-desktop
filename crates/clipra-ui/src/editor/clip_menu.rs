@@ -29,7 +29,8 @@ pub(super) fn clip_tools(project: &Project, clip: &Clip) -> Vec<ClipMenu> {
     // in the inspector's place (`refresh_library`), without them.
     let clip_tab = tabs.contains(&InspectorTab::Clip)
         && !matches!(clip.r#type, ClipType::Text | ClipType::TextCard);
-    // The Stabilize panel, `FreezeFrame` and `ExtractAudio` take videos only.
+    // The Stabilize panel and `FreezeFrame` take videos only; `ExtractAudio` a video with a sound
+    // to take.
     let video = clip.r#type == ClipType::Video;
     let tools = [
         (ClipMenu::Split, true),
@@ -47,7 +48,7 @@ pub(super) fn clip_tools(project: &Project, clip: &Clip) -> Vec<ClipMenu> {
         (ClipMenu::Freeze, video),
         // The Speed tab's switch.
         (ClipMenu::Reverse, speed),
-        (ClipMenu::DetachAudio, video && clip.source.is_some()),
+        (ClipMenu::DetachAudio, project.can_detach_audio(clip)),
         (ClipMenu::Replace, replaceable(clip)),
     ];
     tools
@@ -286,10 +287,30 @@ mod tests {
         );
         let silent = tools(ClipType::Video, Some("silent"));
         assert!(!silent.contains(&Audio), "{silent:?}");
+        // No Audio tab, and no sound to detach.
         assert_eq!(
             silent.len(),
-            tools(ClipType::Video, Some("sound")).len() - 1
+            tools(ClipType::Video, Some("sound")).len() - 2
         );
+    }
+
+    /// Detach audio needs a sound to take (#349): none in a video without a sound track, one at
+    /// volume 0, as after Detach audio, or a frozen frame. The last two keep Audio and Freeze.
+    #[test]
+    fn detach_audio_needs_a_sound_to_take() {
+        let silent = tools(ClipType::Video, Some("silent"));
+        assert!(!silent.contains(&DetachAudio), "{silent:?}");
+
+        let mut quiet = clip(ClipType::Video, Some("sound"));
+        quiet.audio.volume = 0.0;
+        let mut frozen = clip(ClipType::Video, Some("sound"));
+        frozen.speed.rate = 0.0;
+        for clip in [quiet, frozen] {
+            let tools = clip_tools(&project(), &clip);
+            assert!(!tools.contains(&DetachAudio), "{tools:?}");
+            assert!(tools.contains(&Audio), "{tools:?}");
+            assert!(tools.contains(&Freeze), "{tools:?}");
+        }
     }
 
     /// A still has no speed, sound or motion: no Speed, Audio, Stabilize, Freeze, Reverse or
