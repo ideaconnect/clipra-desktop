@@ -195,6 +195,66 @@ fn a_split_caption_starts_at_its_word_and_stays_linked() {
     assert!(SplitCaption::new("c2", 4).apply(&project()).is_err());
 }
 
+// Not in the mobile tests (#338).
+#[test]
+fn a_split_captions_animation_goes_on_in_both_parts() {
+    fn keyframes<T>(value: impl Fn(f32) -> T) -> Vec<Keyframe<T>> {
+        // None on the word the caption is split at, which starts at 5 s.
+        [
+            (0, Easing::EaseInOut, 0.1),
+            (2 * SEC, Easing::EaseInOut, 0.3),
+            (6 * SEC, Easing::Linear, 0.9),
+            (8 * SEC, Easing::Linear, 0.5),
+        ]
+        .into_iter()
+        .map(|(time, easing, v)| Keyframe::with_easing(time, value(v), easing))
+        .collect()
+    }
+    let oval = Mask {
+        shape: MaskShape::Oval,
+        ..Mask::default()
+    };
+    let old = Clip {
+        transform: Keyframed::with_keyframes(
+            Transform::default(),
+            keyframes(|x| Transform {
+                x,
+                ..Transform::default()
+            }),
+        ),
+        opacity: Keyframed::with_keyframes(1.0, keyframes(|x| x)),
+        mask: Some(oval.clone()),
+        mask_keyframes: keyframes(|x| Mask { x, ..oval.clone() }),
+        ..project().find_clip("c1").unwrap().1.clone()
+    };
+    let animated = project().replace_clip(&old);
+    let split = apply_and_check_inverse(SplitCaption::new("c1", 5).ids(ids(&["c1b"])), &animated);
+    for (id, from) in [("c1", 0), ("c1b", 5 * SEC)] {
+        let part = split.find_clip(id).unwrap().1;
+        for time in (0..=part.duration_us).step_by(100_000) {
+            assert_eq!(
+                old.transform_at(from + time),
+                part.transform_at(time),
+                "{id} at {time}"
+            );
+            assert_eq!(
+                old.opacity_at(from + time),
+                part.opacity_at(time),
+                "{id} at {time}"
+            );
+            assert_eq!(
+                old.mask_at(from + time),
+                part.mask_at(time),
+                "{id} at {time}"
+            );
+        }
+    }
+    assert_eq!(
+        animated,
+        apply_and_check_inverse(MergeCaptions::new("c1"), &split)
+    );
+}
+
 #[test]
 fn merging_joins_the_next_caption_with_its_times() {
     let merged = apply_and_check_inverse(MergeCaptions::new("c1"), &project());

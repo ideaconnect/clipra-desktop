@@ -1143,8 +1143,9 @@ impl EditCommand for SetSpeed {
 ///    [`Reason::LayerLocked`]. So do, with every clip in its new place, an overlap
 ///    ([`Reason::Overlap`]) and a start before 0 ([`Reason::OutOfRange`]).
 /// 8. The keyframes of a changed clip (transform, opacity and mask) go where it plays their
-///    pictures now (#312, `with_keyframes_retimed`). On a ramp the values between two keyframes
-///    far apart are only near the old ones.
+///    pictures now (#312, `with_keyframes_retimed`), and a caption's own go with its words
+///    (#338, `retimed`). On a ramp the values between two keyframes far apart are only near the
+///    old ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetSpeeds {
     /// The clips' ids with their new speeds.
@@ -1698,10 +1699,11 @@ fn captions_said_in<'a>(
     said_in
 }
 
-/// `caption` with every word where the clip it is `said_in` plays the media it played under it
-/// (#148). `said_in` and `picture` are a clip before and after the change; `picture` is the one that
-/// a sound is in sync with, before ([`in_sync_throughout`]) and after ([`Stretch::with`]), or
-/// `said_in` once more.
+/// `caption` with every word and keyframe where the clip it is `said_in` plays the media it
+/// played under it (#148, #338). `said_in` and `picture` are a clip before and after the change;
+/// `picture` is the one that a sound is in sync with, before ([`in_sync_throughout`]) and after
+/// ([`Stretch::with`]), or `said_in` once more. Where the clip keeps its speed and length, the
+/// caption only moves as far as the clip does.
 ///
 /// A caption made before a J or L cut can be longer than its trimmed sound. What is outside the sound
 /// goes with the picture: that one still plays it, at a speed the sound's own end doesn't tell on a
@@ -1716,6 +1718,10 @@ fn retimed(caption: &Clip, said_in: (&Clip, &Clip), picture: (&Clip, &Clip)) -> 
         } else {
             said_in
         };
+        // Rounding alone would move words and keyframes, as an undo step.
+        if after.speed == before.speed && after.duration_us == before.duration_us {
+            return at_us + after.start_us - before.start_us;
+        }
         let to_us = before
             .media_time_at(at_us - before.start_us)
             .and_then(|media| after.timeline_at(media))
@@ -1751,12 +1757,15 @@ fn retimed(caption: &Clip, said_in: (&Clip, &Clip), picture: (&Clip, &Clip)) -> 
             ..spec.clone()
         }
     });
+    // A caption has no speed of its own: the clip it is said in tells which way round it plays.
+    let turned = said_in.0.speed.reverse != said_in.1.speed.reverse;
     Clip {
         start_us: start,
         duration_us: (a.max(b) - start).max(1),
         caption: spec,
         ..caption.clone()
     }
+    .with_keyframe_times(|time| moved(caption.start_us + time) - start, turned)
 }
 
 /// Animates a clip (#33): in, out and loop for pictures, in and out for text. `None`, or an

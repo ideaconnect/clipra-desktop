@@ -1,7 +1,8 @@
 //! The mobile `RetimedKeyframesTest` (#312, the phone's #514): a new speed or Reverse keeps every
-//! keyframe on the picture it was set for. The last test is not in the mobile ones.
+//! keyframe on the picture it was set for. The tests from two followed clips that touch to the end
+//! are not in the mobile ones: the last ones are for a linked caption's own keyframes (#338).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use clipra_model::*;
@@ -220,15 +221,11 @@ fn a_followed_mask_stays_on_the_face_in_both_parts_of_a_split() {
     }
 }
 
-#[test]
-fn reversed_the_animation_runs_backwards_and_reversed_again_it_is_as_it_was() {
+/// Asserts that the animation of `new` is that of `old` run backwards.
+fn assert_runs_backwards(old: &Clip, new: &Clip) {
     let near = |a: f32, b: f32| (a - b).abs() <= 1e-5;
-    let project = animated();
-    let old = clip(&project, "c");
-    let reversed = at_speed(&project, "c", constant(1.0, true));
-    let new = clip(&reversed, "c");
-    for time in (0..=SPAN).step_by(50_000) {
-        let mirrored = SPAN - time;
+    for time in (0..=old.duration_us).step_by(50_000) {
+        let mirrored = old.duration_us - time;
         assert!(
             near(old.transform_at(mirrored).x, new.transform_at(time).x),
             "transform at {time}"
@@ -245,21 +242,29 @@ fn reversed_the_animation_runs_backwards_and_reversed_again_it_is_as_it_was() {
             "mask at {time}"
         );
     }
+}
+
+#[test]
+fn reversed_the_animation_runs_backwards_and_reversed_again_it_is_as_it_was() {
+    let project = animated();
+    let reversed = at_speed(&project, "c", constant(1.0, true));
+    assert_runs_backwards(clip(&project, "c"), clip(&reversed, "c"));
     assert_eq!(project, at_speed(&reversed, "c", Speed::default()));
+}
+
+/// `keyframes` at half their times.
+fn halved<T: Clone>(keyframes: &[Keyframe<T>]) -> Vec<Keyframe<T>> {
+    keyframes
+        .iter()
+        .map(|k| Keyframe {
+            time_us: k.time_us / 2,
+            ..k.clone()
+        })
+        .collect()
 }
 
 #[test]
 fn from_one_reversed_speed_to_another_the_keyframes_are_not_turned_again() {
-    fn halved<T: Clone>(keyframes: &[Keyframe<T>]) -> Vec<Keyframe<T>> {
-        keyframes
-            .iter()
-            .map(|k| Keyframe {
-                time_us: k.time_us / 2,
-                ..k.clone()
-            })
-            .collect()
-    }
-
     let reversed = at_speed(&animated(), "c", constant(1.0, true));
     let old = clip(&reversed, "c");
     let faster = at_speed(&reversed, "c", constant(2.0, true));
@@ -361,5 +366,264 @@ fn followed_masks_stay_on_their_faces_when_clips_change_speed_together() {
             assert_mask_on_face(&format!("{message}, c"), clip(&edited, "c"));
             assert_mask_on_face(&format!("{message}, d"), clip(&edited, "d"));
         }
+    }
+}
+
+// Not in the mobile tests: the keyframes of a linked caption (#338). The phone's gap is
+// ideaconnect/clipra#520.
+
+// Into the video, so that the caption's start moves by another amount than the video's.
+const CAPTION_START: i64 = START + 2 * SEC;
+const CAPTION_US: i64 = 4 * SEC;
+// Around the second word, which starts at 1 s, and none on it.
+const CAPTION_KEYS: [i64; 4] = [0, SEC / 2, 5 * SEC / 2, CAPTION_US];
+
+/// [`four_keyframes`] at `times`.
+fn keyframes_at<T>(times: [i64; 4], value: impl Fn(f32) -> T) -> Vec<Keyframe<T>> {
+    four_keyframes(value)
+        .into_iter()
+        .zip(times)
+        .map(|(k, time_us)| Keyframe { time_us, ..k })
+        .collect()
+}
+
+/// `project` with a caption "t" of four words, linked to its clip `video_id`, with keyframes of
+/// all three properties at `times`.
+fn captioned(
+    project: &Project,
+    video_id: &str,
+    start_us: i64,
+    duration_us: i64,
+    times: [i64; 4],
+) -> Project {
+    let words = (0..4)
+        .map(|i| {
+            let at = i * duration_us / 4;
+            Word::new(format!("w{i}"), at, at + duration_us / 5)
+        })
+        .collect();
+    let caption = Clip {
+        caption: Some(CaptionSpec::new(words)),
+        transform: Keyframed::with_keyframes(
+            Transform::default(),
+            keyframes_at(times, |x| Transform {
+                x,
+                ..Transform::default()
+            }),
+        ),
+        opacity: Keyframed::with_keyframes(1.0, keyframes_at(times, |x| x)),
+        mask: Some(oval()),
+        mask_keyframes: keyframes_at(times, |x| Mask { x, ..oval() }),
+        ..Clip::new("t", ClipType::Caption, start_us, duration_us)
+    };
+    let mut captioned = project.clone();
+    captioned.layers.push(Layer {
+        clips: vec![Arc::new(caption)],
+        ..Layer::new("captions")
+    });
+    captioned.links.push(Arc::new(LinkGroup {
+        id: "captioned".into(),
+        clip_ids: vec![video_id.into(), "t".into()],
+    }));
+    captioned
+}
+
+fn captioned_video() -> Project {
+    captioned(&project(), "c", CAPTION_START, CAPTION_US, CAPTION_KEYS)
+}
+
+/// The keyframes of the clip `id`, per property: each one's value, which tells it apart, and its
+/// time on the timeline.
+fn moments(project: &Project, id: &str) -> [Vec<(f32, i64)>; 3] {
+    let clip = clip(project, id);
+    let at = |time_us: i64| clip.start_us + time_us;
+    [
+        (clip.transform.keyframes.iter())
+            .map(|k| (k.value.x, at(k.time_us)))
+            .collect(),
+        (clip.opacity.keyframes.iter())
+            .map(|k| (k.value, at(k.time_us)))
+            .collect(),
+        (clip.mask_keyframes.iter())
+            .map(|k| (k.value.x, at(k.time_us)))
+            .collect(),
+    ]
+}
+
+/// Asserts that every keyframe of the caption `caption_id` is, in `after`, on the moment of the
+/// clip `video_id` it was on in `before`, to 5 us.
+fn assert_on_their_moments(
+    message: &str,
+    before: &Project,
+    after: &Project,
+    video_id: &str,
+    caption_id: &str,
+) {
+    let (old, new) = (clip(before, video_id), clip(after, video_id));
+    let pairs = moments(before, caption_id)
+        .into_iter()
+        .zip(moments(after, caption_id));
+    for (were, are) in pairs {
+        assert_eq!(were.len(), are.len(), "{message}");
+        assert!(
+            are.is_sorted_by_key(|&(_, at_us)| at_us),
+            "{message}: {are:?}"
+        );
+        for (value, at_us) in were {
+            let media_us = old.media_time_at(at_us - old.start_us).unwrap();
+            let moment = new.timeline_at(media_us).unwrap();
+            let &(_, found) = are.iter().find(|(v, _)| *v == value).unwrap();
+            assert!(
+                (found - moment).abs() <= 5,
+                "{message}: {value} is at {found}, its moment at {moment}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_captions_keyframes_stay_on_their_moments() {
+    let project = captioned_video();
+    for speed in speeds() {
+        let mut history = EditHistory::new(project.clone());
+        let edited = history.apply(SetSpeed::new("c", speed.clone())).unwrap();
+        assert_on_their_moments(&format!("{speed:?}"), &project, &edited, "c", "t");
+        let caption = clip(&edited, "t");
+        let times = caption.keyframe_times();
+        assert!(
+            times.iter().all(|t| (0..=caption.duration_us).contains(t)),
+            "{speed:?}: {times:?} in {}",
+            caption.duration_us
+        );
+        assert_eq!(project, *history.undo(), "{speed:?}");
+    }
+}
+
+#[test]
+fn at_twice_the_speed_a_captions_keyframes_come_twice_as_soon() {
+    let project = captioned_video();
+    let fast = at_speed(&project, "c", constant(2.0, false));
+    let (old, new) = (clip(&project, "t"), clip(&fast, "t"));
+    assert_eq!(halved(&old.transform.keyframes), new.transform.keyframes);
+    assert_eq!(halved(&old.opacity.keyframes), new.opacity.keyframes);
+    assert_eq!(halved(&old.mask_keyframes), new.mask_keyframes);
+    assert_eq!(project, at_speed(&fast, "c", Speed::default()));
+}
+
+#[test]
+fn reversed_a_captions_animation_runs_backwards_and_reversed_again_it_is_as_it_was() {
+    let project = captioned_video();
+    let reversed = at_speed(&project, "c", constant(1.0, true));
+    assert_runs_backwards(clip(&project, "t"), clip(&reversed, "t"));
+    assert_eq!(project, at_speed(&reversed, "c", Speed::default()));
+}
+
+#[test]
+fn from_one_reversed_speed_to_another_a_captions_animation_is_not_turned_again() {
+    let reversed = at_speed(&captioned_video(), "c", constant(1.0, true));
+    let faster = at_speed(&reversed, "c", constant(2.0, true));
+    let (old, new) = (clip(&reversed, "t"), clip(&faster, "t"));
+    assert_eq!(halved(&old.transform.keyframes), new.transform.keyframes);
+    assert_eq!(halved(&old.opacity.keyframes), new.opacity.keyframes);
+    assert_eq!(halved(&old.mask_keyframes), new.mask_keyframes);
+}
+
+#[test]
+fn the_right_part_of_a_split_caption_keeps_the_keyframes_outside_it() {
+    // The Split tool cuts the caption at its second word, and the video with it.
+    let ids = Mutex::new(VecDeque::from(["right-t", "right-c", "right"]));
+    let split = SplitClip::new("t", CAPTION_START + SEC)
+        .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
+        .apply(&captioned_video())
+        .unwrap();
+    assert!(clip(&split, "right-t").transform.keyframes[1].time_us < 0);
+    for speed in speeds() {
+        let changed = at_speed(&split, "right-c", speed.clone());
+        let message = format!("{speed:?}");
+        assert_on_their_moments(&message, &split, &changed, "right-c", "right-t");
+        let back = at_speed(&changed, "right-c", Speed::default());
+        let message = format!("back from {speed:?}");
+        assert_on_their_moments(&message, &split, &back, "right-c", "right-t");
+    }
+}
+
+#[test]
+fn the_speed_the_clip_has_already_leaves_its_caption_alone() {
+    // Odd times, and put in after the speed, so they are not rounded to it already.
+    let odd = |project: &Project| {
+        captioned(
+            project,
+            "c",
+            START + 123_457,
+            1_999_999,
+            [1, 333_333, 1_234_567, 1_999_997],
+        )
+    };
+    let mut all = speeds();
+    all.extend([constant(0.25, false), ramp("bullet", false)]);
+    for speed in all {
+        let alone = odd(&at_speed(&project(), "c", speed.clone()));
+        let mut history = EditHistory::new(alone);
+        history.apply(SetSpeed::new("c", speed.clone())).unwrap();
+        assert!(!history.can_undo(), "{speed:?}");
+
+        // A detached sound cut shorter than its picture: after a ramp it has a part of it.
+        let ids = Mutex::new(VecDeque::from(["s", "sounds", "detached"]));
+        let extracted = ExtractAudio::new("c")
+            .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
+            .apply(&project())
+            .unwrap();
+        let fast = at_speed(&extracted, "c", speed.clone());
+        let end_us = clip(&fast, "s").end_us();
+        let cut = TrimClip::new("s", Edge::End, end_us - 345_679)
+            .apply(&fast)
+            .unwrap();
+        let mut history = EditHistory::new(odd(&cut));
+        history
+            .apply(SetSpeeds::new(vec![
+                ("c".to_string(), speed.clone()),
+                ("s".to_string(), speed.clone()),
+            ]))
+            .unwrap();
+        assert!(!history.can_undo(), "{speed:?} with a sound");
+    }
+}
+
+#[test]
+fn a_caption_that_moves_at_the_same_speed_keeps_its_animation() {
+    let two = project_with(vec![
+        video("c", START, 4 * SEC, IN_POINT),
+        video("d", START + 4 * SEC, 6 * SEC, IN_POINT + 4 * SEC),
+    ]);
+    let project = captioned(&two, "d", START + 5 * SEC, CAPTION_US, CAPTION_KEYS);
+    let edited = SetSpeeds::new(vec![
+        ("c".to_string(), constant(2.0, false)),
+        ("d".to_string(), Speed::default()),
+    ])
+    .apply(&project)
+    .unwrap();
+    let old = clip(&project, "t");
+    let moved = Clip {
+        start_us: old.start_us - 2 * SEC,
+        ..old.clone()
+    };
+    assert_eq!(&moved, clip(&edited, "t"));
+}
+
+#[test]
+fn a_translations_keyframes_move_as_the_originals_do() {
+    let ids = Mutex::new(VecDeque::from(["t-pl", "polish"]));
+    let texts = HashMap::from([("t".to_string(), "raz dwa trzy cztery".to_string())]);
+    let translated = TranslateCaptions::new("pl", texts)
+        .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
+        .apply(&captioned_video())
+        .unwrap();
+    for speed in speeds() {
+        let edited = at_speed(&translated, "c", speed.clone());
+        assert_on_their_moments(&format!("{speed:?}"), &translated, &edited, "c", "t-pl");
+        let (original, copy) = (clip(&edited, "t"), clip(&edited, "t-pl"));
+        assert_eq!(original.transform, copy.transform, "{speed:?}");
+        assert_eq!(original.opacity, copy.opacity, "{speed:?}");
+        assert_eq!(original.mask_keyframes, copy.mask_keyframes, "{speed:?}");
     }
 }
