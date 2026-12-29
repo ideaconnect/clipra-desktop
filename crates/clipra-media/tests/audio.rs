@@ -210,3 +210,39 @@ fn without_a_length_every_time_is_taken_as_it_is() {
     std::fs::remove_file(late).ok();
     std::fs::remove_file(file).ok();
 }
+
+/// A file can give every packet the time 0. Its sound goes on all the same, counted in frames
+/// (#334).
+#[test]
+fn a_sound_whose_times_stand_still_goes_on() {
+    let mut frames = 0;
+    for chunk in chunks(open("bursts-still.mov")) {
+        let counted_us = frames as i64 * 1_000_000 / i64::from(SAMPLE_RATE);
+        assert!(
+            (chunk.pts_us - counted_us).abs() <= 1,
+            "{} us after {frames} frames",
+            chunk.pts_us
+        );
+        frames += chunk.frames();
+    }
+    // 1.6 s, less what the resampler still holds at the end.
+    assert!((76_700..=76_800).contains(&frames), "{frames} frames");
+}
+
+/// A flush forgets the last time too (#334): what a seek lands on a second time is at its time
+/// again, and does not count as standing still.
+#[test]
+fn a_flush_forgets_the_last_time() {
+    let (mut demuxer, stream) = open("speech-english-16k.wav");
+    let mut decoder = AudioDecoder::new(&demuxer, stream).unwrap();
+    let mut time_us = || {
+        demuxer.seek(stream, 1_500_000).unwrap();
+        decoder.flush();
+        let packet = demuxer.read().unwrap().unwrap();
+        decoder.send(Some(&packet)).unwrap();
+        decoder.receive().unwrap().unwrap().pts_us
+    };
+    let (once, again) = (time_us(), time_us());
+    assert!(once > 1_000_000, "{once} us");
+    assert_eq!(again, once);
+}

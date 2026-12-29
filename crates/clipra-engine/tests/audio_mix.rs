@@ -18,7 +18,7 @@ mod bursts;
 #[path = "../../clipra-media/tests/common/wrong_time.rs"]
 mod wrong_time;
 
-use bursts::{GAP_MS, assert_bursts, starts_ms};
+use bursts::{GAP_MS, STILL_MS, assert_bursts, starts_ms};
 use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_packet, late_stretch, said_length, written};
 
 const SEC: i64 = 1_000_000;
@@ -367,6 +367,15 @@ fn a_clip_is_in_step_after_a_gap_in_its_sound() {
         let heard = heard(&clip, &file, 0, 480);
         assert_bursts(&format!("the mixer from {in_us}"), &heard, &want);
     }
+}
+
+/// A file whose packets all have the time 0 is heard from its start (#334).
+#[test]
+fn a_clip_of_a_sound_whose_times_stand_still_is_heard() {
+    let file = tone().with_file_name("bursts-still.mov");
+    let clip = clip_at(Speed::default(), 0, 1_400_000);
+    let want = STILL_MS.map(|at| 1_000.0 + at);
+    assert_bursts("the mixer", &heard(&clip, &file, 0, 480), &want);
 }
 
 /// Sound that starts later than its file's picture is heard later as well: 0.3 s in this one.

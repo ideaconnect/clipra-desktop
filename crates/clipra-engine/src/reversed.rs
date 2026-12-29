@@ -767,7 +767,7 @@ fn write_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound_reader::bursts::{GAP_MS, assert_bursts};
+    use crate::sound_reader::bursts::{GAP_MS, STILL_MS, assert_bursts};
     use crate::sound_reader::tests::{assert_same_end, media, speech};
     use crate::sound_reader::wrong_time::{LATE_CLUSTERS, late_stretch, written};
 
@@ -800,6 +800,13 @@ mod tests {
             assert_bursts(&format!("reversed, cluster {cluster}"), &heard, &GAP_MS);
             std::fs::remove_file(file).ok();
         }
+    }
+
+    /// A file whose packets all have the time 0 is reversed from its start (#334).
+    #[test]
+    fn a_sound_whose_times_stand_still_is_reversed() {
+        let heard = turned_back(&media("bursts-still.mov"), 1_400_000);
+        assert_bursts("reversed", &heard, &STILL_MS);
     }
 
     #[test]
