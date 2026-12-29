@@ -125,13 +125,17 @@ pub fn post(f: impl FnOnce(&Rc<Ui>) + Send + 'static) {
 /// posted, so Delete pressed right after a click would still delete the clip selected before.
 /// A timer of no length is no way either: several of them can run in another order than they
 /// were started.
+///
+/// A drag needs one thing more: Slint keeps a pointer move back and hands it over inside the
+/// window's next event, where what the move leaves to do waits until that event is handled too.
+/// So a shortcut runs it first itself (`on_key_pressed` in `run`).
 pub(crate) fn after_event(f: impl FnOnce(&Rc<Ui>) + 'static) {
     WAITING.with(|w| w.borrow_mut().push_back(Box::new(f)));
     post(|_| run_waiting());
 }
 
 /// Runs what waits for the last event to be handled (`after_event`), in order: before each event
-/// of the window (`file_drop::bind`), and once there is none.
+/// of the window (`file_drop::bind`), before a shortcut, and once there is no event.
 pub(crate) fn run_waiting() {
     while let Some(f) = WAITING.with(|w| w.borrow_mut().pop_front()) {
         with_ui(f);
@@ -413,6 +417,10 @@ pub fn run(ctx: AppContext, start: Start) -> Result<(), slint::PlatformError> {
     crate::panes::bind(&ui);
     crate::file_drop::bind(&ui);
     window.on_key_pressed(|text, control, shift, alt| {
+        // A pointer move that Slint kept back comes inside the key's own event, after the window's
+        // handler ran what waited: without this, Split pressed while the ruler is dragged cuts at
+        // the playhead of an earlier move (#335).
+        run_waiting();
         let mut handled = false;
         with_ui(|ui| {
             handled = crate::settings_vm::key(ui, &text, control, alt);
