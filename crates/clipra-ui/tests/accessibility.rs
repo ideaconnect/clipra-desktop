@@ -6113,3 +6113,94 @@ fn a_typed_value_leaves_a_keyframes_marker_its_keyframe() {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     }
 }
+
+/// A sound of the Audio tab: its volume in dB, and the one Mute last took from it.
+struct Sound {
+    db: f32,
+    before_mute: f32,
+}
+
+impl Sound {
+    /// The volume Mute gives.
+    const MUTED: f32 = f32::NEG_INFINITY;
+
+    /// Whether the button reads Mute: by what is heard, typed or muted.
+    fn heard(&self) -> bool {
+        self.db > -60.0
+    }
+
+    /// Fills the tab with it.
+    fn show(&self, app: &AppWindow) {
+        let i = app.global::<InspectorState>();
+        i.set_revision(i.get_revision() + 1);
+        i.set_audio(AudioTabView {
+            volume_text: format!("{} dB", self.db).into(),
+            muted: !self.heard(),
+            ..Default::default()
+        });
+    }
+}
+
+/// Mute and Unmute with a volume typed and not entered (#361): the clip ends as the button said.
+/// The volume counts first, and it can mute or unmute the clip by itself: the button, which goes
+/// by what is heard, must not turn that round.
+#[test]
+fn a_typed_volume_does_not_turn_mute_round() {
+    let muted = Sound::MUTED;
+    // The volume it has, the one typed, the button, and what it ends with: its volume, and the one
+    // the next Unmute goes back to.
+    for (db, typed, button, ends) in [
+        (muted, "-6", "Unmute clip", (-6.0, 0.0)),
+        (0.0, "-100", "Mute clip", (-100.0, 0.0)),
+        (0.0, "-6", "Mute clip", (muted, -6.0)),
+        (muted, "", "Unmute clip", (0.0, 0.0)),
+        (0.0, "", "Mute clip", (muted, 0.0)),
+    ] {
+        for click in [Click::Pointer, Click::ScreenReader] {
+            // A thread of its own: `window` works once per thread.
+            std::thread::spawn(move || {
+                let case = format!("{db} dB, {typed:?} typed, {button}, {click:?}");
+                let (app, keys) = window();
+                editor_sample(&app);
+                let i = app.global::<InspectorState>();
+                i.set_tab(InspectorTab::Audio);
+                let sound = Rc::new(RefCell::new(Sound {
+                    db,
+                    before_mute: 0.0,
+                }));
+                sound.borrow().show(&app);
+                settle(&app);
+                let (weak, held) = (app.as_weak(), sound.clone());
+                i.on_slider_typed(move |_, text| {
+                    held.borrow_mut().db = text.parse().unwrap();
+                    held.borrow().show(&weak.unwrap());
+                });
+                let (weak, held) = (app.as_weak(), sound.clone());
+                i.on_mute_toggled(move || {
+                    let mut sound = held.borrow_mut();
+                    if sound.heard() {
+                        sound.before_mute = std::mem::replace(&mut sound.db, Sound::MUTED);
+                    } else {
+                        sound.db = sound.before_mute;
+                    }
+                    sound.show(&weak.unwrap());
+                });
+
+                if !typed.is_empty() {
+                    type_into(&app, "Volume", 0, typed);
+                }
+                let control = &controls_named(&app, button, AccessibleRole::Button)[0];
+                match click {
+                    Click::Pointer => control.mock_single_click(PointerEventButton::Left),
+                    Click::ScreenReader => control.invoke_accessible_default_action(),
+                }
+                settle(&app);
+                let sound = sound.borrow();
+                assert_eq!((sound.db, sound.before_mute), ends, "{case}");
+                assert_shortcuts(&app, &keys, &case);
+            })
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+    }
+}
