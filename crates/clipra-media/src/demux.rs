@@ -95,6 +95,12 @@ impl Packet {
         unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_KEY as i32 != 0 }
     }
 
+    /// Whether what comes of the packet is not to be shown, as of those before the start of an
+    /// MP4's edit list: FFmpeg decodes it and drops the picture.
+    pub(crate) fn is_discarded(&self) -> bool {
+        unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_DISCARD as i32 != 0 }
+    }
+
     /// The presentation time, in the stream's time base (`AV_NOPTS_VALUE` when not known).
     pub(crate) fn pts(&self) -> i64 {
         unsafe { (*self.ptr).pts }
