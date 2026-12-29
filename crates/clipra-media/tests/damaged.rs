@@ -208,7 +208,8 @@ fn a_stretch_of_pictures_late_inside_the_file_is_in_place() {
 #[test]
 fn a_stretch_that_begins_or_ends_between_b_frames_is_in_place() {
     let between = repository("tests/media/frame-numbers-between.mkv");
-    let whole = times_us(&good());
+    assert_in_place(&between, &times_us(&good()));
+    let whole = times_us(&between);
     let late = |start_ms, late_ms| late_inside(&between, &[(start_ms, late_ms)]);
     // The first begins and ends between two, the second only begins there.
     for start_ms in [400, 1_050] {
