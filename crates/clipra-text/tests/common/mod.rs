@@ -210,7 +210,6 @@ pub fn upload(gpu: &Gpu, image: &Image) -> wgpu::Texture {
 /// Frame-sized pictures drawn over each other by the compositor, L1 first, over black, read
 /// back as 8-bit RGBA (the mobile `Offscreen.render` of a timeline of full-frame clips).
 pub fn composite(gpu: &Gpu, width: u32, height: u32, pictures: &[&wgpu::Texture]) -> Image {
-    let device = gpu.device();
     let views: Vec<wgpu::TextureView> = pictures
         .iter()
         .map(|t| t.create_view(&Default::default()))
@@ -238,6 +237,12 @@ pub fn composite(gpu: &Gpu, width: u32, height: u32, pictures: &[&wgpu::Texture]
         time: 0.5,
         layers,
     };
+    render(gpu, width, height, &frame)
+}
+
+/// Draws `frame` at `width` x `height` and reads it back as 8-bit RGBA.
+pub fn render(gpu: &Gpu, width: u32, height: u32, frame: &Frame<'_>) -> Image {
+    let device = gpu.device();
     let mut compositor = Compositor::new(device, gpu.passes.clone(), width, height);
     let output = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("output"),
@@ -255,7 +260,7 @@ pub fn composite(gpu: &Gpu, width: u32, height: u32, pictures: &[&wgpu::Texture]
     });
     let output_view = output.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
-    compositor.encode(device, &mut encoder, &frame);
+    compositor.encode(device, &mut encoder, frame);
     gpu.copy
         .encode(device, &mut encoder, compositor.output(), &output_view);
     gpu.queue().submit([encoder.finish()]);

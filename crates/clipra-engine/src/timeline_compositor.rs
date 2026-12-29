@@ -397,6 +397,7 @@ impl GpuState {
                     &video.view,
                     Load::TRANSPARENT,
                     as_shot,
+                    false,
                     &Quad::FULL.with_matrix(upright(turn)),
                     1.0,
                     ClipBlend::Replace,

@@ -1,12 +1,13 @@
 // Cutout (#50, #51), the mobile CUTOUT program: the clip's picture (upright) keeps what the
 // person mask (256 x 256 confidences, top row first) says is a person, as `CutoutMath::alpha`
 // works it out line by line; or, keyed, what is far enough from the key's chroma, as
-// `CutoutMath::key_alpha` and `despill` do. Behind: 0 lets the layers under the clip show
-// (straight alpha), 1 puts the blurred background in `blurred_picture` there, 2 the colour.
+// `CutoutMath::key_alpha` and `despill` do. Behind: 0 lets the layers under the clip show, 1
+// puts the blurred background in `blurred_picture` there, 2 the colour. Its picture and what it
+// writes are premultiplied.
 //
 // The blur behind (#238) is a blur of the background alone, so the person's own colours don't
 // spread round their outline: 3 draws the picture weighted by how much of each pixel is not the
-// person (premultiplied: `rgb * w, w` with w = 1 - alpha), the compositor blurs that, and 1
+// person (the premultiplied picture times w = 1 - alpha), the compositor blurs that, and 1
 // divides the blurred colour by the blurred weight.
 
 struct Params {
@@ -31,7 +32,7 @@ const LUMA: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4f {
-    let pic = tex(picture, in.tex);
+    let pic = straight(picture, in.tex);
     var rgb = pic.rgb;
     var a: f32;
     if (params.flags.y == 1) {
@@ -58,9 +59,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
     let behind = params.flags.x;
     if (behind == 3) {
         let w = 1.0 - a;
-        return stored(vec4f(pic.rgb * w, w));
+        return stored(premul(pic) * w);
     } else if (behind == 0) {
-        return stored(vec4f(rgb, pic.a * a));
+        return stored(premul(vec4f(rgb, pic.a * a)));
     } else if (behind == 1) {
         // Where hardly any background is near (a hole in the mask well inside the person), the
         // blurred weight is a few 8-bit levels and dividing by it would show their rounding;
@@ -68,7 +69,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
         let blurred = tex(blurred_picture, in.tex);
         var back = min(blurred.rgb / max(blurred.a, 0.02), vec3f(1.0));
         back = mix(rgb, back, smoothstep(0.02, 0.08, blurred.a));
-        return stored(vec4f(mix(back, rgb, a), pic.a));
+        return stored(premul(vec4f(mix(back, rgb, a), pic.a)));
     }
-    return stored(vec4f(mix(params.color.rgb, rgb, a), pic.a));
+    return stored(premul(vec4f(mix(params.color.rgb, rgb, a), pic.a)));
 }
