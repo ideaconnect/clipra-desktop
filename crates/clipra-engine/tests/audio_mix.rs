@@ -8,10 +8,14 @@ use std::time::Duration;
 
 use clipra_engine::audio_mix::PreviewMixer;
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
+use clipra_engine::render::{MediaResolver, Picture, ProjectRender};
 use clipra_engine::voiceover::Sink;
 use clipra_engine::wav::WavWriter;
 use clipra_model::speed_curve::SpeedCurve;
-use clipra_model::{Clip, ClipType, EditCommand, Layer, MediaRef, Project, SetSpeed, Speed};
+use clipra_model::{
+    Clip, ClipType, EditCommand, ExtractAudio, FreezeFrame, Layer, MediaAsset, MediaKind, MediaRef,
+    Project, SetSpeed, Speed, TextSpec,
+};
 
 #[path = "common/bursts.rs"]
 mod bursts;
@@ -765,5 +769,187 @@ fn a_first_packet_with_a_wrong_time_costs_no_clip_its_sound() {
     for packet in [0, 1] {
         let bytes = late_packet(&file, packet);
         assert_clips_as_whole(&format!("packet {packet}"), bytes, 0.0..0.0);
+    }
+}
+
+/// Gives one sound file for every video and sound asset.
+struct Sound(PathBuf);
+
+impl MediaResolver for Sound {
+    fn source(&self, _asset: &MediaAsset) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn image(&self, _asset: &MediaAsset) -> Option<Picture> {
+        None
+    }
+
+    fn text(&self, _spec: &Arc<TextSpec>, _card: bool, _w: i32, _h: i32) -> Option<Picture> {
+        None
+    }
+}
+
+/// A sound that never repeats, a sweep upwards from 300 Hz, so that a part played from another
+/// place in it differs.
+fn sweep(t: f64) -> f64 {
+    0.3 * (std::f64::consts::TAU * (300.0 + 25.0 * t) * t).sin()
+}
+
+/// `clip` alone on the timeline, its media "m" a video with sound.
+fn project_of(clip: Clip) -> Project {
+    let asset = MediaAsset {
+        has_audio: true,
+        duration_us: MADE_S * SEC,
+        ..MediaAsset::new("m", "file:///video.mp4", MediaKind::Video)
+    };
+    let layer = Layer {
+        clips: vec![Arc::new(clip)],
+        ..Layer::new("L1")
+    };
+    Project {
+        media: vec![asset],
+        layers: vec![layer],
+        ..Project::new("p", "P")
+    }
+}
+
+/// The first 4 s of that video, from the start of the timeline.
+fn video() -> Clip {
+    Clip {
+        source: Some(MediaRef::new("m", 0, 4 * SEC)),
+        ..Clip::new("c", ClipType::Video, 0, 4 * SEC)
+    }
+}
+
+/// `project` with a frame held from 2 to 4 s, in the middle of the video.
+fn frozen(project: &Project) -> Project {
+    FreezeFrame::new("c", 2 * SEC).apply(project).unwrap()
+}
+
+/// `seconds` of `project` from `from_us` with the sound of `file`, as the preview and as the
+/// export mix it.
+fn mixed(
+    project: &Project,
+    file: &Path,
+    from_us: i64,
+    seconds: f32,
+) -> [(&'static str, Vec<f32>); 2] {
+    let timeline = || ProjectRender::timeline(project, &Sound(file.to_path_buf()));
+    let mut export = PreviewMixer::for_export(Arc::new(timeline()), from_us);
+    let blocks = (seconds * 100.0) as usize;
+    [
+        ("preview", mix(timeline(), from_us, seconds)),
+        (
+            "export",
+            (0..blocks).flat_map(|_| export.mix(480)).collect(),
+        ),
+    ]
+}
+
+/// The samples from `from_s` to `to_s` of a mix, both sides.
+fn part(heard: &[f32], from_s: f64, to_s: f64) -> &[f32] {
+    let at = |s: f64| (s * 48_000.0).round() as usize * 2;
+    &heard[at(from_s)..at(to_s)]
+}
+
+/// Whether the sweep is heard at its level. The preview does not wait for its decoder, so look
+/// well after a clip's start.
+fn sounds(heard: &[f32]) -> bool {
+    (rms(heard) - 0.212).abs() < 0.02
+}
+
+fn silent(heard: &[f32]) -> bool {
+    heard.iter().all(|s| *s == 0.0)
+}
+
+/// Asserts that the 6 s of `project`, its video frozen from 2 to 4 s, are silent there and have
+/// their sound before and after. The export's mix goes on after the still with exactly what
+/// `unfrozen` plays from there.
+fn assert_silent_only_in_the_still(project: &Project, unfrozen: &Project, file: &Path) {
+    let still = frozen(project);
+    for (mixer, heard) in mixed(&still, file, 0, 6.0) {
+        assert!(sounds(part(&heard, 1.5, 2.0)), "{mixer}: before the still");
+        assert!(silent(part(&heard, 2.0, 4.0)), "{mixer}: in the still");
+        assert!(sounds(part(&heard, 5.5, 6.0)), "{mixer}: after the still");
+    }
+    let [_, (_, with_still)] = mixed(&still, file, 0, 6.0);
+    let [_, (_, without)] = mixed(unfrozen, file, 0, 4.0);
+    assert!(
+        part(&with_still, 4.0, 6.0) == part(&without, 2.0, 4.0),
+        "export: after the still the video goes on as without it"
+    );
+}
+
+/// A frozen frame plays no sound, and the mixer goes on past it (#385).
+#[test]
+fn a_frozen_frame_of_a_video_with_sound_is_silent() {
+    let file = made("freeze-middle.wav", sweep);
+    let project = project_of(video());
+    assert_silent_only_in_the_still(&project, &project, &file);
+}
+
+/// The same at volume 0, and with the sound detached first: the still is at volume 0 then (#385).
+#[test]
+fn a_frozen_frame_at_volume_0_stops_no_mixer() {
+    let file = made("freeze-volume-0.wav", sweep);
+
+    let mut quiet = video();
+    quiet.audio.volume = 0.0;
+    for (mixer, heard) in mixed(&frozen(&project_of(quiet)), &file, 0, 6.0) {
+        assert_eq!(heard.len(), 6 * 48_000 * 2, "{mixer}");
+        assert!(silent(&heard), "{mixer}");
+    }
+
+    let detached = ExtractAudio::new("c").apply(&project_of(video())).unwrap();
+    assert_silent_only_in_the_still(&detached, &detached, &file);
+}
+
+#[test]
+fn a_mix_that_starts_in_a_frozen_frame_goes_on_to_the_sound_after_it() {
+    let file = made("freeze-start-inside.wav", sweep);
+    let still = frozen(&project_of(video()));
+    for (mixer, heard) in mixed(&still, &file, 3 * SEC, 3.0) {
+        assert!(silent(part(&heard, 0.0, 1.0)), "{mixer}: in the still");
+        assert!(sounds(part(&heard, 2.5, 3.0)), "{mixer}: after the still");
+    }
+}
+
+/// A ramp gives a clip its speeds, so its rate, even 0, holds no frame.
+#[test]
+fn a_clip_on_a_speed_ramp_sounds_whatever_its_rate() {
+    let file = made("freeze-ramp.wav", sweep);
+    for rate in [1.0, 0.0] {
+        let speed = Speed {
+            rate,
+            ..ramp("hero")
+        };
+        let duration_us = SpeedCurve::timeline_duration(&speed, 4 * SEC);
+        let clip = Clip {
+            speed,
+            duration_us,
+            ..video()
+        };
+        for (mixer, heard) in mixed(&project_of(clip), &file, 0, 2.0) {
+            assert!(sounds(part(&heard, 1.0, 2.0)), "{mixer}: rate {rate}");
+        }
+    }
+}
+
+/// Up to 1.1.0, Detach audio on a frozen frame made an audio clip at speed 0, and projects
+/// still have them (#385).
+#[test]
+fn an_audio_clip_at_speed_0_is_silent() {
+    let file = made("freeze-audio-clip.wav", sweep);
+    let clip = Clip {
+        source: Some(MediaRef::new("m", 2 * SEC, 2 * SEC)),
+        speed: Speed {
+            rate: 0.0,
+            ..Speed::default()
+        },
+        ..Clip::new("c", ClipType::Audio, 0, 2 * SEC)
+    };
+    for (mixer, heard) in mixed(&project_of(clip), &file, 0, 2.0) {
+        assert_eq!(heard.len(), 2 * 48_000 * 2, "{mixer}");
+        assert!(silent(&heard), "{mixer}");
     }
 }
