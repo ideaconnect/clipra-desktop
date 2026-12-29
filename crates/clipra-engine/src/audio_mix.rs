@@ -442,8 +442,11 @@ impl PreviewMixer {
 /// cleaned or noise-reduced voice once that is made (#38, #39), else the sound decoded ahead
 /// (#268), else its media's own, each lined up with the media from its start; reversed (#22),
 /// its sound made back to front once that is made, silent until then (the mobile
-/// `soundSource`).
+/// `soundSource`). A clip that holds a frame plays no sound, as in `Project::is_heard`.
 fn sound_of(clip: &RenderClip) -> Option<PathBuf> {
+    if clip.speed.ramp.is_none() && clip.speed.rate <= 0.0 {
+        return None;
+    }
     if clip.speed.reverse {
         return clip.reversed_sound_path.clone();
     }
