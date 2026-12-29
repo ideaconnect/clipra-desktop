@@ -774,10 +774,9 @@ component SettingsPage inherits Rectangle {
                             }
                         }
                         // Custom: the video bitrate, typed. It counts as it is typed (#207), as
-                        // on the phone: a click on Export or 4K takes no keyboard, so a number
-                        // that waited for Enter would not count yet. When another Quality
-                        // takes the field away while it has the keyboard, the shortcuts take it
-                        // back (`bitrate-fallback`, declared above, outside this spaced layout).
+                        // on the phone, and the estimate follows it. When another Quality takes
+                        // the field away while it has the keyboard, the shortcuts take it back
+                        // (`bitrate-fallback`, declared above, outside this spaced layout).
                         if ExportState.quality == 3: NumericField {
                             label: @tr("Bitrate");
                             value: ExportState.custom-mbps;

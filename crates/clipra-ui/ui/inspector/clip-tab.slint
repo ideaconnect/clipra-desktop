@@ -3,7 +3,7 @@
 // the clip's effects.
 
 import { Theme } from "../theme.slint";
-import { FocusStart, Icons, Pressable } from "../components/base.slint";
+import { FocusStart, Icons, KeyboardFocus, Pressable } from "../components/base.slint";
 import { IconButton } from "../components/buttons.slint";
 import { AddChip, Chip, EffectChip } from "../components/chips.slint";
 import { DropdownField, NumericField, SectionLabel } from "../components/controls.slint";
@@ -60,6 +60,9 @@ component KeyframeStrip inherits Rectangle {
         height: 24px;
         accessible-label: @tr("Keyframe");
         accessible-item-selected: mark.current;
+        // The view model asks for the value typed, once it has looked the keyframe up: the value
+        // can add one before it, and the number would then be another's.
+        leaves-value-field: false;
         clicked => {
             InspectorState.keyframe-clicked(i);
         }
@@ -139,8 +142,12 @@ export component ClipTab inherits VerticalLayout {
             icon-color: InspectorState.clip.keyed ? Theme.accent : Theme.text-secondary;
             label: InspectorState.clip.keyed ? @tr("Delete keyframe") : @tr("Add keyframe");
             enabled: InspectorState.clip.can-key;
+            // A value typed between two keyframes adds one here by itself, which this click would
+            // then delete: Add keyframe comes first, and the value goes into the new keyframe.
+            leaves-value-field: InspectorState.clip.keyed;
             clicked => {
                 InspectorState.toggle-keyframe();
+                KeyboardFocus.leave-value-field();
             }
         }
     }

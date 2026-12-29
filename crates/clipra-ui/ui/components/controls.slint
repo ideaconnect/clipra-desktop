@@ -2,7 +2,7 @@
 // field and dropdown, section labels, the search field.
 
 import { Theme } from "../theme.slint";
-import { FocusRing, Icons, Pressable, TextKeys } from "base.slint";
+import { FocusRing, Icons, KeyboardFocus, Pressable, TextKeys } from "base.slint";
 
 // A slider with the accent active track. Arrow keys step, Home and End jump to the ends, and
 // the mouse wheel moves it (spec 3.1).
@@ -105,6 +105,8 @@ export component Slider inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                // A value typed beside it comes first, or it would take the place of this one.
+                KeyboardFocus.leave-value-field();
                 root.set-value(root.value-at(self.mouse-x));
             }
             if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
@@ -215,7 +217,7 @@ export component SectionLabel inherits HorizontalLayout {
 // An inspector number box: label on the left, the value in Geist Mono on the right ("X 0 px").
 // The value is edited in place; `edited` reports the typed text on Enter or when focus leaves,
 // and with `live` also on each edit, so the number counts as it is typed (Export's Bitrate,
-// #207: a click on Export takes no keyboard, so the field would still hold the number then).
+// #207, which the estimate follows).
 export component NumericField inherits Rectangle {
     in property <string> label;
     in property <string> value;
@@ -231,6 +233,8 @@ export component NumericField inherits Rectangle {
     // Text typed and not reported yet. A field left reports no other text: the value can have
     // changed under a field nobody typed in, whose text then is an old value (#335).
     private property <bool> pending;
+    // The keyboard is asked back before a click acts (`KeyboardFocus.leave-value-field`).
+    private property <int> leave-requests: KeyboardFocus.value-field-requests;
     callback edited(text: string);
 
     height: 40px;
@@ -247,6 +251,11 @@ export component NumericField inherits Rectangle {
     changed clip-id => {
         root.pending = false;
         input.text = root.value;
+    }
+    changed leave-requests => {
+        if input.has-focus {
+            KeyboardFocus.to-shortcuts();
+        }
     }
 
     // A click anywhere in the field, its label too, goes to the value.

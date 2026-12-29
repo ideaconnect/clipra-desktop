@@ -44,6 +44,8 @@ import { Disabled, EditorPanes } from "components/base.slint";
 export { EditorPanes }
 // The tokens and a disabled option's reason colour, for the contrast test (tests/contrast.rs).
 export { Theme, Disabled }
+// Its `run-change-handlers` is bound in Rust (`app::bind_keyboard`).
+export { KeyboardFocus }
 
 // The app window (spec 3.1): one window, Home or the editor. Resizable from 1280 × 720; the
 // boards' 1280 × 800 is the reference size.
@@ -79,6 +81,10 @@ export component AppWindow inherits Window {
     private property <int> shortcuts-requests: KeyboardFocus.shortcuts-requests;
     changed shortcuts-requests => {
         keys.focus();
+    }
+    private property <bool> in-text-field: TextInputInterface.text-input-focused;
+    changed in-text-field => {
+        KeyboardFocus.in-text-field = self.in-text-field;
     }
     // Another screen: the control that had the keyboard is gone, so the shortcuts take it.
     changed screen => {
@@ -187,6 +193,12 @@ export component AppWindow inherits Window {
     // Gives the keyboard back to the shortcuts (after a dialog, or a click on the preview).
     public function focus-shortcuts() {
         keys.focus();
+    }
+
+    // Has a value field that has the keyboard report what was typed in it, and gives the
+    // keyboard back to the shortcuts then (`KeyboardFocus.leave-value-field`).
+    public function leave-value-field() {
+        KeyboardFocus.leave-value-field();
     }
 }
 

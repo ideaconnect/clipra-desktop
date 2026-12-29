@@ -3,7 +3,7 @@
 // says how many clips are selected.
 
 import { Theme } from "../theme.slint";
-import { FocusRing, Pressable, TextKeys } from "../components/base.slint";
+import { FocusRing, KeyboardFocus, Pressable, TextKeys } from "../components/base.slint";
 import { Slider, Switch } from "../components/controls.slint";
 import { InspectorState } from "state.slint";
 
@@ -26,6 +26,7 @@ export component ValueField inherits Rectangle {
     // As in `NumericField` (#335): the text typed and not reported yet, and the clip it is for.
     private property <bool> pending;
     private property <string> clip-id: InspectorState.clip-id;
+    private property <int> leave-requests: KeyboardFocus.value-field-requests;
     callback typed(text: string);
 
     border-radius: 6px;
@@ -40,6 +41,11 @@ export component ValueField inherits Rectangle {
     changed clip-id => {
         root.pending = false;
         input.text = root.text;
+    }
+    changed leave-requests => {
+        if input.has-focus {
+            KeyboardFocus.to-shortcuts();
+        }
     }
 
     TextKeys {

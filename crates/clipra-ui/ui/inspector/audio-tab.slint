@@ -4,7 +4,7 @@
 // cleanup, ducking, beat markers, and detach to a free layer.
 
 import { Theme } from "../theme.slint";
-import { Icons } from "../components/base.slint";
+import { Icons, KeyboardFocus } from "../components/base.slint";
 import { IconButton, SecondaryButton } from "../components/buttons.slint";
 import { NumericField } from "../components/controls.slint";
 import { SegmentedControl, TabStrip } from "../components/segmented.slint";
@@ -136,8 +136,15 @@ export component AudioTab inherits VerticalLayout {
             icon-size: 18px;
             label: InspectorState.audio.muted ? @tr("Unmute clip") : @tr("Mute clip");
             checked: InspectorState.audio.muted;
+            // A volume typed can mute or unmute the clip by itself, which this click would then
+            // undo: the button asks for it, and toggles only a clip still as it showed it.
+            leaves-value-field: false;
             clicked => {
-                InspectorState.mute-toggled();
+                let muted = InspectorState.audio.muted;
+                KeyboardFocus.leave-value-field();
+                if InspectorState.audio.muted == muted {
+                    InspectorState.mute-toggled();
+                }
             }
         }
     }
