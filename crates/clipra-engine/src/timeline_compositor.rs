@@ -640,13 +640,14 @@ fn upright(turn: i32) -> Mat4 {
 /// whole and turned by its `irot`, a single picture turned and mirrored by its decoded frame's
 /// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept. The colours are sRGB's
 /// (#383): a JPEG or PNG with an ICC profile is converted by it here, and `read_photo`'s
-/// pictures are converted already.
+/// pictures are converted already. A picture with see-through pixels is made smaller by
+/// [`shrunk_by_alpha`], any other by a triangle filter.
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
     limit: u32,
 ) -> Result<image::RgbaImage, MediaError> {
-    use image::ImageDecoder;
+    use image::{GenericImageView, ImageDecoder};
 
     let decoded = image::ImageReader::open(path)?
         .with_guessed_format()?
@@ -680,11 +681,14 @@ pub(crate) fn decode_photo(
         sample *= 2;
     }
     if sample > 1 {
-        picture = picture.resize_exact(
-            (width / sample).max(1),
-            (height / sample).max(1),
-            image::imageops::FilterType::Triangle,
-        );
+        let (width, height) = ((width / sample).max(1), (height / sample).max(1));
+        let see_through =
+            picture.color().has_alpha() && picture.pixels().any(|(_, _, p)| p[3] < u8::MAX);
+        picture = if see_through {
+            shrunk_by_alpha(&picture.into_rgba8(), width, height).into()
+        } else {
+            picture.resize_exact(width, height, image::imageops::FilterType::Triangle)
+        };
     }
     picture.apply_orientation(orientation);
     let mut picture = picture.into_rgba8();
@@ -693,6 +697,34 @@ pub(crate) fn decode_photo(
         clipra_media::icc_to_srgb(&mut picture, &profile);
     }
     Ok(picture)
+}
+
+/// `picture` made `width` x `height`, each pixel the mean of the block of pixels it stands for,
+/// its colours weighed by their alpha and left straight, so that see-through pixels lend their
+/// neighbours no colour (#382).
+fn shrunk_by_alpha(picture: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    let (from_width, from_height) = picture.dimensions();
+    // The pixels of `from` in a row or column that pixel `i` of `to` stands for.
+    let block = |i: u32, from: u32, to: u32| {
+        let start = |i: u32| (u64::from(i) * u64::from(from) / u64::from(to)) as u32;
+        start(i)..start(i + 1)
+    };
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        let (mut colour, mut alpha, mut pixels) = ([0u64; 3], 0u64, 0u64);
+        for from_y in block(y, from_height, height) {
+            for from_x in block(x, from_width, width) {
+                let pixel = picture.get_pixel(from_x, from_y).0;
+                let a = u64::from(pixel[3]);
+                for (sum, c) in colour.iter_mut().zip(pixel) {
+                    *sum += u64::from(c) * a;
+                }
+                alpha += a;
+                pixels += 1;
+            }
+        }
+        let [r, g, b] = colour.map(|sum| (sum + alpha / 2).checked_div(alpha).unwrap_or(0) as u8);
+        image::Rgba([r, g, b, ((alpha + pixels / 2) / pixels) as u8])
+    })
 }
 
 fn image_error(e: image::ImageError) -> MediaError {
@@ -839,6 +871,57 @@ mod tests {
             let off = mean_difference(&photo, &want);
             assert!(off < most, "{name}: {off}");
         }
+    }
+
+    /// `picture` as a PNG, read as drawing reads it, made no smaller than `max_side`.
+    fn decoded_png(picture: &image::RgbaImage, max_side: u32) -> image::RgbaImage {
+        let name = format!("clipra-photo-{}.png", crate::library::new_id());
+        let path = std::env::temp_dir().join(name);
+        picture.save(&path).unwrap();
+        let decoded = decode_photo(&path, max_side, 16384);
+        std::fs::remove_file(&path).unwrap();
+        decoded.unwrap()
+    }
+
+    /// #382: a photo with see-through pixels that is made smaller takes no colour from them, so
+    /// white letters on transparent black stay white over white. An opaque one is made smaller
+    /// as before.
+    #[test]
+    fn a_see_through_photo_made_smaller_stays_white_over_white() {
+        // Upright, slanted and level strokes, none lined up with the blocks of four pixels.
+        let stroke = |x: u32, y: u32| (x + 2) % 23 < 9 || (x + y) % 31 < 6 || (y + 1) % 29 < 3;
+        let letters = image::RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba(if stroke(x, y) { [255; 4] } else { [0; 4] })
+        });
+        let small = decoded_png(&letters, 64);
+        assert_eq!(small.dimensions(), (64, 64));
+        let mut soft = 0;
+        for (x, y, pixel) in small.enumerate_pixels() {
+            let [r, g, b, a] = pixel.0.map(u32::from);
+            for colour in [r, g, b] {
+                let over_white = (colour * a + 255 * (255 - a) + 127) / 255;
+                assert!(over_white >= 254, "{x}, {y}: {:?}", pixel.0);
+            }
+            // As see-through as its block of 4 x 4 pixels is on average.
+            let block: u32 = (0..16)
+                .map(|i| u32::from(letters.get_pixel(4 * x + i % 4, 4 * y + i / 4)[3]))
+                .sum();
+            assert!(a.abs_diff((block + 8) / 16) <= 1, "{x}, {y}: {a}");
+            soft += u32::from(a > 0 && a < 255);
+        }
+        assert!(soft > 500, "{soft}");
+
+        let opaque = image::RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba(if stroke(x, y) {
+                [255; 4]
+            } else {
+                [0, 0, 0, 255]
+            })
+        });
+        let as_before = image::DynamicImage::ImageRgba8(opaque.clone())
+            .resize_exact(64, 64, image::imageops::FilterType::Triangle)
+            .into_rgba8();
+        assert!(decoded_png(&opaque, 64) == as_before);
     }
 
     /// `name` as drawing reads it and as a still reads it (thumbnails, stills, Color's Auto).
