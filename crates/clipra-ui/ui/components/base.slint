@@ -285,7 +285,11 @@ export component Pressable inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             if (event.text == Key.Space || event.text == Key.Return) && !event.modifiers.control && !event.modifiers.alt {
-                root.clicked();
+                // Off, it still takes the key and does nothing with it (#367): passed on, a Space
+                // meant for the button would play the video.
+                if root.enabled {
+                    root.clicked();
+                }
                 return accept;
             }
             if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
