@@ -58,6 +58,9 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 clipra-platform = { path = "crates/clipra-platform" }
 rtrb = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# A photo's colours to sRGB, by its ICC profile (#383): the version `image` uses (BSD-3-Clause
+# or Apache-2.0; already in the tree through it).
+moxcms = "0.8"
 clipra-audio = { path = "crates/clipra-audio" }
 clipra-model = { path = "crates/clipra-model" }
 clipra-media-sys = { path = "crates/clipra-media-sys" }

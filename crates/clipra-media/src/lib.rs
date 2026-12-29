@@ -19,6 +19,7 @@ mod hw;
 pub mod openh264;
 mod photo;
 mod scale;
+mod srgb;
 mod vaapi;
 
 pub use audio::{AudioChunk, AudioDecoder, CHANNELS, Resampler, SAMPLE_RATE};
@@ -36,6 +37,7 @@ pub use frame::{ColorInfo, Frame, VkFrameRef};
 pub use hw::HwDevice;
 pub use photo::{photo_size, read_photo};
 pub use scale::{Rgba64Image, RgbaImage, fit, hdr_to_rgba64, to_nv12, to_rgba};
+pub use srgb::icc_to_srgb;
 pub use vaapi::VaapiDevice;
 
 /// Raw bindings, for the few places (GPU import) that need FFmpeg's structs directly.
