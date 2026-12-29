@@ -49,6 +49,7 @@ mod proxies;
 mod rename;
 mod replace;
 mod reversed;
+mod settle;
 mod shuttle;
 mod sound;
 mod stabilize;
@@ -57,10 +58,6 @@ mod stabilize;
 const CUT_SLOP_US: i64 = 10_000;
 /// The preview is drawn at most this size; the export always draws the output size.
 const PREVIEW_MAX: (u32, u32) = (1280, 720);
-/// After a seek or an edit the preview is drawn again for this long, as decoders catch up, and
-/// for up to `SETTLE_CAP` while a clip's frame is still on its way.
-const SETTLE: Duration = Duration::from_millis(400);
-const SETTLE_CAP: Duration = Duration::from_secs(5);
 /// How long a toast stays.
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
 /// The timeline's pixels per second at zoom 0.45, the board's 48.
@@ -137,10 +134,8 @@ pub struct EditorVm {
     /// The models on screen, kept so a refresh updates rows in place (a clip being dragged
     /// keeps its element).
     models: Models,
-    /// Drawing again until then (decoders catching up after a seek or an edit), and how long
-    /// a missing frame may keep it drawing.
-    settle_until: Instant,
-    settle_cap: Instant,
+    /// Drawing again after a seek, an edit or a pause, until the picture due shows.
+    settle: settle::Settle,
     /// The time last drawn.
     shown_us: i64,
     /// J, and L above 1x: the scan under way, if any (spec 3.1, "press again to speed up").
@@ -236,8 +231,7 @@ impl EditorVm {
             scroll: 0.0,
             strip_scroll: 0.0,
             models: Models::bind(&state),
-            settle_until: Instant::now() + SETTLE,
-            settle_cap: Instant::now() + SETTLE_CAP,
+            settle: settle::Settle::new(Instant::now()),
             shown_us: -1,
             shuttle: None,
             linking: None,
@@ -362,8 +356,7 @@ impl EditorVm {
     }
 
     pub(crate) fn settle(&mut self) {
-        self.settle_until = Instant::now() + SETTLE;
-        self.settle_cap = Instant::now() + SETTLE_CAP;
+        self.settle.restart(Instant::now());
     }
 
     /// Plays the project without sound from the playhead, or pauses it with its sound back
@@ -1281,7 +1274,8 @@ impl EditorVm {
         }
         let t = self.playhead();
         let playing = self.player.is_playing();
-        if playing || t != self.shown_us || Instant::now() < self.settle_until {
+        let moved = t != self.shown_us;
+        if self.settle.draws(Instant::now(), playing, moved) {
             self.draw();
             self.shown_us = t;
             let state = ui.window.global::<EditorState>();
@@ -1324,12 +1318,8 @@ impl EditorVm {
         let view = target.create_view(&Default::default());
         let size = self.preview.size;
         let complete = self.player.render(&mut self.compositor, &view, size);
-        // A decoder still on its way to the frame shown: draw again shortly, for a while (media
-        // that never comes, such as a missing file, doesn't keep the preview busy).
-        let now = Instant::now();
-        if !complete && now < self.settle_cap {
-            self.settle_until = self.settle_until.max(now + Duration::from_millis(50));
-        }
+        self.settle
+            .drawn(Instant::now(), complete, self.player.decoded_frames());
     }
 
     /// The header: name, format line, undo and redo (the export's progress is beside Export).
