@@ -1309,7 +1309,7 @@ mod tests {
     fn places(long: i64, said: &[i64]) -> Vec<i64> {
         let (mut decoder, _) = as_on_the_gpu("frame-numbers-av1.mp4");
         decoder.length = 1000;
-        let mut frame = Frame {
+        let frame = Frame {
             // SAFETY: an empty frame, freed with its `Frame`.
             ptr: unsafe { sys::av_frame_alloc() },
             time_base: decoder.time_base,
