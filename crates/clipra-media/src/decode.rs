@@ -254,6 +254,8 @@ pub struct VideoDecoder {
     gave_picture: bool,
     /// Whether packets are left out until a key packet comes ([`waits_for_key`]).
     until_key: bool,
+    /// How many packets FFmpeg took whose pictures are still to come ([`Self::picture_lost`]).
+    owed: u32,
     /// Set by a test, which decodes in software: leave packets out as on the GPU.
     #[cfg(test)]
     as_on_gpu: bool,
@@ -486,6 +488,7 @@ impl VideoDecoder {
                 logged: false,
                 gave_picture: false,
                 until_key: false,
+                owed: 0,
                 #[cfg(test)]
                 as_on_gpu: false,
                 before_target: BeforeTarget::default(),
@@ -546,6 +549,10 @@ impl VideoDecoder {
             return Ok(());
         }
         if r == sys::AVERROR_EOF || r >= 0 {
+            // The picture of a packet marked to be discarded never comes: FFmpeg drops it.
+            if packet.is_some_and(|packet| !packet.is_discarded()) {
+                self.owed = self.owed.saturating_add(1);
+            }
             return Ok(());
         }
         self.failed(r)
@@ -562,6 +569,9 @@ impl VideoDecoder {
             if r < 0 {
                 unsafe { sys::av_frame_free(&mut frame) };
                 match r {
+                    sys::AVERROR_EAGAIN if self.picture_lost() => {
+                        self.failed(sys::AVERROR_INVALIDDATA)?;
+                    }
                     // The packets that wait go in before the caller's next one.
                     sys::AVERROR_EAGAIN => match self.replay.pop_front() {
                         Some(packet) => self.send_now(packet.as_ref())?,
@@ -579,6 +589,7 @@ impl VideoDecoder {
                 continue;
             }
             self.gave_picture = true;
+            self.owed = self.owed.saturating_sub(1);
             // SAFETY: the frame was just decoded into, and nothing else refers to it yet.
             let pts = unsafe {
                 let pts = &mut (*frame).best_effort_timestamp;
@@ -633,10 +644,29 @@ impl VideoDecoder {
             self.logged = true;
         }
         self.refused = self.refused.saturating_add(1);
+        self.owed = 0;
         #[cfg(test)]
         let hwaccel = hwaccel || self.as_on_gpu;
-        self.until_key |= waits_for_key(self.codec, hwaccel, r);
+        if waits_for_key(self.codec, hwaccel, r) {
+            self.until_key = true;
+            // FFmpeg may still hold a part of the packet: one of VP9 can have a hidden picture and
+            // a shown one, which are decoded one after the other (#353).
+            // SAFETY: the context is open.
+            unsafe { sys::avcodec_flush_buffers(self.ctx.0) };
+        }
         Ok(())
+    }
+
+    /// Asked when FFmpeg wants more input: whether it used up a packet and gave neither its
+    /// picture nor an error. Its `av1`, which decodes only on the GPU, puts a packet's picture
+    /// out as it takes the packet, and each AV1 packet shows one. Of zeros in its place, as in a
+    /// part of a file that was never written, it says nothing (#353). The packets are counted,
+    /// as one can be sent before the picture of the one ahead of it is taken.
+    fn picture_lost(&self) -> bool {
+        let on_gpu = self.fallback.is_some();
+        #[cfg(test)]
+        let on_gpu = on_gpu || (self.as_on_gpu && self.codec == sys::AVCodecID::AV_CODEC_ID_AV1);
+        on_gpu && self.owed > 0
     }
 
     /// The default decoder (dav1d for AV1) takes over from one that decodes only on the GPU: it
@@ -703,6 +733,7 @@ impl VideoDecoder {
         self.next_pts = None;
         self.refused = 0;
         self.until_key = false;
+        self.owed = 0;
         self.before_target = BeforeTarget::default();
         if let Some(fallback) = &mut self.fallback {
             fallback.restart();
@@ -790,12 +821,7 @@ unsafe fn has_hw_config(codec: *const sys::AVCodec, kind: sys::AVHWDeviceType) -
 }
 
 #[cfg(test)]
-#[path = "../tests/common/damage.rs"]
-mod damage;
-
-#[cfg(test)]
 mod tests {
-    use std::ops::Range;
     use std::path::PathBuf;
 
     use super::*;
@@ -923,26 +949,41 @@ mod tests {
         }
     }
 
-    /// A decoder of `frame-numbers-av1.mp4` with the packets `which` damaged, and its packets.
+    /// A decoder of `tests/media/{file}` and the file's packets. The decoder runs in one thread,
+    /// as FFmpeg's decoders do on the GPU: with more, pictures and errors come some packets later.
     /// It decodes in software and leaves packets out as a decoder on the GPU does.
-    fn av1_as_on_the_gpu(which: Range<usize>) -> (VideoDecoder, Vec<Packet>) {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/media/frame-numbers-av1.mp4");
-        let (start, id) = (which.start, std::process::id());
-        let path = std::env::temp_dir().join(format!("clipra-av1-{start}-{}-{id}.mp4", which.end));
-        std::fs::write(&path, damage::damaged(&source, which)).unwrap();
+    fn as_on_the_gpu(file: &str) -> (VideoDecoder, Vec<Packet>) {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/media")
+            .join(file);
         let mut demuxer = Demuxer::open(&path).unwrap();
         let stream = demuxer.best_stream(StreamKind::Video).unwrap();
         let mut decoder = VideoDecoder::new(&demuxer, stream, None).unwrap();
+        // SAFETY: the stream is the demuxer's, and its codec's default decoder is opened once.
+        unsafe {
+            let st = demuxer.stream(stream);
+            let codec = sys::avcodec_find_decoder((*(*st).codecpar).codec_id);
+            let ctx = Context(sys::avcodec_alloc_context3(codec));
+            let parameters = sys::avcodec_parameters_to_context(ctx.0, (*st).codecpar);
+            check("decoder parameters", parameters).unwrap();
+            (*ctx.0).pkt_timebase = (*st).time_base;
+            (*ctx.0).thread_count = 1;
+            let opened = sys::avcodec_open2(ctx.0, codec, ptr::null_mut());
+            check("open the decoder", opened).unwrap();
+            decoder.ctx = ctx;
+        }
         decoder.as_on_gpu = true;
         let mut packets = Vec::new();
         while let Some(packet) = demuxer.read().unwrap() {
             packets.push(packet);
         }
-        // Closed first: Windows removes no file that is open.
-        drop(demuxer);
-        std::fs::remove_file(path).unwrap();
         (decoder, packets)
+    }
+
+    /// The bytes of `packet`, to damage them. Just read, it shares them with no one.
+    fn bytes(packet: &mut Packet) -> &mut [u8] {
+        // SAFETY: the packet's data, `size` bytes for as long as the packet lives.
+        unsafe { std::slice::from_raw_parts_mut((*packet.ptr).data, (*packet.ptr).size as usize) }
     }
 
     /// The numbers of the pictures that come out of all of `packets`, at 60 a second.
@@ -965,44 +1006,158 @@ mod tests {
         numbers
     }
 
-    /// Nothing comes out from a damaged key packet to the next one.
+    /// #325, #353: nothing comes out from a damaged packet to the next key packet, whether FFmpeg
+    /// refuses it (`ff`) or says nothing of it (zeros).
     #[test]
     fn av1_on_the_gpu_shows_nothing_from_a_damaged_packet_to_the_next_key_packet() {
-        let (mut decoder, packets) = av1_as_on_the_gpu(60..61);
-        let expected: Vec<i64> = (0..60).chain(120..180).collect();
-        assert_eq!(numbers(&mut decoder, &packets), expected);
+        for byte in [0xff, 0] {
+            // A key packet, another one, and one of several pictures from its second one on.
+            for (damaged, several) in [(60, false), (70, false), (61, true)] {
+                let (mut decoder, mut packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+                let packet = bytes(&mut packets[damaged]);
+                // The first picture's OBU: its header, its size (one byte here) and that much.
+                let from = if several {
+                    2 + usize::from(packet[1])
+                } else {
+                    0
+                };
+                assert!(!several || packet[from] == 0x32, "a second OBU_FRAME");
+                packet[from..].fill(byte);
+                let expected: Vec<i64> = (0..damaged as i64).chain(120..180).collect();
+                assert_eq!(
+                    numbers(&mut decoder, &packets),
+                    expected,
+                    "packet {damaged} from byte {from} with {byte:#x}"
+                );
+            }
+        }
+    }
 
-        // No key packet follows the last one: the end of the stream still goes through. (How
-        // many pictures before the damage come out depends on dav1d's threads.)
-        let (mut decoder, packets) = av1_as_on_the_gpu(120..121);
-        let shown = numbers(&mut decoder, &packets);
-        assert!(shown.iter().all(|&number| number < 120), "{shown:?}");
+    /// No key packet follows the last one: what follows its damage is left out, and the end of
+    /// the stream still goes through.
+    #[test]
+    fn av1_on_the_gpu_leaves_out_all_from_a_damaged_last_key_packet() {
+        for byte in [0xff, 0] {
+            let (mut decoder, mut packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+            bytes(&mut packets[120]).fill(byte);
+            let expected: Vec<i64> = (0..120).collect();
+            assert_eq!(numbers(&mut decoder, &packets), expected, "{byte:#x}");
+            assert_eq!(decoder.refused, 60, "{byte:#x}");
+        }
+    }
 
-        // In software nothing is left out.
-        let (mut decoder, packets) = av1_as_on_the_gpu(120..121);
-        decoder.as_on_gpu = false;
-        numbers(&mut decoder, &packets);
+    /// In software nothing is left out, and a missing picture means nothing: it may come later.
+    #[test]
+    fn av1_in_software_loses_the_damaged_picture_only() {
+        for (byte, refused) in [(0xff, 1), (0, 0)] {
+            let (mut decoder, mut packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+            decoder.as_on_gpu = false;
+            bytes(&mut packets[70]).fill(byte);
+            let expected: Vec<i64> = (0..70).chain(71..180).collect();
+            assert_eq!(numbers(&mut decoder, &packets), expected, "{byte:#x}");
+            assert_eq!(decoder.refused, refused, "{byte:#x}");
+        }
+    }
+
+    /// #353: a good file loses nothing, and a flush leaves no picture owing.
+    #[test]
+    fn a_good_av1_file_on_the_gpu_owes_no_picture() {
+        let (mut decoder, packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+        let all: Vec<i64> = (0..180).collect();
+        assert_eq!(numbers(&mut decoder, &packets), all);
+
+        decoder.flush();
+        decoder.send(Some(&packets[0])).unwrap();
+        decoder.flush();
+        assert!(decoder.receive().unwrap().is_none());
+        assert_eq!(decoder.refused, 0);
         assert!(!decoder.until_key);
+    }
+
+    /// #353: an MP4's edit list marks the packets before its start to be discarded, as after a
+    /// trim without re-encoding. FFmpeg drops their pictures, so they owe none.
+    #[test]
+    fn av1_on_the_gpu_owes_no_picture_of_a_packet_to_be_discarded() {
+        let (mut decoder, packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+        for packet in &packets[..30] {
+            // SAFETY: the packet just read.
+            unsafe { (*packet.ptr).flags |= sys::AV_PKT_FLAG_DISCARD as i32 };
+        }
+        let expected: Vec<i64> = (30..180).collect();
+        assert_eq!(numbers(&mut decoder, &packets), expected);
+        assert_eq!(decoder.refused, 0);
+    }
+
+    /// #353: reversed play sends two packets before it takes a picture out. The first one's
+    /// picture doesn't pay for the second one's.
+    #[test]
+    fn av1_on_the_gpu_notices_a_lost_picture_behind_one_not_taken_yet() {
+        let (mut decoder, mut packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+        bytes(&mut packets[61]).fill(0);
+        decoder.send(Some(&packets[60])).unwrap();
+        let expected: Vec<i64> = [60].into_iter().chain(120..180).collect();
+        assert_eq!(numbers(&mut decoder, &packets[61..]), expected);
+    }
+
+    /// #353: FFmpeg splits a VP9 packet of a hidden and a shown picture, and still holds the
+    /// second part when it refuses the first. The test file is `tests/golden/frame-numbers.mp4`
+    /// encoded in two passes, as one pass gives no such packet:
+    /// `ffmpeg -i frame-numbers.mp4 -c:v libvpx-vp9 -crf 40 -b:v 0 -g 60 -keyint_min 60
+    /// -auto-alt-ref 1 -lag-in-frames 25 -pass 1 -f null -`, then the same with `-pass 2
+    /// -bitexact frame-numbers-vp9.mp4` in place of `-pass 1 -f null -`.
+    #[test]
+    fn vp9_on_the_gpu_decodes_nothing_more_of_a_damaged_packet() {
+        let damaged = || {
+            let (decoder, mut packets) = as_on_the_gpu("frame-numbers-vp9.mp4");
+            for after in [60, 120] {
+                // Two pictures: the packet ends with their index, marked `110` in its top bits.
+                let packet = packets[after + 1..]
+                    .iter_mut()
+                    .find_map(|packet| (bytes(packet).last()? & 0xe0 == 0xc0).then_some(packet))
+                    .expect("a packet of two pictures");
+                bytes(packet)[..8].fill(0xff);
+            }
+            (decoder, packets)
+        };
+        let (mut decoder, packets) = damaged();
+        let expected: Vec<i64> = (0..61).chain([120]).collect();
+        assert_eq!(numbers(&mut decoder, &packets), expected);
+        // Nothing was decoded and thrown away either.
+        // SAFETY: the context is open.
+        let decoded = unsafe { (*decoder.ctx.0).frame_num };
+        assert_eq!(decoded, expected.len() as i64);
+        // The two damaged packets and those left out after each.
+        assert_eq!(decoder.refused, 59 + 59);
+
+        // In software the second part of such a packet is decoded.
+        let (mut decoder, packets) = damaged();
+        decoder.as_on_gpu = false;
+        assert_eq!(numbers(&mut decoder, &packets).len(), 180);
     }
 
     /// What is left out counts as refused, or a file of damage would be read to its end.
     #[test]
     fn a_stream_of_damage_is_given_up_although_its_packets_are_left_out() {
-        let (mut decoder, packets) = av1_as_on_the_gpu(0..180);
-        let mut sent = 0;
-        let error = packets.iter().cycle().take(2000).find_map(|packet| {
-            sent += 1;
-            decoder
-                .send(Some(packet))
-                .and_then(|()| decoder.receive())
-                .err()
-        });
-        assert!(matches!(error, Some(MediaError::Damaged)), "{error:?}");
-        assert!((600..=800).contains(&sent), "given up after {sent}");
-        // A flush ends the leaving out.
-        assert!(decoder.until_key);
-        decoder.flush();
-        assert!(!decoder.until_key);
+        for byte in [0xff, 0] {
+            let (mut decoder, mut packets) = as_on_the_gpu("frame-numbers-av1.mp4");
+            for packet in &mut packets {
+                bytes(packet).fill(byte);
+            }
+            let mut sent = 0;
+            let error = packets.iter().cycle().take(2000).find_map(|packet| {
+                sent += 1;
+                decoder
+                    .send(Some(packet))
+                    .and_then(|()| decoder.receive())
+                    .err()
+            });
+            assert!(matches!(error, Some(MediaError::Damaged)), "{error:?}");
+            assert!((600..=800).contains(&sent), "given up after {sent}");
+            // A flush ends the leaving out.
+            assert!(decoder.until_key);
+            decoder.flush();
+            assert!(!decoder.until_key);
+        }
     }
 
     fn name(codec: *const sys::AVCodec) -> String {
