@@ -14,8 +14,8 @@ use clipra_model::animations::{Animations, TextMotion};
 use clipra_model::cube_lut::{CubeLut, Luts};
 use clipra_model::kotlin::coerce_in;
 use clipra_model::{
-    Background, CaptionSpec, CaptionStyle, Cells, Clip, ClipType, MediaAsset, Project, TextSpec,
-    VoiceCleanup,
+    Background, CaptionSpec, CaptionStyle, Cells, Clip, ClipType, Ducking, MediaAsset, Project,
+    TextSpec, VoiceCleanup,
 };
 
 use super::media::{CameraMotion, CutoutMasks};
@@ -225,15 +225,11 @@ impl ProjectRender {
         }
     }
 
-    /// Every clip whose speech is known, mapped onto the timeline. Only clips set to duck the
-    /// others need it, unless a clip ducks under all speech.
+    /// Every clip that is heard ([`Project::heard_clips`]) and whose speech is known, mapped
+    /// onto the timeline. Only clips set to duck the others need it, unless a clip ducks under
+    /// all speech.
     fn voices_of<'a>(project: &'a Project, media: &dyn MediaResolver) -> Vec<Voice<'a>> {
-        let clips: Vec<&Clip> = project
-            .layers
-            .iter()
-            .filter(|layer| !layer.muted)
-            .flat_map(|layer| layer.clips.iter().map(Arc::as_ref))
-            .collect();
+        let clips: Vec<&Clip> = project.heard_clips().collect();
         let under_all = clips.iter().any(|c| c.audio.duck_under_speech.is_some());
         clips
             .into_iter()
@@ -265,8 +261,10 @@ impl ProjectRender {
             .collect()
     }
 
-    /// The voices `clip` ducks under: every other one, not of its own media, in its time, by its
-    /// depth; and when `clip` ducks under all speech, every voice by the deeper of the two.
+    /// The voices `clip` ducks under: every other one, not of its own media, by its depth; and
+    /// when `clip` ducks under all speech, every voice by the deeper of the two. Speech counts
+    /// when its lead or release reaches into the clip, so that a cut in the clip does not change
+    /// how far it is down; its times can then be below 0 or past the clip's end.
     fn ducks_for(clip: &Clip, voices: &[Voice<'_>]) -> Vec<RenderDuck> {
         if clip.r#type != ClipType::Audio && clip.r#type != ClipType::Video {
             return Vec::new();
@@ -285,7 +283,10 @@ impl ProjectRender {
                 let local: Vec<RangeInclusive<i64>> = voice
                     .speech
                     .iter()
-                    .filter(|r| *r.end() >= clip.start_us && *r.start() <= clip.end_us())
+                    .filter(|r| {
+                        *r.end() + Ducking::RELEASE_US > clip.start_us
+                            && *r.start() - Ducking::LEAD_US < clip.end_us()
+                    })
                     .map(|r| (r.start() - clip.start_us)..=(r.end() - clip.start_us))
                     .collect();
                 (!local.is_empty()).then_some(RenderDuck {
