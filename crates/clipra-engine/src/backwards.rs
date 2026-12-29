@@ -213,8 +213,8 @@ impl Reader<'_> {
     /// Decodes from the key frame at or before `target` up to the first frame after it, and
     /// keeps the last slots' worth of frames at or before it. `handed`: frames from after the
     /// target went out already, so a file that has nothing before them is played to its start.
-    /// While the first picture from there shows after the target, or none comes, it starts again
-    /// further back.
+    /// While the key packet or the first picture from there shows after the target, or none comes,
+    /// it starts again further back.
     fn pass(&mut self, target: i64, handed: bool, generation: u64) -> Result<Pass, MediaError> {
         let mut from = target;
         let (mut eof, mut key_us) = self.start(from)?;
@@ -223,6 +223,14 @@ impl Reader<'_> {
             if !self.current(generation) {
                 self.release(frames);
                 return Ok(Pass::Interrupted);
+            }
+            // The key packet shows after the target, so what is due comes from an earlier one. Its
+            // time can also be wrong, after the file's end: every picture from here would then
+            // count as one that leads it, and all the file to its end be decoded for none (#355).
+            if key_us > target && from > 0 {
+                from = further_back(from, key_us);
+                (eof, key_us) = self.start(from)?;
+                continue;
             }
             if !eof {
                 match self.demuxer.read()? {

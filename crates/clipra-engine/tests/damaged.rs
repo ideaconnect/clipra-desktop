@@ -289,6 +289,23 @@ fn a_picture_with_a_wrong_time_shows_when_it_is_due() {
     }
 }
 
+/// A key picture with a time after the file's end: reversed play goes back for the pictures due at
+/// once, and doesn't decode the file to its end first.
+#[test]
+fn a_reversed_clip_goes_back_from_a_late_key_picture_at_once() {
+    let Some(gpu) = gpu() else { return };
+    let gap = workspace().join("tests/media/bursts-gap.mkv");
+    // Picture 15, the second of the file's two key frames.
+    let path = file("late-key.mkv", late_picture(&gap, LATE_PICTURES[2].1));
+    let at = 17 * 1_000_000 / 30 + 16_000;
+    let source = open(gpu, &path, backwards(), at);
+    assert_eq!(shown(&source, at), 567_000);
+    // Pictures 0 to 17, the one after them, and the first again, where the file is played to its
+    // start. From the key frame to the file's end there are 15.
+    let decoded = source.decoded_frames();
+    assert!(decoded <= 20, "{decoded} pictures decoded");
+}
+
 /// A wrong time inside the file's length is believed: its picture is not seen in its place, and
 /// those after it don't wait for it.
 #[test]
