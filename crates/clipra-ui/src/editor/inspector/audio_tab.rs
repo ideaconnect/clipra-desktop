@@ -342,7 +342,11 @@ impl EditorVm {
             duck_detail: duck_detail.into(),
             beats: audio.beats,
             beats_detail: beats_detail.into(),
-            can_detach: clip.r#type == ClipType::Video,
+            detach_shown: clip.r#type == ClipType::Video,
+            can_detach: self
+                .inspector_targets()
+                .iter()
+                .any(|c| project.can_detach_audio(c)),
         }
     }
 
@@ -743,17 +747,23 @@ impl EditorVm {
 
     /// Detach audio: each video's sound goes to a free layer, in one undo step.
     pub(super) fn detach_audio(&mut self, ui: &Rc<Ui>) {
-        self.edit_each(ui, |_, clip| {
-            (clip.r#type == ClipType::Video)
-                .then(|| command(ExtractAudio::new(clip.id.clone())))
-                .flatten()
-        });
+        self.edit_each(ui, detach_command);
     }
+}
+
+/// Detach audio's part for `clip` of a selection: none without a sound to take, as the command
+/// would refuse the whole step (#349).
+fn detach_command(project: &Project, clip: &Clip) -> Option<Box<dyn EditCommand>> {
+    project
+        .can_detach_audio(clip)
+        .then(|| command(ExtractAudio::new(clip.id.clone())))
+        .flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_model::{AllOf, MediaAsset, MediaKind, MediaRef};
     use std::sync::Arc;
 
     #[test]
@@ -890,6 +900,46 @@ mod tests {
             0
         );
         assert_eq!(with_fade(&audio, true, "slow", 9_200_000), None);
+    }
+
+    /// Detach audio over a selection takes the videos that have a sound and leaves the others;
+    /// a command for one of those would refuse the whole step (#349).
+    #[test]
+    fn detach_audio_over_a_selection_takes_the_videos_with_a_sound() {
+        let asset = |id: &str, has_audio| MediaAsset {
+            has_audio,
+            ..MediaAsset::new(id, format!("file:///media/{id}"), MediaKind::Video)
+        };
+        let video = |id: &str, media: &str, start_us| Clip {
+            source: Some(MediaRef::new(media, 0, 4_000_000)),
+            ..Clip::new(id, ClipType::Video, start_us, 4_000_000)
+        };
+        let mut detached = video("detached", "sound", 0);
+        detached.audio.volume = 0.0;
+        let mut layer = clipra_model::Layer::new("L1");
+        layer.clips = vec![
+            Arc::new(detached),
+            Arc::new(video("first", "sound", 4_000_000)),
+            Arc::new(video("silent", "silent", 8_000_000)),
+            Arc::new(video("second", "sound", 12_000_000)),
+        ];
+        let mut project = Project::new("p", "Talk");
+        project.media = vec![asset("sound", true), asset("silent", false)];
+        project.layers = vec![layer];
+
+        let commands: Vec<_> = project.layers[0]
+            .clips
+            .iter()
+            .filter_map(|clip| detach_command(&project, clip))
+            .collect();
+        assert_eq!(commands.len(), 2);
+        let mut history = clipra_model::EditHistory::new(project.clone());
+        let edited = history.apply(AllOf::new(commands)).unwrap();
+        for (id, sounds) in [("detached", 0), ("first", 1), ("silent", 0), ("second", 1)] {
+            assert_eq!(edited.linked_partners(id).len(), sounds, "{id}");
+        }
+        assert_eq!(*history.undo(), project);
+        assert!(!history.can_undo());
     }
 
     /// Sound clips at `volumes`, "c0" on.

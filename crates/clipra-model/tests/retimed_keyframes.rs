@@ -52,6 +52,7 @@ fn project_with(clips: Vec<Clip>) -> Project {
     Project {
         media: vec![MediaAsset {
             duration_us: 20 * SEC,
+            has_audio: true,
             ..MediaAsset::new("v", "content://v", MediaKind::Video)
         }],
         layers: vec![Layer {

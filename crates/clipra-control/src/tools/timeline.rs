@@ -234,7 +234,9 @@ pub fn tools() -> Vec<Tool> {
             name: "detach_audio",
             title: "Detach audio",
             description: "Puts a video clip's sound on a layer of its own as an audio clip, \
-                linked to the video, and mutes the video.",
+                linked to the video, and mutes the video. Refused when there is no sound to take: \
+                a clip that is not a video, a video without sound or at volume 0 (as after a \
+                detach), or a clip that holds a frame.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -735,7 +737,38 @@ fn freeze_frame(call: &Call<'_>, args: &Args<'_>) -> Outcome {
 }
 
 fn detach_audio(call: &Call<'_>, args: &Args<'_>) -> Outcome {
-    call.edit(ExtractAudio::new(args.str("clip_id")?))
+    let project = call.project()?;
+    let id = args.str("clip_id")?;
+    // The command only says that it is out of range, so say here what the clip is missing. An
+    // unknown id is left to the command.
+    if let Some((_, clip)) = project.find_clip(id)
+        && !project.can_detach_audio(clip)
+    {
+        return Err(no_sound_to_detach(&project, clip).into());
+    }
+    call.edit(ExtractAudio::new(id))
+}
+
+/// Why [`Project::can_detach_audio`] is false for `clip`. The volume comes last: it is the one
+/// reason `update_clip` can take away.
+fn no_sound_to_detach(project: &Project, clip: &Clip) -> String {
+    let id = &clip.id;
+    if clip.r#type != ClipType::Video {
+        let kind = describe::clip_type(clip.r#type);
+        return format!("Detach audio takes a video clip; {id:?} is of type {kind}.");
+    }
+    let asset = clip
+        .source
+        .as_ref()
+        .and_then(|s| project.asset(&s.media_id));
+    let why = if !asset.is_some_and(|a| a.has_audio) {
+        "its video has no sound"
+    } else if clip.speed.ramp.is_none() && clip.speed.rate <= 0.0 {
+        "it holds a frame"
+    } else {
+        "it is at volume 0, as after Detach audio; update_clip's audio.volume turns it up"
+    };
+    format!("There is no sound to detach from {id:?}: {why}.")
 }
 
 fn link_clips(call: &Call<'_>, args: &Args<'_>) -> Outcome {

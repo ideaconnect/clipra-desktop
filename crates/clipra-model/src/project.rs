@@ -113,6 +113,12 @@ impl Project {
             .filter(|clip| self.is_heard(clip))
     }
 
+    /// Whether Detach audio has a sound to take from `clip` (#349): a video that plays sound. One
+    /// whose sound was detached already is at volume 0.
+    pub fn can_detach_audio(&self, clip: &Clip) -> bool {
+        clip.r#type == ClipType::Video && self.is_heard(clip)
+    }
+
     /// Whether `clip` adds to the mix of a layer that isn't muted.
     fn is_heard(&self, clip: &Clip) -> bool {
         let Some(asset) = clip.source.as_ref().and_then(|s| self.asset(&s.media_id)) else {

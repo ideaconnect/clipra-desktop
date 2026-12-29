@@ -752,7 +752,8 @@ impl EditCommand for FreezeFrame {
 
 /// Detaches a video clip's sound onto its own audio clip, linked to the video, on the first free
 /// layer above it (or a new layer on top). The video clip goes silent. The sound takes no
-/// keyframes (#322): its transform and opacity keep their plain values.
+/// keyframes (#322): its transform and opacity keep their plain values. Refused for a clip with no
+/// sound to take ([`Project::can_detach_audio`], #349).
 #[derive(Clone, Debug)]
 pub struct ExtractAudio {
     pub clip_id: String,
@@ -780,7 +781,7 @@ impl EditCommand for ExtractAudio {
     fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
         let (layer, clip) = project.clip_with_layer(&self.clip_id)?;
         layer.require_unlocked()?;
-        if clip.r#type != ClipType::Video || clip.source.is_none() {
+        if !project.can_detach_audio(clip) {
             return rejected(Reason::OutOfRange);
         }
         let audio = Clip {
