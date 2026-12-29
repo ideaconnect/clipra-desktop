@@ -471,6 +471,38 @@ fn a_split_clip_at_44k_goes_on_without_a_step() {
     }
 }
 
+/// A sound at another rate than the mixer's is heard to its last sample, so a loop has no hole
+/// where the next copy starts (#357).
+#[test]
+fn a_44k_sound_placed_twice_has_no_hole_between() {
+    let wav = scratch("loop-44k.wav");
+    let mut writer = WavWriter::create_stereo(&wav, 44_100).unwrap();
+    // Left and right. Each has a whole number of waves in the second, so the copy goes on from
+    // where the sound ended.
+    let tones = [400.0, 600.0];
+    let samples: Vec<f32> = (0..44_100)
+        .flat_map(|i| tones.map(|hz| sine(hz, 0.3, f64::from(i) / 44_100.0) as f32))
+        .collect();
+    writer.write_samples(&samples).unwrap();
+    writer.finish().unwrap();
+
+    let clip = |id, at| RenderClip::new(id, at, SEC, RenderSource::audio(wav.clone(), 0));
+    let layer = RenderLayer::new(vec![clip("a", 0), clip("b", SEC)]);
+    let mut mixer = PreviewMixer::for_export(Arc::new(timeline(vec![layer])), 0);
+    let heard: Vec<f32> = (0..200).flat_map(|_| mixer.mix(480)).collect();
+    for (side, hz) in tones.into_iter().enumerate() {
+        let differs = heard
+            .iter()
+            .skip(side)
+            .step_by(2)
+            .enumerate()
+            .map(|(i, s)| (s - sine(hz, 0.3, i as f64 / 48_000.0) as f32).abs())
+            .fold(0.0, f32::max);
+        // The resampler's own error is 0.001. A hole of 15 frames is 0.23.
+        assert!(differs < 0.01, "{hz} Hz: {differs} off");
+    }
+}
+
 /// Matroska rounds times to milliseconds, so one chunk can seem to begin a little after the one
 /// before it ended. That is no silence: a clip split there would click.
 #[test]

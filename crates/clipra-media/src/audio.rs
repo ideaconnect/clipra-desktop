@@ -134,6 +134,7 @@ impl AudioDecoder {
     }
 
     /// The next converted chunk, `Ok(None)` when more packets are needed, `Err(Eof)` at the end.
+    /// The last chunk can be what the resampler held back of the sound.
     pub fn receive(&mut self) -> Result<Option<AudioChunk>, MediaError> {
         unsafe {
             let r = sys::avcodec_receive_frame(self.ctx, self.frame);
@@ -141,7 +142,17 @@ impl AudioDecoder {
                 return Ok(None);
             }
             if r == sys::AVERROR_EOF {
-                return Err(MediaError::Eof);
+                // No input asks swresample for what it still holds.
+                let capacity = check("resample", sys::swr_get_out_samples(self.swr, 0))?.max(32);
+                let samples = self.convert(ptr::null(), 0, capacity)?;
+                if samples.is_empty() {
+                    return Err(MediaError::Eof);
+                }
+                // It is where the sound before it ended: the delay is in that time already.
+                let pts_us = self.next_us().unwrap_or(0);
+                let chunk = AudioChunk { pts_us, samples };
+                self.given += chunk.frames() as i64;
+                return Ok(Some(chunk));
             }
             check("decode audio", r)?;
             let in_rate = (*self.frame).sample_rate.max(1) as i64;
@@ -153,28 +164,14 @@ impl AudioDecoder {
             // What the resampler held back of the frames before comes out first (16 samples at
             // 44.1 kHz).
             let held_us = sys::swr_get_delay(self.swr, 1_000_000);
-            let mut samples = vec![0f32; out_capacity as usize * CHANNELS];
-            let out = samples.as_mut_ptr() as *mut u8;
-            let converted = sys::swr_convert(
-                self.swr,
-                &out,
-                out_capacity as i32,
-                (*self.frame).extended_data as *mut *const u8,
+            let converted = self.convert(
+                (*self.frame).extended_data as *const *const u8,
                 in_samples,
+                out_capacity as i32,
             );
             let pts = (*self.frame).best_effort_timestamp;
             sys::av_frame_unref(self.frame);
-            check("resample", converted)?;
-            if self.mono {
-                // Mono came out packed at the front: spread it to both sides, last first.
-                let n = converted as usize;
-                for i in (0..n).rev() {
-                    let v = samples[i];
-                    samples[i * 2] = v;
-                    samples[i * 2 + 1] = v;
-                }
-            }
-            samples.truncate(converted as usize * CHANNELS);
+            let samples = converted?;
             // Some files give every packet the time 0, so a time that stands still says nothing.
             let next_us = self.next_us();
             let pts_us = if pts == sys::AV_NOPTS_VALUE || self.last_pts == Some(pts) {
@@ -193,6 +190,35 @@ impl AudioDecoder {
             self.given += chunk.frames() as i64;
             Ok(Some(chunk))
         }
+    }
+
+    /// Resamples `frames` frames of `input` to the engine's format, at most `capacity` of them
+    /// out. A null `input` of no frames gives what the resampler still holds.
+    ///
+    /// # Safety
+    ///
+    /// `input` is null, or holds `frames` frames of the sound that the resampler was set up for.
+    unsafe fn convert(
+        &mut self,
+        input: *const *const u8,
+        frames: i32,
+        capacity: i32,
+    ) -> Result<Vec<f32>, MediaError> {
+        let mut samples = vec![0f32; capacity as usize * CHANNELS];
+        let out = samples.as_mut_ptr() as *mut u8;
+        // SAFETY: `out` has room for `capacity` frames, and `input` is as the caller says.
+        let converted = unsafe { sys::swr_convert(self.swr, &out, capacity, input, frames) };
+        let n = check("resample", converted)? as usize;
+        if self.mono {
+            // Mono came out packed at the front: spread it to both sides, last first.
+            for i in (0..n).rev() {
+                let v = samples[i];
+                samples[i * 2] = v;
+                samples[i * 2 + 1] = v;
+            }
+        }
+        samples.truncate(n * CHANNELS);
+        Ok(samples)
     }
 
     /// Where the sound given so far ends, when that is known.
