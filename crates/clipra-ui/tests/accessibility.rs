@@ -5880,6 +5880,29 @@ fn a_typed_value_is_reported_before_its_slider_moves() {
     assert_eq!(*log.borrow(), ["typed 40", "moved 0.8", "released 0.8"]);
 }
 
+/// The same of the library's sliders (#361): a `Length` typed in the Text inspector is reported
+/// as Size is pressed, not when it is let go.
+#[test]
+fn a_typed_length_is_reported_as_a_library_slider_is_pressed() {
+    let (app, _keys) = window();
+    text_animation_sample(&app);
+    let lengths = Rc::new(RefCell::new(Vec::new()));
+    let log = lengths.clone();
+    app.global::<LibraryState>()
+        .on_animation_length_edited(move |out, text| log.borrow_mut().push((out, text)));
+    type_length(&app, 0);
+    let size = &controls_named(&app, "Size", AccessibleRole::Slider)[0];
+    let position = middle(size);
+    let w = app.window();
+    w.dispatch_event(WindowEvent::PointerMoved { position });
+    w.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(*lengths.borrow(), [(false, "1.2".into())]);
+    assert!(focus(&app).is_some_and(|f| f.is_shortcuts()));
+}
+
 /// A photo with keyframes at the start and at two thirds, the playhead between them or on the
 /// first, and what was asked for, in order. A value typed adds a keyframe at the playhead, as the
 /// view model does.
@@ -6039,31 +6062,34 @@ fn a_typed_value_neither_undoes_add_keyframe_nor_delete_keyframe() {
     }
 }
 
-/// A keyframe's marker clicked or dragged with a value typed before it (#361): the value is
-/// reported before the playhead or the keyframe moves, and the marker's number still stands for
-/// the keyframe pressed, though the value adds one before it. In the Clip tab and on the timeline.
+/// A keyframe's marker clicked, dragged or pressed by a screen reader with a value typed before
+/// it (#361): the value is reported before the playhead or the keyframe moves, and the marker's
+/// number still stands for the keyframe pressed, though the value adds one before it. In the Clip
+/// tab ("Keyframe") and on the timeline.
 #[test]
 fn a_typed_value_leaves_a_keyframes_marker_its_keyframe() {
-    for (label, dragged, asked) in [
-        ("Keyframe", false, "go to 0.7"),
-        ("Keyframe", true, "move 0.7"),
-        ("Keyframe 2", false, "go to 0.7"),
-        ("Keyframe 2", true, "move 0.7"),
+    for (label, action, asked) in [
+        ("Keyframe", "click", "go to 0.7"),
+        ("Keyframe", "drag", "move 0.7"),
+        ("Keyframe", "screen reader", "go to 0.7"),
+        ("Keyframe 2", "click", "go to 0.7"),
+        ("Keyframe 2", "drag", "move 0.7"),
+        ("Keyframe 2", "screen reader", "go to 0.7"),
     ] {
         std::thread::spawn(move || {
             let (app, _keys) = window();
             let photo = keyed_photo_sample(&app, 0.3);
             // The Clip tab's markers share a name; the last is the one at 0.7.
             let markers = controls_named(&app, label, AccessibleRole::Button);
-            let at = middle(markers.last().expect("a marker"));
-            let by = if dragged { 12.0 } else { 0.0 };
-            drag(&app, at, slint::LogicalPosition::new(at.x + by, at.y));
-            assert_eq!(
-                photo.borrow().asked,
-                ["X 30", asked],
-                "{label}, dragged: {dragged}"
-            );
-            assert_eq!(photo.borrow().keys, [0.0, 0.3, 0.7]);
+            let marker = markers.last().expect("a marker");
+            let at = middle(marker);
+            match action {
+                "click" => drag(&app, at, at),
+                "drag" => drag(&app, at, slint::LogicalPosition::new(at.x + 12.0, at.y)),
+                _ => marker.invoke_accessible_default_action(),
+            }
+            assert_eq!(photo.borrow().asked, ["X 30", asked], "{label}, {action}");
+            assert_eq!(photo.borrow().keys, [0.0, 0.3, 0.7], "{label}, {action}");
         })
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
