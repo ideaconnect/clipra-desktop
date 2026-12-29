@@ -61,7 +61,10 @@ export component Slider inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            root.released(root.value);
+            // Not once the slider is off (#367): it can turn off before the report is due.
+            if root.enabled {
+                root.released(root.value);
+            }
         }
     }
 
