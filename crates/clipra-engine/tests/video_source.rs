@@ -163,12 +163,15 @@ fn a_scan_back_decodes_on() {
     assert_eq!(shown, Some(400_000));
 
     // None was left out from the first one on. A jump to a later time leaves them out again.
-    let before = decoded_once_ahead(&source);
+    decoded_once_ahead(&source);
     source.seek(1_958_000);
+    // Counted from here: under load the decoder can still have been at work for the last jump.
+    let before = source.decoded_frames();
     assert!(source.wait_for(1_958_000, Duration::from_secs(30)));
-    let decoded = decoded_once_ahead(&source) - before;
-    // From the key frame at 1 s, 61 with every picture decoded.
-    assert!(decoded <= 57, "decoded {decoded}");
+    let decoded = source.decoded_frames() - before;
+    // From the key frame at 1 s on: at most 57 with those it decodes ahead, and 60 or more with
+    // every one decoded.
+    assert!(decoded <= 58, "decoded {decoded}");
 }
 
 /// Wherever a scan back stops, the picture due shows, though the decoder was on its way to a later
