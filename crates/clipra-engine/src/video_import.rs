@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ash::vk;
 use ash::vk::Handle;
 use clipra_gpu::SharedDevice;
-use clipra_gpu::nv12::{Primaries, Transfer, YuvColor, YuvMatrix, YuvRange};
+use clipra_gpu::nv12::{Planes, Primaries, Transfer, YuvColor, YuvMatrix, YuvRange};
 use clipra_media::{ColorInfo, Frame, sys};
 use wgpu_hal::vulkan as hal_vk;
 
@@ -49,12 +49,13 @@ pub enum ImportError {
 /// A decoded picture on the GPU, ready to sample plane by plane.
 pub struct GpuFrame {
     pub texture: wgpu::Texture,
-    /// The luma plane (`R8Unorm`, or `R16Unorm` for 10 bits).
-    pub y: wgpu::TextureView,
+    /// The luma plane (`R8Unorm`, or `R16Unorm` for 10 bits), read through [`GpuFrame::planes`].
+    y: wgpu::TextureView,
     /// The chroma plane (`Rg8Unorm`, or `Rg16Unorm`).
-    pub uv: wgpu::TextureView,
+    uv: wgpu::TextureView,
     pub ten_bit: bool,
     pub color: ColorInfo,
+    /// The picture's size. Vulkan Video's image can hold more than it (`Planes`).
     pub width: u32,
     pub height: u32,
     pub pts_us: Option<i64>,
@@ -72,6 +73,15 @@ pub struct GpuFrame {
 }
 
 impl GpuFrame {
+    /// The planes with the picture's size, for the shaders that sample them.
+    pub fn planes(&self) -> Planes<'_> {
+        Planes {
+            y: &self.y,
+            uv: &self.uv,
+            picture: [self.width, self.height],
+        }
+    }
+
     /// Call right before each submission that samples the frame (on the same thread, so it is
     /// that submission): waits for FFmpeg's last use of the image, tells FFmpeg the image is
     /// sampled until the semaphore's next value, which the next submission signals, and gives
@@ -342,9 +352,12 @@ fn import_frame(
     unsafe { raw.wait_semaphores(&wait, 5_000_000_000) }.map_err(ImportError::Wait)?;
 
     let (width, height) = (frame.width() as u32, frame.height() as u32);
+    // The image has the stored size, which is at least the picture's: the planes' size is what
+    // the shaders take the picture's share of it from.
+    let (stored_width, stored_height) = vk_frame.stored_size();
     let size = wgpu::Extent3d {
-        width,
-        height,
+        width: stored_width,
+        height: stored_height,
         depth_or_array_layers: 1,
     };
     let hal_desc = wgpu_hal::TextureDescriptor {
@@ -627,9 +640,156 @@ impl Drop for GpuFrame {
     }
 }
 
+/// Pictures for the tests of everything that reads a decoded picture's planes (#422).
+#[cfg(test)]
+pub(crate) mod padded {
+    use super::*;
+
+    pub(crate) fn gpu() -> Option<Arc<SharedDevice>> {
+        match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+            Ok(gpu) => Some(Arc::new(gpu)),
+            Err(e) => {
+                eprintln!("no GPU to test on: {e}");
+                None
+            }
+        }
+    }
+
+    /// A `width` x `height` picture uploaded twice: alone, and at the top left of planes with
+    /// 10 more columns and 6 more rows of white, strongly tinted padding, and then given the
+    /// picture's size, as [`import_frame`] gives it for Vulkan Video's image. `luma` gives the
+    /// 8-bit code at a luma pixel, `chroma` Cb and Cr at a chroma pixel.
+    pub(crate) fn pair(
+        gpu: &SharedDevice,
+        (width, height): (u32, u32),
+        ten_bit: bool,
+        luma: impl Fn(u32, u32) -> u8,
+        chroma: impl Fn(u32, u32) -> [u8; 2],
+    ) -> [GpuFrame; 2] {
+        let format = if ten_bit {
+            sys::AVPixelFormat::AV_PIX_FMT_P010LE
+        } else {
+            sys::AVPixelFormat::AV_PIX_FMT_NV12
+        };
+        [(0, 0), (10, 6)].map(|(more_columns, more_rows)| {
+            let (w, h) = (width + more_columns, height + more_rows);
+            let frame = Frame::in_memory(format, w as i32, h as i32).unwrap();
+            // SAFETY: NV12 and P010 have a luma plane of `w` x `h` samples and a chroma plane
+            // of pairs, half as many each way, rounded up.
+            let put = |plane: usize, x: u32, y: u32, code: u8| unsafe {
+                let raw = frame.raw();
+                let row = (*raw).data[plane].add(y as usize * (*raw).linesize[plane] as usize);
+                if ten_bit {
+                    row.cast::<u16>()
+                        .add(x as usize)
+                        .write(u16::from(code) << 8);
+                } else {
+                    row.add(x as usize).write(code);
+                }
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = x < width && y < height;
+                    put(0, x, y, if inside { luma(x, y) } else { 235 });
+                }
+            }
+            for y in 0..h.div_ceil(2) {
+                for x in 0..w.div_ceil(2) {
+                    let inside = x < width.div_ceil(2) && y < height.div_ceil(2);
+                    let [cb, cr] = if inside { chroma(x, y) } else { [240, 240] };
+                    put(1, 2 * x, y, cb);
+                    put(1, 2 * x + 1, y, cr);
+                }
+            }
+            let mut uploaded = upload_frame(gpu, &frame).unwrap();
+            (uploaded.width, uploaded.height) = (width, height);
+            uploaded
+        })
+    }
+
+    /// A luma code of its own for neighbouring pixels, so that an offset shows.
+    pub(crate) fn luma(x: u32, y: u32) -> u8 {
+        (16 + (x * 3 + y * 7) % 220) as u8
+    }
+
+    /// The same for Cb and Cr.
+    pub(crate) fn chroma(x: u32, y: u32) -> [u8; 2] {
+        [
+            (16 + (x * 7 + y * 3) % 225) as u8,
+            (16 + (x * 3 + y * 11) % 225) as u8,
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clipra_gpu::nv12::YuvToRgb;
+
+    /// `frame` as [`YuvToRgb`] draws it into `width` x `height`, RGBA.
+    fn drawn(
+        gpu: &SharedDevice,
+        convert: &YuvToRgb,
+        frame: &GpuFrame,
+        (width, height): (u32, u32),
+    ) -> Vec<u8> {
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rgb"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        convert.encode(
+            &gpu.device,
+            &mut encoder,
+            &frame.planes(),
+            &target.create_view(&Default::default()),
+            &frame.yuv_color(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        read_rgba(gpu, &target)
+    }
+
+    /// What a decoder stores beyond the picture is not drawn (#422): Vulkan Video's image holds
+    /// the 1080 rows of an H.264 picture as 1088.
+    #[test]
+    fn padding_beyond_the_picture_is_not_drawn() {
+        let Some(gpu) = padded::gpu() else { return };
+        let convert = YuvToRgb::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut off = Vec::new();
+        for (width, height) in [(70, 54), (71, 55)] {
+            for ten_bit in [false, true] {
+                let [alone, stored] =
+                    padded::pair(&gpu, (width, height), ten_bit, padded::luma, padded::chroma);
+                // At its own size, smaller and larger.
+                for size in [(width, height), (47, 36), (2 * width, 2 * height)] {
+                    let expected = drawn(&gpu, &convert, &alone, size);
+                    let actual = drawn(&gpu, &convert, &stored, size);
+                    let worst = expected
+                        .iter()
+                        .zip(&actual)
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap();
+                    if worst > 2 {
+                        off.push(format!(
+                            "{width}x{height}, ten bit {ten_bit}, drawn {size:?}: {worst} off"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
 
     /// Untagged: AVColorSpace, AVColorRange, AVColorTransferCharacteristic and AVColorPrimaries
     /// all 2 (unspecified).

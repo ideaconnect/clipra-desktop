@@ -252,8 +252,7 @@ fn to_rgb(gpu: &SharedDevice, mut frame: clipra_engine::GpuFrame) -> Vec<u8> {
     convert.encode(
         &gpu.device,
         &mut encoder,
-        &frame.y,
-        &frame.uv,
+        &frame.planes(),
         &target.create_view(&Default::default()),
         &frame.yuv_color(),
     );

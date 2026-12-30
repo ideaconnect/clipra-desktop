@@ -104,8 +104,7 @@ pub fn play(
             convert.encode(
                 &gpu.device,
                 &mut encoder,
-                &frame.y,
-                &frame.uv,
+                &frame.planes(),
                 &view,
                 &frame.yuv_color(),
             );

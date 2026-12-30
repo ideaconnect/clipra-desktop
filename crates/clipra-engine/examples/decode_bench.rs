@@ -102,8 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 convert.encode(
                     &gpu.device,
                     &mut encoder,
-                    &gpu_frame.y,
-                    &gpu_frame.uv,
+                    &gpu_frame.planes(),
                     &target_view,
                     &gpu_frame.yuv_color(),
                 );
