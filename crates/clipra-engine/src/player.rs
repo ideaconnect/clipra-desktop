@@ -19,7 +19,9 @@ use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 
 use crate::audio_mix::PreviewMixer;
-use crate::frame_builder::{clip_read, video_clips_at, video_clips_between, video_time_us};
+use crate::frame_builder::{
+    clip_read, first_shown_us, video_clips_at, video_clips_between, video_time_us,
+};
 use crate::render::live_edits::LiveEdits;
 use crate::render::timeline::{RenderClip, RenderTimeline};
 use crate::source::{ClipRead, GpuFrameRef, VideoSource};
@@ -333,17 +335,6 @@ impl Drop for Player {
             thread.join().ok();
         }
     }
-}
-
-/// When `clip` first shows: at its start, or earlier at the start of the transition into it.
-fn first_shown_us(timeline: &RenderTimeline, clip: &RenderClip) -> i64 {
-    timeline
-        .layers
-        .iter()
-        .flat_map(|l| &l.transitions)
-        .filter(|t| t.to_clip_id == clip.clip_id)
-        .map(|t| t.start_us)
-        .fold(clip.start_us, i64::min)
 }
 
 fn audio_thread(

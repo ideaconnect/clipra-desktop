@@ -9,7 +9,8 @@
 //!   frame copies;
 //! - photos, decoded once per media with the `image` crate (JPEG, PNG) or FFmpeg (WebP, BMP,
 //!   TIFF, GIF, AVIF, HEIC, HEIF): upright (EXIF orientation, HEIF `irot`) and halved while larger
-//!   than `max_image_side`, as the mobile `Thumbnails.decodePhoto`;
+//!   than `max_image_side`, as the mobile `Thumbnails.decodePhoto`; for the preview before they
+//!   show, on a thread of their own ([`TimelineCompositor::for_preview`]);
 //! - LUTs by id, and each cut-out clip's person mask at the frame shown.
 //!
 //! The frame ends in the compositor's `Rgba16Float` canvas ([`TimelineCompositor::output`]);
@@ -34,6 +35,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use clipra_gpu::SharedDevice;
 use clipra_gpu::compositor::Compositor;
@@ -45,7 +47,7 @@ use clipra_media::{Demuxer, MediaError};
 use clipra_model::cube_lut::CubeLut;
 use clipra_model::kotlin::round_to_int_f32;
 
-use crate::frame_builder::{ClipPicture, FramePlan, FrameResources};
+use crate::frame_builder::{ClipPicture, FramePlan, FrameResources, photos_between};
 use crate::player::FrameRequest;
 use crate::render::live_edits::LiveEdits;
 use crate::render::media::{CutoutMasks, MASK_SIZE};
@@ -53,8 +55,13 @@ use crate::render::timeline::{Picture, RenderClip, RenderSource, RenderTimeline}
 use crate::source::GpuFrameRef;
 use crate::video_import::{FrameImporter, GpuFrame};
 
-/// Photos kept on the GPU besides those on screen, the most recently shown first.
+/// Photos kept on the GPU besides those on screen and, in the preview, those that show within
+/// [`PHOTOS_AHEAD_US`], the most recently shown first.
 const PHOTOS_KEPT: usize = 8;
+/// How long before it shows the preview has a photo decoded (#390). The second that a video's
+/// decoder gets is too short for a HEIC of 48 megapixels, and for several photos that come on
+/// together.
+const PHOTOS_AHEAD_US: i64 = 2_000_000;
 /// LUTs kept on the GPU besides those on screen.
 const LUTS_KEPT: usize = 16;
 
@@ -67,8 +74,8 @@ pub struct FrameInput<'a> {
     pub time_us: i64,
     /// Values of a gesture in progress, which replace the clips' own; `None` for the export.
     pub live: Option<&'a LiveEdits>,
-    /// The size to draw at: the preview panel's, or the export's. The timeline draws the same
-    /// at any size.
+    /// The size to draw at: the preview's, or the export's. The timeline draws the same at any
+    /// size.
     pub size: (u32, u32),
 }
 
@@ -76,6 +83,10 @@ pub struct FrameInput<'a> {
 /// preview or export and keep it.
 pub struct TimelineCompositor {
     max_image_side: u32,
+    /// Whether photos are decoded before they show ([`TimelineCompositor::for_preview`]).
+    photos_ahead: bool,
+    /// [`decode_photo`], or a test's own.
+    decode: DecodePhoto,
     state: Option<GpuState>,
 }
 
@@ -86,7 +97,20 @@ impl TimelineCompositor {
     pub fn new(max_image_side: u32) -> Self {
         Self {
             max_image_side,
+            photos_ahead: false,
+            decode: decode_photo,
             state: None,
+        }
+    }
+
+    /// As [`TimelineCompositor::new`], for the preview, which is drawn on the window's thread:
+    /// photos are decoded on a thread of their own, one at a time, from two seconds before they
+    /// show, so that decoding one doesn't hold the window up (#390). A photo due while it is
+    /// still being decoded is waited for, and one that wasn't started is decoded on the spot.
+    pub fn for_preview(max_image_side: u32) -> Self {
+        Self {
+            photos_ahead: true,
+            ..Self::new(max_image_side)
         }
     }
 
@@ -106,7 +130,7 @@ impl TimelineCompositor {
         let size = [input.size.0.max(1), input.size.1.max(1)];
         let state = self
             .state
-            .get_or_insert_with(|| GpuState::new(device, self.max_image_side));
+            .get_or_insert_with(|| GpuState::new(device, self.max_image_side, self.decode));
         state.frame += 1;
         if state.compositor.as_ref().map(Compositor::size) != Some(size) {
             state.compositor = Some(Compositor::new(
@@ -159,6 +183,9 @@ impl TimelineCompositor {
         let planned: HashSet<&str> = plan.clips().map(|c| c.clip.id.as_str()).collect();
         state.videos.retain(|id, _| planned.contains(id.as_str()));
         state.masks.retain(|id, _| masked.contains(id.as_str()));
+        if self.photos_ahead {
+            state.prepare_photos(gpu, input.timeline, input.time_us);
+        }
         let frame_number = state.frame;
         evict(
             &mut state.photos,
@@ -276,7 +303,28 @@ struct VideoTexture {
 struct Photo {
     path: PathBuf,
     texture: Option<(wgpu::TextureView, [u32; 2])>,
+    /// The last frame that showed it, or that it was coming up at.
     last_used: u64,
+}
+
+/// Decodes a photo as [`decode_photo`] does.
+type DecodePhoto = fn(&Path, u32, u32) -> Result<image::RgbaImage, MediaError>;
+
+/// A photo that shows soon, being decoded from `path` on a thread of its own (#390). Let go, its
+/// thread ends by itself and what it decoded is dropped.
+struct ComingPhoto {
+    media_id: String,
+    path: PathBuf,
+    thread: JoinHandle<Result<image::RgbaImage, MediaError>>,
+}
+
+impl ComingPhoto {
+    /// The decoded photo, once it is.
+    fn wait(self) -> Result<image::RgbaImage, MediaError> {
+        self.thread
+            .join()
+            .unwrap_or_else(|_| Err(MediaError::Unsupported("its decoder panicked".into())))
+    }
 }
 
 struct Lut {
@@ -301,6 +349,9 @@ struct GpuState {
     copies: Vec<(wgpu::TextureFormat, CopyPass)>,
     videos: HashMap<String, VideoTexture>,
     photos: HashMap<String, Photo>,
+    /// The photo being decoded ahead, in the preview.
+    coming: Option<ComingPhoto>,
+    decode: DecodePhoto,
     luts: HashMap<String, Lut>,
     masks: HashMap<String, MaskTexture>,
     mask_bytes: Vec<u8>,
@@ -315,7 +366,7 @@ struct GpuState {
 }
 
 impl GpuState {
-    fn new(device: &wgpu::Device, max_image_side: u32) -> Self {
+    fn new(device: &wgpu::Device, max_image_side: u32, decode: DecodePhoto) -> Self {
         let blank = rgba_texture(device, "blank", [1, 1]);
         Self {
             max_image_side,
@@ -325,6 +376,8 @@ impl GpuState {
             copies: Vec::new(),
             videos: HashMap::new(),
             photos: HashMap::new(),
+            coming: None,
+            decode,
             luts: HashMap::new(),
             masks: HashMap::new(),
             mask_bytes: vec![0; MASK_SIZE * MASK_SIZE],
@@ -469,53 +522,118 @@ impl GpuState {
         }
     }
 
+    /// The photo of a media, from `path`: the one held, else the one being decoded ahead, waited
+    /// for, else decoded here.
     fn photo(&mut self, gpu: &SharedDevice, media_id: &str, path: &Path) -> Option<Shown> {
-        let frame = self.frame;
         let stale = self.photos.get(media_id).is_none_or(|p| p.path != path);
         if stale {
-            let limit = gpu.device.limits().max_texture_dimension_2d;
-            let side = match self.max_image_side {
-                0 => limit,
-                side => side.min(limit),
-            };
-            let texture = match decode_photo(path, side, limit) {
-                Ok(image) => {
-                    let size = [image.width(), image.height()];
-                    let texture = rgba_texture(&gpu.device, "photo", size);
-                    gpu.queue.write_texture(
-                        texture.as_image_copy(),
-                        image.as_raw(),
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(size[0] * 4),
-                            rows_per_image: Some(size[1]),
-                        },
-                        texture.size(),
-                    );
-                    Some((texture.create_view(&Default::default()), size))
-                }
-                Err(e) => {
-                    log::warn!("cannot draw the photo {}: {e}", path.display());
-                    None
+            let ahead = self
+                .coming
+                .take_if(|c| c.media_id == media_id && c.path == path);
+            let decoded = match ahead {
+                Some(coming) => coming.wait(),
+                None => {
+                    let (side, limit) = self.photo_sides(gpu);
+                    (self.decode)(path, side, limit)
                 }
             };
-            self.photos.insert(
-                media_id.to_string(),
-                Photo {
-                    path: path.to_path_buf(),
-                    texture,
-                    last_used: frame,
-                },
-            );
+            self.keep_photo(gpu, media_id, path, decoded);
         }
         let photo = self.photos.get_mut(media_id).expect("just made");
-        photo.last_used = frame;
+        photo.last_used = self.frame;
         let (view, size) = photo.texture.as_ref()?;
         Some(Shown {
             view: view.clone(),
             size: *size,
             media_us: None,
         })
+    }
+
+    /// The longest side photos are decoded for, and the most the GPU takes ([`decode_photo`]).
+    fn photo_sides(&self, gpu: &SharedDevice) -> (u32, u32) {
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let side = match self.max_image_side {
+            0 => limit,
+            side => side.min(limit),
+        };
+        (side, limit)
+    }
+
+    /// Uploads the media's photo decoded from `path`, in place of one from another file. One that
+    /// couldn't be decoded is kept without a picture, so that its file isn't read again.
+    fn keep_photo(
+        &mut self,
+        gpu: &SharedDevice,
+        media_id: &str,
+        path: &Path,
+        decoded: Result<image::RgbaImage, MediaError>,
+    ) {
+        let texture = match decoded {
+            Ok(image) => {
+                let size = [image.width(), image.height()];
+                let texture = rgba_texture(&gpu.device, "photo", size);
+                gpu.queue.write_texture(
+                    texture.as_image_copy(),
+                    image.as_raw(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(size[0] * 4),
+                        rows_per_image: Some(size[1]),
+                    },
+                    texture.size(),
+                );
+                Some((texture.create_view(&Default::default()), size))
+            }
+            Err(e) => {
+                log::warn!("cannot draw the photo {}: {e}", path.display());
+                None
+            }
+        };
+        self.photos.insert(
+            media_id.to_string(),
+            Photo {
+                path: path.to_path_buf(),
+                texture,
+                last_used: self.frame,
+            },
+        );
+    }
+
+    /// Has the photos that show within [`PHOTOS_AHEAD_US`] of `time_us` decoded, one at a time,
+    /// the one that shows first leading, and takes in the one that is ready (#390). Those held
+    /// count as used, however many they are, so that none is dropped before it shows.
+    fn prepare_photos(&mut self, gpu: &SharedDevice, timeline: &RenderTimeline, time_us: i64) {
+        let soon = photos_between(timeline, time_us, time_us + PHOTOS_AHEAD_US);
+        if let Some(coming) = self.coming.take_if(|c| c.thread.is_finished()) {
+            // Not for a clip that is gone, or a media that has another file by now: its picture
+            // must not take the place of the new file's.
+            let (media_id, path) = (coming.media_id.clone(), coming.path.clone());
+            if soon.contains(&(media_id.as_str(), path.as_path())) {
+                self.keep_photo(gpu, &media_id, &path, coming.wait());
+            }
+        }
+        let mut next = None;
+        for (media_id, path) in soon {
+            match self.photos.get_mut(media_id) {
+                Some(photo) if photo.path == path => photo.last_used = self.frame,
+                _ => next = next.or(Some((media_id, path))),
+            }
+        }
+        if self.coming.is_none()
+            && let Some((media_id, path)) = next
+        {
+            let (side, limit) = self.photo_sides(gpu);
+            let (decode, from) = (self.decode, path.to_path_buf());
+            let thread = std::thread::Builder::new()
+                .name("photo".into())
+                .spawn(move || decode(&from, side, limit));
+            // Without a thread it is decoded when it is due.
+            self.coming = thread.ok().map(|thread| ComingPhoto {
+                media_id: media_id.to_string(),
+                path: path.to_path_buf(),
+                thread,
+            });
+        }
     }
 
     /// The LUT `id` on the GPU, uploaded again when its table changed.
@@ -640,14 +758,13 @@ fn upright(turn: i32) -> Mat4 {
 /// whole and turned by its `irot`, a single picture turned and mirrored by its decoded frame's
 /// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept. The colours are sRGB's
 /// (#383): a JPEG or PNG with an ICC profile is converted by it here, and `read_photo`'s
-/// pictures are converted already. A picture with see-through pixels is made smaller by
-/// [`shrunk_by_alpha`], any other by a triangle filter.
+/// pictures are converted already. A picture is made smaller by [`smaller`].
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
     limit: u32,
 ) -> Result<image::RgbaImage, MediaError> {
-    use image::{GenericImageView, ImageDecoder};
+    use image::ImageDecoder;
 
     let decoded = image::ImageReader::open(path)?
         .with_guessed_format()?
@@ -681,14 +798,7 @@ pub(crate) fn decode_photo(
         sample *= 2;
     }
     if sample > 1 {
-        let (width, height) = ((width / sample).max(1), (height / sample).max(1));
-        let see_through =
-            picture.color().has_alpha() && picture.pixels().any(|(_, _, p)| p[3] < u8::MAX);
-        picture = if see_through {
-            shrunk_by_alpha(&picture.into_rgba8(), width, height).into()
-        } else {
-            picture.resize_exact(width, height, image::imageops::FilterType::Triangle)
-        };
+        picture = smaller(picture, sample);
     }
     picture.apply_orientation(orientation);
     let mut picture = picture.into_rgba8();
@@ -699,32 +809,52 @@ pub(crate) fn decode_photo(
     Ok(picture)
 }
 
-/// `picture` made `width` x `height`, each pixel the mean of the block of pixels it stands for,
-/// its colours weighed by their alpha and left straight, so that see-through pixels lend their
-/// neighbours no colour (#382).
-fn shrunk_by_alpha(picture: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
-    let (from_width, from_height) = picture.dimensions();
-    // The pixels of `from` in a row or column that pixel `i` of `to` stands for.
-    let block = |i: u32, from: u32, to: u32| {
-        let start = |i: u32| (u64::from(i) * u64::from(from) / u64::from(to)) as u32;
-        start(i)..start(i + 1)
-    };
-    image::RgbaImage::from_fn(width, height, |x, y| {
-        let (mut colour, mut alpha, mut pixels) = ([0u64; 3], 0u64, 0u64);
-        for from_y in block(y, from_height, height) {
-            for from_x in block(x, from_width, width) {
-                let pixel = picture.get_pixel(from_x, from_y).0;
-                let a = u64::from(pixel[3]);
-                for (sum, c) in colour.iter_mut().zip(pixel) {
-                    *sum += u64::from(c) * a;
+/// `picture` made smaller by the whole number `sample`: each pixel is the mean of `sample` x
+/// `sample` of its pixels, their colours weighed by their alpha where there is one and left
+/// straight, so that see-through pixels lend their neighbours no colour (#382). What is left over
+/// at the right and at the bottom is cut off, less than a pixel of the smaller picture. Without
+/// alpha the picture keeps its three channels, which takes less time and memory (#390).
+fn smaller(picture: image::DynamicImage, sample: u32) -> image::DynamicImage {
+    let (width, height) = (picture.width(), picture.height());
+    let (w, h) = ((width / sample).max(1), (height / sample).max(1));
+    if picture.color().has_alpha() {
+        let small = means::<4>(picture.into_rgba8().as_raw(), width, sample, w, h);
+        let small = image::RgbaImage::from_raw(w, h, small);
+        small.expect("w x h pixels of four channels").into()
+    } else {
+        let small = means::<3>(picture.into_rgb8().as_raw(), width, sample, w, h);
+        let small = image::RgbImage::from_raw(w, h, small);
+        small.expect("w x h pixels of three channels").into()
+    }
+}
+
+/// The `w` x `h` means of [`smaller`], of `pixels` of `C` channels, the fourth of them alpha,
+/// `width` a row.
+fn means<const C: usize>(pixels: &[u8], width: u32, sample: u32, w: u32, h: u32) -> Vec<u8> {
+    let (row, sample) = (width as usize * C, sample as usize);
+    let mean = |total: u64, of: u64| ((total + of / 2) / of.max(1)) as u8;
+    let mut small = Vec::with_capacity(w as usize * h as usize * C);
+    for rows in pixels.chunks(row * sample).take(h as usize) {
+        for x in 0..w as usize {
+            let (mut colour, mut weight, mut count) = ([0u64; 3], 0, 0);
+            for line in rows.chunks_exact(row) {
+                let end = ((x + 1) * sample * C).min(row);
+                for pixel in line[x * sample * C..end].as_chunks::<C>().0 {
+                    let alpha = if C == 4 { u64::from(pixel[3]) } else { 1 };
+                    for (sum, c) in colour.iter_mut().zip(pixel) {
+                        *sum += u64::from(*c) * alpha;
+                    }
+                    weight += alpha;
+                    count += 1;
                 }
-                alpha += a;
-                pixels += 1;
+            }
+            small.extend(colour.map(|sum| mean(sum, weight)));
+            if C == 4 {
+                small.push(mean(weight, count));
             }
         }
-        let [r, g, b] = colour.map(|sum| (sum + alpha / 2).checked_div(alpha).unwrap_or(0) as u8);
-        image::Rgba([r, g, b, ((alpha + pixels / 2) / pixels) as u8])
-    })
+    }
+    small
 }
 
 fn image_error(e: image::ImageError) -> MediaError {
@@ -772,7 +902,11 @@ fn target_texture(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::T
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::render::timeline::RenderLayer;
 
     fn read(m: &Mat4, u: f32, v: f32) -> (f32, f32) {
         (m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13])
@@ -874,7 +1008,10 @@ mod tests {
     }
 
     /// `picture` as a PNG, read as drawing reads it, made no smaller than `max_side`.
-    fn decoded_png(picture: &image::RgbaImage, max_side: u32) -> image::RgbaImage {
+    fn decoded_png<P>(picture: &image::ImageBuffer<P, Vec<u8>>, max_side: u32) -> image::RgbaImage
+    where
+        P: image::Pixel<Subpixel = u8> + image::PixelWithColorType,
+    {
         let name = format!("clipra-photo-{}.png", crate::library::new_id());
         let path = std::env::temp_dir().join(name);
         picture.save(&path).unwrap();
@@ -884,8 +1021,8 @@ mod tests {
     }
 
     /// #382: a photo with see-through pixels that is made smaller takes no colour from them, so
-    /// white letters on transparent black stay white over white. An opaque one is made smaller
-    /// as before.
+    /// white letters on transparent black stay white over white. An opaque one, with an alpha
+    /// channel or without, is as light as its pixels are on average (#390).
     #[test]
     fn a_see_through_photo_made_smaller_stays_white_over_white() {
         // Upright, slanted and level strokes, none lined up with the blocks of four pixels.
@@ -893,6 +1030,11 @@ mod tests {
         let letters = image::RgbaImage::from_fn(256, 256, |x, y| {
             image::Rgba(if stroke(x, y) { [255; 4] } else { [0; 4] })
         });
+        // How many of 255 a block of 4 x 4 pixels is covered by letters on average.
+        let covered = |x: u32, y: u32| {
+            let block = (0..16).map(|i| letters.get_pixel(4 * x + i % 4, 4 * y + i / 4)[3]);
+            (block.map(u32::from).sum::<u32>() + 8) / 16
+        };
         let small = decoded_png(&letters, 64);
         assert_eq!(small.dimensions(), (64, 64));
         let mut soft = 0;
@@ -902,11 +1044,7 @@ mod tests {
                 let over_white = (colour * a + 255 * (255 - a) + 127) / 255;
                 assert!(over_white >= 254, "{x}, {y}: {:?}", pixel.0);
             }
-            // As see-through as its block of 4 x 4 pixels is on average.
-            let block: u32 = (0..16)
-                .map(|i| u32::from(letters.get_pixel(4 * x + i % 4, 4 * y + i / 4)[3]))
-                .sum();
-            assert!(a.abs_diff((block + 8) / 16) <= 1, "{x}, {y}: {a}");
+            assert!(a.abs_diff(covered(x, y)) <= 1, "{x}, {y}: {a}");
             soft += u32::from(a > 0 && a < 255);
         }
         assert!(soft > 500, "{soft}");
@@ -918,10 +1056,48 @@ mod tests {
                 [0, 0, 0, 255]
             })
         });
-        let as_before = image::DynamicImage::ImageRgba8(opaque.clone())
-            .resize_exact(64, 64, image::imageops::FilterType::Triangle)
-            .into_rgba8();
-        assert!(decoded_png(&opaque, 64) == as_before);
+        let grey = image::RgbaImage::from_fn(64, 64, |x, y| {
+            let mean = covered(x, y) as u8;
+            image::Rgba([mean, mean, mean, 255])
+        });
+        assert!(decoded_png(&opaque, 64) == grey);
+        let without_alpha = image::DynamicImage::ImageRgba8(opaque).into_rgb8();
+        assert!(decoded_png(&without_alpha, 64) == grey);
+    }
+
+    /// #390: the numbers of [`smaller`]. #382's test says what they are for.
+    #[test]
+    fn a_photo_made_smaller_is_the_mean_of_its_pixels() {
+        // 5 x 3 to 2 x 1: the last column and the last row are cut off.
+        let pixels: Vec<u8> = (0..15).flat_map(|i| [i * 10, 255 - i * 10, i]).collect();
+        let picture = image::RgbImage::from_raw(5, 3, pixels).unwrap();
+        let small = smaller(picture.into(), 2);
+        // Pixels 0, 1, 5 and 6, and 2, 3, 7 and 8; three channels, as before.
+        let small = small.as_rgb8().expect("three channels");
+        assert_eq!(small.dimensions(), (2, 1));
+        assert_eq!(small.as_raw()[..], [30, 225, 3, 50, 205, 5]);
+
+        // The colour of an empty pixel doesn't count, but that it is empty does. Halves go up.
+        let picture = [[200, 100, 51, 255], [9; 4], [0; 4], [100, 200, 150, 255]].concat();
+        let mut picture = image::RgbaImage::from_raw(2, 2, picture).unwrap();
+        picture.put_pixel(1, 0, image::Rgba([9, 9, 9, 0]));
+        let small = smaller(picture.into(), 2).into_rgba8();
+        assert_eq!(small.as_raw()[..], [150, 150, 101, 128]);
+        let empty = image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 9, 9, 0]));
+        assert_eq!(smaller(empty.into(), 2).into_rgba8().as_raw()[..], [0; 4]);
+
+        // A picture narrower than the pixels one stands for.
+        let line = image::RgbImage::from_fn(1, 4, |_, y| image::Rgb([y as u8 * 10, 8, 9]));
+        let small = smaller(line.into(), 2).into_rgb8();
+        assert_eq!(small.dimensions(), (1, 2));
+        assert_eq!(small.as_raw()[..], [5, 8, 9, 25, 8, 9]);
+
+        // As many pixels in one as a panorama asked for small has.
+        let white = image::RgbaImage::from_pixel(512, 512, image::Rgba([255; 4]));
+        assert_eq!(
+            smaller(white.into(), 512).into_rgba8().as_raw()[..],
+            [255; 4]
+        );
     }
 
     /// `name` as drawing reads it and as a still reads it (thumbnails, stills, Color's Auto).
@@ -1101,5 +1277,292 @@ mod tests {
             &image::Rgba([255, 0, 0, 255]),
             8
         ));
+    }
+
+    // The photos the preview has decoded before they show (#390).
+
+    /// The files [`stand_in`] read, in order. Each test's have names of their own.
+    static READ: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// The "held" files that [`stand_in`] may finish.
+    static LET_GO: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// In place of [`decode_photo`]: a picture of the colour in the file's name, without a file.
+    /// "slow" takes 200 ms, "held" takes until the file is in [`LET_GO`], "panic" panics, and a
+    /// name without a colour is no picture.
+    fn stand_in(path: &Path, _: u32, _: u32) -> Result<image::RgbaImage, MediaError> {
+        READ.lock().unwrap().push(path.to_path_buf());
+        let name = path.to_str().unwrap();
+        if name.contains("slow") {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let start = Instant::now();
+        while name.contains("held") && !LET_GO.lock().unwrap().iter().any(|p| p == path) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{name} is held for good"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!name.contains("panic"), "a decoder that panics");
+        let colour = match name.rsplit(['/', ' ']).next() {
+            Some("red") => RED,
+            Some("blue") => BLUE,
+            _ => return Err(MediaError::Unsupported("no picture".into())),
+        };
+        Ok(image::RgbaImage::from_pixel(4, 3, image::Rgba(colour)))
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    /// The timeline's background: no photo is drawn.
+    const NONE: [u8; 4] = [0, 0, 0, 255];
+
+    /// How often `file` was read.
+    fn reads(file: &str) -> usize {
+        READ.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| *p == Path::new(file))
+            .count()
+    }
+
+    /// A second of the photo `file` of the media `id` from `start_us`.
+    fn photo_clip(id: &str, start_us: i64, file: &str) -> RenderClip {
+        let photo = Picture::Photo {
+            media_id: id.into(),
+            path: file.into(),
+        };
+        RenderClip::new(id, start_us, 1_000_000, RenderSource::Image(photo))
+    }
+
+    /// A timeline of `clips`, each on a layer of its own.
+    fn photos(clips: impl IntoIterator<Item = RenderClip>) -> RenderTimeline {
+        RenderTimeline {
+            width: 64,
+            height: 48,
+            frame_rate: 30,
+            duration_us: 9_000_000,
+            background: 0xFF000000,
+            blurred_fill: false,
+            layers: clips
+                .into_iter()
+                .map(|clip| RenderLayer::new(vec![clip]))
+                .collect(),
+        }
+    }
+
+    /// A compositor whose photos [`stand_in`] decodes, and the frame it draws into.
+    struct Drawing {
+        gpu: Arc<SharedDevice>,
+        importer: FrameImporter,
+        compositor: TimelineCompositor,
+        target: wgpu::Texture,
+    }
+
+    impl Drawing {
+        /// `None` (with a message) without a GPU to draw on.
+        fn with(mut compositor: TimelineCompositor) -> Option<Self> {
+            let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+                Ok(gpu) => Arc::new(gpu),
+                Err(e) => {
+                    eprintln!("no GPU to draw on: {e}");
+                    return None;
+                }
+            };
+            compositor.decode = stand_in;
+            let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("test frame"),
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 48,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            Some(Self {
+                importer: FrameImporter::new(gpu.clone()).unwrap(),
+                gpu,
+                compositor,
+                target,
+            })
+        }
+
+        /// Draws the frame of `timeline` at `time_us`: the colour in its middle.
+        fn draw(&mut self, timeline: &RenderTimeline, time_us: i64) -> [u8; 4] {
+            let input = FrameInput {
+                gpu: &self.gpu,
+                importer: &self.importer,
+                timeline,
+                time_us,
+                live: None,
+                size: (64, 48),
+            };
+            let view = self.target.create_view(&Default::default());
+            self.compositor.render(&input, &mut [], &view);
+            let pixels = crate::video_import::read_rgba(&self.gpu, &self.target);
+            let middle = (24 * 64 + 32) * 4;
+            pixels[middle..middle + 4].try_into().unwrap()
+        }
+
+        /// Draws the frame at `time_us` again and again until nothing is decoded ahead any more.
+        fn settle(&mut self, timeline: &RenderTimeline, time_us: i64) {
+            let start = Instant::now();
+            loop {
+                self.draw(timeline, time_us);
+                if self.decoding().is_none() {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "still decoding");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn state(&self) -> &GpuState {
+            self.compositor.state.as_ref().expect("a frame was drawn")
+        }
+
+        /// The file being decoded ahead.
+        fn decoding(&self) -> Option<&Path> {
+            self.state().coming.as_ref().map(|c| c.path.as_path())
+        }
+    }
+
+    #[test]
+    fn the_preview_decodes_a_photo_before_it_shows() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        let soon = photos([photo_clip("p", 1_900_000, "before/red")]);
+        preview.settle(&soon, 0);
+        assert_eq!(reads("before/red"), 1);
+        assert_eq!(preview.draw(&soon, 0), NONE);
+        assert_eq!(preview.draw(&soon, 1_900_000), RED);
+        assert_eq!(reads("before/red"), 1);
+        // Not one that shows later than that.
+        let later = photos([photo_clip("later", 2_100_000, "before/later red")]);
+        preview.settle(&later, 0);
+        assert_eq!(reads("before/later red"), 0);
+        // The export's compositor decodes none before it shows.
+        let mut export = Drawing::with(TimelineCompositor::new(64)).unwrap();
+        export.draw(&soon, 0);
+        assert!(export.decoding().is_none() && export.state().photos.is_empty());
+        assert_eq!(export.draw(&soon, 1_900_000), RED);
+        assert_eq!(reads("before/red"), 2);
+    }
+
+    #[test]
+    fn photos_that_come_on_together_are_all_kept_until_they_show() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        let files: Vec<String> = (0..PHOTOS_KEPT + 3)
+            .map(|i| format!("together/{i} red"))
+            .collect();
+        // A hundredth of a second apart.
+        let clips = files.iter().zip(0..);
+        let timeline = photos(clips.map(|(f, i)| photo_clip(f, 900_000 + 10_000 * i, f)));
+        preview.settle(&timeline, 0);
+        for time_us in [100_000, 500_000, 900_000, 1_000_000] {
+            preview.draw(&timeline, time_us);
+        }
+        for file in &files {
+            assert_eq!(reads(file), 1, "{file}");
+        }
+        // Gone from the screen one after another, they are kept as any others are.
+        for i in 0..=files.len() as i64 {
+            preview.draw(&timeline, 1_895_000 + 10_000 * i);
+        }
+        assert_eq!(preview.state().photos.len(), PHOTOS_KEPT);
+    }
+
+    #[test]
+    fn the_photo_that_shows_first_is_decoded_first() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        let timeline = photos([
+            photo_clip("a", 1_500_000, "order/third red"),
+            photo_clip("b", 500_000, "order/first red"),
+            photo_clip("c", 1_000_000, "order/second red"),
+        ]);
+        preview.settle(&timeline, 0);
+        let read = READ.lock().unwrap().clone();
+        let order: Vec<&str> = read
+            .iter()
+            .filter_map(|p| p.to_str()?.strip_prefix("order/"))
+            .collect();
+        assert_eq!(order, ["first red", "second red", "third red"]);
+    }
+
+    #[test]
+    fn a_photo_due_while_it_is_decoded_is_waited_for() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        let timeline = photos([photo_clip("p", 900_000, "due/slow red")]);
+        assert_eq!(preview.draw(&timeline, 0), NONE);
+        assert_eq!(preview.draw(&timeline, 900_000), RED);
+        assert_eq!(reads("due/slow red"), 1);
+    }
+
+    #[test]
+    fn a_photo_due_while_another_is_decoded_does_not_wait_for_that_one() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        let timeline = photos([
+            photo_clip("a", 500_000, "other/held red"),
+            photo_clip("b", 5_000_000, "other/blue"),
+        ]);
+        preview.draw(&timeline, 0);
+        // A jump onto the second.
+        assert_eq!(preview.draw(&timeline, 5_000_000), BLUE);
+        assert_eq!(preview.decoding(), Some(Path::new("other/held red")));
+        LET_GO.lock().unwrap().push("other/held red".into());
+        preview.settle(&timeline, 5_000_000);
+        assert_eq!(preview.draw(&timeline, 5_000_000), BLUE);
+        assert_eq!(reads("other/blue"), 1);
+    }
+
+    #[test]
+    fn a_media_s_old_file_does_not_replace_its_new_one() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        let before = photos([photo_clip("p", 900_000, "relink/held red")]);
+        let after = photos([photo_clip("p", 900_000, "relink/blue")]);
+        preview.draw(&before, 0);
+        // Relinked, and on screen before the old file is decoded.
+        assert_eq!(preview.draw(&after, 900_000), BLUE);
+        LET_GO.lock().unwrap().push("relink/held red".into());
+        preview.settle(&after, 900_000);
+        for time_us in [950_000, 1_000_000] {
+            assert_eq!(preview.draw(&after, time_us), BLUE);
+        }
+        assert_eq!(reads("relink/held red"), 1);
+        assert_eq!(reads("relink/blue"), 1);
+        // The file found again elsewhere: the picture held is the old file's.
+        assert_eq!(preview.draw(&before, 1_000_000), RED);
+    }
+
+    #[test]
+    fn a_file_that_is_no_picture_is_read_once() {
+        let Some(mut preview) = Drawing::with(TimelineCompositor::for_preview(64)) else {
+            return;
+        };
+        for file in ["broken/text", "broken/panic red"] {
+            let timeline = photos([photo_clip(file, 900_000, file)]);
+            preview.settle(&timeline, 0);
+            for time_us in [100_000, 200_000, 900_000, 950_000] {
+                assert_eq!(preview.draw(&timeline, time_us), NONE, "{file} {time_us}");
+                assert!(preview.decoding().is_none(), "{file} {time_us}");
+            }
+            assert_eq!(reads(file), 1, "{file}");
+        }
     }
 }

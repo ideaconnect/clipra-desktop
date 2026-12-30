@@ -222,7 +222,7 @@ impl EditorVm {
         Self {
             session,
             player,
-            compositor: TimelineCompositor::new(preview_size.0.max(preview_size.1)),
+            compositor: TimelineCompositor::for_preview(preview_size.0.max(preview_size.1)),
             resolver,
             preview: Preview::new(&ctx.gpu, preview_size),
             selection: Vec::new(),

@@ -25,6 +25,7 @@
 //! - The output size is the plan's own, not necessarily the timeline's: geometry, cells, effects
 //!   and transitions are all relative to the frame, so a timeline draws the same at any size.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use clipra_gpu::compositor::{
@@ -747,6 +748,53 @@ pub fn video_clips_between(
     from_us: i64,
     to_us: i64,
 ) -> Vec<&RenderClip> {
+    clips_between(timeline, from_us, to_us, |source| {
+        matches!(source, RenderSource::Video { .. })
+    })
+}
+
+/// The photos any frame from `from_us` to `to_us` may draw, found as [`video_clips_between`]
+/// finds videos: each one's media id and file, the one that shows first leading. For decoding
+/// them ahead.
+pub(crate) fn photos_between(
+    timeline: &RenderTimeline,
+    from_us: i64,
+    to_us: i64,
+) -> Vec<(&str, &Path)> {
+    let mut clips = clips_between(timeline, from_us, to_us, |source| {
+        matches!(source, RenderSource::Image(Picture::Photo { .. }))
+    });
+    clips.sort_by_cached_key(|clip| first_shown_us(timeline, clip));
+    clips
+        .into_iter()
+        .filter_map(|clip| match &clip.source {
+            RenderSource::Image(Picture::Photo { media_id, path }) => {
+                Some((media_id.as_str(), path.as_path()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// When `clip` first shows: at its start, or earlier at the start of the transition into it.
+pub(crate) fn first_shown_us(timeline: &RenderTimeline, clip: &RenderClip) -> i64 {
+    timeline
+        .layers
+        .iter()
+        .flat_map(|l| &l.transitions)
+        .filter(|t| t.to_clip_id == clip.clip_id)
+        .map(|t| t.start_us)
+        .fold(clip.start_us, i64::min)
+}
+
+/// The clips of `kind` on screen at any time from `from_us` to `to_us`, and those of every
+/// transition in it, L1 first. Hidden layers show nothing.
+fn clips_between(
+    timeline: &RenderTimeline,
+    from_us: i64,
+    to_us: i64,
+    kind: impl Fn(&RenderSource) -> bool,
+) -> Vec<&RenderClip> {
     let mut clips: Vec<&RenderClip> = Vec::new();
     for layer in timeline.layers.iter().filter(|l| !l.hidden) {
         let in_transition = |clip: &RenderClip| {
@@ -757,7 +805,7 @@ pub fn video_clips_between(
             })
         };
         clips.extend(layer.clips.iter().filter(|clip| {
-            matches!(clip.source, RenderSource::Video { .. })
+            kind(&clip.source)
                 && ((clip.start_us <= to_us && clip.end_us() > from_us) || in_transition(clip))
         }));
     }
@@ -1066,6 +1114,51 @@ mod tests {
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(ahead, ["from", "to", "top"]);
+    }
+
+    /// #390: the photos decoded ahead are found as the videos whose decoders are.
+    #[test]
+    fn photos_come_up_at_their_clip_or_the_transition_that_brings_them_in() {
+        let mut layer = RenderLayer::new(vec![
+            photo("from", 0, 3_000_000),
+            photo("to", 3_000_000, 3_000_000),
+        ]);
+        let coming = |layers: &[RenderLayer], from_us: i64| -> Vec<String> {
+            photos_between(&timeline(layers.to_vec()), from_us, from_us + 1_000_000)
+                .into_iter()
+                .map(|(id, path)| {
+                    assert_eq!(path, Path::new(&format!("{id}.png")));
+                    id.to_string()
+                })
+                .collect()
+        };
+        let layers = [layer.clone()];
+        assert_eq!(coming(&layers, 1_999_999), ["from"]);
+        assert_eq!(coming(&layers, 2_000_000), ["from", "to"]);
+        assert_eq!(coming(&layers, 3_000_000), ["to"]);
+        // A transition from 2.5 to 3.5 s.
+        layer.transitions = vec![RenderTransition::new(
+            "from", "to", 2_500_000, 1_000_000, "dissolve",
+        )];
+        let layers = [layer.clone()];
+        assert_eq!(coming(&layers, 1_499_999), ["from"]);
+        assert_eq!(coming(&layers, 1_500_000), ["from", "to"]);
+        assert_eq!(coming(&layers, 3_499_999), ["from", "to"]);
+        assert_eq!(coming(&layers, 3_500_000), ["to"]);
+        // The one that shows first leads, whatever its layer, "to" by its transition. Videos are
+        // none.
+        let layers = [
+            RenderLayer::new(vec![video("video", 0, 6_000_000, 6_000_000)]),
+            RenderLayer::new(vec![photo("later", 2_700_000, 1_000_000)]),
+            layer.clone(),
+            RenderLayer::new(vec![photo("sooner", 2_400_000, 1_000_000)]),
+        ];
+        assert_eq!(
+            coming(&layers, 1_700_000),
+            ["from", "sooner", "to", "later"]
+        );
+        layer.hidden = true;
+        assert!(coming(&[layer], 2_000_000).is_empty());
     }
 
     fn fill_ids(plan: &FramePlan<'_>) -> Vec<(String, f32)> {
