@@ -257,7 +257,8 @@ fn grid_picture(demuxer: &mut Demuxer, grid: &TileGrid) -> Result<RgbaImage, Med
 /// Decodes the first frame of each of `streams` and hands it to `each`, reading the file once.
 /// A still picture's stream holds it in its first packet (a HEIF item, a JPEG, a GIF's first
 /// frame), so each stream's decoder is drained right after its first packet and let go: a grid
-/// of many tiles holds one decoder at a time.
+/// of many tiles holds one decoder at a time. Each tile is decoded on this thread (#390); a
+/// single picture on every core.
 fn first_frames(
     demuxer: &mut Demuxer,
     streams: &[usize],
@@ -275,7 +276,11 @@ fn first_frames(
             continue;
         };
         left.swap_remove(i);
-        let mut decoder = VideoDecoder::new(demuxer, stream, None)?;
+        let mut decoder = if streams.len() > 1 {
+            VideoDecoder::on_one_thread(demuxer, stream)?
+        } else {
+            VideoDecoder::new(demuxer, stream, None)?
+        };
         decoder.send(Some(&packet))?;
         decoder.send(None)?;
         let frame = loop {

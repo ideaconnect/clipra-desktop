@@ -148,6 +148,9 @@ fn waits_for_key(codec: sys::AVCodecID, hwaccel: bool, code: i32) -> bool {
 /// libavcodec of FFmpeg 9.1 (63.24.100), the one the app ships.
 const AVCODEC_9_1: u32 = (63 << 16) | (24 << 8) | 100;
 
+/// A thread for every core, for [`open_codec`]: FFmpeg counts them.
+const EVERY_CORE: i32 = 0;
+
 /// What Vulkan Video decodes through the FFmpeg the app runs on, of the GPU's decode operations
 /// `video` (`GpuCaps::video`): all of them, but AV1 only from FFmpeg 9.1. Before it, FFmpeg's
 /// Vulkan AV1 decoder keeps its session through a sequence header that changes the pictures'
@@ -429,6 +432,13 @@ impl VideoDecoder {
         Self::open_with(demuxer, stream, hw, path)
     }
 
+    /// A decoder for `stream` in software that starts no threads: for one of many small pictures,
+    /// as the tiles of a HEIC are, where starting one for every core takes longer than decoding
+    /// (#390).
+    pub(crate) fn on_one_thread(demuxer: &Demuxer, stream: usize) -> Result<Self, MediaError> {
+        Self::open(demuxer, stream, None, DecodePath::Software, 1)
+    }
+
     /// A decoder for `stream` on `path`, whatever [`choose_decoder`] says. A hardware path
     /// without its device (no `hw`, or no VA-API on it) or without FFmpeg's hwaccel for the codec
     /// decodes in software.
@@ -441,6 +451,17 @@ impl VideoDecoder {
         stream: usize,
         hw: Option<&HwDevice>,
         path: DecodePath,
+    ) -> Result<Self, MediaError> {
+        Self::open(demuxer, stream, hw, path, EVERY_CORE)
+    }
+
+    /// [`Self::open_with`], decoding on `threads` threads where it decodes in software.
+    fn open(
+        demuxer: &Demuxer,
+        stream: usize,
+        hw: Option<&HwDevice>,
+        path: DecodePath,
+        threads: i32,
     ) -> Result<Self, MediaError> {
         unsafe {
             let st = demuxer.stream(stream);
@@ -474,6 +495,7 @@ impl VideoDecoder {
                 par,
                 (*st).time_base,
                 device.map(|(_, buf, format)| (buf, format)),
+                threads,
             )?;
             let fallback = if device.is_some() && codec != software && !software.is_null() {
                 Some(Fallback::new(software, par)?)
@@ -732,7 +754,13 @@ impl VideoDecoder {
         unsafe {
             let skip = (*self.ctx.0).skip_frame;
             // dav1d reads what to skip only as it opens, so it opens skipping nothing.
-            self.ctx = open_codec(fallback.software, fallback.params, self.time_base, None)?;
+            self.ctx = open_codec(
+                fallback.software,
+                fallback.params,
+                self.time_base,
+                None,
+                EVERY_CORE,
+            )?;
             (*self.ctx.0).skip_frame = skip;
         }
         self.path = DecodePath::Software;
@@ -797,7 +825,7 @@ impl VideoDecoder {
 }
 
 /// Opens `codec` for a stream with parameters `par` in time base `time_base`: on a device (its
-/// buffer and the format of its frames), or in software on every core.
+/// buffer and the format of its frames), or in software on `threads` threads.
 ///
 /// # Safety
 /// `codec` is one of FFmpeg's decoders, `par` valid parameters and a device's buffer an FFmpeg
@@ -807,6 +835,7 @@ unsafe fn open_codec(
     par: *const sys::AVCodecParameters,
     time_base: sys::AVRational,
     device: Option<(*mut sys::AVBufferRef, sys::AVPixelFormat)>,
+    threads: i32,
 ) -> Result<Context, MediaError> {
     unsafe {
         let ctx = sys::avcodec_alloc_context3(codec);
@@ -827,7 +856,7 @@ unsafe fn open_codec(
             (*ctx.0).opaque = ptr::without_provenance_mut::<c_void>(format.0 as usize);
             (*ctx.0).get_format = Some(get_format);
         } else {
-            (*ctx.0).thread_count = 0;
+            (*ctx.0).thread_count = threads;
         }
         check(
             "open the decoder",
