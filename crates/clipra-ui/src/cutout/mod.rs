@@ -21,6 +21,7 @@ use clipra_engine::cutouts::{CutoutFailure, Cutouts};
 use clipra_engine::import::uri_path;
 use clipra_engine::jobs::Priority;
 use clipra_engine::render::CutoutMasks;
+use clipra_engine::resolver::DesktopResolver;
 use clipra_ml::onnx::ModelOptions;
 use clipra_ml::vision::DEFAULT_DEVICE;
 use clipra_model::cutout_math::CutoutMath;
@@ -390,8 +391,8 @@ impl EditorVm {
         state.set_picking(false);
     }
 
-    /// Reads the clip's picture where the playhead is (from the proxy when there is one), for
-    /// the chroma key's Original and eyedropper (mobile `frame`).
+    /// Reads the clip's picture where the playhead is (from a video's proxy when there is one),
+    /// for the chroma key's Original and eyedropper (mobile `frame`).
     fn read_original(&mut self, ui: &Rc<Ui>, clip: &Clip, asset: &MediaAsset) {
         let media_us = match asset.kind {
             MediaKind::Photo => 0,
@@ -412,13 +413,7 @@ impl EditorVm {
         }
         self.cutout.original = None;
         self.show_original(ui);
-        let proxy = ui.ctx.cache.proxy(&asset.id);
-        let path = if proxy.is_file() {
-            Some(proxy)
-        } else {
-            uri_path(&asset.uri).filter(|p| p.is_file())
-        };
-        let Some(path) = path else {
+        let Some(path) = DesktopResolver::proxy_or_original(&ui.ctx.cache, asset) else {
             return;
         };
         ui.ctx
