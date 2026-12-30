@@ -1734,6 +1734,11 @@ mod tests {
                 assert_eq!(fallback.sent.len(), kept, "{file}, packet {n}");
             }
         }
+        // The key packet that starts the stream is kept without what came before it.
+        let (mut decoder, packets) = on_the_gpu("small-hevc10.mp4");
+        numbers_of(&mut decoder, &packets[1..2]);
+        numbers_of(&mut decoder, &packets[..1]);
+        assert_eq!(decoder.fallback.as_ref().unwrap().sent.len(), 1);
     }
 
     /// Once a picture is out nothing is kept, also when it shows before the last key packet's, which
