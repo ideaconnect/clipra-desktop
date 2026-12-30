@@ -229,8 +229,7 @@ fn failed_sounds() -> &'static Mutex<HashSet<(PathBuf, PathBuf)>> {
 
 /// The original's sound, or the proxy's when the original is gone.
 fn original_sound(asset: &MediaAsset, cache: &MediaCache) -> Option<PathBuf> {
-    DesktopResolver::original(asset)
-        .or_else(|| Some(cache.proxy(&asset.id)).filter(|p| p.is_file()))
+    DesktopResolver::original(asset).or_else(|| cache.proxy_of(asset))
 }
 
 /// Writes `source`'s sound from `from_us` to `to_us` to `out`, last sample first, as 16-bit PCM

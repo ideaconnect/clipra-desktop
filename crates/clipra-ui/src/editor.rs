@@ -424,7 +424,10 @@ impl EditorVm {
         let project = self.project();
         let media = project.find_clip(&id).and_then(|(_, c)| c.source.as_ref());
         let preview_only = media.is_some_and(|m| {
-            self.missing.contains(&m.media_id) && ui.ctx.cache.proxy(&m.media_id).is_file()
+            self.missing.contains(&m.media_id)
+                && project
+                    .asset(&m.media_id)
+                    .is_some_and(|a| ui.ctx.cache.proxy_of(a).is_some())
         });
         self.selection = vec![id];
         if newly && preview_only {

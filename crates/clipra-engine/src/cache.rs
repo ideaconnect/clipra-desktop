@@ -16,7 +16,9 @@ use clipra_media::{
     CHANNELS, Demuxer, Frame, MediaError, RgbaImage, SAMPLE_RATE, StreamKind, VideoDecoder, fit,
     hdr_to_rgba64, to_rgba,
 };
-use clipra_model::{HdrSignal, HdrTransfer, MediaKind, ToneMapping, VoiceCleanup, VoiceEngine};
+use clipra_model::{
+    HdrSignal, HdrTransfer, MediaAsset, MediaKind, ToneMapping, VoiceCleanup, VoiceEngine,
+};
 
 use crate::partial_file::{ENDINGS, PartialFile};
 use crate::sound_reader::SoundReader;
@@ -120,8 +122,18 @@ impl MediaCache {
         &self.root
     }
 
+    /// Where `media_id`'s proxy is written, for the code that makes one (and tests). Whatever
+    /// reads a proxy asks [`proxy_of`](Self::proxy_of), as only a video has one.
     pub fn proxy(&self, media_id: &str) -> PathBuf {
         self.root.join("proxies").join(format!("{media_id}.mp4"))
+    }
+
+    /// The proxy of `asset`, once it is made. Only a video has one: a photo can have an old one,
+    /// as 1.1.0 took some photos for videos (#398), and that isn't its picture (#418).
+    pub fn proxy_of(&self, asset: &MediaAsset) -> Option<PathBuf> {
+        (asset.kind == MediaKind::Video)
+            .then(|| self.proxy(&asset.id))
+            .filter(|p| p.is_file())
     }
 
     pub fn thumbnail(&self, media_id: &str) -> PathBuf {
