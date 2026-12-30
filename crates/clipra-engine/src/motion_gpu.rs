@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use clipra_gpu::SharedDevice;
+use clipra_gpu::nv12::IN_PLANE_WGSL;
 use clipra_media::ColorInfo;
 use wgpu::util::DeviceExt;
 
@@ -396,8 +397,8 @@ struct Grey {
     g: vec4f,
     b: vec4f,
     range: vec4f,
-    // The stored picture's width and height, then the upright source pixels per analysed
-    // pixel across and down.
+    // The picture's width and height before it is turned, then the upright source pixels per
+    // analysed pixel across and down.
     src: vec4f,
     // Analysed width and height, where level 0 starts in the pyramid, the clockwise rotation.
     dst: vec4<u32>,
@@ -445,9 +446,11 @@ fn grey(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var i = 0u; i < p.taps.x; i++) {
             let ux = (f32(id.x) + (f32(i) + 0.5) / f32(p.taps.x)) * p.src.z;
             let uy = (f32(id.y) + (f32(j) + 0.5) / f32(p.taps.y)) * p.src.w;
-            let uv = stored(ux, uy) / p.src.xy;
-            let luma = textureSampleLevel(y_plane, linear_sampler, uv, 0.0).r;
-            let chroma = textureSampleLevel(uv_plane, linear_sampler, uv, 0.0).rg;
+            let at = stored(ux, uy) / p.src.xy;
+            let y_at = in_plane(y_plane, at, p.src.xy);
+            let uv_at = in_plane(uv_plane, at, ceil(p.src.xy / 2.0));
+            let luma = textureSampleLevel(y_plane, linear_sampler, y_at, 0.0).r;
+            let chroma = textureSampleLevel(uv_plane, linear_sampler, uv_at, 0.0).rg;
             let yy = (luma - p.range.x) * p.range.y;
             let c = (chroma - vec2f(p.range.z)) * p.range.w;
             let ycc = vec3f(yy, c.x, c.y);
@@ -726,7 +729,7 @@ impl GpuMotionEstimator {
         });
         let grey_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("motion grey"),
-            source: wgpu::ShaderSource::Wgsl(GREY_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl([IN_PLANE_WGSL, GREY_SHADER].concat().into()),
         });
         let main_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("motion"),
@@ -935,11 +938,11 @@ impl GpuMotionEstimator {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&frame.y),
+                        resource: wgpu::BindingResource::TextureView(frame.planes().y),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&frame.uv),
+                        resource: wgpu::BindingResource::TextureView(frame.planes().uv),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -1112,7 +1115,8 @@ impl GpuMotionEstimator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::motion::scene::{frame, shake_path};
+    use crate::motion::scene::{HEIGHT, WIDTH, frame, shake_path};
+    use crate::video_import::padded;
 
     fn gpu() -> Option<Arc<SharedDevice>> {
         match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
@@ -1122,6 +1126,76 @@ mod tests {
                 None
             }
         }
+    }
+
+    /// The corners and where they went in three pictures of the shaky scene, decoded frames
+    /// turned by `rotation`: alone, and with a decoder's padding around them.
+    fn corners_of_frames(gpu: &Arc<SharedDevice>, rotation: i32) -> [Vec<Vec<[f32; 4]>>; 2] {
+        let pictures: Vec<[GpuFrame; 2]> = shake_path()[..3]
+            .iter()
+            .map(|motion| {
+                let picture = frame(*motion, None);
+                padded::pair(
+                    gpu,
+                    (WIDTH as u32, HEIGHT as u32),
+                    false,
+                    |x, y| (picture.values[y as usize * WIDTH + x as usize] * 255.0).round() as u8,
+                    padded::chroma,
+                )
+            })
+            .collect();
+        let (mut alone, mut stored) = (Vec::new(), Vec::new());
+        for [a, s] in pictures {
+            alone.push(a);
+            stored.push(s);
+        }
+        let (width, height) = if rotation % 180 == 0 {
+            (WIDTH, HEIGHT)
+        } else {
+            (HEIGHT, WIDTH)
+        };
+        let mut estimator = GpuMotionEstimator::new(gpu.clone(), width, height, 3).unwrap();
+        [alone, stored].map(|frames| {
+            estimator.reset();
+            for f in frames {
+                estimator.push_frame(f, None, rotation).unwrap();
+            }
+            // The first picture has no picture before it.
+            estimator.run().unwrap().into_iter().flatten().collect()
+        })
+    }
+
+    /// The grey pictures are made of the picture alone, not of what its decoder stored beyond
+    /// it (#422), whichever way the picture is turned.
+    #[test]
+    fn padding_beyond_the_picture_is_not_analysed() {
+        let Some(gpu) = gpu() else { return };
+        let mut off = Vec::new();
+        for rotation in [0, 90, 180, 270] {
+            let [alone, stored] = corners_of_frames(&gpu, rotation);
+            assert_eq!(alone.len(), 2);
+            assert!(
+                alone.iter().all(|pairs| pairs.len() >= 20),
+                "too few corners"
+            );
+            for (i, (alone, stored)) in alone.iter().zip(&stored).enumerate() {
+                let worst = alone
+                    .iter()
+                    .zip(stored)
+                    .flat_map(|(a, s)| a.iter().zip(s).map(|(a, s)| (a - s).abs()))
+                    .fold(0.0f32, f32::max);
+                if alone.len() != stored.len() || worst > 0.01 {
+                    off.push(format!(
+                        "turned {rotation}, picture {}: {} corners, {} with padding, \
+                         {worst} px apart",
+                        i + 1,
+                        alone.len(),
+                        stored.len()
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
     }
 
     #[test]

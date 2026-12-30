@@ -83,8 +83,7 @@ fn to_rgba(gpu: &SharedDevice, importer: Option<&FrameImporter>, mut frame: GpuF
     convert.encode(
         &gpu.device,
         &mut encoder,
-        &frame.y,
-        &frame.uv,
+        &frame.planes(),
         &target.create_view(&Default::default()),
         &frame.yuv_color(),
     );
@@ -185,6 +184,21 @@ fn h264_hardware_matches_software() {
 #[test]
 fn hevc_hardware_matches_software() {
     compare(&media("small-hevc.mp4"));
+}
+
+/// #422: 316 x 236 is no multiple of 16, and both codecs store these as 320 x 240, so Vulkan
+/// Video's image holds more than the picture. Made with the ffmpeg CLI:
+/// `ffmpeg -i small-h264.mp4 -an -vf crop=316:236 -frames:v 15 -c:v libx264 -crf 20 -bitexact
+/// small-h264-padded.mp4` and `ffmpeg -i small-hevc.mp4 -an -vf crop=316:236 -frames:v 15
+/// -c:v libx265 -crf 20 -tag:v hvc1 -bitexact small-hevc-padded.mp4`.
+#[test]
+fn h264_hardware_matches_software_beside_the_padding() {
+    compare(&media("small-h264-padded.mp4"));
+}
+
+#[test]
+fn hevc_hardware_matches_software_beside_the_padding() {
+    compare(&media("small-hevc-padded.mp4"));
 }
 
 #[test]

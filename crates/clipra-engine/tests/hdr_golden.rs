@@ -158,8 +158,7 @@ fn middle_frame(gpu: &Gpu, path: &Path) -> Image {
     YuvToRgb::new(device, wgpu::TextureFormat::Rgba8Unorm).encode(
         device,
         &mut encoder,
-        &uploaded.y,
-        &uploaded.uv,
+        &uploaded.planes(),
         &target.create_view(&Default::default()),
         &uploaded.yuv_color(),
     );

@@ -186,8 +186,7 @@ pub fn make_proxy(
         convert.encode(
             &gpu.device,
             &mut encoder,
-            &gpu_frame.y,
-            &gpu_frame.uv,
+            &gpu_frame.planes(),
             &view,
             &gpu_frame.yuv_color(),
         );

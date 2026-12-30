@@ -23,6 +23,27 @@
 
 use wgpu::util::DeviceExt;
 
+/// WGSL for every shader that samples a decoded plane ([`Planes`]): `in_plane` gives where the
+/// point `at` (0 to 1) of a picture is in a plane that holds `size` pixels of it, at its top left.
+/// What a decoder stores beyond them is padding, which a linear sampler must not reach.
+pub const IN_PLANE_WGSL: &str = r#"
+fn in_plane(plane: texture_2d<f32>, at: vec2f, size: vec2f) -> vec2f {
+    let stored = vec2f(textureDimensions(plane));
+    return min(at * (size / stored), (size - 0.5) / stored);
+}
+"#;
+
+/// A decoded picture's planes. A decoder may store more than the picture: H.264 has whole blocks of
+/// 16, so 1080 rows are stored as 1088, and Vulkan Video's image holds them all.
+#[derive(Clone, Copy)]
+pub struct Planes<'a> {
+    pub y: &'a wgpu::TextureView,
+    /// The chroma plane, half the size of `y`.
+    pub uv: &'a wgpu::TextureView,
+    /// The size of the picture, which is at the planes' top left.
+    pub picture: [u32; 2],
+}
+
 const SHADER: &str = r#"
 struct Params {
     // Rows of the 3x3 YCbCr -> RGB matrix, then the range: (y offset, y scale, c offset, c scale).
@@ -40,6 +61,8 @@ struct Params {
     // (SDR white and HLG's nominal peak in PQ's units, 1.0 = 10000 cd/m2; HLG's system gamma;
     // unused).
     light: vec4f,
+    // The picture's width and height in the luma plane, then in the chroma plane.
+    picture: vec4f,
 };
 
 @group(0) @binding(0) var y_plane: texture_2d<f32>;
@@ -149,8 +172,10 @@ fn to_sdr(signal: vec3f) -> vec3f {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4f {
-    let luma = textureSample(y_plane, linear_sampler, in.uv).r;
-    let chroma = textureSample(uv_plane, linear_sampler, in.uv).rg;
+    let y_at = in_plane(y_plane, in.uv, params.picture.xy);
+    let uv_at = in_plane(uv_plane, in.uv, params.picture.zw);
+    let luma = textureSample(y_plane, linear_sampler, y_at).r;
+    let chroma = textureSample(uv_plane, linear_sampler, uv_at).rg;
     let yy = (luma - params.range.x) * params.range.y;
     let c = (chroma - vec2f(params.range.z)) * params.range.w;
     let ycc = vec3f(yy, c.x, c.y);
@@ -251,10 +276,11 @@ struct Params {
     gamut: [[f32; 4]; 3],
     tone: [f32; 4],
     light: [f32; 4],
+    picture: [f32; 4],
 }
 
 impl Params {
-    fn new(color: &YuvColor) -> Self {
+    fn new(color: &YuvColor, [width, height]: [u32; 2]) -> Self {
         let (kr, kb) = match color.matrix {
             YuvMatrix::Bt601 => (0.299, 0.114),
             YuvMatrix::Bt709 => (0.2126, 0.0722),
@@ -320,6 +346,7 @@ impl Params {
             gamut,
             tone,
             light,
+            picture: [width, height, width.div_ceil(2), height.div_ceil(2)].map(|v| v as f32),
         }
     }
 
@@ -327,7 +354,7 @@ impl Params {
         [self.r, self.g, self.b, self.range]
             .iter()
             .chain(&self.gamut)
-            .chain([&self.tone, &self.light])
+            .chain([&self.tone, &self.light, &self.picture])
             .flatten()
             .flat_map(|v| v.to_le_bytes())
             .collect()
@@ -357,7 +384,7 @@ impl YuvToRgb {
     pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("yuv_to_rgb"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl([IN_PLANE_WGSL, SHADER].concat().into()),
         });
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -436,14 +463,13 @@ impl YuvToRgb {
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        y_plane: &wgpu::TextureView,
-        uv_plane: &wgpu::TextureView,
+        planes: &Planes,
         target: &wgpu::TextureView,
         color: &YuvColor,
     ) {
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv_to_rgb params"),
-            contents: &Params::new(color).bytes(),
+            contents: &Params::new(color, planes.picture).bytes(),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -452,11 +478,11 @@ impl YuvToRgb {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(y_plane),
+                    resource: wgpu::BindingResource::TextureView(planes.y),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(uv_plane),
+                    resource: wgpu::BindingResource::TextureView(planes.uv),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -511,7 +537,7 @@ mod tests {
 
     #[test]
     fn bt709_limited_white_and_black() {
-        let p = Params::new(&YuvColor::default());
+        let p = Params::new(&YuvColor::default(), [1, 1]);
         let code = |v: f32| v / 255.0;
         assert!(close(rgb(&p, code(235.0), code(128.0), code(128.0)), 1.0));
         assert!(close(rgb(&p, code(16.0), code(128.0), code(128.0)), 0.0));
@@ -521,10 +547,13 @@ mod tests {
     fn ten_bit_codes_are_read_where_p010_keeps_them() {
         // P010 keeps 10 bits in the high bits of 16: limited range is 64-940, full 0-1023.
         let code = |v: f32| v * 64.0 / 65535.0;
-        let limited = Params::new(&YuvColor {
-            ten_bit: true,
-            ..YuvColor::default()
-        });
+        let limited = Params::new(
+            &YuvColor {
+                ten_bit: true,
+                ..YuvColor::default()
+            },
+            [1, 1],
+        );
         assert!(close(
             rgb(&limited, code(940.0), code(512.0), code(512.0)),
             1.0
@@ -533,11 +562,14 @@ mod tests {
             rgb(&limited, code(64.0), code(512.0), code(512.0)),
             0.0
         ));
-        let full = Params::new(&YuvColor {
-            ten_bit: true,
-            range: YuvRange::Full,
-            ..YuvColor::default()
-        });
+        let full = Params::new(
+            &YuvColor {
+                ten_bit: true,
+                range: YuvRange::Full,
+                ..YuvColor::default()
+            },
+            [1, 1],
+        );
         assert!(close(
             rgb(&full, code(1023.0), code(512.0), code(512.0)),
             1.0
@@ -557,11 +589,14 @@ mod tests {
     #[test]
     fn hdr_maps_its_peak_to_sdr_white_and_bends_above_the_knee() {
         for transfer in [Transfer::Pq, Transfer::Hlg] {
-            let p = Params::new(&YuvColor {
-                transfer,
-                primaries: Primaries::Bt2020,
-                ..YuvColor::default()
-            });
+            let p = Params::new(
+                &YuvColor {
+                    transfer,
+                    primaries: Primaries::Bt2020,
+                    ..YuvColor::default()
+                },
+                [1, 1],
+            );
             let [kind, source, max_lum, ks] = p.tone;
             assert_eq!(kind, if transfer == Transfer::Pq { 1.0 } else { 2.0 });
             assert!((source - 0.751_827).abs() < 1e-5);
@@ -571,7 +606,7 @@ mod tests {
             assert!((p.light[0] - 0.0203).abs() < 1e-7);
             assert_eq!(p.gamut[0][..3], BT2020_TO_BT709[0]);
         }
-        let sdr = Params::new(&YuvColor::default());
+        let sdr = Params::new(&YuvColor::default(), [1, 1]);
         assert_eq!(sdr.tone[0], 0.0);
     }
 
@@ -584,16 +619,21 @@ mod tests {
 
     #[test]
     fn params_fill_the_uniform_in_order() {
-        let p = Params::new(&YuvColor {
-            transfer: Transfer::Hlg,
-            primaries: Primaries::Bt2020,
-            ..YuvColor::default()
-        });
+        let p = Params::new(
+            &YuvColor {
+                transfer: Transfer::Hlg,
+                primaries: Primaries::Bt2020,
+                ..YuvColor::default()
+            },
+            [71, 55],
+        );
         let bytes = p.bytes();
-        assert_eq!(bytes.len(), 9 * 16);
+        assert_eq!(bytes.len(), 10 * 16);
         let at = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!(at(16), BT2020_TO_BT709[0][0]);
         assert_eq!(at(28), 2.0);
         assert_eq!(at(34), HLG_SYSTEM_GAMMA);
+        // The picture in the luma plane, then in the chroma plane, rounded up.
+        assert_eq!([at(36), at(37), at(38), at(39)], [71.0, 55.0, 36.0, 28.0]);
     }
 }
