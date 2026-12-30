@@ -268,7 +268,7 @@ component StorageCard inherits Rectangle {
 // A setting with its switch, 40 px as on the board.
 component SwitchRow inherits HorizontalLayout {
     in property <string> text;
-    in-out property <bool> checked;
+    in property <bool> checked;
     callback toggled(on: bool);
 
     min-height: 40px;
@@ -288,7 +288,7 @@ component SwitchRow inherits HorizontalLayout {
         Switch {
             compact: true;
             label: root.text;
-            checked <=> root.checked;
+            checked: root.checked;
             toggled(on) => {
                 root.toggled(on);
             }
@@ -542,15 +542,17 @@ export component ModelsScreen inherits Rectangle {
                     VerticalLayout {
                         SwitchRow {
                             text: @tr("Ask before downloading on a metered connection");
-                            checked <=> ModelsState.ask-on-metered;
+                            checked: ModelsState.ask-on-metered;
                             toggled(on) => {
+                                ModelsState.ask-on-metered = on;
                                 ModelsState.ask-on-metered-changed(on);
                             }
                         }
                         SwitchRow {
                             text: @tr("Use the GPU");
-                            checked <=> ModelsState.use-gpu;
+                            checked: ModelsState.use-gpu;
                             toggled(on) => {
+                                ModelsState.use-gpu = on;
                                 ModelsState.use-gpu-changed(on);
                             }
                         }

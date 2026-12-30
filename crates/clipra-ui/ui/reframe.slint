@@ -52,7 +52,7 @@ export global ReframeState {
     in property <int> ratio;
     in property <int> follow;
     in property <float> motion: 30;
-    in property <bool> keep-inside: true;
+    in-out property <bool> keep-inside: true;
     callback ratio-changed(index: int);
     callback follow-changed(index: int);
     callback motion-changed(motion: float);
@@ -406,6 +406,7 @@ export component ReframeScreen inherits Rectangle {
                     title: @tr("Keep titles and captions inside the frame");
                     checked: ReframeState.keep-inside;
                     toggled(on) => {
+                        ReframeState.keep-inside = on;
                         ReframeState.keep-inside-changed(on);
                     }
                 }
