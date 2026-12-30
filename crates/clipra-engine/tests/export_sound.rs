@@ -567,18 +567,29 @@ fn a_sound_that_cant_be_read_to_where_its_clip_needs_it_fails_the_export() {
     }
 }
 
-/// Only what a clip needs counts (#432): the same file exports its first half second, before
-/// what can't be read, and from 2.4 s on, past it. A sound is decoded from 0.2 s before its
-/// clip, so a clip from 2 s would start inside it.
+/// Only what a clip needs counts (#432): the same file exports its first half second and its
+/// first 0.9 s, before what can't be read, and from 2.4 s on, past it. A sound is decoded from
+/// 0.2 s before its clip, so a clip from 2 s would start inside it.
 #[test]
 fn a_sound_clear_of_what_cant_be_read_exports() {
     let dir = Dir::new("unreadable-elsewhere");
     let broken = unreadable_from_1s(&dir.0, "tone-fragments.m4a");
-    for stretch in [0..500_000, 2_400_000..3_000_000] {
+    for stretch in [0..500_000, 0..900_000, 2_400_000..3_000_000] {
         for (way, speed) in ways() {
             let what = format!("{way} of {stretch:?}");
             let project = alone(&broken, stretch.clone(), &speed);
-            let result = export(&dir, &project, &at_rate(48_000));
+            let out = dir.join("videos").join("trip.wav");
+            let control = ExportControl::default();
+            // Slower than the decoder, which then reads on to what can't be read while the
+            // clip still plays what is before it.
+            let result = export_to(
+                &dir,
+                &project,
+                &at_rate(48_000),
+                out,
+                &control,
+                &mut |_, _| std::thread::sleep(Duration::from_millis(20)),
+            );
             let done = result.unwrap_or_else(|e| panic!("{what}: {e}"));
             let left = read_wav(&done.path).left;
             let rms = (left.iter().map(|s| s * s).sum::<f64>() / left.len() as f64).sqrt();
