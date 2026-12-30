@@ -1145,14 +1145,18 @@ mod tests {
         assert_eq!(coming(&layers, 1_500_000), ["from", "to"]);
         assert_eq!(coming(&layers, 3_499_999), ["from", "to"]);
         assert_eq!(coming(&layers, 3_500_000), ["to"]);
-        // The one that shows first leads, whatever its layer. Videos are none.
-        let sooner = RenderLayer::new(vec![photo("sooner", 2_400_000, 1_000_000)]);
+        // The one that shows first leads, whatever its layer, "to" by its transition. Videos are
+        // none.
         let layers = [
             RenderLayer::new(vec![video("video", 0, 6_000_000, 6_000_000)]),
+            RenderLayer::new(vec![photo("later", 2_700_000, 1_000_000)]),
             layer.clone(),
-            sooner,
+            RenderLayer::new(vec![photo("sooner", 2_400_000, 1_000_000)]),
         ];
-        assert_eq!(coming(&layers, 1_500_000), ["from", "sooner", "to"]);
+        assert_eq!(
+            coming(&layers, 1_700_000),
+            ["from", "sooner", "to", "later"]
+        );
         layer.hidden = true;
         assert!(coming(&[layer], 2_000_000).is_empty());
     }
