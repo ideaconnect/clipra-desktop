@@ -477,7 +477,7 @@ fn file_time(playback: Playback, time_us: i64) -> i64 {
     }
 }
 
-/// A frame borrowed from the source's queue (holds its lock, so keep it short).
+/// A frame borrowed from the source (holds its lock, so keep it short).
 pub struct GpuFrameRef<'a> {
     guard: std::sync::MutexGuard<'a, Shared>,
     kept: bool,
