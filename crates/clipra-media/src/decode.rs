@@ -774,7 +774,9 @@ impl VideoDecoder {
     /// `skip_frame`, read per packet): the frames before the seek's are never seen, and in a
     /// stream with B-frames about half of them need no decoding. Called before every packet sent,
     /// with `None` when there is no such time; the two fields of a picture are decoded or left
-    /// out together ([`BeforeTarget`]).
+    /// out together ([`BeforeTarget`]). `None` too when no later picture is known to show by then
+    /// ([`Demuxer::another_shows_by`]): the packet's own length does not say that one does, as
+    /// the file can end with it or a pause can follow (#394).
     pub fn skip_before(&mut self, packet: &Packet, target_us: Option<i64>) {
         let span_us = self.packet_span_us(packet);
         let discard = if self.before_target.leaves_out(span_us, target_us) {

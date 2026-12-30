@@ -11,7 +11,7 @@ use clipra_engine::render::{RenderClip, RenderLayer, RenderSource};
 use clipra_engine::source::{Kept, Playback, VideoSource};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
-use common::{Offscreen, gpu, timeline};
+use common::{Offscreen, gpu, render_once, timeline};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -289,6 +289,125 @@ fn a_jump_shows_both_fields_of_the_picture_due() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// A source opened at `time_us` of `path`.
+fn opened_at(gpu: &common::Gpu, path: PathBuf, time_us: i64) -> VideoSource {
+    VideoSource::open(
+        path,
+        time_us,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap()
+}
+
+/// The time of the picture `source` shows at `time_us`, once it is certain.
+fn due_at(source: &VideoSource, time_us: i64) -> i64 {
+    assert!(source.wait_for(time_us, Duration::from_secs(30)));
+    source.frame_at(time_us).and_then(|f| f.pts_us).unwrap()
+}
+
+/// A copy of `name`, under the name `copy`, that ends after `pictures` of its `all` pictures:
+/// the length in the last entry of its first edit list, the picture's, is cut to that. FFmpeg
+/// marks the packets past it to be discarded.
+fn trimmed(name: &str, copy: &str, pictures: u64, all: u64) -> PathBuf {
+    let mut bytes = std::fs::read(media(name)).unwrap();
+    let list = bytes.windows(4).position(|w| w == b"elst").unwrap();
+    let number =
+        |bytes: &[u8], at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    // Behind the box's type: version and flags, the number of entries, and 12 bytes each.
+    let last = list + 12 + 12 * (number(&bytes, list + 8) as usize - 1);
+    let length = u64::from(number(&bytes, last)) * pictures / all;
+    bytes[last..last + 4].copy_from_slice(&(length as u32).to_be_bytes());
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("trimmed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(copy);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// `slides.mkv` holds 77 pictures, one every 8 s, and its packets say that each shows for 16 ms.
+/// A jump into the pause after one shows it, though no other may refer to it (#394).
+#[test]
+fn a_jump_into_a_pause_shows_the_picture_before_it() {
+    const APART_US: i64 = 8_000_000;
+    let Some(gpu) = gpu() else { return };
+    let mut wrong = Vec::new();
+    for picture in 0..77 {
+        let time_us = picture * APART_US + APART_US / 2;
+        let shown = due_at(&opened_at(gpu, media("slides.mkv"), time_us), time_us);
+        if shown != picture * APART_US {
+            wrong.push(format!("picture {picture}: {shown} us shows"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// `bursts-gap.mp4` trimmed to 10 of its 30 pictures, with sound to 3 s: past the last picture's
+/// time none follows, so that one shows, though no other may refer to it (#394).
+#[test]
+fn a_jump_past_the_last_picture_shows_it() {
+    let Some(gpu) = gpu() else { return };
+    let file = trimmed("bursts-gap.mp4", "past-the-end.mp4", 10, 30);
+    let mut wrong = Vec::new();
+    for time_us in [310_000, 400_000, 1_000_000, 2_900_000] {
+        let source = opened_at(gpu, file.clone(), time_us);
+        let there = due_at(&source, time_us);
+        source.seek(320_000);
+        let back = due_at(&source, 320_000);
+        if (there, back) != (300_000, 300_000) {
+            wrong.push(format!("at {time_us} us: {there}, then back {back}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `field-pictures.mp4` trimmed to 12 of its 26 pictures: the last one is two fields in packets
+/// of their own, and the packets after them are not shown (#394).
+#[test]
+fn a_jump_past_the_last_picture_shows_both_its_fields() {
+    const LENGTH_US: i64 = 1_000_000;
+    let Some(gpu) = gpu() else { return };
+    let video = RenderSource::Video {
+        path: trimmed("field-pictures.mp4", "two-fields.mp4", 12, 26),
+        in_point_us: 0,
+        duration_us: LENGTH_US,
+        has_audio: false,
+    };
+    let clip = RenderClip::new("fields", 0, LENGTH_US, video);
+    let timeline = timeline(16, 32, LENGTH_US, vec![RenderLayer::new(vec![clip])]);
+    // Picture 11, from 440 ms on.
+    let grey = (4 + 8 * 11) * 255 / 219;
+    let mut wrong = Vec::new();
+    for time_us in [
+        450_000, 470_000, 490_000, 510_000, 530_000, 550_000, 900_000,
+    ] {
+        // Each opens the file there, so each is a jump.
+        let image = render_once(gpu, &timeline, time_us);
+        let rows = [16, 17].map(|row| image.rgb(8, row)[1]);
+        if rows.iter().any(|row| (row - grey).abs() > 3) {
+            wrong.push(format!("at {time_us} us: {rows:?}, not {grey}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// Past a file's end the pictures before the last ones are still left out (#394).
+#[test]
+fn a_jump_past_the_end_leaves_out_pictures() {
+    let Some(gpu) = gpu() else { return };
+    for (name, time_us, most) in [
+        ("field-pictures.mp4", 1_200_000, 7),
+        ("tone-late.mp4", 1_250_000, 10),
+    ] {
+        let source = opened_at(gpu, media(name), time_us);
+        // There once the file has ended, so all that is decoded is.
+        assert!(source.wait_for(time_us, Duration::from_secs(30)));
+        let decoded = source.decoded_frames();
+        assert!(decoded <= most, "{name}: decoded {decoded}");
+    }
 }
 
 /// On the way to a jump's picture, those before it that no other refers to are not decoded: 6 of
