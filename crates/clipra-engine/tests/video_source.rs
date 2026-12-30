@@ -491,6 +491,40 @@ fn a_jump_back_to_before_the_key_frame_shows_the_picture_due() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
 
+/// It starts anew at once then, at the key frame before its own time. Going on to the first picture of
+/// the last jump's, and back from there, it would come to an earlier one still (#392).
+#[test]
+fn a_jump_back_to_before_the_key_frame_starts_anew() {
+    let Some(gpu) = gpu() else { return };
+    // Three pictures a second, a key frame every 20 s.
+    let source = VideoSource::open(
+        media("frame-numbers-slow.mp4"),
+        10_100_000,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    // The fewest of a few tries: on a busy machine the decoder can get far on its way to the first
+    // jumps before the last one comes.
+    let decoded = (0..5).map(|_| {
+        source.seek(10_100_000);
+        assert!(source.wait_for(10_100_000, Duration::from_secs(30)));
+        // Two, so that no picture is left out and the jump back may decode on.
+        source.seek(59_900_000);
+        source.seek(59_899_999);
+        let before = source.decoded_frames();
+        source.seek(20_500_000);
+        assert!(source.wait_for(20_500_000, Duration::from_secs(30)));
+        let shown = source.frame_at(20_500_000).and_then(|f| f.pts_us);
+        assert_eq!(shown, Some(20_333_333));
+        source.decoded_frames() - before
+    });
+    // Two pictures from the key frame at 20 s, and those it decodes ahead; 60 more from the one at 0.
+    let least = decoded.min().unwrap();
+    assert!(least <= 30, "decoded {least}");
+}
+
 /// And when no picture comes from that key frame before a later time than its own: from the one
 /// listed at picture 94 of this file the first is picture 102, so the ones between come from
 /// further back (#327, #392).

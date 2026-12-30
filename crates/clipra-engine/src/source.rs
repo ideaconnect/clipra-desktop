@@ -548,8 +548,9 @@ fn decode_loop(
     playback: Playback,
 ) -> Result<(), MediaError> {
     let mut decoder = VideoDecoder::new(&demuxer, stream, hw.as_deref())?;
-    // The time of the last command read, until a frame past it came. Another jump can have come since:
-    // what depends on the time goes by the newest one's, `heading_us`, read under the lock.
+    // The time of the last command read, until a frame past it came. Another jump can have come since,
+    // also one that decodes on from here: what depends on the time goes by the newest one's,
+    // `heading_us`, read under the lock (#392).
     let mut target: Option<i64> = None;
     let mut generation = 0u64;
     let mut eof = false;
@@ -630,7 +631,7 @@ fn decode_loop(
                         && asked > (t - LOOK_BACK_US).max(0)
                     {
                         drop(s);
-                        let back = further_back(asked, t).max(t - LOOK_BACK_US);
+                        let back = further_back(asked.min(t), t).max(t - LOOK_BACK_US);
                         demuxer.seek(stream, back)?;
                         decoder.flush();
                         landing = Some(back);
@@ -689,7 +690,7 @@ fn decode_loop(
             {
                 drop(s);
                 gpu_frame.release_after(&gpu.queue);
-                let back = further_back(asked, pts);
+                let back = further_back(asked.min(t), pts);
                 demuxer.seek(stream, back)?;
                 decoder.flush();
                 landing = Some(back);
