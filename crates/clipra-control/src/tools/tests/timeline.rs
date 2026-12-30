@@ -635,6 +635,29 @@ fn edit_by_text_cuts_neighbouring_words_of_a_reversed_clip() {
     assert_eq!(cut["project_duration_us"], 2_400_000);
 }
 
+/// #389: the limits `list_catalog` names are speeds that `set_speed` takes, 0.1 among them.
+#[test]
+fn set_speed_takes_the_limits_the_catalog_names() {
+    let agent = Agent::new("set-speed-limits");
+    let (clip, _media) = opened_clip(&agent);
+    let catalog = agent.ok("list_catalog", json!({"kind": "speed"}));
+
+    for limit in ["min", "max"] {
+        agent.ok(
+            "set_speed",
+            json!({"clip_id": clip, "rate": catalog[limit]}),
+        );
+        let rate = agent.project().find_clip(&clip).unwrap().1.speed.rate;
+        assert_eq!(Some(rate), catalog[limit].as_f64(), "{limit}");
+    }
+    for rate in [0.09, 4.1] {
+        assert_eq!(
+            agent.refused("set_speed", json!({"clip_id": clip, "rate": rate})),
+            "rate is between 0.1 and 4."
+        );
+    }
+}
+
 #[test]
 fn set_speed_retimes_linked_captions() {
     let agent = Agent::new("set-speed-captions");

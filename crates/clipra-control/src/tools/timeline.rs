@@ -792,11 +792,9 @@ fn set_speed(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         .ok_or_else(|| format!("There is no clip {id:?}."))?;
     let mut speed: Speed = clip.speed.clone();
     if let Some(rate) = args.opt_f64("rate") {
-        let (min, max) = (
-            f64::from(SpeedCurve::MIN_SPEED),
-            f64::from(SpeedCurve::MAX_SPEED),
-        );
-        if !(min..=max).contains(&rate) {
+        let (min, max) = (SpeedCurve::MIN_SPEED, SpeedCurve::MAX_SPEED);
+        // As an `f32`, like the limits: 0.1 is a little less than the `f32` 0.1.
+        if !(min..=max).contains(&(rate as f32)) {
             return Err(format!("rate is between {min} and {max}.").into());
         }
         speed.rate = rate;

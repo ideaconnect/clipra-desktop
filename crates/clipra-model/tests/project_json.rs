@@ -249,6 +249,83 @@ fn a_ramps_window_is_kept_and_one_with_fewer_digits_opens() {
     assert_eq!(older.layers[0].clips[0].speed.ramp_from, 0.9983153);
 }
 
+/// A project file whose one clip, on the second layer, has `speed` as written.
+fn file_with_speed(speed: &str) -> String {
+    format!(
+        r#"{{"version":1,"id":"p1","name":"x","layers":[{{"id":"L1"}},{{"id":"L2","clips":[{{"id":"c1","type":"Video","startUs":0,"durationUs":1000000,"speed":{speed}}}]}}]}}"#
+    )
+}
+
+fn read_speed(speed: &str) -> Speed {
+    let project = ProjectJson::new().decode(&file_with_speed(speed)).unwrap();
+    project.layers[1].clips[0].speed.clone()
+}
+
+/// A file can have a speed that Clipra never writes. It is read within the app's limits (#389).
+#[test]
+fn a_speed_beyond_the_limits_is_read_as_the_nearest_within_them() {
+    for (written, read) in [
+        ("1e-50", SpeedCurve::MIN_SPEED),
+        ("0.000001", SpeedCurve::MIN_SPEED),
+        ("0.0001", SpeedCurve::MIN_SPEED),
+        ("4.5", SpeedCurve::MAX_SPEED),
+        ("1e300", SpeedCurve::MAX_SPEED),
+    ] {
+        let speed = read_speed(&format!(r#"{{"rate":{written}}}"#));
+        assert_eq!(speed.rate as f32, read, "rate {written}");
+    }
+
+    let json = ProjectJson::new();
+    let text = file_with_speed(r#"{"ramp":"custom","custom":[1e39,1.0,0.0,-1e39]}"#);
+    let project = json.decode(&text).unwrap();
+    let speed = &project.layers[1].clips[0].speed;
+    assert_eq!(speed.custom.as_deref(), Some(&[4.0, 1.0, 0.1, 0.1][..]));
+    // An infinite speed would be saved as `null`, and the file would not open again.
+    assert_eq!(json.decode(&json.encode(&project)).unwrap(), project);
+}
+
+/// An empty custom ramp plays as a missing one does (#389).
+#[test]
+fn an_empty_custom_ramp_has_the_default_speeds() {
+    let speed = read_speed(r#"{"ramp":"custom","custom":[]}"#);
+    assert_eq!(
+        SpeedCurve::points(&speed),
+        Some(&SpeedCurve::CUSTOM_DEFAULT[..])
+    );
+}
+
+/// The limits change nothing that the app writes: not a frozen frame's rate of 0, and not 0.1,
+/// which as an `f64` is below the `f32` limit (#389).
+#[test]
+fn a_speed_the_app_writes_is_saved_again_byte_for_byte() {
+    let ramp = |name: &str, custom: Option<Vec<f32>>| Speed {
+        ramp: Some(name.into()),
+        custom,
+        ..Speed::default()
+    };
+    let speeds = SpeedCurve::CONSTANTS
+        .into_iter()
+        .chain([0.1, 1.0 / 3.0, 0.0, -1.0])
+        .map(|rate| Speed {
+            rate,
+            ..Speed::default()
+        })
+        .chain(SpeedCurve::RAMPS.iter().map(|(name, _)| ramp(name, None)))
+        .chain([
+            ramp(SpeedCurve::CUSTOM, None),
+            ramp(SpeedCurve::CUSTOM, Some(vec![0.1, 4.0, 0.7])),
+        ]);
+    let json = ProjectJson::new();
+
+    for speed in speeds {
+        let mut project = lisbon();
+        Arc::make_mut(&mut project.layers[0].clips[0]).speed = speed.clone();
+        let text = json.encode(&project);
+
+        assert_eq!(json.encode(&json.decode(&text).unwrap()), text, "{speed:?}");
+    }
+}
+
 #[test]
 fn migrations_run_in_order_up_to_the_current_version() {
     let migrating = ProjectJson::with_migrations(vec![rename_title]);

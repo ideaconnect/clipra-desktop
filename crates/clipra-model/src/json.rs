@@ -5,6 +5,11 @@
 //!
 //! The output matches the mobile `ProjectJson` (kotlinx.serialization with `encodeDefaults` and
 //! `explicitNulls = false`): every field is written, `null`s are left out.
+//!
+//! Speeds beyond the app's limits are brought within them while reading (#389), so that nothing
+//! past this point meets one.
+
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -80,6 +85,10 @@ impl ProjectJson {
             version += 1;
             document.insert("version".into(), Value::from(version));
         }
-        Ok(serde_json::from_value(Value::Object(document))?)
+        let mut project: Project = serde_json::from_value(Value::Object(document))?;
+        for clip in project.layers.iter_mut().flat_map(|layer| &mut layer.clips) {
+            Arc::make_mut(clip).speed.hold_to_limits();
+        }
+        Ok(project)
     }
 }
