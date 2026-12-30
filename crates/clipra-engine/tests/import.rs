@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clipra_engine::import::inspect;
+use clipra_media::MediaError;
 use clipra_model::{ClipType, MediaAsset, MediaKind};
 
 fn media(name: &str) -> PathBuf {
@@ -79,4 +80,77 @@ fn every_photo_type_is_a_photo() {
     let video = inspect(&media("small-hevc.mp4")).unwrap();
     assert_eq!(video.kind, MediaKind::Video);
     assert!(video.duration_us > 0);
+}
+
+/// A photo that can't be drawn is refused (#420): its file was cut short while it was copied, or
+/// has zeros where the rest belongs. One that is drawn as far as it goes is imported.
+#[test]
+fn a_photo_that_cannot_be_drawn_is_refused() {
+    let path =
+        std::env::temp_dir().join(format!("clipra-cut-{}", clipra_engine::library::new_id()));
+    let cut = |name: &str, percent: usize, zeros: bool| {
+        let mut bytes = std::fs::read(media(name)).unwrap();
+        let whole = bytes.len();
+        bytes.truncate(whole * percent / 100);
+        if zeros {
+            bytes.resize(whole, 0);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        inspect(&path).map(|photo| (photo.width, photo.height))
+    };
+    let damaged = |import: &Result<_, MediaError>| matches!(import, Err(MediaError::Damaged));
+    for (name, percent) in [
+        ("photo.heic", 95),
+        ("photo-grid.heic", 60),
+        ("photo-grid-rot.heic", 80),
+        ("photo.avif", 60),
+        ("photo.webp", 60),
+        ("photo.bmp", 60),
+        ("photo.tif", 60),
+        ("photo.png", 50),
+    ] {
+        let refused = cut(name, percent, false);
+        assert!(damaged(&refused), "{name} at {percent}%: {refused:?}");
+    }
+    let refused = cut("photo-grid.heic", 60, true);
+    assert!(damaged(&refused), "zeros: {refused:?}");
+    for (name, percent, size) in [
+        ("photo.jpg", 50, (64, 48)),
+        ("photo.gif", 60, (64, 48)),
+        // Only its thumbnail is cut off.
+        ("photo-grid.heic", 95, (128, 96)),
+        // Without its last bytes FFmpeg can't decode it, but it is drawn.
+        ("photo-p3-cicp.png", 99, (128, 64)),
+    ] {
+        assert_eq!(cut(name, percent, false).ok(), Some(size), "{name}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A JPEG XL, still or animated, is a photo where FFmpeg has a decoder for it and refused where it
+/// has none (the FFmpeg we ship), never a video (#420).
+#[test]
+fn a_jpeg_xl_is_never_a_video() {
+    // 8 x 8 pixels, made with FFmpeg's `libjxl` and `libjxl_anim`.
+    const STILL: &[u8] =
+        b"\xff\x0a\x41\x06\x00\x13\x88\x02\x00\xc4\x00\xb5\x9f\x20\x00\x00\x15\x2a\xa3\x8c\x1b\xbc\
+        \x9c\xeb\xf9\xf2\x43\x87\xc5\xb4\x8d\xeb\x0c\x6d\xb5\x6d\x61\x09\x63\xb3\xbd\x30\x48\x48\
+        \x38\x83\x8d\x8b\x1e\xbe\x39\x49\x03\xd3\x1b\x90\x90\x4a\x12\x00";
+    const ANIMATED: &[u8] =
+        b"\xff\x0a\x41\x04\x0d\x00\x20\x27\x00\x13\x08\x28\x00\xa8\x00\xb5\x9f\x20\x00\x00\x15\x2a\
+        \xa3\x8c\x1b\xbc\x9c\xeb\xf9\xf2\x43\x87\xc5\xb4\x8d\xeb\x0c\x6d\xb5\x6d\x61\x09\x63\xb3\
+        \xbd\x30\x48\x48\x28\x24\xc6\x06\x43\x2c\x95\x24\x00\x00\x13\x28\x0a\x00\xc4\x00\xb5\x9f\
+        \x20\x00\x00\x15\x2a\xa3\x8c\x1b\xbc\x9c\xeb\xf9\xf2\x43\x87\xc5\xb4\x8d\xeb\x0c\x6d\xb5\
+        \x6d\x61\x09\x63\xb3\xbd\x30\x48\x48\x38\x83\x8d\x8b\x1e\xbe\x39\x4b\x23\xd3\x19\x90\x90\
+        \x4a\x12\x00";
+    for (bytes, name) in [(STILL, "still"), (ANIMATED, "animated")] {
+        let path =
+            std::env::temp_dir().join(format!("clipra-jxl-{}", clipra_engine::library::new_id()));
+        std::fs::write(&path, bytes).unwrap();
+        let photo = inspect(&path);
+        let drawn = clipra_engine::cache::still(&path, 0, 8);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(photo.is_ok(), drawn.is_ok(), "{name}: {photo:?}");
+        assert!(!photo.is_ok_and(|p| p.kind != MediaKind::Photo), "{name}");
+    }
 }
