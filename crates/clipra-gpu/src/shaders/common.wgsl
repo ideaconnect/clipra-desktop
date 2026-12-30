@@ -37,6 +37,26 @@ fn tex(t: texture_2d<f32>, uv: vec2f) -> vec4f {
     return textureSampleLevel(t, linear_sampler, vec2f(uv.x, 1.0 - uv.y), 0.0);
 }
 
+// Every texture of the compositor's own has premultiplied colours, from the clip pass that
+// first reads a picture to the canvas, so a read that mixes neighbours (a blur's taps, the
+// texture filter) gives empty pixels no weight. A shader that calculates with colours divides
+// right after it reads (`straight`) and multiplies right before it writes (`premul`).
+fn premul(c: vec4f) -> vec4f {
+    return vec4f(c.rgb * c.a, c.a);
+}
+
+fn unpremul(p: vec4f) -> vec4f {
+    if (p.a > 0.0) {
+        return vec4f(p.rgb / p.a, p.a);
+    }
+    return vec4f(0.0);
+}
+
+// `tex` of a premultiplied texture, with straight colours.
+fn straight(t: texture_2d<f32>, uv: vec2f) -> vec4f {
+    return unpremul(tex(t, uv));
+}
+
 // The mobile targets are 8-bit (UNORM), which keep 0 to 1; these are 16-bit float, so every
 // pass clamps its output to keep the same values.
 fn stored(c: vec4f) -> vec4f {

@@ -1,4 +1,4 @@
-// One filter (#25) on a clip's picture (straight alpha, upright), the mobile FILTER program: it
+// One filter (#25) on a clip's picture (premultiplied, upright), the mobile FILTER program: it
 // samples the input (plain, in mosaic blocks, with the colours split, or glitched), applies the
 // CSS filter functions as one colour matrix, blends an overlay (gradient or pattern) on top with
 // its blend mode, and mixes the result with the original (usually the same input) by strength,
@@ -31,9 +31,9 @@ struct Params {
 @group(0) @binding(4) var original_picture: texture_2d<f32>;
 
 fn split(uv: vec2f, d: f32) -> vec4f {
-    var c = tex(picture, uv);
-    c.r = tex(picture, uv - vec2f(d, 0.0)).r;
-    c.b = tex(picture, uv + vec2f(d, 0.0)).b;
+    var c = straight(picture, uv);
+    c.r = straight(picture, uv - vec2f(d, 0.0)).r;
+    c.b = straight(picture, uv + vec2f(d, 0.0)).b;
     return c;
 }
 
@@ -41,7 +41,7 @@ fn sample_input(uv: vec2f) -> vec4f {
     let sampling = params.modes.x;
     let block = params.size_block.zw;
     if (sampling == 1) {
-        return tex(picture, (floor(uv / block) + 0.5) * block);
+        return straight(picture, (floor(uv / block) + 0.5) * block);
     }
     if (sampling == 2) {
         return split(uv, 0.006);
@@ -58,24 +58,20 @@ fn sample_input(uv: vec2f) -> vec4f {
         if (shift != 0.0) {
             return split(p, 0.01);
         }
-        return tex(picture, p);
+        return straight(picture, p);
     }
     if (sampling == 4) {
         return split(uv, -0.003);
     }
-    return tex(picture, uv);
-}
-
-fn premultiplied(c: vec4f) -> vec4f {
-    return vec4f(c.rgb * c.a, c.a);
+    return straight(picture, uv);
 }
 
 // Up to four stops, interpolated premultiplied as CSS does.
 fn gradient_at(t: f32) -> vec4f {
-    let c0 = premultiplied(params.colors[0]);
-    let c1 = premultiplied(params.colors[1]);
-    let c2 = premultiplied(params.colors[2]);
-    let c3 = premultiplied(params.colors[3]);
+    let c0 = premul(params.colors[0]);
+    let c1 = premul(params.colors[1]);
+    let c2 = premul(params.colors[2]);
+    let c3 = premul(params.colors[3]);
     let stops = params.stops;
     var p = c3;
     if (t <= stops.x) {
@@ -87,10 +83,7 @@ fn gradient_at(t: f32) -> vec4f {
     } else if (t <= stops.w) {
         p = mix(c2, c3, (t - stops.z) / max(stops.w - stops.z, 1e-5));
     }
-    if (p.a > 0.0) {
-        return vec4f(p.rgb / p.a, p.a);
-    }
-    return vec4f(0.0);
+    return unpremul(p);
 }
 
 fn overlay_color(uv: vec2f) -> vec4f {
@@ -188,5 +181,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
         rgb = mix(rgb, clamp(blend_color(params.modes.z, rgb, o.rgb), vec3f(0.0), vec3f(1.0)), o.a);
     }
     let amount = params.misc.y * coverage(vec2f(in.tex.x, 1.0 - in.tex.y));
-    return stored(vec4f(mix(original.rgb, rgb, amount), mix(original.a, c.a, amount)));
+    return stored(mix(original, premul(vec4f(rgb, c.a)), amount));
 }

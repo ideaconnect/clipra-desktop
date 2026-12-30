@@ -7,8 +7,8 @@ use super::{Load, Program, Quad, Scissor, Uniforms};
 pub enum ClipBlend {
     /// Replaces what is there (a clip drawn alone, or into an effect texture).
     Replace,
-    /// Alpha blending onto the canvas, as the mobile Normal mode:
-    /// `glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA)`.
+    /// Premultiplied alpha blending onto the canvas, as the mobile Normal mode:
+    /// `glBlendFunc(ONE, ONE_MINUS_SRC_ALPHA)`.
     Over,
 }
 
@@ -18,7 +18,7 @@ pub struct ClipPass {
 
 const OVER: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::SrcAlpha,
+        src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
         operation: wgpu::BlendOperation::Add,
     },
@@ -43,8 +43,9 @@ impl ClipPass {
         }
     }
 
-    /// Draws `picture` (upright, straight alpha) at `opacity` through `quad` into `target`, cut
-    /// to `scissor` when given.
+    /// Draws `picture` (upright) at `opacity` through `quad` into `target`, premultiplied, cut
+    /// to `scissor` when given. `straight` says that the picture has straight alpha, as one from
+    /// outside the compositor does; the compositor's own textures are premultiplied.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
@@ -53,6 +54,7 @@ impl ClipPass {
         target: &wgpu::TextureView,
         load: Load,
         picture: &wgpu::TextureView,
+        straight: bool,
         quad: &Quad,
         opacity: f32,
         blend: ClipBlend,
@@ -68,7 +70,7 @@ impl ClipPass {
             target,
             load,
             quad,
-            Uniforms::default().vec4([opacity, 0.0, 0.0, 0.0]),
+            Uniforms::default().vec4([opacity, f32::from(straight), 0.0, 0.0]),
             &[picture],
             variant,
             scissor,
