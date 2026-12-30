@@ -134,6 +134,48 @@ fn the_project_keeps_what_describes_its_media() {
     );
 }
 
+/// #398: some photos were imported as videos of length 0. Importing such a file again takes what
+/// the import says about it now; the desktop's own, as mobile never read a photo so.
+#[test]
+fn a_video_of_length_0_imported_again_as_a_photo_is_the_photo() {
+    // On its side: the size was the stored one, not the one the picture is shown at.
+    let known = MediaAsset {
+        kind: MediaKind::Video,
+        width: stamp().height,
+        height: stamp().width,
+        ..stamp()
+    };
+    let mut old = project();
+    old.media = vec![tram(), known.clone()];
+
+    let relinked = old.with_asset(restored());
+
+    assert_eq!(vec![tram(), restored()], relinked.media);
+    assert_eq!(old.layers, relinked.layers);
+
+    // A video with a length stays one, whatever the import calls it.
+    let as_photo = MediaAsset {
+        kind: MediaKind::Photo,
+        duration_us: 0,
+        has_audio: false,
+        ..tram()
+    };
+    assert_eq!(project(), project().with_asset(as_photo));
+
+    // So does one of length 0 that the import calls a video again.
+    let as_video = MediaAsset {
+        kind: MediaKind::Video,
+        ..restored()
+    };
+    assert_eq!(
+        &MediaAsset {
+            uri: restored().uri,
+            ..known
+        },
+        old.with_asset(as_video).asset("stamp").unwrap()
+    );
+}
+
 #[test]
 fn a_project_from_before_216_learns_the_size_and_date_taken() {
     let mut old = project();

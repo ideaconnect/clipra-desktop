@@ -16,6 +16,8 @@ dialog offers under Photos, beside the existing photo.png.
   orientation is 6 (turn 90 degrees clockwise to show) or 5 (turn 90 degrees clockwise, then
   mirror left to right), as a camera marks a portrait shot stored sideways (#110).
 - photo-exif6.tif: photo-exif6.jpg's picture as TIFF, stored 64x48 with the same orientation.
+- photo-anim.webp, photo-anim.png: three frames of the `testsrc2` pattern as an animated WebP and
+  an animated PNG (#398).
 
 The colour photos (#383) hold eight flat 32x32 patches, four across and two down (PATCHES), whose
 numbers stand for other colours than sRGB's, by an ICC profile made here or by number:
@@ -23,6 +25,8 @@ numbers stand for other colours than sRGB's, by an ICC profile made here or by n
 - photo-patches.jpg: the patches with no profile.
 - photo-p3.jpg, photo-adobe-rgb.jpg: its bytes with a Display P3 or Adobe RGB profile.
 - photo-p3-exif6.jpg: photo-p3.jpg with EXIF orientation 6.
+- photo-p3-exif6-mpf.jpg: photo-p3-exif6.jpg with photo.jpg behind it as a second picture, and an
+  index of the two (Multi-Picture Format), as many cameras keep a preview in a JPEG (#398).
 - photo-srgb.jpg, photo-inks.jpg: photo-patches.jpg with a profile of sRGB, or of CMYK inks (as a
   CMYK JPEG keeps one): both have to draw as photo-patches.jpg does.
 - photo-p3-deep.png: the patches as a PNG of 16 bits a channel, half transparent, in Display P3.
@@ -338,6 +342,22 @@ def with_profile(jpeg, icc):
     return jpeg[:2] + b"\xff\xe2" + struct.pack(">H", 2 + len(payload)) + payload + jpeg[2:]
 
 
+def with_second(first, second):
+    """A JPEG with a second one behind it: the Multi-Picture Format (CIPA DC-007), whose index is an
+    APP2 segment, put right after SOI here."""
+    # The index is a TIFF block: the version, how many pictures there are, and 16 bytes for each
+    # (its kind, its size and where it starts, counted from the block's start, 0 for the first).
+    ifd, entries = 8, 8 + 2 + 3 * 12 + 4
+    length = 2 + 4 + entries + 2 * 16
+    size = len(first) + 2 + length
+    tiff = b"MM" + struct.pack(">HIH", 42, ifd, 3)
+    tiff += struct.pack(">HHI4s", 0xB000, 7, 4, b"0100") + struct.pack(">HHII", 0xB001, 4, 1, 2)
+    tiff += struct.pack(">HHII", 0xB002, 7, 2 * 16, entries) + struct.pack(">I", 0)
+    tiff += struct.pack(">IIIHH", 0x030000, size, 0, 0, 0)
+    tiff += struct.pack(">IIIHH", 0, len(second), size - (2 + 2 + 2 + 4), 0, 0)
+    return first[:2] + b"\xff\xe2" + struct.pack(">H", length) + b"MPF\0" + tiff + first[2:] + second
+
+
 def patch_rows():
     """The two rows of patches, each a list of the colours of one line of pixels."""
     return [[c for c in PATCHES[4 * row : 4 * row + 4] for _ in range(SIDE)] for row in range(2)]
@@ -369,6 +389,8 @@ def color_files(work):
     jpeg = open(plain, "rb").read()
     write("photo-p3.jpg", with_profile(jpeg, P3))
     write("photo-p3-exif6.jpg", with_profile(jpeg[:2] + exif_orientation(6) + jpeg[2:], P3))
+    first, second = (open(os.path.join(OUT, n), "rb").read() for n in ("photo-p3-exif6.jpg", "photo.jpg"))
+    write("photo-p3-exif6-mpf.jpg", with_second(first, second))
     write("photo-adobe-rgb.jpg", with_profile(jpeg, ADOBE_RGB))
     write("photo-srgb.jpg", with_profile(jpeg, SRGB))
     # Its data is RGB as every decoder hands it over; only the profile is one of inks, as in a
@@ -433,6 +455,11 @@ def main():
         "-f", "lavfi", "-i", "color=c=red:s=64x48,format=rgba,geq=r='255':g='0':b='0':a='if(lt(X,32),255,0)'",
         "-frames:v", "1", "-c:v", "libwebp", "-lossless", "0", os.path.join(OUT, "photo-alpha.webp"),
     )
+    # At one frame a second the three differ; at the default rate they are alike and the encoder
+    # writes a still.
+    three = ["-f", "lavfi", "-i", SMALL + ":r=1", "-frames:v", "3"]
+    ffmpeg(*three, "-c:v", "libwebp_anim", os.path.join(OUT, "photo-anim.webp"))
+    ffmpeg(*three, "-f", "apng", os.path.join(OUT, "photo-anim.png"))
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x96", "-frames:v", "1", os.path.join(OUT, "photo-grid-reference.png"))
     with tempfile.TemporaryDirectory() as work:
         heic_files(work)
