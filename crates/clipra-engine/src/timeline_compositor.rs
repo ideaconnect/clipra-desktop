@@ -1509,7 +1509,9 @@ mod tests {
             return;
         };
         let timeline = photos([photo_clip("p", 900_000, "due/slow red")]);
-        assert_eq!(preview.draw(&timeline, 0), NONE);
+        for time_us in [0, 8_000, 16_000] {
+            assert_eq!(preview.draw(&timeline, time_us), NONE);
+        }
         assert_eq!(preview.draw(&timeline, 900_000), RED);
         assert_eq!(reads("due/slow red"), 1);
     }
