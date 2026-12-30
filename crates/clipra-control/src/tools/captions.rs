@@ -386,7 +386,12 @@ pub(super) fn add_captions(host: &dyn Host, heard: CaptionsIfTheyFit) -> JobEnd 
         "clips": fitting.iter().map(|(clip_id, _)| clip_id).collect::<Vec<_>>(),
         "languages": kept.iter().map(|t| &t.language).collect::<Vec<_>>(),
     });
-    let left_out: Vec<&String> = heard.clip_ids.iter().filter(|id| !fits(id)).collect();
+    // By its own id: a replaced clip's words can still go to a part split off it.
+    let left_out: Vec<&String> = heard
+        .clip_ids
+        .iter()
+        .filter(|id| !fitting.iter().any(|(clip_id, _)| clip_id == *id))
+        .collect();
     if !left_out.is_empty() {
         answer["left_out"] = json!(left_out);
     }
