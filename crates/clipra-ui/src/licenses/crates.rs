@@ -411,10 +411,10 @@ pub const CRATES: &[CrateLicense] = &[
     CrateLicense { name: "yeslogic-fontconfig-sys", version: "6.0.2", license: "MIT", used: "MIT", text: 189 },
     CrateLicense { name: "yoke", version: "0.8.4", license: "Unicode-3.0", used: "Unicode-3.0", text: 62 },
     CrateLicense { name: "yoke-derive", version: "0.8.4", license: "Unicode-3.0", used: "Unicode-3.0", text: 62 },
-    CrateLicense { name: "zbus", version: "5.19.1", license: "MIT", used: "MIT", text: 190 },
+    CrateLicense { name: "zbus", version: "5.19.2", license: "MIT", used: "MIT", text: 190 },
     CrateLicense { name: "zbus-lockstep", version: "0.5.2", license: "MIT", used: "MIT", text: 6 },
     CrateLicense { name: "zbus-lockstep-macros", version: "0.5.2", license: "MIT", used: "MIT", text: 6 },
-    CrateLicense { name: "zbus_macros", version: "5.19.1", license: "MIT", used: "MIT", text: 190 },
+    CrateLicense { name: "zbus_macros", version: "5.19.2", license: "MIT", used: "MIT", text: 190 },
     CrateLicense { name: "zbus_names", version: "4.3.5", license: "MIT", used: "MIT", text: 190 },
     CrateLicense { name: "zbus_xml", version: "5.2.1", license: "MIT", used: "MIT", text: 190 },
     CrateLicense { name: "zcheapstr", version: "1.4.0", license: "MIT", used: "MIT", text: 191 },
@@ -430,9 +430,9 @@ pub const CRATES: &[CrateLicense] = &[
     CrateLicense { name: "zmij", version: "1.0.23", license: "MIT", used: "MIT", text: 6 },
     CrateLicense { name: "zune-core", version: "0.5.4", license: "MIT OR Apache-2.0 OR Zlib", used: "MIT", text: 194 },
     CrateLicense { name: "zune-jpeg", version: "0.5.15", license: "MIT OR Apache-2.0 OR Zlib", used: "MIT", text: 194 },
-    CrateLicense { name: "zvariant", version: "5.15.1", license: "MIT", used: "MIT", text: 190 },
+    CrateLicense { name: "zvariant", version: "5.15.2", license: "MIT", used: "MIT", text: 190 },
     CrateLicense { name: "zvariant_derive", version: "5.15.1", license: "MIT", used: "MIT", text: 190 },
-    CrateLicense { name: "zvariant_utils", version: "4.2.0", license: "MIT", used: "MIT", text: 6 },
+    CrateLicense { name: "zvariant_utils", version: "4.2.1", license: "MIT", used: "MIT", text: 6 },
 ];
 
 /// The other registry packages of Cargo.lock (build tools, tests, other platforms), so a
