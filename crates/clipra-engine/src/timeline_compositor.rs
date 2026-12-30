@@ -640,14 +640,13 @@ fn upright(turn: i32) -> Mat4 {
 /// whole and turned by its `irot`, a single picture turned and mirrored by its decoded frame's
 /// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept. The colours are sRGB's
 /// (#383): a JPEG or PNG with an ICC profile is converted by it here, and `read_photo`'s
-/// pictures are converted already. A picture with see-through pixels is made smaller by
-/// [`shrunk_by_alpha`], any other by a triangle filter.
+/// pictures are converted already. A picture is made smaller by [`smaller`].
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
     limit: u32,
 ) -> Result<image::RgbaImage, MediaError> {
-    use image::{GenericImageView, ImageDecoder};
+    use image::ImageDecoder;
 
     let decoded = image::ImageReader::open(path)?
         .with_guessed_format()?
@@ -681,14 +680,7 @@ pub(crate) fn decode_photo(
         sample *= 2;
     }
     if sample > 1 {
-        let (width, height) = ((width / sample).max(1), (height / sample).max(1));
-        let see_through =
-            picture.color().has_alpha() && picture.pixels().any(|(_, _, p)| p[3] < u8::MAX);
-        picture = if see_through {
-            shrunk_by_alpha(&picture.into_rgba8(), width, height).into()
-        } else {
-            picture.resize_exact(width, height, image::imageops::FilterType::Triangle)
-        };
+        picture = smaller(picture, sample);
     }
     picture.apply_orientation(orientation);
     let mut picture = picture.into_rgba8();
@@ -699,32 +691,52 @@ pub(crate) fn decode_photo(
     Ok(picture)
 }
 
-/// `picture` made `width` x `height`, each pixel the mean of the block of pixels it stands for,
-/// its colours weighed by their alpha and left straight, so that see-through pixels lend their
-/// neighbours no colour (#382).
-fn shrunk_by_alpha(picture: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
-    let (from_width, from_height) = picture.dimensions();
-    // The pixels of `from` in a row or column that pixel `i` of `to` stands for.
-    let block = |i: u32, from: u32, to: u32| {
-        let start = |i: u32| (u64::from(i) * u64::from(from) / u64::from(to)) as u32;
-        start(i)..start(i + 1)
-    };
-    image::RgbaImage::from_fn(width, height, |x, y| {
-        let (mut colour, mut alpha, mut pixels) = ([0u64; 3], 0u64, 0u64);
-        for from_y in block(y, from_height, height) {
-            for from_x in block(x, from_width, width) {
-                let pixel = picture.get_pixel(from_x, from_y).0;
-                let a = u64::from(pixel[3]);
-                for (sum, c) in colour.iter_mut().zip(pixel) {
-                    *sum += u64::from(c) * a;
+/// `picture` made smaller by the whole number `sample`: each pixel is the mean of `sample` x
+/// `sample` of its pixels, their colours weighed by their alpha where there is one and left
+/// straight, so that see-through pixels lend their neighbours no colour (#382). What is left over
+/// at the right and at the bottom is cut off, less than a pixel of the smaller picture. Without
+/// alpha the picture keeps its three channels, which takes less time and memory (#390).
+fn smaller(picture: image::DynamicImage, sample: u32) -> image::DynamicImage {
+    let (width, height) = (picture.width(), picture.height());
+    let (w, h) = ((width / sample).max(1), (height / sample).max(1));
+    if picture.color().has_alpha() {
+        let small = means::<4>(picture.into_rgba8().as_raw(), width, sample, w, h);
+        let small = image::RgbaImage::from_raw(w, h, small);
+        small.expect("w x h pixels of four channels").into()
+    } else {
+        let small = means::<3>(picture.into_rgb8().as_raw(), width, sample, w, h);
+        let small = image::RgbImage::from_raw(w, h, small);
+        small.expect("w x h pixels of three channels").into()
+    }
+}
+
+/// The `w` x `h` means of [`smaller`], of `pixels` of `C` channels, the fourth of them alpha,
+/// `width` a row.
+fn means<const C: usize>(pixels: &[u8], width: u32, sample: u32, w: u32, h: u32) -> Vec<u8> {
+    let (row, sample) = (width as usize * C, sample as usize);
+    let mean = |total: u64, of: u64| ((total + of / 2) / of.max(1)) as u8;
+    let mut small = Vec::with_capacity(w as usize * h as usize * C);
+    for rows in pixels.chunks(row * sample).take(h as usize) {
+        for x in 0..w as usize {
+            let (mut colour, mut weight, mut count) = ([0u64; 3], 0, 0);
+            for line in rows.chunks_exact(row) {
+                let end = ((x + 1) * sample * C).min(row);
+                for pixel in line[x * sample * C..end].as_chunks::<C>().0 {
+                    let alpha = if C == 4 { u64::from(pixel[3]) } else { 1 };
+                    for (sum, c) in colour.iter_mut().zip(pixel) {
+                        *sum += u64::from(*c) * alpha;
+                    }
+                    weight += alpha;
+                    count += 1;
                 }
-                alpha += a;
-                pixels += 1;
+            }
+            small.extend(colour.map(|sum| mean(sum, weight)));
+            if C == 4 {
+                small.push(mean(weight, count));
             }
         }
-        let [r, g, b] = colour.map(|sum| (sum + alpha / 2).checked_div(alpha).unwrap_or(0) as u8);
-        image::Rgba([r, g, b, ((alpha + pixels / 2) / pixels) as u8])
-    })
+    }
+    small
 }
 
 fn image_error(e: image::ImageError) -> MediaError {
@@ -874,7 +886,10 @@ mod tests {
     }
 
     /// `picture` as a PNG, read as drawing reads it, made no smaller than `max_side`.
-    fn decoded_png(picture: &image::RgbaImage, max_side: u32) -> image::RgbaImage {
+    fn decoded_png<P>(picture: &image::ImageBuffer<P, Vec<u8>>, max_side: u32) -> image::RgbaImage
+    where
+        P: image::Pixel<Subpixel = u8> + image::PixelWithColorType,
+    {
         let name = format!("clipra-photo-{}.png", crate::library::new_id());
         let path = std::env::temp_dir().join(name);
         picture.save(&path).unwrap();
@@ -884,8 +899,8 @@ mod tests {
     }
 
     /// #382: a photo with see-through pixels that is made smaller takes no colour from them, so
-    /// white letters on transparent black stay white over white. An opaque one is made smaller
-    /// as before.
+    /// white letters on transparent black stay white over white. An opaque one, with an alpha
+    /// channel or without, is as light as its pixels are on average (#390).
     #[test]
     fn a_see_through_photo_made_smaller_stays_white_over_white() {
         // Upright, slanted and level strokes, none lined up with the blocks of four pixels.
@@ -893,6 +908,11 @@ mod tests {
         let letters = image::RgbaImage::from_fn(256, 256, |x, y| {
             image::Rgba(if stroke(x, y) { [255; 4] } else { [0; 4] })
         });
+        // How many of 255 a block of 4 x 4 pixels is covered by letters on average.
+        let covered = |x: u32, y: u32| {
+            let block = (0..16).map(|i| letters.get_pixel(4 * x + i % 4, 4 * y + i / 4)[3]);
+            (block.map(u32::from).sum::<u32>() + 8) / 16
+        };
         let small = decoded_png(&letters, 64);
         assert_eq!(small.dimensions(), (64, 64));
         let mut soft = 0;
@@ -902,11 +922,7 @@ mod tests {
                 let over_white = (colour * a + 255 * (255 - a) + 127) / 255;
                 assert!(over_white >= 254, "{x}, {y}: {:?}", pixel.0);
             }
-            // As see-through as its block of 4 x 4 pixels is on average.
-            let block: u32 = (0..16)
-                .map(|i| u32::from(letters.get_pixel(4 * x + i % 4, 4 * y + i / 4)[3]))
-                .sum();
-            assert!(a.abs_diff((block + 8) / 16) <= 1, "{x}, {y}: {a}");
+            assert!(a.abs_diff(covered(x, y)) <= 1, "{x}, {y}: {a}");
             soft += u32::from(a > 0 && a < 255);
         }
         assert!(soft > 500, "{soft}");
@@ -918,10 +934,48 @@ mod tests {
                 [0, 0, 0, 255]
             })
         });
-        let as_before = image::DynamicImage::ImageRgba8(opaque.clone())
-            .resize_exact(64, 64, image::imageops::FilterType::Triangle)
-            .into_rgba8();
-        assert!(decoded_png(&opaque, 64) == as_before);
+        let grey = image::RgbaImage::from_fn(64, 64, |x, y| {
+            let mean = covered(x, y) as u8;
+            image::Rgba([mean, mean, mean, 255])
+        });
+        assert!(decoded_png(&opaque, 64) == grey);
+        let without_alpha = image::DynamicImage::ImageRgba8(opaque).into_rgb8();
+        assert!(decoded_png(&without_alpha, 64) == grey);
+    }
+
+    /// #390: the numbers of [`smaller`]. #382's test says what they are for.
+    #[test]
+    fn a_photo_made_smaller_is_the_mean_of_its_pixels() {
+        // 5 x 3 to 2 x 1: the last column and the last row are cut off.
+        let pixels: Vec<u8> = (0..15).flat_map(|i| [i * 10, 255 - i * 10, i]).collect();
+        let picture = image::RgbImage::from_raw(5, 3, pixels).unwrap();
+        let small = smaller(picture.into(), 2);
+        // Pixels 0, 1, 5 and 6, and 2, 3, 7 and 8; three channels, as before.
+        let small = small.as_rgb8().expect("three channels");
+        assert_eq!(small.dimensions(), (2, 1));
+        assert_eq!(small.as_raw()[..], [30, 225, 3, 50, 205, 5]);
+
+        // The colour of an empty pixel doesn't count, but that it is empty does. Halves go up.
+        let picture = [[200, 100, 51, 255], [9; 4], [0; 4], [100, 200, 150, 255]].concat();
+        let mut picture = image::RgbaImage::from_raw(2, 2, picture).unwrap();
+        picture.put_pixel(1, 0, image::Rgba([9, 9, 9, 0]));
+        let small = smaller(picture.into(), 2).into_rgba8();
+        assert_eq!(small.as_raw()[..], [150, 150, 101, 128]);
+        let empty = image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 9, 9, 0]));
+        assert_eq!(smaller(empty.into(), 2).into_rgba8().as_raw()[..], [0; 4]);
+
+        // A picture narrower than the pixels one stands for.
+        let line = image::RgbImage::from_fn(1, 4, |_, y| image::Rgb([y as u8 * 10, 8, 9]));
+        let small = smaller(line.into(), 2).into_rgb8();
+        assert_eq!(small.dimensions(), (1, 2));
+        assert_eq!(small.as_raw()[..], [5, 8, 9, 25, 8, 9]);
+
+        // As many pixels in one as a panorama asked for small has.
+        let white = image::RgbaImage::from_pixel(512, 512, image::Rgba([255; 4]));
+        assert_eq!(
+            smaller(white.into(), 512).into_rgba8().as_raw()[..],
+            [255; 4]
+        );
     }
 
     /// `name` as drawing reads it and as a still reads it (thumbnails, stills, Color's Auto).
