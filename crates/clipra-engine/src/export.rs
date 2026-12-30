@@ -61,6 +61,9 @@ pub enum ExportError {
     /// window's export thread makes this one (#388).
     #[error("stopped on an internal error: {0}")]
     Panicked(String),
+    /// A clip's video can't be read to where the clip needs it: the file, and why (#423).
+    #[error("{}: {error}", file.display())]
+    Clip { file: PathBuf, error: String },
 }
 
 /// Pause, resume and cancel, shared with the export thread.
@@ -257,17 +260,19 @@ pub fn export(
             let on_screen = video_clips_at(&timeline, t);
             sources.retain(|id, _| on_screen.iter().any(|c| &c.id == id));
             for clip in &on_screen {
-                if !sources.contains_key(&clip.id)
-                    && let Some(read) = clip_read(clip, w.max(h))
-                    && let Some(start) = video_time_us(clip, timeline.frame_rate, t)
+                if let Some(read) = clip_read(clip, w.max(h))
+                    && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
                 {
-                    let source = VideoSource::open_read(
-                        &read,
-                        start,
-                        gpu.clone(),
-                        hw.cloned(),
-                        importer.clone(),
-                    )?;
+                    let open =
+                        |hw| VideoSource::open_read(&read, time, gpu.clone(), hw, importer.clone());
+                    let source = match sources.remove(&clip.id) {
+                        Some(source) => source,
+                        None => open(hw.cloned())?,
+                    };
+                    let source = certain(source, time, || open(None)).map_err(|error| {
+                        let file = read.path.clone();
+                        ExportError::Clip { file, error }
+                    })?;
                     sources.insert(clip.id.clone(), source);
                 }
             }
@@ -275,7 +280,8 @@ pub fn export(
             for clip in &on_screen {
                 if let Some(source) = sources.get(&clip.id)
                     && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
-                    && let Some(frame) = source.frame_for(time, FRAME_WAIT)
+                    // Waited for above.
+                    && let Some(frame) = source.frame_at(time)
                 {
                     frames.push((clip, frame));
                 }
@@ -377,6 +383,26 @@ pub fn export(
         elapsed: started.elapsed(),
         extras,
     })
+}
+
+/// `source` once its frame at `time_us` is certain, or where it failed for good, the clip opened
+/// again `in_software`: a GPU can refuse what the software decoder takes, such as a recording with
+/// a lost packet. The error is that one's, so in the end only a file that can't be read has one.
+fn certain(
+    source: VideoSource,
+    time_us: i64,
+    in_software: impl FnOnce() -> Result<VideoSource, MediaError>,
+) -> Result<VideoSource, String> {
+    source.wait_for(time_us, FRAME_WAIT);
+    if source.failed_before(time_us).is_none() {
+        return Ok(source);
+    }
+    let source = in_software().map_err(|e| e.to_string())?;
+    source.wait_for(time_us, FRAME_WAIT);
+    match source.failed_before(time_us) {
+        Some(error) => Err(error),
+        None => Ok(source),
+    }
 }
 
 /// Ends an export: the finished `tmp` becomes `out`, and the extras are saved next to it. A
@@ -743,9 +769,59 @@ pub fn is_original(project: &Project, out: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/unreadable.rs"]
+mod unreadable;
+
+#[cfg(test)]
 mod tests {
+    use super::unreadable::unreadable_from_1s;
     use super::*;
     use clipra_model::{MediaAsset, MediaKind};
+
+    /// `certain` opens the clip again only once its source has failed short of the frame due, and
+    /// gives the second one's error when that fails too or doesn't open (#423).
+    #[test]
+    fn a_source_that_fails_short_of_the_frame_due_is_opened_again() {
+        const DUE_US: i64 = 1_500_000;
+        let gpu = match SharedDevice::create(SharedDevice::software_allowed_by_env()) {
+            Ok(gpu) => Arc::new(gpu),
+            Err(e) => return eprintln!("no GPU to test on: {e}"),
+        };
+        let importer = Arc::new(FrameImporter::new(gpu.clone()).unwrap());
+        let dir = std::env::temp_dir().join(format!("clipra-certain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/frame-numbers.mp4");
+        let broken = unreadable_from_1s(&dir);
+        let open = |path: &Path| {
+            VideoSource::open(path.into(), DUE_US, gpu.clone(), None, importer.clone())
+        };
+
+        // Certain: not opened again.
+        let source = certain(open(&good).unwrap(), DUE_US, || panic!("opened again")).unwrap();
+        drop(source);
+
+        // Failed: the good file stands in for the software decoder's source.
+        let source = certain(open(&broken).unwrap(), DUE_US, || open(&good)).unwrap();
+        let shown = source.frame_at(DUE_US).and_then(|f| f.pts_us);
+        assert!(
+            shown.is_some_and(|pts| (DUE_US - 16_667..=DUE_US).contains(&pts)),
+            "{shown:?}"
+        );
+        drop(source);
+
+        for second in [broken.clone(), dir.join("gone.mp4")] {
+            let result = certain(open(&broken).unwrap(), DUE_US, || open(&second));
+            let error = result.err().expect("no frame to be certain of");
+            let why = if second == broken {
+                "Cannot allocate memory"
+            } else {
+                "No such file"
+            };
+            assert!(error.contains(why), "{}: {error}", second.display());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn written_deletes_what_it_holds_unless_kept() {

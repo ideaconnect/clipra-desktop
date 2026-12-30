@@ -1,12 +1,17 @@
 //! An export of a small timeline: every frame, the sound, the right length.
 
+#[path = "../../clipra-media/tests/common/damage.rs"]
+mod damage;
+#[path = "common/unreadable.rs"]
+mod unreadable;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clipra_engine::FrameImporter;
 use clipra_engine::TimelineCompositor;
-use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
+use clipra_engine::export::{ExportControl, ExportError, ExportRequest, ExportResult, export};
 use clipra_engine::player::{Compositor, FrameRequest};
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::source::GpuFrameRef;
@@ -14,7 +19,10 @@ use clipra_gpu::SharedDevice;
 use clipra_media::{
     Demuxer, HwDevice, MediaError, StreamKind, VideoCodecKind, VideoEncoder, VideoEncoderConfig,
 };
+use clipra_model::Speed;
 use clipra_model::export::{ExportExtra, VideoCodec};
+use damage::damaged;
+use unreadable::unreadable_from_1s;
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -892,5 +900,157 @@ fn h264_exports_with_cisco_s_openh264_where_the_gpu_does_not_encode() {
     assert_eq!((v.width, v.height), (320, 240));
     assert!(demuxer.best_stream(StreamKind::Audio).is_some());
     openh264::configure(OpenH264Config::default());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 3 s of numbered pictures, 180 of them.
+fn numbers() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/frame-numbers.mp4")
+}
+
+/// A clip of `path`, a file of [`numbers`]' 3 s, from `start_us` of the timeline: its media from
+/// `in_point_us` for `duration_us`, forwards or back to front.
+fn numbers_clip(
+    path: &Path,
+    start_us: i64,
+    in_point_us: i64,
+    duration_us: i64,
+    reverse: bool,
+) -> RenderClip {
+    let source = RenderSource::Video {
+        path: path.to_path_buf(),
+        in_point_us,
+        duration_us: 3_000_000,
+        has_audio: false,
+    };
+    RenderClip {
+        speed: Speed {
+            reverse,
+            ..Speed::default()
+        },
+        source_span_us: duration_us,
+        ..RenderClip::new(format!("from-{start_us}"), start_us, duration_us, source)
+    }
+}
+
+/// Exports `clips`, one after the other on one layer, into `out`.
+fn export_clips(
+    (gpu, hw, importer): &GpuSetup,
+    clips: Vec<RenderClip>,
+    out: &Path,
+) -> Result<ExportResult, ExportError> {
+    let request = ExportRequest {
+        timeline: Arc::new(RenderTimeline {
+            width: 320,
+            height: 240,
+            frame_rate: 30,
+            duration_us: clips
+                .iter()
+                .map(|c| c.start_us + c.duration_us)
+                .max()
+                .unwrap(),
+            background: 0xFF000000,
+            blurred_fill: false,
+            layers: vec![RenderLayer::new(clips)],
+        }),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: out.to_path_buf(),
+        extras: Default::default(),
+        project: None,
+        cover_us: 0,
+    };
+    export(
+        gpu,
+        hw.as_ref(),
+        importer,
+        &mut TimelineCompositor::new(1920),
+        &request,
+        &ExportControl::default(),
+        &mut |_| {},
+    )
+}
+
+/// A clip whose video can't be read to where the clip needs it fails the export, which names the
+/// file and keeps nothing (#423). Forwards the clip's last pictures are missing, back to front
+/// its first.
+#[test]
+fn a_clip_that_cant_be_read_to_where_it_ends_fails_the_export() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("unreadable");
+    let broken = unreadable_from_1s(&dir);
+    let out = dir.join("video.mp4");
+    for reverse in [false, true] {
+        let clips = vec![
+            numbers_clip(&broken, 0, 0, 3_000_000, reverse),
+            numbers_clip(&numbers(), 3_000_000, 0, 500_000, false),
+        ];
+        let result = export_clips(&setup, clips, &out);
+        match &result {
+            Err(error @ ExportError::Clip { file, .. }) => {
+                assert_eq!(file, &broken);
+                let text = error.to_string();
+                assert!(text.contains(&*broken.to_string_lossy()), "{text}");
+            }
+            _ => panic!("reversed {reverse}: {result:?}"),
+        }
+        assert!(!out.exists(), "reversed {reverse}");
+        assert!(!dir.join("video.mp4.part").exists(), "reversed {reverse}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Only what a clip needs counts (#423): the same file exports from 2 s to 3 s, past what can't
+/// be read, and its first half second, before it.
+#[test]
+fn a_clip_clear_of_what_cant_be_read_exports() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("unreadable-elsewhere");
+    let broken = unreadable_from_1s(&dir);
+    let out = dir.join("video.mp4");
+    for (in_point_us, duration_us, frames) in [(2_000_000, 1_000_000, 30), (0, 500_000, 15)] {
+        for reverse in [false, true] {
+            let clip = numbers_clip(&broken, 0, in_point_us, duration_us, reverse);
+            let result = export_clips(&setup, vec![clip], &out);
+            assert!(
+                matches!(&result, Ok(done) if done.frames == frames),
+                "from {in_point_us} us, reversed {reverse}: {result:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A damaged file is not one that can't be read (#325): with every packet damaged it exports.
+#[test]
+fn a_clip_of_a_damaged_file_exports() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("damaged");
+    let path = dir.join("damaged.mp4");
+    std::fs::write(&path, damaged(&numbers(), 0..180)).unwrap();
+    for reverse in [false, true] {
+        let clip = numbers_clip(&path, 0, 0, 3_000_000, reverse);
+        let result = export_clips(&setup, vec![clip], &dir.join("video.mp4"));
+        assert!(
+            matches!(&result, Ok(done) if done.frames == 90),
+            "reversed {reverse}: {result:?}"
+        );
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

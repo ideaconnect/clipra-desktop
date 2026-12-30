@@ -26,7 +26,7 @@ use crate::app::{Ui, post};
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 /// Why an export didn't finish (mobile `ExportFailure`), as the progress screen says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// No encoder here takes the format.
     Unsupported,
@@ -36,6 +36,8 @@ pub enum Failure {
     Storage,
     /// The output picked is one of the project's own originals.
     ReplacesOriginal,
+    /// A clip's video can't be read to where the clip needs it: the file's name (#423).
+    Clip(String),
     Other,
 }
 
@@ -48,6 +50,11 @@ pub fn failure_of(error: &ExportError) -> Option<Failure> {
         ExportError::Cancelled => return None,
         ExportError::ReplacesOriginal => Failure::ReplacesOriginal,
         ExportError::MissingMedia => Failure::MissingMedia,
+        ExportError::Clip { file, .. } => Failure::Clip(
+            file.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ),
         ExportError::Media(MediaError::Unsupported(_)) => Failure::Unsupported,
         // The engine's own file work: the folder, the rename, the extras.
         ExportError::Media(MediaError::Io(e)) => match e.kind() {
@@ -254,6 +261,12 @@ mod tests {
             failure_of(&ExportError::ReplacesOriginal),
             Some(Failure::ReplacesOriginal)
         );
+        // A clip's video that can't be read to where the clip needs it, by its name (#423).
+        let clip = ExportError::Clip {
+            file: PathBuf::from("videos").join("beach.mp4"),
+            error: "Cannot allocate memory".into(),
+        };
+        assert_eq!(failure_of(&clip), Some(Failure::Clip("beach.mp4".into())));
     }
 
     #[test]
