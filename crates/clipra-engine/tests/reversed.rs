@@ -846,6 +846,39 @@ fn a_copy_whose_file_went_while_it_was_made_is_made_once_it_is_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// 1.1.0's copies hold the picture squeezed, where Vulkan Video decoded it (#422): one in the
+/// cache is not played, and goes once the new copy is made.
+#[test]
+fn a_copy_of_1_1_0_is_not_played_and_goes_once_the_new_one_is_made() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-old");
+    let (project, copy, copies) = one_reversed_video(gpu, &dir);
+    // Where 1.1.0 kept the copy.
+    let old = dir
+        .join("cache/reversed")
+        .join(format!("{}-0-{DURATION_US}.mp4", project.media[0].id));
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "1.1.0's copy").unwrap();
+    let preview = DesktopResolver::new(
+        MediaCache::new(dir.join("cache")),
+        dir.join("luts"),
+        Purpose::Preview { proxies: true },
+    );
+    assert_eq!(
+        preview.reversed_video(&project.media[0], 0, DURATION_US),
+        None
+    );
+
+    ask_for_copy(&copies, &project, &frame_numbers(), || {});
+    assert!(copy.is_file());
+    assert!(!old.exists(), "{} is still there", old.display());
+    assert_eq!(
+        preview.reversed_video(&project.media[0], 0, DURATION_US),
+        Some(copy)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Two Clipra windows can make one copy at once (#308): here the second is made while the first
 /// is being made.
 #[test]
