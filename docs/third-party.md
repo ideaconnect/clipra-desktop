@@ -53,7 +53,7 @@ Every component Clipra Desktop builds on, with its license. The policy is ADR 00
 | bindgen and pkg-config 0.3 (build time) | Generates the FFmpeg bindings; pkg-config finds FFmpeg on Linux (`clipra-media-sys`) | BSD-3-Clause; pkg-config MIT or Apache-2.0 |
 | tf2onnx 1.17.0, TensorFlow (CPU) 2.21.0, onnx 1.23.2, LiteRT (`ai-edge-litert`) 2.4.1, onnxruntime 1.31.0 (Python), NumPy, Pillow and their dependencies, pinned with hashes in `xtask/models/requirements.txt` (developer tool, not shipped) | Convert the MediaPipe models to ONNX and check them (`cargo xtask models`) | Apache-2.0; Apache-2.0; Apache-2.0; Apache-2.0; MIT; BSD-3-Clause; MIT-CMU |
 | tiny-skia, png (tests only) | Rebuild the mobile golden scenes, read and write golden images | BSD-3-Clause; MIT or Apache-2.0 |
-| `i-slint-backend-testing` and `i-slint-core` 1.19.1 (tests only, pinned to the Slint release) | Slint's headless testing backend: the keyboard and screen reader tests of the UI find elements by accessible name and role, press keys and read the focused element as AccessKit does (`clipra-ui/tests/accessibility.rs`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0, as Slint (reviewed exception, ADR 0002) |
+| `i-slint-backend-testing` (tests only) and `i-slint-core` 1.19.1, pinned to the Slint release | Slint's headless testing backend: the keyboard and screen reader tests of the UI find elements by accessible name and role, press keys and read the focused element as AccessKit does (`clipra-ui/tests/accessibility.rs`). The app asks the core, part of Slint, whether anything has the keyboard (`keep_keyboard`, `clipra-ui`) | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0, as Slint (reviewed exception, ADR 0002) |
 
 ## Models
 

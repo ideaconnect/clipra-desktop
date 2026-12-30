@@ -17,7 +17,7 @@ use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::HasWindowHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 
-use crate::app::{Ui, post, run_waiting, with_ui};
+use crate::app::{Ui, keep_keyboard, post, run_waiting, with_ui};
 use crate::editor::{import_files, with_editor};
 use crate::{EditorState, Screen};
 
@@ -42,6 +42,11 @@ pub fn bind(ui: &Rc<Ui>) {
         // What the last event left to do comes before this one.
         run_waiting();
         match event {
+            // A control that went took the keyboard with it, so the shortcuts take it before the
+            // key (#380). Not before a repeat: a Space held on Done must not go on to play.
+            WindowEvent::KeyboardInput { event: key, .. } if !key.repeat => {
+                with_ui(|ui| keep_keyboard(&ui.window));
+            }
             WindowEvent::DroppedFile(path) => gather(path.clone()),
             // The window lost focus while `\` was held (spec section 3.1): Slint sends no key
             // release then (winit's synthetic one is dropped, and the real one would reach
