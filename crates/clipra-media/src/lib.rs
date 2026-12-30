@@ -15,6 +15,7 @@ mod encode;
 mod error;
 mod fingerprint;
 mod frame;
+mod h264;
 mod hw;
 pub mod openh264;
 mod photo;
