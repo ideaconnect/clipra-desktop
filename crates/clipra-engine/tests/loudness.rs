@@ -316,7 +316,7 @@ fn a_cleaned_up_voice_reaches_the_target_from_its_recordings_loudness() {
     let cleaner = VoiceCleaner::new(cache.clone(), store);
     let analyzer = SoundAnalyzer::new(cache.clone());
 
-    let prepared = sound_prep::prepare(&project, &cleaner, &analyzer, &cache, &|| false);
+    let prepared = sound_prep::prepare(&project, &cleaner, &analyzer, &cache, &|| false).unwrap();
     let resolver = DesktopResolver::new(cache.clone(), dir.join("luts"), Purpose::Export);
     let timeline = Arc::new(ProjectRender::timeline_with(
         &prepared, &resolver, 320, 240, 30,

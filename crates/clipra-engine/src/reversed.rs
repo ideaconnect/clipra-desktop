@@ -30,6 +30,7 @@ use clipra_model::{Clip, ClipType, MediaAsset, Project, Speed};
 
 use crate::cache::{MediaCache, remove_old};
 use crate::encode_frame::EncodeBridge;
+use crate::export::ExportError;
 use crate::frame_builder::{clip_read, video_time_us};
 use crate::jobs::{Jobs, Priority};
 use crate::partial_file::PartialFile;
@@ -125,25 +126,49 @@ impl ReversedSounds {
         }
     }
 
-    /// Makes the reversed sound of every reversed clip in `project` that has none yet, now
-    /// (the export, before it renders: mobile `ExportRenderer`). `stopped` ends it early.
-    pub fn prepare_all(project: &Project, cache: &MediaCache, stopped: &dyn Fn() -> bool) {
-        for clip in clips(project) {
+    /// Makes the reversed sound of every heard reversed clip in `project` that has none yet, now
+    /// (the export, before it renders: mobile `ExportRenderer`). `stopped` ends it early. It
+    /// fails where a file can't be read to where its clip needs it, or the cache can't be written
+    /// (#432).
+    pub fn prepare_all(
+        project: &Project,
+        cache: &MediaCache,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(), ExportError> {
+        for clip in project.heard_clips() {
             if stopped() {
-                return;
+                break;
             }
-            Self::prepare(project, clip, cache);
+            match Self::make(project, clip, cache) {
+                Err((file, e)) if e.unreadable() => {
+                    let error = e.to_string();
+                    return Err(ExportError::Clip { file, error });
+                }
+                // The cache can't be written: its disk is full.
+                Err((_, e @ MediaError::Io(_))) => return Err(e.into()),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     /// Makes `clip`'s reversed sound now unless it is there; false when the sound can't be read.
     /// Clips playing forwards, held frames and clips without sound need none.
     pub fn prepare(project: &Project, clip: &Clip, cache: &MediaCache) -> bool {
+        Self::make(project, clip, cache).unwrap_or(false)
+    }
+
+    /// [`Self::prepare`], which gives the file the sound was read from with what went wrong.
+    fn make(
+        project: &Project,
+        clip: &Clip,
+        cache: &MediaCache,
+    ) -> Result<bool, (PathBuf, MediaError)> {
         let Some((asset, voice)) = Self::sound_of(project, clip, cache) else {
-            return true;
+            return Ok(true);
         };
         let Some(media) = &clip.source else {
-            return true;
+            return Ok(true);
         };
         let file = cache.reversed_sound(
             &Self::key(asset, voice.as_deref()),
@@ -151,23 +176,23 @@ impl ReversedSounds {
             media.out_point_us,
         );
         let Some(sound) = voice.or_else(|| original_sound(asset, cache)) else {
-            return false;
+            return Ok(false);
         };
         let lock = lock_of(&file);
         let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
         if file.is_file() {
-            return true;
+            return Ok(true);
         }
         match reverse_sound(&sound, media.in_point_us, media.out_point_us, &file) {
             Ok(made) => {
                 if made {
                     cache.voice_ready();
                 }
-                made
+                Ok(made)
             }
             Err(e) => {
                 log::warn!("no reversed sound {}: {e}", file.display());
-                false
+                Err((sound, e))
             }
         }
     }

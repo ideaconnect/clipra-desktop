@@ -61,7 +61,8 @@ pub enum ExportError {
     /// window's export thread makes this one (#388).
     #[error("stopped on an internal error: {0}")]
     Panicked(String),
-    /// A clip's video can't be read to where the clip needs it: the file, and why (#423).
+    /// A clip's video or sound can't be read to where the clip needs it: the file, and why
+    /// (#423, #432).
     #[error("{}: {error}", file.display())]
     Clip { file: PathBuf, error: String },
 }
@@ -329,7 +330,7 @@ pub fn export(
             let until = ((i + 1) as f64 * SAMPLE_RATE as f64 / fps as f64).round() as i64;
             let n = (until - samples_done).max(0) as usize;
             if n > 0 {
-                audio.push(&mixer.mix(n))?;
+                audio.push(&mixer.mix_for_export(n)?)?;
                 samples_done = until;
                 while let Ok(Some(packet)) = audio.receive() {
                     muxer.write(as_, packet)?;
@@ -601,7 +602,7 @@ pub fn export_project(
         services.analyzer,
         services.cache,
         &|| control.stop_check(),
-    );
+    )?;
     if control.is_cancelled() {
         return Err(ExportError::Cancelled);
     }
@@ -793,7 +794,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let good =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/frame-numbers.mp4");
-        let broken = unreadable_from_1s(&dir);
+        let broken = unreadable_from_1s(&dir, "frame-numbers-fragments.mp4");
         let open = |path: &Path| {
             VideoSource::open(path.into(), DUE_US, gpu.clone(), None, importer.clone())
         };

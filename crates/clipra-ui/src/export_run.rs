@@ -36,7 +36,8 @@ pub enum Failure {
     Storage,
     /// The output picked is one of the project's own originals.
     ReplacesOriginal,
-    /// A clip's video can't be read to where the clip needs it: the file's name (#423).
+    /// A clip's video or sound can't be read to where the clip needs it: the file's name (#423,
+    /// #432).
     Clip(String),
     Other,
 }

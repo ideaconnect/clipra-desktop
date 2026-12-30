@@ -71,7 +71,7 @@ pub fn export_sound(
         services.analyzer,
         services.cache,
         &|| control.stop_check(),
-    );
+    )?;
     if control.is_cancelled() {
         return Err(ExportError::Cancelled);
     }
@@ -96,7 +96,7 @@ pub fn export_sound(
     while done < total {
         control.checkpoint()?;
         let frames = BLOCK.min(total - done);
-        let mut sound = mixer.mix(frames as usize);
+        let mut sound = mixer.mix_for_export(frames as usize)?;
         if let Some(resampler) = &mut resampler {
             sound = resampler.convert(&sound)?;
         }

@@ -13,6 +13,7 @@ use clipra_media::{AudioChunk, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, Strea
 use clipra_model::Speed;
 use clipra_model::speed_curve::SpeedCurve;
 
+use crate::export::ExportError;
 use crate::render::clip_gain::ClipGain;
 use crate::render::timeline::{RenderClip, RenderSource, RenderTimeline};
 use crate::sound_reader::SoundReader;
@@ -27,9 +28,12 @@ const CHUNK_FRAMES: usize = 1_024;
 
 /// One file's sound from a media time, decoded on its own thread.
 pub struct AudioSource {
-    chunks: Receiver<AudioChunk>,
+    /// The decoded sound, and after all of it the error of a file that can't be read.
+    chunks: Receiver<Result<AudioChunk, MediaError>>,
     buffer: VecDeque<f32>,
     ended: bool,
+    /// Why the sound ended, when its file can't be read any further (#432).
+    error: Option<MediaError>,
     /// Samples played as silence because they were not decoded in time; dropped when they
     /// arrive, so the sound stays in step with the timeline.
     owed: usize,
@@ -49,12 +53,17 @@ impl AudioSource {
         Ok(source)
     }
 
-    fn next_chunk(&self) -> Result<AudioChunk, TryRecvError> {
-        if self.blocking {
+    /// The decoder's next chunk. An error in its place is kept, and ends the sound.
+    fn next_chunk(&mut self) -> Result<AudioChunk, TryRecvError> {
+        let next = if self.blocking {
             self.chunks.recv().map_err(|_| TryRecvError::Disconnected)
         } else {
             self.chunks.try_recv()
-        }
+        };
+        next?.map_err(|e| {
+            self.error = Some(e);
+            TryRecvError::Disconnected
+        })
     }
 
     /// Starts decoding the sound of `path` from `start_us` (media time).
@@ -69,6 +78,10 @@ impl AudioSource {
             .spawn(move || {
                 if let Err(e) = decode(&path, demuxer, stream, start_us, &tx) {
                     log::warn!("audio source {}: {e}", path.display());
+                    if e.unreadable() {
+                        // Nobody is left to hear it when this fails.
+                        let _ = tx.send(Err(e));
+                    }
                 }
             })
             .expect("start an audio decode thread");
@@ -76,6 +89,7 @@ impl AudioSource {
             chunks: rx,
             buffer: VecDeque::new(),
             ended: false,
+            error: None,
             owed: 0,
             sonic: None,
             speed: 1.0,
@@ -90,21 +104,18 @@ impl AudioSource {
         if speed == 1.0 && self.sonic.is_none() {
             return self.read(out);
         }
-        let sonic = self
+        // Out of `self` while chunks are taken for it.
+        let mut sonic = self
             .sonic
-            .get_or_insert_with(|| Sonic::new(SAMPLE_RATE, CHANNELS));
+            .take()
+            .unwrap_or_else(|| Sonic::new(SAMPLE_RATE, CHANNELS));
         if (speed - self.speed).abs() > 1e-4 {
             sonic.set_speed(speed);
             self.speed = speed;
         }
         let wanted = out.len() + self.owed;
         while sonic.frames_available() * CHANNELS < wanted && !self.ended {
-            let next = if self.blocking {
-                self.chunks.recv().map_err(|_| TryRecvError::Disconnected)
-            } else {
-                self.chunks.try_recv()
-            };
-            match next {
+            match self.next_chunk() {
                 Ok(chunk) => sonic.queue_input(&chunk.samples),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -113,7 +124,9 @@ impl AudioSource {
                 }
             }
         }
-        play(sonic, &mut self.owed, self.ended, out)
+        let n = play(&mut sonic, &mut self.owed, self.ended, out);
+        self.sonic = Some(sonic);
+        n
     }
 
     /// Like [`AudioSource::read_at`], at the speeds of a ramp.
@@ -272,7 +285,7 @@ fn decode(
     demuxer: Demuxer,
     stream: usize,
     start_us: i64,
-    tx: &SyncSender<AudioChunk>,
+    tx: &SyncSender<Result<AudioChunk, MediaError>>,
 ) -> Result<(), MediaError> {
     let mut gathered = AudioChunk::default();
     let mut result = Ok(());
@@ -283,13 +296,14 @@ fn decode(
             // The reader gives nothing more, and what came before is still sent.
             Err(e) => result = Err(e),
         }
-        if gathered.frames() >= CHUNK_FRAMES && tx.send(std::mem::take(&mut gathered)).is_err() {
+        if gathered.frames() >= CHUNK_FRAMES && tx.send(Ok(std::mem::take(&mut gathered))).is_err()
+        {
             return Ok(());
         }
     }
     if !gathered.samples.is_empty() {
         // Nobody is left to hear it when this fails.
-        let _ = tx.send(gathered);
+        let _ = tx.send(Ok(gathered));
     }
     result
 }
@@ -306,6 +320,9 @@ pub struct PreviewMixer {
     mixed: i64,
     playing: HashMap<String, (AudioSource, Option<RampSound>, ClipGain, i64)>,
     scratch: Vec<f32>,
+    /// A file that couldn't be read to where its clip needs it, and why: the export fails on it,
+    /// the preview goes on in silence (#432).
+    unreadable: Option<(PathBuf, String)>,
 }
 
 impl PreviewMixer {
@@ -317,6 +334,7 @@ impl PreviewMixer {
             mixed: 0,
             playing: HashMap::new(),
             scratch: Vec::new(),
+            unreadable: None,
         }
     }
 
@@ -339,6 +357,16 @@ impl PreviewMixer {
     /// The timeline time of the next sample to mix.
     pub fn time_us(&self) -> i64 {
         self.from_us + self.mixed * 1_000_000 / SAMPLE_RATE as i64
+    }
+
+    /// [`Self::mix`] for the export, which fails instead of going on in silence when a clip's
+    /// file can't be read to where the clip needs it (#432).
+    pub fn mix_for_export(&mut self, frames: usize) -> Result<Vec<f32>, ExportError> {
+        let sound = self.mix(frames);
+        match self.unreadable.take() {
+            Some((file, error)) => Err(ExportError::Clip { file, error }),
+            None => Ok(sound),
+        }
     }
 
     /// The next `frames` of sound (interleaved stereo).
@@ -370,12 +398,19 @@ impl PreviewMixer {
                     let from = start.max(clip.start_us);
                     let media = sound_time_us(clip, from);
                     let opened = if self.blocking {
-                        AudioSource::open_blocking(path, media)
+                        AudioSource::open_blocking(path.clone(), media)
                     } else {
-                        AudioSource::open(path, media)
+                        AudioSource::open(path.clone(), media)
                     };
-                    let Ok(source) = opened else {
-                        continue;
+                    let source = match opened {
+                        Ok(source) => source,
+                        // No sound, or no decoder for it, stays silent.
+                        Err(e) => {
+                            if e.unreadable() {
+                                self.unreadable = Some((path, e.to_string()));
+                            }
+                            continue;
+                        }
                     };
                     let mut gain = ClipGain::new(
                         clip.audio.volume,
@@ -411,10 +446,16 @@ impl PreviewMixer {
                 continue;
             }
             self.scratch.resize((last - first) * CHANNELS, 0.0);
-            match ramp {
+            let read = match ramp {
                 Some(ramp) => source.read_ramp(&mut self.scratch, ramp),
                 None => source.read_at(&mut self.scratch, clip.speed.rate as f32),
             };
+            // Short of what the clip needs, and not because the sound ends there.
+            if read < self.scratch.len()
+                && let Some(e) = &source.error
+            {
+                self.unreadable = Some((path, e.to_string()));
+            }
             for (i, frame) in self
                 .scratch
                 .as_chunks_mut::<CHANNELS>()
@@ -442,9 +483,10 @@ impl PreviewMixer {
 /// cleaned or noise-reduced voice once that is made (#38, #39), else the sound decoded ahead
 /// (#268), else its media's own, each lined up with the media from its start; reversed (#22),
 /// its sound made back to front once that is made, silent until then (the mobile
-/// `soundSource`). A clip that holds a frame plays no sound, as in `Project::is_heard`.
+/// `soundSource`). A clip that holds a frame or is turned all the way down plays no sound, as in
+/// `Project::is_heard`.
 fn sound_of(clip: &RenderClip) -> Option<PathBuf> {
-    if clip.speed.ramp.is_none() && clip.speed.rate <= 0.0 {
+    if clip.audio.volume <= 0.0 || clip.speed.ramp.is_none() && clip.speed.rate <= 0.0 {
         return None;
     }
     if clip.speed.reverse {
@@ -504,7 +546,7 @@ mod tests {
         let (tx, rx) = sync_channel(40_000);
         decode(&file, demuxer, stream, 0, &tx).unwrap();
         drop(tx);
-        let sent: Vec<AudioChunk> = rx.iter().collect();
+        let sent: Vec<AudioChunk> = rx.iter().map(Result::unwrap).collect();
         let (_, before_last) = sent.split_last().expect("sound is sent");
         let short = before_last.iter().find(|chunk| chunk.frames() < 1_024);
         assert!(

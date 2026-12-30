@@ -984,7 +984,7 @@ fn a_clip_that_cant_be_read_to_where_it_ends_fails_the_export() {
         return eprintln!("no H.264 encoder here");
     }
     let dir = export_dir("unreadable");
-    let broken = unreadable_from_1s(&dir);
+    let broken = unreadable_from_1s(&dir, "frame-numbers-fragments.mp4");
     let out = dir.join("video.mp4");
     for reverse in [false, true] {
         let clips = vec![
@@ -1017,7 +1017,7 @@ fn a_clip_clear_of_what_cant_be_read_exports() {
         return eprintln!("no H.264 encoder here");
     }
     let dir = export_dir("unreadable-elsewhere");
-    let broken = unreadable_from_1s(&dir);
+    let broken = unreadable_from_1s(&dir, "frame-numbers-fragments.mp4");
     let out = dir.join("video.mp4");
     for (in_point_us, duration_us, frames) in [(2_000_000, 1_000_000, 30), (0, 500_000, 15)] {
         for reverse in [false, true] {
@@ -1029,6 +1029,40 @@ fn a_clip_clear_of_what_cant_be_read_exports() {
             );
         }
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A sound that can't be read to where its clip needs it fails a video's export as well, and
+/// its first half second, before that place, exports (#432).
+#[test]
+fn a_sound_that_cant_be_read_fails_a_videos_export() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("unreadable-sound");
+    let broken = unreadable_from_1s(&dir, "tone-fragments.m4a");
+    let out = dir.join("video.mp4");
+    let sound = |duration_us| {
+        let source = RenderSource::audio(broken.clone(), 0);
+        vec![RenderClip::new("s", 0, duration_us, source)]
+    };
+
+    let result = export_clips(&setup, sound(3_000_000), &out);
+    assert!(
+        matches!(&result, Err(ExportError::Clip { file, .. }) if *file == broken),
+        "{result:?}"
+    );
+    assert!(!out.exists());
+    assert!(!dir.join("video.mp4.part").exists());
+
+    let result = export_clips(&setup, sound(500_000), &out);
+    assert!(
+        matches!(&result, Ok(done) if done.frames == 15),
+        "{result:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
