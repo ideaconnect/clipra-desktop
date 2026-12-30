@@ -597,6 +597,54 @@ impl Demuxer {
         (stretch_us <= from_us).then_some((count, stretch_us))
     }
 
+    /// Whether another picture shows after `packet`'s and by `until_us`, so that `packet`'s is
+    /// not the one due then. `packet` is the one [`Self::read`] gave last. How long it says that
+    /// it shows does not tell: the file can end with it, or a pause can follow (#394). The second
+    /// field that its picture may have in the next packet is no other picture. Reads on for one,
+    /// past two of the stream's shown packets at most, and no more than `TELL_BYTES` of the
+    /// file, as the sound can go on long after the picture. False also when a later one comes
+    /// further on, which only has this one decoded.
+    pub fn another_shows_by(&mut self, packet: &Packet, until_us: i64) -> bool {
+        // One that is never shown is not due.
+        if packet.is_discarded() {
+            return true;
+        }
+        let Some((start_us, end_us)) = self.span_us(packet) else {
+            return false;
+        };
+        // A second field starts where the first ends: half a length more is past it.
+        let after_us = end_us.saturating_add((end_us - start_us) / 2);
+        let (mut seen, mut bytes) = (0, 0);
+        for i in 0.. {
+            if i == self.ahead.len() {
+                let next = self.read_file();
+                self.ahead.push_back(next);
+            }
+            let Ok(Some(next)) = &self.ahead[i] else {
+                break;
+            };
+            // SAFETY: ptr is a valid packet for the packet's life.
+            bytes += unsafe { (*next.ptr).size } as usize;
+            if bytes > TELL_BYTES {
+                break;
+            }
+            if next.stream_index() != packet.stream_index() || next.is_discarded() {
+                continue;
+            }
+            if self
+                .packet_time_us(next)
+                .is_some_and(|us| (after_us..=until_us).contains(&us))
+            {
+                return true;
+            }
+            seen += 1;
+            if seen == 2 {
+                break;
+            }
+        }
+        false
+    }
+
     /// The file's next packet, with the file's start taken off its times.
     fn read_file(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };

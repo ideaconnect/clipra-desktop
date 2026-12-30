@@ -606,6 +606,7 @@ fn decode_loop(
                         (target.is_some() && s.leaves_out)
                             .then(|| file_time(playback, s.heading_us))
                     };
+                    let before = before.filter(|&t| demuxer.another_shows_by(&p, t));
                     decoder.skip_before(&p, before);
                     decoder.send(Some(&p))?
                 }
