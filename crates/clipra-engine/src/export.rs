@@ -776,6 +776,7 @@ mod unreadable;
 mod tests {
     use super::unreadable::unreadable_from_1s;
     use super::*;
+    use crate::source::{Kept, Playback};
     use clipra_model::{MediaAsset, MediaKind};
 
     /// `certain` opens the clip again only once its source has failed short of the frame due, and
@@ -799,6 +800,25 @@ mod tests {
 
         // Certain: not opened again.
         let source = certain(open(&good).unwrap(), DUE_US, || panic!("opened again")).unwrap();
+        drop(source);
+
+        // Nor once the source has failed further on: read back to front from 2.5 s, it hands on
+        // the pictures from 2 s and then fails in the second before them.
+        let source = VideoSource::open_as(
+            broken.clone(),
+            Playback::Backwards(Kept::for_frame(160)),
+            2_500_000,
+            gpu.clone(),
+            None,
+            importer.clone(),
+        )
+        .unwrap();
+        let since = Instant::now();
+        while source.error().is_none() {
+            assert!(since.elapsed() < FRAME_WAIT, "it never failed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let source = certain(source, 2_500_000, || panic!("opened again")).unwrap();
         drop(source);
 
         // Failed: the good file stands in for the software decoder's source.
