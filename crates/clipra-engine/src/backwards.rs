@@ -265,8 +265,10 @@ impl Reader<'_> {
                 let time = frame.pts_us().unwrap_or(0);
                 // Pictures that lead a key frame in an open group of pictures come out before
                 // it after a seek, without the pictures they refer to; the group before holds
-                // them.
-                if time < key_us {
+                // them. From the file's start there is no group before, so all are kept: a good
+                // file can start with such pictures, and where the first key packet's time is
+                // wrong, every picture shows before it (#377).
+                if time < key_us && from > 0 {
                     continue;
                 }
                 if time > target {

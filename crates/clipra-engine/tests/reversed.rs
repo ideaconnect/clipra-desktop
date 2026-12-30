@@ -24,6 +24,20 @@
 //!   -bf 2 -pix_fmt yuv420p -color_primaries smpte170m -color_trc smpte170m \
 //!   -colorspace smpte170m -color_range tv -movflags +faststart -an frame-numbers.mp4
 //! ```
+//!
+//! For pictures that show before a key picture (#377): `media/frame-numbers-leading.mp4` holds
+//! the same pictures as HEVC from picture 58 on, two of which show before its first key picture,
+//! and `media/frame-numbers-mpeg2.mkv` all of them as MPEG-2 in open groups of 30:
+//!
+//! ```text
+//! ffmpeg -i frame-numbers.mp4 -c:v libx265 -preset fast -crf 12
+//!   -x265-params open-gop=0:radl=2:keyint=60:min-keyint=60:scenecut=0:bframes=3:b-adapt=0
+//!   -bitexact whole.mp4
+//! ffmpeg -copyts -i whole.mp4 -c copy -bsf:v "noise=drop='lt(n,58)'"
+//!   -output_ts_offset -0.966667 -avoid_negative_ts disabled -bitexact frame-numbers-leading.mp4
+//! ffmpeg -i frame-numbers.mp4 -c:v mpeg2video -q:v 3 -g 30 -bf 2 -sc_threshold 1000000000
+//!   -bitexact frame-numbers-mpeg2.mkv
+//! ```
 
 mod common;
 
@@ -290,6 +304,72 @@ fn the_compositor_draws_a_reversed_clips_frames() {
         let expected = times.iter().position(|&t| t == frame).unwrap() as i64;
         assert_eq!(number, expected, "at {time_us} us");
     }
+}
+
+/// The numbers that a clip of `path`'s first `pictures` draws played back to front, both at 60 a
+/// second.
+fn reversed_numbers(gpu: &'static Gpu, path: &Path, pictures: i64) -> Vec<i64> {
+    let span_us = pictures * 1_000_000 / 60;
+    let source = RenderSource::Video {
+        path: path.to_path_buf(),
+        in_point_us: 0,
+        duration_us: DURATION_US,
+        has_audio: false,
+    };
+    let clip = RenderClip {
+        speed: Speed {
+            reverse: true,
+            ..Speed::default()
+        },
+        source_span_us: span_us,
+        ..RenderClip::new("reversed", 0, span_us, source)
+    };
+    let timeline = timeline_of(clip, 60);
+    let mut offscreen = Offscreen::new(gpu);
+    // In the middle of each picture.
+    (0..pictures)
+        .map(|k| {
+            let drawn = offscreen.render(&timeline, k * 1_000_000 / 60 + 8_000);
+            number(&drawn, BAR)
+        })
+        .collect()
+}
+
+/// A good file can start with pictures that show before its first key picture. There is no group
+/// before it to take them from, so reversed play keeps them (#377).
+#[test]
+fn a_reversed_clip_shows_the_pictures_before_the_first_key_picture() {
+    let Some(gpu) = gpu() else { return };
+    let leading = workspace().join("tests/media/frame-numbers-leading.mp4");
+    let shown = reversed_numbers(gpu, &leading, 120);
+    assert_eq!(shown, (58..178).rev().collect::<Vec<_>>());
+}
+
+/// The pictures that lead a later key picture come from the group before it, which has what they
+/// refer to. In an open group FFmpeg drops them itself after a seek, so every group after the
+/// first is marked as closed here.
+#[test]
+fn a_reversed_clip_takes_the_pictures_before_a_later_key_picture_from_the_group_before() {
+    let Some(gpu) = gpu() else { return };
+    let mut bytes = std::fs::read(workspace().join("tests/media/frame-numbers-mpeg2.mkv")).unwrap();
+    // A group's header: its start code, 25 bits of time code and `closed_gop`.
+    let groups: Vec<usize> = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == [0x00, 0x00, 0x01, 0xb8])
+        .map(|(at, _)| at)
+        .collect();
+    assert!(groups.len() > 1, "{} groups", groups.len());
+    for &at in &groups[1..] {
+        bytes[at + 7] |= 0x40;
+    }
+    let dir = folder("closed");
+    let path = dir.join("closed.mkv");
+    std::fs::write(&path, bytes).unwrap();
+
+    let shown = reversed_numbers(gpu, &path, 178);
+    assert_eq!(shown, (0..178).rev().collect::<Vec<_>>());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 fn reversed_clip(id: &str, r#type: ClipType, asset: &MediaAsset, from: i64, to: i64) -> Clip {
