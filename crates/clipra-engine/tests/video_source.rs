@@ -288,9 +288,7 @@ fn the_frame_from_before_a_jump_is_the_previews_alone() {
                 "{playback:?}: {shown:?}"
             );
         }
-        assert!(source.wait_for(19_900_000, Duration::from_secs(30)));
-        let shown = source.frame_at(19_900_000).and_then(|f| f.pts_us);
-        assert_eq!(shown, Some(19_666_667), "{playback:?}");
+        assert_eq!(due_at(&source, 19_900_000), 19_666_667, "{playback:?}");
     }
 }
 
@@ -304,41 +302,26 @@ fn shown_after_two_jumps(source: &VideoSource, first_us: i64, then_us: i64) -> i
     shown.unwrap_or_else(|| panic!("nothing at {then_us} us"))
 }
 
-/// Of the frames there are at a jump the nearest is the one that goes on showing: one that came
-/// since the last draw...
+/// Of the frames there are at a jump the nearest goes on showing. Here that is one which came after
+/// the last draw (#392).
 #[test]
 fn a_frame_that_no_draw_showed_stays_when_it_is_nearer() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        media("frame-numbers-slow.mp4"),
-        59_900_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
-    assert!(source.wait_for(59_900_000, Duration::from_secs(30)));
-    // The picture there is from 59.7 s, and all of the first jump's are from before 40 s.
+    let source = opened_at(gpu, media("frame-numbers-slow.mp4"), 59_900_000);
+    assert_eq!(due_at(&source, 59_900_000), 59_666_667);
+    // All of the first jump's are from before 40 s.
     let shown = shown_after_two_jumps(&source, 39_900_000, 5_000_000);
     assert!(shown < 40_000_000, "{shown}");
 }
 
-/// ...or the one from before that jump too, when what came is from the key frame (#392).
+/// Here it is the one from before both jumps, as only the key frame's has come since (#392).
 #[test]
 fn a_frame_from_before_two_jumps_stays_when_it_is_nearer() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        common::media("frame-numbers.mp4"),
-        991_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 991_000);
     for round in 0..20 {
         source.seek(991_000);
-        assert!(source.wait_for(991_000, Duration::from_secs(30)));
-        // The picture there is from 983 333 us.
+        assert_eq!(due_at(&source, 991_000), 983_333);
         let shown = shown_after_two_jumps(&source, 957_000, 941_000);
         let off = shown.abs_diff(941_000);
         assert!(off <= 983_333 - 941_000, "round {round}: {shown}");
@@ -350,14 +333,7 @@ fn a_frame_from_before_two_jumps_stays_when_it_is_nearer() {
 #[test]
 fn a_scan_back_faster_than_the_decoder_gets_a_picture() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        common::media("frame-numbers.mp4"),
-        2_995_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_995_000);
     assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
     let mut time_us = 990_000;
     source.seek(time_us);
@@ -373,9 +349,7 @@ fn a_scan_back_faster_than_the_decoder_gets_a_picture() {
         time_us -= 1;
         source.seek(time_us);
     }
-    assert!(source.wait_for(time_us, Duration::from_secs(30)));
-    let shown = source.frame_at(time_us).and_then(|f| f.pts_us);
-    assert_eq!(shown, Some(983_333));
+    assert_eq!(due_at(&source, time_us), 983_333);
 }
 
 /// Nor do they start it again when a picture has come that is far from the playhead still: each one
@@ -383,14 +357,7 @@ fn a_scan_back_faster_than_the_decoder_gets_a_picture() {
 #[test]
 fn a_scan_back_far_from_the_key_frame_decodes_on() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        common::media("frame-numbers.mp4"),
-        2_995_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_995_000);
     assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
     let mut time_us = 989_999;
     source.seek(time_us + 1);
@@ -413,8 +380,8 @@ fn a_scan_back_far_from_the_key_frame_decodes_on() {
             source.seek(time_us);
         }
     }
-    // 60 up to the one due and those it decodes ahead. The first 500 ms again at each jump there are
-    // hundreds.
+    // 60 up to the one due, and those it decodes ahead. Hundreds when each jump starts it again until
+    // the last 500 ms.
     let decoded = source.decoded_frames() - before;
     assert!(decoded <= 90, "decoded {decoded}");
 }
@@ -446,9 +413,7 @@ fn wrong_after_a_jump_back(
             }
             let time_us = due * 1_000_000 / 60 + 8_000;
             source.seek(time_us);
-            assert!(source.wait_for(time_us, Duration::from_secs(30)));
-            let shown = source.frame_at(time_us).and_then(|f| f.pts_us).unwrap();
-            let shown = (shown * 60 + 500_000) / 1_000_000;
+            let shown = (due_at(source, time_us) * 60 + 500_000) / 1_000_000;
             if shown != due {
                 wrong.push((round, due, shown));
             }
@@ -462,15 +427,8 @@ fn wrong_after_a_jump_back(
 #[test]
 fn a_jump_back_right_after_another_shows_the_picture_due() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        common::media("frame-numbers.mp4"),
-        2_950_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
-    let pictures: Vec<i64> = (3..=59).step_by(4).collect();
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_950_000);
+    let pictures: Vec<i64> = (3..58).step_by(4).chain([58]).collect();
     let wrong = wrong_after_a_jump_back(&source, (990_000, false), &pictures, (12, 4_800));
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
@@ -479,14 +437,7 @@ fn a_jump_back_right_after_another_shows_the_picture_due() {
 #[test]
 fn a_jump_back_to_before_the_key_frame_shows_the_picture_due() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        common::media("frame-numbers.mp4"),
-        2_950_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_950_000);
     let wrong = wrong_after_a_jump_back(&source, (1_500_000, true), &[53], (60, 3_600));
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
@@ -497,14 +448,7 @@ fn a_jump_back_to_before_the_key_frame_shows_the_picture_due() {
 fn a_jump_back_to_before_the_key_frame_starts_anew() {
     let Some(gpu) = gpu() else { return };
     // Three pictures a second, a key frame every 20 s.
-    let source = VideoSource::open(
-        media("frame-numbers-slow.mp4"),
-        10_100_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
+    let source = opened_at(gpu, media("frame-numbers-slow.mp4"), 10_100_000);
     // The fewest of a few tries: on a busy machine the decoder can get far on its way to the first
     // jumps before the last one comes.
     let decoded = (0..5).map(|_| {
@@ -515,9 +459,7 @@ fn a_jump_back_to_before_the_key_frame_starts_anew() {
         source.seek(59_899_999);
         let before = source.decoded_frames();
         source.seek(20_500_000);
-        assert!(source.wait_for(20_500_000, Duration::from_secs(30)));
-        let shown = source.frame_at(20_500_000).and_then(|f| f.pts_us);
-        assert_eq!(shown, Some(20_333_333));
+        assert_eq!(due_at(&source, 20_500_000), 20_333_333);
         source.decoded_frames() - before
     });
     // Two pictures from the key frame at 20 s, and those it decodes ahead; 60 more from the one at 0.
@@ -525,20 +467,13 @@ fn a_jump_back_to_before_the_key_frame_starts_anew() {
     assert!(least <= 30, "decoded {least}");
 }
 
-/// And when no picture comes from that key frame before a later time than its own: from the one
-/// listed at picture 94 of this file the first is picture 102, so the ones between come from
-/// further back (#327, #392).
+/// The picture due shows also when the first one from the decoder's key frame is later than that:
+/// from the key frame listed at picture 94 of this file the first to come is picture 102, so those
+/// between come from further back (#327, #392).
 #[test]
 fn a_jump_back_to_before_the_first_picture_shows_the_one_due() {
     let Some(gpu) = gpu() else { return };
-    let source = VideoSource::open(
-        media("frame-numbers-refresh.mp4"),
-        2_950_000,
-        gpu.shared.clone(),
-        gpu.hw.clone(),
-        gpu.importer.clone(),
-    )
-    .unwrap();
+    let source = opened_at(gpu, media("frame-numbers-refresh.mp4"), 2_950_000);
     let wrong = wrong_after_a_jump_back(&source, (2_050_000, true), &[96, 100], (200, 4_000));
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
