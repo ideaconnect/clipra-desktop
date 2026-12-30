@@ -160,7 +160,7 @@ export component Slider inherits Rectangle {
 // A switch (role switch): accent track and dark knob when on, a dark track and light knob when
 // off. `compact` is the 44 × 26 version.
 export component Switch inherits Pressable {
-    in-out property <bool> checked;
+    in property <bool> checked;
     in property <string> label;
     in property <bool> compact;
     callback toggled(checked: bool);
@@ -174,8 +174,7 @@ export component Switch inherits Pressable {
     accessible-checkable: true;
     accessible-checked: root.checked;
     clicked => {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        root.toggled(!root.checked);
     }
 
     Rectangle {

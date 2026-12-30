@@ -273,6 +273,7 @@ export component SettingsScreen inherits Rectangle {
                         detail: @tr("Models are large. Clipra asks first on a mobile hotspot or a capped plan.");
                         checked: SettingsState.ask-on-metered;
                         toggled(on) => {
+                            SettingsState.ask-on-metered = on;
                             SettingsState.ask-on-metered-changed(on);
                         }
                     }
@@ -281,6 +282,7 @@ export component SettingsScreen inherits Rectangle {
                         detail: @tr("Runs AI models on the graphics card where that is faster.");
                         checked: SettingsState.use-gpu;
                         toggled(on) => {
+                            SettingsState.use-gpu = on;
                             SettingsState.use-gpu-changed(on);
                         }
                     }

@@ -2403,6 +2403,91 @@ fn a_slider_that_is_off_reports_no_step() {
     assert!(has_keyboard(&app, &strength(&app)), "{:?}", focus(&app));
 }
 
+/// Whether the switch named `label` shows on.
+fn switch_on(app: &AppWindow, label: &str) -> Option<bool> {
+    controls_named(app, label, AccessibleRole::Switch)
+        .first()
+        .unwrap_or_else(|| panic!("no switch named {label}"))
+        .accessible_checked()
+}
+
+/// Snap, Ripple, Stabilize, Max 2 lines and OpenH264 only report a click (#379): after one,
+/// each still shows its state when that changes from outside (Ctrl+Z, the N key, Download), and
+/// a click that changes nothing leaves it as it is.
+#[test]
+fn a_clicked_switch_still_follows_its_state() {
+    const CISCO: &str = "OpenH264 Video Codec provided by Cisco Systems, Inc.";
+    let (app, _keys) = window();
+    // Tall enough that no scroll view hides a switch from the element search.
+    app.window()
+        .set_size(slint::LogicalSize::new(WIDTH, 3000.0));
+    let follows = |label: &str, set: &dyn Fn(bool)| {
+        click_nth(&app, label, AccessibleRole::Switch, 0);
+        for on in [false, true, false] {
+            set(on);
+            settle(&app);
+            assert_eq!(switch_on(&app, label), Some(on), "{label}");
+        }
+    };
+
+    editor_sample(&app);
+    settle(&app);
+    let e = app.global::<EditorState>();
+    follows("Snap", &|on| e.set_snap(on));
+    follows("Ripple", &|on| e.set_ripple(on));
+
+    let s = app.global::<StabilizeState>();
+    s.set_shown(true);
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let log = reported.clone();
+    s.on_toggled(move |on| log.borrow_mut().push(on));
+    settle(&app);
+    // As on a locked layer: the click is reported and the state stays.
+    click_nth(&app, "Stabilize", AccessibleRole::Switch, 0);
+    assert_eq!(*reported.borrow(), [true]);
+    assert_eq!(switch_on(&app, "Stabilize"), Some(false));
+    follows("Stabilize", &|on| s.set_on(on));
+    s.set_shown(false);
+
+    e.set_tool(EditorTool::Captions);
+    let c = app.global::<CaptionsState>();
+    c.set_has_look(true);
+    settle(&app);
+    follows("Max 2 lines per caption", &|on| c.set_max_two_lines(on));
+
+    app.set_screen(Screen::Settings);
+    openh264_sample(&app, OpenH264Status::Downloaded, true);
+    let o = app.global::<OpenH264State>();
+    follows(CISCO, &|on| o.set_enabled(on));
+}
+
+/// The switches whose Rust side only stores what they report write their state themselves, so
+/// each click still moves them (#379): the two AI settings, in Settings and in Models, and Keep
+/// titles inside in Auto-reframe.
+#[test]
+fn a_switch_that_writes_its_state_moves_with_each_click() {
+    const METERED: &str = "Ask before downloading on a metered connection";
+    const GPU: &str = "Use the GPU";
+    let (app, _keys) = window();
+    app.window()
+        .set_size(slint::LogicalSize::new(WIDTH, 3000.0));
+    for (screen, label) in [
+        (Screen::Settings, METERED),
+        (Screen::Settings, GPU),
+        (Screen::Models, METERED),
+        (Screen::Models, GPU),
+        (Screen::Reframe, "Keep titles and captions inside the frame"),
+    ] {
+        app.set_screen(screen);
+        settle(&app);
+        let before = switch_on(&app, label).unwrap();
+        for on in [!before, before] {
+            click_nth(&app, label, AccessibleRole::Switch, 0);
+            assert_eq!(switch_on(&app, label), Some(on), "{screen:?}: {label}");
+        }
+    }
+}
+
 /// The compare button going while it has the keyboard (Ctrl+Z undoing the filter, Delete
 /// removing the clip, another clip selected, an agent's edit) gives the keyboard back to the
 /// shortcuts, so Space still plays (#90).
