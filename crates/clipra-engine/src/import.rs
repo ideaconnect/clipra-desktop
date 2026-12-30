@@ -7,6 +7,8 @@ use std::path::Path;
 use clipra_media::{Demuxer, MediaError, StreamKind, fingerprint, photo_size};
 use clipra_model::{MediaAsset, MediaKind};
 
+use crate::timeline_compositor::decode_photo;
+
 /// Container formats that hold a still picture, or that Clipra shows as one: an animation (GIF,
 /// WebP, PNG, JPEG XL) as its first frame, and a JPEG with a second picture behind it (`jpeg_mpf`,
 /// new in FFmpeg 9.1) as its first picture. JPEG XL is here although the FFmpeg we ship can't
@@ -55,9 +57,15 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
     {
         // Photos are stored upright, as they are drawn; videos keep their rotation.
         if kind == MediaKind::Photo {
-            // The size thumbnails and stills show it at. A photo that can't be decoded is
-            // refused: its clip would show nothing (#420).
-            (asset.width, asset.height) = photo_size(&mut demuxer)?;
+            // The size thumbnails and stills show it at. FFmpeg can't decode every photo that is
+            // drawn (over 268 megapixels, a JPEG with an unusual sampling), so what it refuses is
+            // read as it is drawn. A photo that isn't drawn either is refused: its clip would show
+            // nothing (#420).
+            (asset.width, asset.height) = photo_size(&mut demuxer).or_else(|e| {
+                decode_photo(path, u32::MAX, u32::MAX)
+                    .map(|photo| (photo.width() as i32, photo.height() as i32))
+                    .map_err(|_| e)
+            })?;
         } else {
             // A tile grid is the picture: the stream picked is one of its tiles.
             (asset.width, asset.height, asset.rotation) = match demuxer.tile_grid() {

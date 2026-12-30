@@ -119,6 +119,8 @@ fn a_photo_that_cannot_be_drawn_is_refused() {
         ("photo.gif", 60, (64, 48)),
         // Only its thumbnail is cut off.
         ("photo-grid.heic", 95, (128, 96)),
+        // Without its last bytes FFmpeg can't decode it, but it is drawn.
+        ("photo-p3-cicp.png", 99, (128, 64)),
     ] {
         assert_eq!(cut(name, percent, false).ok(), Some(size), "{name}");
     }
@@ -146,7 +148,9 @@ fn a_jpeg_xl_is_never_a_video() {
             std::env::temp_dir().join(format!("clipra-jxl-{}", clipra_engine::library::new_id()));
         std::fs::write(&path, bytes).unwrap();
         let photo = inspect(&path);
+        let drawn = clipra_engine::cache::still(&path, 0, 8);
         std::fs::remove_file(path).unwrap();
+        assert_eq!(photo.is_ok(), drawn.is_ok(), "{name}: {photo:?}");
         assert!(!photo.is_ok_and(|p| p.kind != MediaKind::Photo), "{name}");
     }
 }
