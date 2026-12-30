@@ -1140,6 +1140,7 @@ mod tests {
             ("photo-p3-exif6.jpg", P3, 255, true),
             ("photo-adobe-rgb.jpg", ADOBE_RGB, 255, false),
             ("photo-p3-deep.png", P3, 128, false),
+            ("photo-p3-mac.png", P3, 255, false),
             ("photo-p3.heic", P3, 255, false),
             ("photo-p3-tiles.heic", P3, 255, false),
             ("photo-p3-grid.heic", P3, 255, false),

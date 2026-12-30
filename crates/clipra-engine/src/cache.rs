@@ -14,7 +14,7 @@ use std::time::Duration;
 use clipra_gpu::nv12::{Primaries, Transfer};
 use clipra_media::{
     CHANNELS, Demuxer, Frame, MediaError, RgbaImage, SAMPLE_RATE, StreamKind, VideoDecoder, fit,
-    hdr_to_rgba64, read_photo, to_rgba,
+    hdr_to_rgba64, to_rgba,
 };
 use clipra_model::{HdrSignal, HdrTransfer, MediaKind, ToneMapping, VoiceCleanup, VoiceEngine};
 
@@ -402,8 +402,9 @@ fn frame_in(mut demuxer: Demuxer, time_us: i64) -> Result<clipra_media::Frame, M
 }
 
 /// What a file shows at a time, decoded in software: a video's frame, or a photo's whole
-/// picture, upright ([`read_photo`]: a HEIC grid put together and turned by its `irot`, a single
-/// picture turned and mirrored by its decoded frame's orientation, such as a JPEG's EXIF).
+/// picture, upright and in sRGB, read as for drawing
+/// ([`decode_photo`](crate::timeline_compositor::decode_photo)), so that a thumbnail or still
+/// can't differ from what is drawn.
 pub(crate) enum Decoded {
     Frame(clipra_media::Frame),
     Photo(RgbaImage),
@@ -430,9 +431,16 @@ impl Decoded {
 /// What `path` shows at `time_us`: a photo's one picture whatever the time, or a video's frame
 /// at `time_us` (or the first after it).
 pub(crate) fn decoded_at(path: &Path, time_us: i64) -> Result<Decoded, MediaError> {
-    let mut demuxer = Demuxer::open(path)?;
+    let demuxer = Demuxer::open(path)?;
     if crate::import::kind_of(&demuxer)? == MediaKind::Photo {
-        return read_photo(&mut demuxer).map(Decoded::Photo);
+        // No size limit: the caller scales to what it needs.
+        let photo = crate::timeline_compositor::decode_photo(path, u32::MAX, u32::MAX)?;
+        let (width, height) = photo.dimensions();
+        return Ok(Decoded::Photo(RgbaImage {
+            width,
+            height,
+            pixels: photo.into_raw(),
+        }));
     }
     frame_in(demuxer, time_us).map(Decoded::Frame)
 }
