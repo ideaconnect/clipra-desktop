@@ -394,7 +394,8 @@ fn a_jump_past_the_last_picture_shows_both_its_fields() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
-/// Past a file's end the pictures before the last ones are still left out (#394).
+/// Past a file's end the pictures before the last ones are still left out: with every one decoded,
+/// 13 of `field-pictures.mp4` come and 15 of `tone-late.mp4` (#394).
 #[test]
 fn a_jump_past_the_end_leaves_out_pictures() {
     let Some(gpu) = gpu() else { return };
