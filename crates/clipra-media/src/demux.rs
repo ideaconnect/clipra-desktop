@@ -602,8 +602,9 @@ impl Demuxer {
     /// it shows does not tell: the file can end with it, or a pause can follow (#394). The second
     /// field that its picture may have in the next packet is no other picture. Reads on for one,
     /// past two of the stream's shown packets at most, and no more than `TELL_BYTES` of the
-    /// file, as the sound can go on long after the picture. False also when a later one comes
-    /// further on, which only has this one decoded.
+    /// file, as the sound can go on long after the picture. False also when the later one was
+    /// read before this one (a P-frame before its B-frames) or comes further on than that, which
+    /// only has this one decoded.
     pub fn another_shows_by(&mut self, packet: &Packet, until_us: i64) -> bool {
         // One that is never shown is not due.
         if packet.is_discarded() {

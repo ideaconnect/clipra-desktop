@@ -100,7 +100,7 @@ fn project(background: Background, layout: Layout, cell: Option<i32>) -> Project
     project
 }
 
-/// `project` drawn at `width` x `height`, as the preview draws it at its panel's size.
+/// `project` drawn at `width` x `height`, as the preview draws it, smaller than the export.
 fn drawn(project: &Project, width: i32, height: i32) -> RenderTimeline {
     ProjectRender::timeline_with(project, &Resolver, width, height, 30)
 }
@@ -200,7 +200,7 @@ const BOTTOM: f32 = 1.0 - TOP;
 fn a_blur_project_fills_around_a_picture_with_it_blurred() {
     let Some(gpu) = gpu() else { return };
     let blur = project(Background::Blur, Layout::Single, None);
-    // At the output size (the export's) and at a preview panel's.
+    // At the output size (the export's) and at a smaller one, as the preview's is.
     let output = drawn(&blur, 720, 1280);
     assert!(output.blurred_fill);
     for (what, frame) in [
