@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::util::{self, Args};
 
+/// The Windows job in `.github/workflows/ci.yml` pins its own build of this version: move both.
 pub const VERSION: &str = "9.1";
 pub const TARBALL: &str = "ffmpeg-9.1.tar.xz";
 pub const URL: &str = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz";
