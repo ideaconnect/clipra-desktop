@@ -110,6 +110,14 @@ impl MediaCache {
     pub fn reversed_video(&self, media_id: &str, from_us: i64, to_us: i64) -> PathBuf {
         self.root
             .join("reversed")
+            .join(format!("{media_id}-{from_us}-{to_us}-2.mp4"))
+    }
+
+    /// Where 1.1.0 kept [`reversed_video`](Self::reversed_video), which is never played: where
+    /// Vulkan Video decoded it, its picture is squeezed (#422). Making the new one deletes it.
+    pub(crate) fn old_reversed_video(&self, media_id: &str, from_us: i64, to_us: i64) -> PathBuf {
+        self.root
+            .join("reversed")
             .join(format!("{media_id}-{from_us}-{to_us}.mp4"))
     }
 

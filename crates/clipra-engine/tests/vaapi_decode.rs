@@ -77,8 +77,7 @@ fn to_rgba(gpu: &SharedDevice, importer: &FrameImporter, mut frame: GpuFrame) ->
     convert.encode(
         &gpu.device,
         &mut encoder,
-        &frame.y,
-        &frame.uv,
+        &frame.planes(),
         &target.create_view(&Default::default()),
         &frame.yuv_color(),
     );

@@ -27,7 +27,9 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
 use clipra_gpu::SharedDevice;
+use clipra_gpu::nv12::IN_PLANE_WGSL;
 use clipra_media::{Demuxer, Frame, HwDevice, MediaError, VideoDecoder};
+use wgpu::util::DeviceExt;
 
 use crate::source::{Command, Shared};
 use crate::video_import::{FrameImporter, GpuFrame};
@@ -374,6 +376,8 @@ impl Reader<'_> {
 const PLANE_SHADER: &str = r#"
 @group(0) @binding(0) var plane: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
+// The size of the picture in the plane.
+@group(0) @binding(2) var<uniform> size: vec2f;
 
 struct VertexOut {
     @builtin(position) position: vec4f,
@@ -393,7 +397,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4f {
-    return textureSample(plane, linear_sampler, in.uv);
+    return textureSample(plane, linear_sampler, in_plane(plane, in.uv, size));
 }
 "#;
 
@@ -428,11 +432,21 @@ impl PlaneCopy {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("kept plane"),
-            source: wgpu::ShaderSource::Wgsl(PLANE_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl([IN_PLANE_WGSL, PLANE_SHADER].concat().into()),
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("kept plane"),
@@ -491,9 +505,19 @@ impl PlaneCopy {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         source: &wgpu::TextureView,
+        picture: [u32; 2],
         target: &wgpu::Texture,
     ) {
         let index = self.pipeline(device, target.format());
+        let size: Vec<u8> = picture
+            .iter()
+            .flat_map(|&v| (v as f32).to_le_bytes())
+            .collect();
+        let size = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("kept plane size"),
+            contents: &size,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("kept plane"),
             layout: &self.layout,
@@ -505,6 +529,10 @@ impl PlaneCopy {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: size.as_entire_binding(),
                 },
             ],
         });
@@ -576,8 +604,10 @@ impl PlaneCopy {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("kept frame"),
         });
-        self.draw(device, &mut encoder, &frame.y, &y);
-        self.draw(device, &mut encoder, &frame.uv, &uv);
+        let planes = frame.planes();
+        let chroma = planes.picture.map(|side| side.div_ceil(2));
+        self.draw(device, &mut encoder, planes.y, planes.picture, &y);
+        self.draw(device, &mut encoder, planes.uv, chroma, &uv);
         gpu.queue
             .submit(layout.into_iter().chain([encoder.finish()]));
         let kept = GpuFrame::of_planes(
@@ -596,6 +626,137 @@ impl PlaneCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video_import::padded;
+
+    /// A kept plane's values, drawn at their own size into a texture that can be read back.
+    fn values(
+        gpu: &SharedDevice,
+        copy: &mut PlaneCopy,
+        plane: &wgpu::TextureView,
+        (width, height): (u32, u32),
+        channels: u32,
+    ) -> Vec<f32> {
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("values"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if channels == 1 {
+                wgpu::TextureFormat::R32Float
+            } else {
+                wgpu::TextureFormat::Rg32Float
+            },
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let row = (width * channels * 4).next_multiple_of(256);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("values"),
+            size: u64::from(row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        copy.draw(&gpu.device, &mut encoder, plane, [width, height], &target);
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
+                },
+            },
+            target.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("map the readback buffer"));
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let data = buffer.slice(..).get_mapped_range().unwrap();
+        data.chunks(row as usize)
+            .flat_map(|line| line[..(width * channels * 4) as usize].as_chunks::<4>().0)
+            .map(|v| f32::from_le_bytes(*v))
+            .collect()
+    }
+
+    /// The largest difference between two planes.
+    fn apart(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .fold(0.0, |worst, (a, b)| worst.max((a - b).abs()))
+    }
+
+    /// A kept frame holds the picture, not what its decoder stored beyond it (#422).
+    #[test]
+    fn a_kept_frame_leaves_the_padding_out() {
+        let Some(gpu) = padded::gpu() else { return };
+        let importer = FrameImporter::new(gpu.clone()).unwrap();
+        let mut copy = PlaneCopy::new(&gpu.device);
+        let (width, height) = (71, 55);
+        let mut off = Vec::new();
+        for ten_bit in [false, true] {
+            // The planes as they were uploaded.
+            let value = |code: u8| {
+                if ten_bit {
+                    f32::from(u16::from(code) << 8) / 65535.0
+                } else {
+                    f32::from(code) / 255.0
+                }
+            };
+            let luma: Vec<f32> = (0..height)
+                .flat_map(|y| (0..width).map(move |x| value(padded::luma(x, y))))
+                .collect();
+            let chroma: Vec<f32> = (0..height.div_ceil(2))
+                .flat_map(|y| (0..width.div_ceil(2)).flat_map(move |x| padded::chroma(x, y)))
+                .map(value)
+                .collect();
+            // At their own size, and smaller.
+            for size in [(width, height), (47, 36)] {
+                let [alone, stored] =
+                    padded::pair(&gpu, (width, height), ten_bit, padded::luma, padded::chroma).map(
+                        |frame| {
+                            let kept = copy.keep(&gpu, &importer, frame, size);
+                            let planes = kept.planes();
+                            let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+                            (
+                                values(&gpu, &mut copy, planes.y, size, 1),
+                                values(&gpu, &mut copy, planes.uv, half, 2),
+                            )
+                        },
+                    );
+                let mut check = |name: &str, a: &[f32], b: &[f32], within: f32| {
+                    let worst = apart(a, b);
+                    if worst > within {
+                        off.push(format!(
+                            "ten bit {ten_bit}, kept {size:?}, {name}: {worst} apart"
+                        ));
+                    }
+                };
+                if size == (width, height) {
+                    // Exact, but for what a half float rounds off a 10-bit value.
+                    check("luma alone", &alone.0, &luma, 0.0005);
+                    check("chroma alone", &alone.1, &chroma, 0.0005);
+                    check("luma with padding", &stored.0, &luma, 0.0005);
+                    check("chroma with padding", &stored.1, &chroma, 0.0005);
+                } else {
+                    check("luma", &stored.0, &alone.0, 1.0 / 255.0);
+                    check("chroma", &stored.1, &alone.1, 1.0 / 255.0);
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
 
     #[test]
     fn slots_fit_the_budget_and_keep_at_least_the_frame_size() {

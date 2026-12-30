@@ -270,6 +270,15 @@ impl VkFrameRef<'_> {
         }
     }
 
+    /// The size the frames context's images have: the decoder's stored size, at least the
+    /// picture's (H.264 stores 1080 rows as 1088).
+    pub fn stored_size(&self) -> (u32, u32) {
+        unsafe {
+            let fc = (*(*self.frame.ptr).hw_frames_ctx).data as *mut sys::AVHWFramesContext;
+            ((*fc).width as u32, (*fc).height as u32)
+        }
+    }
+
     /// The Vulkan formats of the frames context, one per image (`VK_FORMAT_UNDEFINED` after
     /// the last).
     pub fn vk_formats(&self) -> [u32; 8] {

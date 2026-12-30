@@ -28,7 +28,7 @@ use clipra_media::{
 };
 use clipra_model::{Clip, ClipType, MediaAsset, Project, Speed};
 
-use crate::cache::MediaCache;
+use crate::cache::{MediaCache, remove_old};
 use crate::encode_frame::EncodeBridge;
 use crate::frame_builder::{clip_read, video_time_us};
 use crate::jobs::{Jobs, Priority};
@@ -407,6 +407,8 @@ struct Maker {
 #[derive(Clone)]
 struct Job {
     file: PathBuf,
+    /// Where 1.1.0 kept the copy, deleted once the new one is made.
+    old: PathBuf,
     path: PathBuf,
     from_us: i64,
     to_us: i64,
@@ -537,6 +539,7 @@ fn job_of(
     let path = media.source(asset)?;
     Some(Job {
         file: cache.reversed_video(&asset.id, source.in_point_us, source.out_point_us),
+        old: cache.old_reversed_video(&asset.id, source.in_point_us, source.out_point_us),
         path,
         from_us: source.in_point_us,
         to_us: source.out_point_us,
@@ -567,6 +570,7 @@ fn make(job: &Job, maker: &Maker) -> bool {
     match made {
         Ok(encoder) => {
             log::info!("made {} with {encoder}", job.file.display());
+            remove_old(&job.old);
             maker.cache.voice_ready();
             true
         }
@@ -842,7 +846,9 @@ mod tests {
         );
         assert_eq!(
             cache.reversed_video("m", 0, 3_000_000),
-            Path::new("cache").join("reversed").join("m-0-3000000.mp4")
+            Path::new("cache")
+                .join("reversed")
+                .join("m-0-3000000-2.mp4")
         );
     }
 

@@ -433,7 +433,7 @@ impl GpuState {
             let color = frame.yuv_color();
             if turn == 0 {
                 self.yuv
-                    .encode(device, encoder, &frame.y, &frame.uv, &video.view, &color);
+                    .encode(device, encoder, &frame.planes(), &video.view, &color);
             } else {
                 let shot = if quarter { [size[1], size[0]] } else { size };
                 if video.as_shot.as_ref().map(|(s, _)| *s) != Some(shot) {
@@ -443,7 +443,7 @@ impl GpuState {
                 }
                 let (_, as_shot) = video.as_shot.as_ref().expect("made above");
                 self.yuv
-                    .encode(device, encoder, &frame.y, &frame.uv, as_shot, &color);
+                    .encode(device, encoder, &frame.planes(), as_shot, &color);
                 self.passes.clip.encode(
                     device,
                     encoder,
