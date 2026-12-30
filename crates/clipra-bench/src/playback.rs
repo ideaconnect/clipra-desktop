@@ -102,7 +102,7 @@ struct Recorder {
 impl Recorder {
     fn new(max_side: u32) -> Self {
         Self {
-            inner: TimelineCompositor::new(max_side),
+            inner: TimelineCompositor::for_preview(max_side),
             shown: HashMap::new(),
             new_frames: HashMap::new(),
             settled: false,
