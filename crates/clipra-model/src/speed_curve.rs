@@ -345,6 +345,27 @@ fn timeline_of(steps: &[Step], media_us: f64) -> f64 {
     at_us
 }
 
+impl Speed {
+    /// Brings the speeds a project file has within [`SpeedCurve::MIN_SPEED`] and
+    /// [`SpeedCurve::MAX_SPEED`] (#389): a rate near 0 fills the mixer's memory, and one too
+    /// large for a number stops it. An empty custom ramp counts as a missing one. A rate of 0 or
+    /// below holds a frame and stays. The rate is compared as an `f32`, like the limits, so that a
+    /// rate of 0.1 stays 0.1.
+    pub(crate) fn hold_to_limits(&mut self) {
+        let (min, max) = (SpeedCurve::MIN_SPEED, SpeedCurve::MAX_SPEED);
+        let rate = self.rate as f32;
+        if self.rate > 0.0 && !(min..=max).contains(&rate) {
+            self.rate = f64::from(rate.clamp(min, max));
+        }
+        if self.custom.as_ref().is_some_and(Vec::is_empty) {
+            self.custom = None;
+        }
+        for speed in self.custom.iter_mut().flatten() {
+            *speed = speed.clamp(min, max);
+        }
+    }
+}
+
 impl Clip {
     /// The time in its media asset that plays `offset_us` into the clip (#22), at its speed,
     /// forwards or reversed; `None` without media.
