@@ -95,7 +95,8 @@ struct Recorder {
     new_frames: HashMap<String, u64>,
     /// Whether the last frame showed, for every video clip on screen, the frame due.
     settled: bool,
-    /// Whether the last frame showed a frame, due or not, for every video clip on screen.
+    /// Whether the last frame showed a frame of the new place, due or not, for every video clip
+    /// on screen.
     complete: bool,
 }
 
@@ -121,9 +122,10 @@ impl Compositor for Recorder {
         let mut complete = true;
         for clip in &on_screen {
             let due = video_time_us(clip, timeline.frame_rate, request.time_us);
+            // The picture that stands in from before a jump is none of the new place's.
             let shown = frames
                 .iter()
-                .find(|(c, _)| c.id == clip.id)
+                .find(|(c, f)| c.id == clip.id && !f.is_kept())
                 .and_then(|(_, f)| f.pts_us);
             settled &= matches!((due, shown), (Some(d), Some(p)) if p <= d && d - p < frame_us);
             complete &= shown.is_some();

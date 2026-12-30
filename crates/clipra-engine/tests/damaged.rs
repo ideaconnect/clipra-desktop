@@ -174,6 +174,76 @@ fn a_clip_far_into_the_damage_says_so_and_can_be_sought_back() {
     assert_eq!(source.error(), None);
 }
 
+/// Drawn as the preview is, a jump into the damage ends without a picture, as a clip that starts
+/// there does: the one from before the jump shows until that is certain, and no longer (#392).
+#[test]
+fn a_jump_far_into_the_damage_ends_without_the_picture_from_before() {
+    let Some(gpu) = gpu() else { return };
+    let path = half_damaged("half-jumps.mp4");
+    let source = open(gpu, &path, Playback::Forwards, 10_100_000);
+    for round in 0..2 {
+        assert_eq!(shown(&source, 10_100_000), 10_000_000, "round {round}");
+        source.seek(55_000_000);
+        let started = Instant::now();
+        loop {
+            let (frame, is_final) = source.frame_and_final(55_000_000);
+            let pts_us = frame.map(|f| f.pts_us);
+            if is_final {
+                assert_eq!(pts_us, None, "round {round}");
+                break;
+            }
+            assert!(pts_us.is_some(), "round {round}: nothing on the way");
+            assert!(started.elapsed() < WAIT, "round {round}");
+        }
+        source.seek(10_100_000);
+    }
+}
+
+/// A jump back can come while the search for the picture of the last one gives up. It looks further
+/// back than that one did, so it finds the last good picture (#392).
+#[test]
+fn a_jump_back_as_the_search_gives_up_goes_on_with_it() {
+    let Some(gpu) = gpu() else { return };
+    let path = half_damaged("half-gives-up.mp4");
+    // Without the hardware decoder, which is not to be fed this much damage.
+    let source = VideoSource::open(
+        path,
+        10_100_000,
+        gpu.shared.clone(),
+        None,
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    let mut takes = Duration::ZERO;
+    let mut wrong = Vec::new();
+    for round in 0..160 {
+        source.seek(10_100_000);
+        assert_eq!(shown(&source, 10_100_000), 10_000_000);
+        // 10 s back from there all is damaged. The second jump leaves nothing out, so the next one
+        // back can go on with it.
+        source.seek(31_000_000);
+        source.seek(30_999_999);
+        let started = Instant::now();
+        if round % 20 == 0 {
+            assert!(!source.wait_for(30_999_999, WAIT));
+            takes = started.elapsed();
+            continue;
+        }
+        // From a tenth before the search has ended to right after it.
+        let wait = takes.mul_f64(0.9 + 0.007 * f64::from(round % 20));
+        while started.elapsed() < wait {
+            std::hint::spin_loop();
+        }
+        source.seek(29_500_000);
+        source.wait_for(29_500_000, WAIT);
+        let pts_us = source.frame_at(29_500_000).and_then(|f| f.pts_us);
+        if pts_us != Some(19_666_667) {
+            wrong.push((round, pts_us));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
 /// Reversed, the clip plays towards the good part: it is looked for as far back as it is.
 #[test]
 fn a_reversed_clip_shows_the_last_good_picture_over_the_damage() {
