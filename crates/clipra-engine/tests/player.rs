@@ -110,15 +110,27 @@ fn plays_seeks_and_draws() {
     assert_eq!(player.position_us(), paused);
 }
 
-/// Draws nothing, and keeps when the picture of each clip was taken.
+/// Draws nothing, and keeps when the picture of each clip was taken, and whether it is one from
+/// before the last jump (#392).
 #[derive(Default)]
-struct Shown(Vec<(String, i64)>);
+struct Shown(Vec<(String, i64, bool)>);
+
+impl Shown {
+    /// The pictures of the new place, due or on the way there.
+    fn arrived(&self) -> Vec<(String, i64, bool)> {
+        let arrived = self.0.iter().filter(|(_, _, kept)| !kept);
+        arrived.cloned().collect()
+    }
+}
 
 impl Compositor for Shown {
     fn draw(&mut self, _: &FrameRequest<'_>, frames: &mut [(&RenderClip, GpuFrameRef<'_>)]) {
         self.0 = frames
             .iter()
-            .map(|(clip, frame)| (clip.id.clone(), frame.pts_us.expect("a time")))
+            .map(|(clip, frame)| {
+                let pts_us = frame.pts_us.expect("a time");
+                (clip.id.clone(), pts_us, frame.is_kept())
+            })
             .collect();
     }
 }
@@ -160,7 +172,7 @@ impl Paused {
     }
 
     /// Jumps to `time_us` and draws until the player says that the frame is complete. Whether
-    /// other pictures than its own showed before it.
+    /// other pictures of the new place than its own showed before it.
     fn jump(&mut self, time_us: i64) -> bool {
         self.player.seek(time_us);
         self.settle()
@@ -169,12 +181,20 @@ impl Paused {
     /// Draws until the player says that the frame is complete, without a pause: what the last
     /// frame shows then depends on no clock. The time limit only ends a run that never would.
     fn settle(&mut self) -> bool {
-        let started = Instant::now();
         let mut first = Vec::new();
-        while !self.draw() {
+        self.settle_seeing(|shown| {
             if first.is_empty() {
-                first.clone_from(&self.shown.0);
+                first = shown.arrived();
             }
+        });
+        !first.is_empty() && first != self.shown.0
+    }
+
+    /// The same, and `see` gets what each frame that is not complete shows.
+    fn settle_seeing(&mut self, mut see: impl FnMut(&Shown)) {
+        let started = Instant::now();
+        while !self.draw() {
+            see(&self.shown);
             assert!(
                 started.elapsed() < Duration::from_secs(30),
                 "never complete at {} us: {:?}",
@@ -182,7 +202,6 @@ impl Paused {
                 self.shown.0
             );
         }
-        !first.is_empty() && first != self.shown.0
     }
 
     /// The number of the picture each clip shows, of a file with `fps` pictures a second.
@@ -190,7 +209,7 @@ impl Paused {
         self.shown
             .0
             .iter()
-            .map(|(_, pts)| (pts * fps + 500_000) / 1_000_000)
+            .map(|(_, pts, _)| (pts * fps + 500_000) / 1_000_000)
             .collect()
     }
 }
@@ -225,6 +244,68 @@ fn a_jump_is_complete_with_the_picture_due() {
         }
     }
     assert!(on_the_way > 0, "no picture showed on the way");
+}
+
+/// Drawn right after a jump, the clip shows a picture: the one from before it until a nearer one
+/// comes, also when more jumps come first (#392). It is not taken for the one due.
+#[test]
+fn a_jump_leaves_no_frame_without_a_picture() {
+    let Some(gpu) = gpu() else { return };
+    for reverse in [false, true] {
+        for (from_us, to_us) in [(39_500_000, 19_900_000), (19_900_000, 39_500_000)] {
+            let clip = RenderClip {
+                speed: Speed {
+                    reverse,
+                    ..Speed::default()
+                },
+                ..RenderClip::new("v", 0, SLOW_US, slow())
+            };
+            let mut preview = alone(gpu, clip);
+            preview.jump(from_us);
+            let jumps = [to_us, to_us - 1_000_000, to_us - 2_000_000];
+            for time_us in jumps {
+                preview.player.seek(time_us);
+                preview.draw();
+                assert!(
+                    !preview.shown.0.is_empty(),
+                    "reversed {reverse}, from {from_us} us: nothing at {time_us} us"
+                );
+            }
+            preview.settle();
+            let media_us = if reverse {
+                SLOW_US - jumps[2]
+            } else {
+                jumps[2]
+            };
+            assert_eq!(
+                preview.numbers(3),
+                [media_us * 3 / 1_000_000],
+                "reversed {reverse}, from {from_us} us"
+            );
+        }
+    }
+}
+
+/// On the way from the key frame to a place just before, no frame shows a picture farther from the
+/// playhead than the one from before the jump: at each step of a scan back the clip would run
+/// forward from the key frame (#392).
+#[test]
+fn a_short_jump_back_shows_no_picture_farther_away() {
+    let Some(gpu) = gpu() else { return };
+    let source = RenderSource::video(common::media("frame-numbers.mp4"), 0);
+    let mut preview = alone(gpu, RenderClip::new("v", 0, 3_000_000, source));
+    for round in 0..5 {
+        preview.jump(991_000);
+        assert_eq!(preview.numbers(60), [59], "round {round}");
+        preview.player.seek(957_000);
+        preview.settle_seeing(|shown| {
+            for (_, pts_us, _) in &shown.0 {
+                let farther = pts_us.abs_diff(957_000) > 983_333 - 957_000;
+                assert!(!farther, "round {round}: {pts_us} us shows");
+            }
+        });
+        assert_eq!(preview.numbers(60), [57], "round {round}");
+    }
 }
 
 /// Each side of a transition is waited for, the one going out and the one coming in.
@@ -337,7 +418,7 @@ fn a_jump_back_on_the_way_to_a_later_one_is_complete_with_the_picture_due() {
             preview.player.seek(990_000);
             loop {
                 let complete = preview.draw();
-                if complete || !preview.shown.0.is_empty() {
+                if complete || !preview.shown.arrived().is_empty() {
                     break;
                 }
             }

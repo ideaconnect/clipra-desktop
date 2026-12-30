@@ -255,6 +255,229 @@ fn a_scan_back_ends_on_the_picture_due() {
     }
 }
 
+/// The frame that the preview goes on showing after a jump is none of the new place's: who asks for
+/// one of those never gets it (#392).
+#[test]
+fn the_frame_from_before_a_jump_is_the_previews_alone() {
+    let Some(gpu) = gpu() else { return };
+    for playback in [
+        Playback::Forwards,
+        Playback::Backwards(Kept::for_frame(160)),
+    ] {
+        let source = VideoSource::open_as(
+            media("frame-numbers-slow.mp4"),
+            playback,
+            39_500_000,
+            gpu.shared.clone(),
+            gpu.hw.clone(),
+            gpu.importer.clone(),
+        )
+        .unwrap();
+        assert!(source.wait_for(39_500_000, Duration::from_secs(30)));
+        source.seek(19_900_000);
+        // Whatever has come by now is no later than the time asked for; the frame from before is.
+        let ready = source.wait_ready(Duration::ZERO);
+        let at = source.frame_at(19_900_000).and_then(|f| f.pts_us);
+        let waited = source
+            .frame_for(19_900_000, Duration::ZERO)
+            .and_then(|f| f.pts_us);
+        assert!(!ready || at.is_some(), "{playback:?}: ready without one");
+        for shown in [at, waited] {
+            assert!(
+                shown.is_none_or(|pts| pts <= 19_900_000),
+                "{playback:?}: {shown:?}"
+            );
+        }
+        assert_eq!(due_at(&source, 19_900_000), 19_666_667, "{playback:?}");
+    }
+}
+
+/// `source` jumps to `first_us`, and to `then_us` once a frame has come from the first jump, which no
+/// draw shows. The time of the frame that the preview shows then.
+fn shown_after_two_jumps(source: &VideoSource, first_us: i64, then_us: i64) -> i64 {
+    source.seek(first_us);
+    assert!(source.wait_ready(Duration::from_secs(30)));
+    source.seek(then_us);
+    let shown = source.frame_and_final(then_us).0.and_then(|f| f.pts_us);
+    shown.unwrap_or_else(|| panic!("nothing at {then_us} us"))
+}
+
+/// Of the frames there are at a jump the nearest goes on showing. Here that is one which came after
+/// the last draw (#392).
+#[test]
+fn a_frame_that_no_draw_showed_stays_when_it_is_nearer() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, media("frame-numbers-slow.mp4"), 59_900_000);
+    assert_eq!(due_at(&source, 59_900_000), 59_666_667);
+    // All of the first jump's are from before 40 s.
+    let shown = shown_after_two_jumps(&source, 39_900_000, 5_000_000);
+    assert!(shown < 40_000_000, "{shown}");
+}
+
+/// Here it is the one from before both jumps, as only the key frame's has come since (#392).
+#[test]
+fn a_frame_from_before_two_jumps_stays_when_it_is_nearer() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 991_000);
+    for round in 0..20 {
+        source.seek(991_000);
+        assert_eq!(due_at(&source, 991_000), 983_333);
+        let shown = shown_after_two_jumps(&source, 957_000, 941_000);
+        let off = shown.abs_diff(941_000);
+        assert!(off <= 983_333 - 941_000, "round {round}: {shown}");
+    }
+}
+
+/// Jumps back that follow each other faster than a picture can come don't keep the decoder from it:
+/// from the key frame's packet on they don't start it again (#392).
+#[test]
+fn a_scan_back_faster_than_the_decoder_gets_a_picture() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_995_000);
+    assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
+    let mut time_us = 990_000;
+    source.seek(time_us);
+    let started = Instant::now();
+    // The picture from before is 2 s away, farther than any of the new place.
+    while source
+        .frame_and_final(time_us)
+        .0
+        .is_none_or(|f| f.is_kept())
+    {
+        assert!(started.elapsed() < Duration::from_secs(5), "at {time_us}");
+        std::thread::sleep(Duration::from_micros(300));
+        time_us -= 1;
+        source.seek(time_us);
+    }
+    assert_eq!(due_at(&source, time_us), 983_333);
+}
+
+/// Nor do they start it again when a picture has come that is far from the playhead still: each one
+/// on the way is decoded once (#392).
+#[test]
+fn a_scan_back_far_from_the_key_frame_decodes_on() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_995_000);
+    assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
+    let mut time_us = 989_999;
+    source.seek(time_us + 1);
+    source.seek(time_us);
+    let before = source.decoded_frames();
+    let started = Instant::now();
+    let mut last = None;
+    loop {
+        let (frame, is_final) = source.frame_and_final(time_us);
+        let shown = frame.filter(|f| !f.is_kept()).and_then(|f| f.pts_us);
+        if is_final {
+            assert_eq!(shown, Some(983_333));
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "at {last:?}");
+        // One jump for each picture that comes.
+        if shown.is_some() && shown != last {
+            last = shown;
+            time_us -= 1;
+            source.seek(time_us);
+        }
+    }
+    // 60 up to the one due, and those it decodes ahead. Hundreds when each jump starts it again until
+    // the last 500 ms.
+    let decoded = source.decoded_frames() - before;
+    assert!(decoded <= 90, "decoded {decoded}");
+}
+
+/// Jumps to `over_us` and back from there, right after or up to `most_us` later, to the middle of
+/// each of `pictures`, in `rounds` steps. Those that end on another picture, at 60 a second: the
+/// step, the picture due and the one showing. With `twice` the first jump is two, so that no
+/// picture is left out on the way and the jump back may decode on.
+fn wrong_after_a_jump_back(
+    source: &VideoSource,
+    (over_us, twice): (i64, bool),
+    pictures: &[i64],
+    (rounds, most_us): (u32, u32),
+) -> Vec<(u32, i64, i64)> {
+    let mut wrong = Vec::new();
+    for round in 0..rounds {
+        for &due in pictures {
+            // From a place that is there, so that the first jump is none on the way.
+            source.seek(2_950_000);
+            assert!(source.wait_for(2_950_000, Duration::from_secs(30)));
+            source.seek(over_us);
+            if twice {
+                source.seek(over_us - 1);
+            }
+            let started = Instant::now();
+            let wait = Duration::from_micros(u64::from(round * most_us / rounds));
+            while started.elapsed() < wait {
+                std::hint::spin_loop();
+            }
+            let time_us = due * 1_000_000 / 60 + 8_000;
+            source.seek(time_us);
+            let shown = (due_at(source, time_us) * 60 + 500_000) / 1_000_000;
+            if shown != due {
+                wrong.push((round, due, shown));
+            }
+        }
+    }
+    wrong
+}
+
+/// Whatever the decoder has done for a jump by the time of the next one back, the picture due shows,
+/// though it may have been left out for the first (#364, #392).
+#[test]
+fn a_jump_back_right_after_another_shows_the_picture_due() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_950_000);
+    let pictures: Vec<i64> = (3..58).step_by(4).chain([58]).collect();
+    let wrong = wrong_after_a_jump_back(&source, (990_000, false), &pictures, (12, 4_800));
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+/// So it does when it comes from before the key frame that the decoder started from (#392).
+#[test]
+fn a_jump_back_to_before_the_key_frame_shows_the_picture_due() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_950_000);
+    let wrong = wrong_after_a_jump_back(&source, (1_500_000, true), &[53], (60, 3_600));
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+/// It starts anew at once then, at the key frame before its own time. Going on to the first picture of
+/// the last jump's, and back from there, it would come to an earlier one still (#392).
+#[test]
+fn a_jump_back_to_before_the_key_frame_starts_anew() {
+    let Some(gpu) = gpu() else { return };
+    // Three pictures a second, a key frame every 20 s.
+    let source = opened_at(gpu, media("frame-numbers-slow.mp4"), 10_100_000);
+    // The fewest of a few tries: on a busy machine the decoder can get far on its way to the first
+    // jumps before the last one comes.
+    let decoded = (0..5).map(|_| {
+        source.seek(10_100_000);
+        assert!(source.wait_for(10_100_000, Duration::from_secs(30)));
+        // Two, so that no picture is left out and the jump back may decode on.
+        source.seek(59_900_000);
+        source.seek(59_899_999);
+        let before = source.decoded_frames();
+        source.seek(20_500_000);
+        assert_eq!(due_at(&source, 20_500_000), 20_333_333);
+        source.decoded_frames() - before
+    });
+    // Two pictures from the key frame at 20 s, and those it decodes ahead; 60 more from the one at 0.
+    let least = decoded.min().unwrap();
+    assert!(least <= 30, "decoded {least}");
+}
+
+/// The picture due shows also when the first one from the decoder's key frame is later than that:
+/// from the key frame listed at picture 94 of this file the first to come is picture 102, so those
+/// between come from further back (#327, #392).
+#[test]
+fn a_jump_back_to_before_the_first_picture_shows_the_one_due() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, media("frame-numbers-refresh.mp4"), 2_950_000);
+    let wrong = wrong_after_a_jump_back(&source, (2_050_000, true), &[96, 100], (200, 4_000));
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
 /// `field-pictures.mp4` stores each picture as two fields in packets of their own, as AVCHD cameras
 /// do (#328; `scripts/goldens/field_pictures.py` makes it): 26 pictures, 25 a second. Picture n is
 /// one grey, luma 20 + 8n.

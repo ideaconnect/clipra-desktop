@@ -250,8 +250,10 @@ impl Player {
     ///
     /// Returns whether the frame is complete: every video clip on screen had the picture due at
     /// the time shown, or none better comes, as its file ended or failed. `false` while a decoder
-    /// is still on its way there (after opening or seeking), though a picture from the way is
-    /// drawn, so the caller draws again. `false` also for a clip whose file can't be opened.
+    /// is still on its way there (after opening or seeking), so the caller draws again. Meanwhile
+    /// the clip shows the picture from before the jump or one from the way, whichever is nearer
+    /// ([`VideoSource::frame_and_final`]), and nothing only when it was not on screen before.
+    /// `false` also for a clip whose file can't be opened.
     pub fn render(
         &mut self,
         compositor: &mut dyn Compositor,

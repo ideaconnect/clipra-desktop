@@ -8,6 +8,8 @@
 //! decoded and decodes on from them, without going back to the key frame. A seek that lands on a
 //! key frame showing after the time (B-frames) goes back to the key frame before it, and so does a
 //! seek from which no picture comes: the file ends first (#345), or is damaged there (#325).
+//! While a jump is on its way the preview goes on showing the frame from before it, until a nearer
+//! one comes (#392).
 //!
 //! A reversed clip (#22) reads its file one of two other ways ([`Playback`]): its media back to
 //! front, a stretch at a time ([`crate::backwards`]), or the copy of it laid out back to front
@@ -74,6 +76,10 @@ pub(crate) enum Command {
 #[derive(Default)]
 pub(crate) struct Shared {
     pub(crate) frames: VecDeque<GpuFrame>,
+    /// A frame from before the last jump, which the preview shows until a nearer one comes
+    /// ([`VideoSource::frame_and_final`], #392). It counts for nothing else: whether a frame is
+    /// ready or due is told by `frames` alone.
+    kept: Option<GpuFrame>,
     /// Bumped by each seek; frames decoded for an older seek are dropped.
     pub(crate) generation: u64,
     /// The time last asked for, by opening or a seek (media time). The decoder is on its way to
@@ -83,6 +89,10 @@ pub(crate) struct Shared {
     /// Whether the decoder leaves out the frames on its way that no other refers to. Not from a
     /// jump back before it was there until the next one to a later time ([`VideoSource::seek`]).
     leaves_out: bool,
+    /// The time of the first packet read since the decoder was last sent somewhere, its key
+    /// frame's; `None` until it is read. A jump back to no earlier than that is on the decoder's
+    /// way ([`VideoSource::seek`]).
+    from_us: Option<i64>,
     pub(crate) ended: bool,
     pub(crate) error: Option<String>,
     /// Why this seek ended without a picture, the file being damaged (#325). Unlike `error`, the
@@ -134,10 +144,51 @@ impl Shared {
     fn is_final(&self, time_us: i64) -> bool {
         self.settled(time_us) || self.ended || self.error.is_some()
     }
+
+    /// Gives back the queued frames, for a jump to `time_us` that starts anew. One is kept: the
+    /// nearer of the first in the queue and the one kept before. The first counts also when no draw
+    /// has shown it: in a scan a frame can come and go between two draws.
+    fn clear(&mut self, time_us: i64, queue: &wgpu::Queue) {
+        if let Some(first) = self.frames.pop_front() {
+            let nearer = match &self.kept {
+                Some(kept) => distance(&first, time_us) <= distance(kept, time_us),
+                None => true,
+            };
+            let other = if nearer {
+                self.kept.replace(first)
+            } else {
+                Some(first)
+            };
+            if let Some(other) = other {
+                other.release_after(queue);
+            }
+        }
+        for f in self.frames.drain(..) {
+            f.release_after(queue);
+        }
+    }
+
+    /// Whether the kept frame shows at `time_us`: the frame due is still to come, and the queue has
+    /// none that is at least as near.
+    fn shows_kept(&self, time_us: i64) -> bool {
+        let Some(kept) = &self.kept else {
+            return false;
+        };
+        !self.is_final(time_us)
+            && self
+                .frames
+                .front()
+                .is_none_or(|f| distance(kept, time_us) < distance(f, time_us))
+    }
 }
 
 fn time(frame: &GpuFrame) -> i64 {
     frame.pts_us.unwrap_or(i64::MIN)
+}
+
+/// How far `frame` is from `time_us`, before or after it.
+fn distance(frame: &GpuFrame, time_us: i64) -> u64 {
+    time(frame).abs_diff(time_us)
 }
 
 /// Decodes one file's video on its own thread.
@@ -259,14 +310,16 @@ impl VideoSource {
         self.playback
     }
 
-    /// Jumps to `time_us` (media time): drops what is queued and decodes from there. Read
-    /// forwards, a jump to the frames queued or a little past them (a frame step) keeps the
-    /// frame showing until the one due comes, and decodes on.
+    /// Jumps to `time_us` (media time): drops what is queued, but for the frame that the preview
+    /// shows meanwhile ([`Self::frame_and_final`]), and decodes from there. Read forwards, a jump
+    /// to the frames queued or a little past them (a frame step) keeps the queue and decodes on.
     ///
     /// Not so a jump back while the last one is still on its way: the frame due can be one that
     /// was left out for the later time (#364). It goes back to the key frame, and from there no
     /// frame is left out, so that the next jumps back (a scan, a drag) can decode on: if each of
-    /// them went back, none would get there before the next.
+    /// them went back, none would get there before the next. They do so from the key frame's first
+    /// packet on, before any frame has come and however far the time still is (#392): in 4K, or
+    /// in software, the first frame takes longer than a scan's step.
     pub fn seek(&self, time_us: i64) {
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
@@ -276,10 +329,12 @@ impl VideoSource {
         let forward = forwards
             && !(turns_back && s.leaves_out)
             && s.error.is_none()
-            && s.frames.front().is_some_and(|f| time(f) <= time_us)
-            && s.frames
-                .back()
-                .is_some_and(|f| time_us - time(f) <= DECODE_ON_US);
+            && s.frames.front().is_none_or(|f| time(f) <= time_us)
+            // On the way from the key frame (#392), or a little past the frames queued.
+            && (turns_back && s.from_us.is_some_and(|from| from <= time_us)
+                || s.frames
+                    .back()
+                    .is_some_and(|f| time_us - time(f) <= DECODE_ON_US));
         if turns_back {
             s.leaves_out = false;
         } else if time_us > s.heading_us {
@@ -299,9 +354,8 @@ impl VideoSource {
             return;
         }
         s.generation += 1;
-        for f in s.frames.drain(..) {
-            f.release_after(&self.gpu.queue);
-        }
+        s.clear(time_us, &self.gpu.queue);
+        s.from_us = None;
         s.ended = false;
         s.damaged = None;
         let generation = s.generation;
@@ -314,15 +368,30 @@ impl VideoSource {
 
     /// The frame showing at `time_us` (media time): the last one whose time is not after it.
     /// Older frames (later ones, played back to front) are given back to the decoder. `None`
-    /// while the first frame after a seek is still decoding.
+    /// while the first frame after a seek is still decoding: never the one from before the seek
+    /// that the preview shows then ([`Self::frame_and_final`]).
     pub fn frame_at(&self, time_us: i64) -> Option<GpuFrameRef<'_>> {
-        self.frame_and_final(time_us).0
+        let (lock, cv) = &*self.shared;
+        let mut s = lock.lock().unwrap();
+        if s.pass(time_us, &self.gpu.queue) {
+            cv.notify_all();
+        }
+        (!s.frames.is_empty()).then(|| GpuFrameRef {
+            guard: s,
+            kept: false,
+        })
     }
 
-    /// The frame showing at `time_us` ([`Self::frame_at`]), and whether no better one comes: it is
-    /// settled, or the file ended or failed, as [`Self::wait_for`] waits for. Both are read under
-    /// one lock, which the frame holds: asked before or after it, the second can be about another
-    /// frame, and asked while the frame is held, it would wait for ever.
+    /// What the preview shows at `time_us`, and whether no better frame comes: the one showing
+    /// ([`Self::frame_at`]) is settled, or the file ended or failed, as [`Self::wait_for`] waits
+    /// for. Both are read under one lock, which the frame holds: asked before or after it, the
+    /// second can be about another frame, and asked while the frame is held, it would wait for
+    /// ever.
+    ///
+    /// After a jump that is a frame from before it ([`GpuFrameRef::is_kept`]) until one at least as
+    /// near to `time_us` has come, or it is certain that none does (#392). Not only until the first
+    /// one comes, a key frame far back: each step of a scan would show that and run forward to
+    /// the playhead.
     pub fn frame_and_final(&self, time_us: i64) -> (Option<GpuFrameRef<'_>>, bool) {
         let (lock, cv) = &*self.shared;
         let mut s = lock.lock().unwrap();
@@ -330,8 +399,12 @@ impl VideoSource {
             cv.notify_all();
         }
         let is_final = s.is_final(time_us);
-        let frame = (!s.frames.is_empty()).then(|| GpuFrameRef { guard: s });
-        (frame, is_final)
+        let kept = s.shows_kept(time_us);
+        if !kept && let Some(old) = s.kept.take() {
+            old.release_after(&self.gpu.queue);
+        }
+        let any = kept || !s.frames.is_empty();
+        (any.then(|| GpuFrameRef { guard: s, kept }), is_final)
     }
 
     /// Waits until the frame showing at `time_us` (media time) is settled: a later frame is
@@ -404,21 +477,38 @@ fn file_time(playback: Playback, time_us: i64) -> i64 {
     }
 }
 
-/// A frame borrowed from the source's queue (holds its lock, so keep it short).
+/// A frame borrowed from the source (holds its lock, so keep it short).
 pub struct GpuFrameRef<'a> {
     guard: std::sync::MutexGuard<'a, Shared>,
+    kept: bool,
+}
+
+impl GpuFrameRef<'_> {
+    /// Whether it is a frame from before the last jump, which stands in until a nearer one comes
+    /// ([`VideoSource::frame_and_final`]). Who asks whether the new place shows passes over it.
+    pub fn is_kept(&self) -> bool {
+        self.kept
+    }
 }
 
 impl std::ops::Deref for GpuFrameRef<'_> {
     type Target = GpuFrame;
     fn deref(&self) -> &GpuFrame {
-        &self.guard.frames[0]
+        if self.kept {
+            self.guard.kept.as_ref().expect("a frame kept")
+        } else {
+            &self.guard.frames[0]
+        }
     }
 }
 
 impl std::ops::DerefMut for GpuFrameRef<'_> {
     fn deref_mut(&mut self) -> &mut GpuFrame {
-        &mut self.guard.frames[0]
+        if self.kept {
+            self.guard.kept.as_mut().expect("a frame kept")
+        } else {
+            &mut self.guard.frames[0]
+        }
     }
 }
 
@@ -437,7 +527,8 @@ impl Drop for VideoSource {
             t.join().ok();
         }
         let mut s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
-        for f in s.frames.drain(..) {
+        let kept = s.kept.take();
+        for f in kept.into_iter().chain(s.frames.drain(..)) {
             f.release_after(&self.gpu.queue);
         }
     }
@@ -457,11 +548,16 @@ fn decode_loop(
     playback: Playback,
 ) -> Result<(), MediaError> {
     let mut decoder = VideoDecoder::new(&demuxer, stream, hw.as_deref())?;
+    // The time of the last command read, until a frame past it came. Another jump can have come since,
+    // also one that decodes on from here: what depends on the time goes by the newest one's,
+    // `heading_us`, read under the lock (#392).
     let mut target: Option<i64> = None;
     let mut generation = 0u64;
     let mut eof = false;
     // Where the demuxer was last sent, until the first frame from there came.
     let mut landing: Option<i64> = None;
+    // Whether the next packet is the first from there.
+    let mut starts = false;
     loop {
         // Commands: the newest seek wins.
         loop {
@@ -470,6 +566,7 @@ fn decode_loop(
                     demuxer.seek(stream, t)?;
                     decoder.flush();
                     landing = Some(t);
+                    starts = true;
                     target = Some(t);
                     eof = false;
                     generation = of;
@@ -501,7 +598,11 @@ fn decode_loop(
                     // the last command was read: left out for its target, the frame due would be
                     // missing (#364).
                     let before = {
-                        let s = shared.0.lock().unwrap();
+                        let mut s = shared.0.lock().unwrap();
+                        if starts && s.generation == generation {
+                            s.from_us = demuxer.packet_time_us(&p);
+                        }
+                        starts = false;
                         (target.is_some() && s.leaves_out)
                             .then(|| file_time(playback, s.heading_us))
                     };
@@ -522,20 +623,23 @@ fn decode_loop(
                 Ok(None) => break,
                 // The end of the file, or nothing there can be decoded.
                 Err(e @ (MediaError::Eof | MediaError::Damaged)) => {
+                    let (lock, cv) = &**shared;
+                    let mut s = lock.lock().unwrap();
                     // No picture came from where the seek landed: look further back.
-                    if let Some(asked) = landing
-                        && let Some(t) = target
+                    let t = file_time(playback, s.heading_us);
+                    if s.generation == generation
+                        && let Some(asked) = landing
                         && asked > (t - LOOK_BACK_US).max(0)
                     {
-                        let back = further_back(asked, t).max(t - LOOK_BACK_US);
+                        drop(s);
+                        let back = further_back(asked.min(t), t).max(t - LOOK_BACK_US);
                         demuxer.seek(stream, back)?;
                         decoder.flush();
                         landing = Some(back);
+                        starts = true;
                         eof = false;
                         break;
                     }
-                    let (lock, cv) = &**shared;
-                    let mut s = lock.lock().unwrap();
                     // The end of what an older seek read says nothing of the newer one's.
                     if s.generation == generation {
                         s.ended = true;
@@ -550,6 +654,7 @@ fn decode_loop(
                                 demuxer.seek(stream, t)?;
                                 decoder.flush();
                                 landing = Some(t);
+                                starts = true;
                                 target = Some(t);
                                 eof = false;
                                 generation = of;
@@ -564,21 +669,6 @@ fn decode_loop(
                 Err(e) => return Err(e),
             };
             let pts = frame.pts_us().unwrap_or(0);
-            // The key frame a seek found can show after the target: the demuxer goes by decoding
-            // times, and with B-frames a key frame is decoded a few frames before it shows. Then
-            // the frame due comes from the key frame before it: go back further.
-            if let Some(asked) = landing.take()
-                && let Some(t) = target
-                && pts > t
-                && asked > 0
-            {
-                let back = further_back(asked, pts);
-                demuxer.seek(stream, back)?;
-                decoder.flush();
-                landing = Some(back);
-                eof = false;
-                continue;
-            }
             // Frames before the seek target are skipped, except the one just before it, which
             // shows at the target.
             let mut gpu_frame = importer
@@ -590,15 +680,33 @@ fn decode_loop(
             }
             let (lock, cv) = &**shared;
             let mut s = lock.lock().unwrap();
+            let t = file_time(playback, s.heading_us);
+            // The key frame a seek found can show after the target: the demuxer goes by decoding
+            // times, and with B-frames a key frame is decoded a few frames before it shows. Then
+            // the frame due comes from the key frame before it: go back further.
+            if let Some(asked) = landing.take()
+                && s.generation == generation
+                && pts > t
+                && asked > 0
+            {
+                drop(s);
+                gpu_frame.release_after(&gpu.queue);
+                let back = further_back(asked.min(t), pts);
+                demuxer.seek(stream, back)?;
+                decoder.flush();
+                landing = Some(back);
+                starts = true;
+                eof = false;
+                continue;
+            }
             s.decoded += 1;
             if s.generation != generation {
                 gpu_frame.release_after(&gpu.queue);
                 continue;
             }
             if target.is_some() {
-                // A jump can have come since the last command was read, and back to a time before
-                // this frame: then the one before it is due, and stays.
-                let t = file_time(playback, s.heading_us);
+                // Not past the newest jump's time: after one back to before this frame, the one
+                // before it is due, and stays.
                 if pts <= t {
                     // Keep only the latest frame at or before the target.
                     for f in s.frames.drain(..) {
