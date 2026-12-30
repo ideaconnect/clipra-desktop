@@ -189,7 +189,7 @@ export component GhostButton inherits Pressable {
 export component TogglePill inherits Pressable {
     in property <string> text;
     in property <image> icon;
-    in-out property <bool> checked;
+    in property <bool> checked;
     callback toggled(checked: bool);
     private property <color> foreground: root.checked ? Theme.accent : Theme.text-secondary-alt;
 
@@ -201,8 +201,7 @@ export component TogglePill inherits Pressable {
     accessible-checkable: true;
     accessible-checked: root.checked;
     clicked => {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        root.toggled(!root.checked);
     }
 
     HorizontalLayout {

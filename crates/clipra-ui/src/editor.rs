@@ -156,6 +156,7 @@ pub struct EditorVm {
     stabilizing: HashSet<String>,
     /// The clip the Stabilize panel is about.
     stabilize_clip: Option<String>,
+    stabilize_filled: stabilize::Filled,
     /// Media whose file is gone, the Missing media sheet's rows (media ids), and a file picked
     /// for one that waits for the user's answer.
     missing: HashSet<String>,
@@ -242,6 +243,7 @@ impl EditorVm {
             waves: HashMap::new(),
             stabilizing: HashSet::new(),
             stabilize_clip: None,
+            stabilize_filled: stabilize::Filled::default(),
             missing: HashSet::new(),
             missing_rows: Vec::new(),
             relink_candidate: None,
@@ -1497,6 +1499,7 @@ impl EditorVm {
         self.refresh_library(ui);
         self.refresh_masks(ui);
         self.refresh_cutout(ui);
+        self.refresh_stabilize(ui);
     }
 
     /// The filmstrip frame of a video clip (its first frame), or a photo's thumbnail.
