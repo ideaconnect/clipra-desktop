@@ -14,7 +14,7 @@ use clipra_engine::wav::WavWriter;
 use clipra_model::speed_curve::SpeedCurve;
 use clipra_model::{
     Clip, ClipType, EditCommand, ExtractAudio, FreezeFrame, Layer, MediaAsset, MediaKind, MediaRef,
-    Project, SetSpeed, Speed, TextSpec,
+    Project, ProjectJson, SetSpeed, Speed, TextSpec,
 };
 
 #[path = "common/bursts.rs"]
@@ -117,6 +117,28 @@ fn gaps_are_silent_and_clips_start_on_time() {
         (rms(&out[at(0.55)..at(0.85)]) - 0.0884).abs() < 0.01,
         "clip not at its level"
     );
+}
+
+/// A project file with a speed that Clipra never writes is still heard (#389). Keep rates near 0
+/// out of this test: were the lower limit to break, mixing one would fill the memory.
+#[test]
+fn a_file_with_a_damaged_speed_is_heard() {
+    let file = made("damaged-speed.wav", sweep);
+    let json = ProjectJson::new();
+    let written = json.encode(&project_of(video()));
+    for speed in [
+        r#"{"rate":1e300}"#,
+        r#"{"ramp":"custom","custom":[]}"#,
+        r#"{"ramp":"custom","custom":[1e39,1e39]}"#,
+    ] {
+        let mut document: serde_json::Value = serde_json::from_str(&written).unwrap();
+        document["layers"][0]["clips"][0]["speed"] = serde_json::from_str(speed).unwrap();
+        let project = json.decode(&document.to_string()).unwrap();
+
+        for (mixer, heard) in mixed(&project, &file, 0, 2.0) {
+            assert!(sounds(part(&heard, 1.0, 2.0)), "{mixer}: {speed}");
+        }
+    }
 }
 
 #[test]
