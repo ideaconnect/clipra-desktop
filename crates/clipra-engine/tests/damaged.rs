@@ -308,6 +308,72 @@ fn a_reversed_clip_goes_back_from_a_late_key_picture_at_once() {
     assert!(decoded <= 20, "{decoded} pictures decoded");
 }
 
+/// The block of the first picture of `bursts-gap.mkv`, which is not one of [`LATE_PICTURES`]:
+/// with its time wrong it shows 33 ms in, played forwards too.
+const FIRST_PICTURE: [u8; 4] = [0x81, 0x00, 0x00, 0x80];
+
+/// The file's first key picture with a time after the file's end: there is no earlier one to go
+/// back to, so reversed play leaves no picture out for leading it (#377).
+#[test]
+fn a_reversed_clip_shows_a_picture_after_a_late_first_picture() {
+    let Some(gpu) = gpu() else { return };
+    let gap = workspace().join("tests/media/bursts-gap.mkv");
+    let path = file("late-first.mkv", late_picture(&gap, FIRST_PICTURE));
+    let at = 316_000;
+    let source = open(gpu, &path, backwards(), at);
+    assert_eq!(shown(&source, at), 300_000);
+    // Pictures 0 to 9, the one after them, and the first again, where the file is played to its
+    // start. The file has 30.
+    let decoded = source.decoded_frames();
+    assert!(decoded <= 15, "{decoded} pictures decoded");
+}
+
+/// Played into them from the next key picture, picture 15: back to front from picture 19, what is
+/// drawn is what the unchanged file shows forwards. By the picture, as the first one says 33 ms.
+#[test]
+fn a_reversed_clip_plays_into_the_pictures_after_a_late_first_picture() {
+    let Some(gpu) = gpu() else { return };
+    let gap = workspace().join("tests/media/bursts-gap.mkv");
+    let path = file("late-first-played.mkv", late_picture(&gap, FIRST_PICTURE));
+    let middle = |n: i64| n * 1_000_000 / 30 + 16_000;
+    // Pictures 0 to 19, 30 a second, at their own size.
+    let first_twenty = |path: &Path, reverse: bool| {
+        let span_us = 20 * 1_000_000 / 30;
+        let source = RenderSource::Video {
+            path: path.to_path_buf(),
+            in_point_us: 0,
+            duration_us: 3_000_000,
+            has_audio: false,
+        };
+        let clip = RenderClip {
+            speed: Speed {
+                reverse,
+                ..Speed::default()
+            },
+            source_span_us: span_us,
+            ..RenderClip::new("gap", 0, span_us, source)
+        };
+        timeline(320, 240, span_us, vec![RenderLayer::new(vec![clip])])
+    };
+
+    let (forwards, reversed) = (first_twenty(&gap, false), first_twenty(&path, true));
+    let (mut ahead, mut back) = (Offscreen::new(gpu), Offscreen::new(gpu));
+    let due: Vec<Image> = (0..20)
+        .map(|n| ahead.render(&forwards, middle(n)))
+        .collect();
+    for (k, due) in due.iter().rev().enumerate() {
+        let drawn = back.render(&reversed, middle(k as i64));
+        // Two pictures of this file next to each other differ in more than 0.1% of it.
+        assert_similar(
+            &format!("late first, picture {}", 19 - k),
+            due,
+            &drawn,
+            3,
+            0.999,
+        );
+    }
+}
+
 /// A timeline of one clip, `path`'s 3 s, at 60 pictures a second.
 fn clip_of(path: &Path, reverse: bool) -> RenderTimeline {
     const LONG_US: i64 = 3_000_000;
