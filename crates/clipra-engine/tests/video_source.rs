@@ -386,6 +386,60 @@ fn a_scan_back_far_from_the_key_frame_decodes_on() {
     assert!(decoded <= 90, "decoded {decoded}");
 }
 
+/// Nor does the time asked for last, asked for again and again, as a scan over a frozen frame asks
+/// for it: not while no picture has come, and not once one has that is far from it still (#414).
+#[test]
+fn the_same_jump_again_and_again_gets_its_picture() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 2_995_000);
+    assert!(source.wait_for(2_995_000, Duration::from_secs(30)));
+    let before = decoded_once_ahead(&source);
+    let started = Instant::now();
+    loop {
+        source.seek(958_000);
+        // The frame holds the source's lock: it is gone before the pause.
+        let (frame, is_final) = source.frame_and_final(958_000);
+        let shown = frame.and_then(|f| f.pts_us);
+        if is_final {
+            assert_eq!(shown, Some(950_000));
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{shown:?}");
+        std::thread::sleep(Duration::from_micros(300));
+    }
+    // 61 with every picture decoded.
+    let decoded = decoded_once_ahead(&source) - before;
+    assert!(decoded <= 57, "decoded {decoded}");
+}
+
+/// Once playback has gone past the time asked for last, a jump to it goes back for its picture
+/// (#414).
+#[test]
+fn after_playing_on_the_same_jump_goes_back() {
+    let Some(gpu) = gpu() else { return };
+    let source = opened_at(gpu, common::media("frame-numbers.mp4"), 958_000);
+    assert_eq!(due_at(&source, 958_000), 950_000);
+    assert_eq!(due_at(&source, 1_208_000), 1_200_000);
+    source.seek(958_000);
+    assert_eq!(due_at(&source, 958_000), 950_000);
+}
+
+/// At the file's end the same jump decodes nothing: no picture is left to come, as for a clip
+/// whose sound goes on after its last one (#414).
+#[test]
+fn the_same_jump_at_the_files_end_decodes_nothing() {
+    let Some(gpu) = gpu() else { return };
+    // 77 pictures, one every 8 s: the last one from 608 s on.
+    let source = opened_at(gpu, media("slides.mkv"), 612_000_000);
+    assert_eq!(due_at(&source, 612_000_000), 608_000_000);
+    let decoded = source.decoded_frames();
+    for _ in 0..3 {
+        source.seek(612_000_000);
+        assert_eq!(due_at(&source, 612_000_000), 608_000_000);
+    }
+    assert_eq!(source.decoded_frames(), decoded);
+}
+
 /// Jumps to `over_us` and back from there, right after or up to `most_us` later, to the middle of
 /// each of `pictures`, in `rounds` steps. Those that end on another picture, at 60 a second: the
 /// step, the picture due and the one showing. With `twice` the first jump is two, so that no

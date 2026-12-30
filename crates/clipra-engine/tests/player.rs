@@ -308,6 +308,41 @@ fn a_short_jump_back_shows_no_picture_farther_away() {
     }
 }
 
+/// A frozen frame has one media time, so a scan over it asks for that one at every step. It shows,
+/// though the steps come faster than the picture does (#414).
+#[test]
+fn a_scan_over_a_frozen_frame_shows_it() {
+    let Some(gpu) = gpu() else { return };
+    let source = RenderSource::video(common::media("frame-numbers.mp4"), 958_000);
+    let clip = RenderClip {
+        speed: Speed {
+            rate: 0.0,
+            ..Speed::default()
+        },
+        ..RenderClip::new("frozen", 0, 3_000_000, source)
+    };
+    // Back (J), then forwards (L), each with a decoder of its own.
+    for (from_us, step_us) in [(2_000_000, -100), (1_000_000, 100)] {
+        let mut preview = alone(gpu, clip.clone());
+        let mut time_us = from_us;
+        let started = Instant::now();
+        loop {
+            preview.player.seek(time_us);
+            if preview.draw() {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "steps of {step_us} us: {:?}",
+                preview.shown.0
+            );
+            std::thread::sleep(Duration::from_micros(300));
+            time_us += step_us;
+        }
+        assert_eq!(preview.numbers(60), [57], "steps of {step_us} us");
+    }
+}
+
 /// Each side of a transition is waited for, the one going out and the one coming in.
 #[test]
 fn a_transition_is_complete_with_both_pictures_due() {

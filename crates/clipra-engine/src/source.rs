@@ -5,11 +5,12 @@
 //! software decoder does (ADR 0004). A seek flushes the decoder and decodes from the key frame
 //! before the time, dropping frames until it; those well before it that no other frame refers to
 //! are not decoded at all. A seek just ahead (a frame step, a short scrub forward) keeps the frames
-//! decoded and decodes on from them, without going back to the key frame. A seek that lands on a
-//! key frame showing after the time (B-frames) goes back to the key frame before it, and so does a
-//! seek from which no picture comes: the file ends first (#345), or is damaged there (#325).
-//! While a jump is on its way the preview goes on showing the frame from before it, until a nearer
-//! one comes (#392).
+//! decoded and decodes on from them, without going back to the key frame. So does a seek to the
+//! time the last one asked for, unless playback has gone past it: a frozen frame has one media
+//! time, so a scan asks for it at every tick (#414). A seek that lands on a key frame showing
+//! after the time (B-frames) goes back to the key frame before it, and so does a seek from which
+//! no picture comes: the file ends first (#345), or is damaged there (#325). While a jump is on
+//! its way the preview goes on showing the frame from before it, until a nearer one comes (#392).
 //!
 //! A reversed clip (#22) reads its file one of two other ways ([`Playback`]): its media back to
 //! front, a stretch at a time ([`crate::backwards`]), or the copy of it laid out back to front
@@ -313,6 +314,9 @@ impl VideoSource {
     /// Jumps to `time_us` (media time): drops what is queued, but for the frame that the preview
     /// shows meanwhile ([`Self::frame_and_final`]), and decodes from there. Read forwards, a jump
     /// to the frames queued or a little past them (a frame step) keeps the queue and decodes on.
+    /// So does one to the time the last one asked for, unless playback has gone past it, also
+    /// while no frame has come for it: a frozen frame has one media time, so a scan asks for it
+    /// at every tick (#414).
     ///
     /// Not so a jump back while the last one is still on its way: the frame due can be one that
     /// was left out for the later time (#364). It goes back to the key frame, and from there no
@@ -330,8 +334,10 @@ impl VideoSource {
             && !(turns_back && s.leaves_out)
             && s.error.is_none()
             && s.frames.front().is_none_or(|f| time(f) <= time_us)
-            // On the way from the key frame (#392), or a little past the frames queued.
-            && (turns_back && s.from_us.is_some_and(|from| from <= time_us)
+            // The same time again (#414), on the way from the key frame (#392), or a little past
+            // the frames queued.
+            && (time_us == s.heading_us
+                || turns_back && s.from_us.is_some_and(|from| from <= time_us)
                 || s.frames
                     .back()
                     .is_some_and(|f| time_us - time(f) <= DECODE_ON_US));
