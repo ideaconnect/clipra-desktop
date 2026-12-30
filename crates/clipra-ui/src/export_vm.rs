@@ -652,7 +652,7 @@ fn left_line(paused: bool, seconds_left: Option<i32>) -> String {
 
 /// Why an export didn't finish, a video's or (`sound`, #326) a sound file's, which has no codec or
 /// resolution to change.
-fn failure_text(failure: Failure, sound: bool) -> String {
+fn failure_text(failure: &Failure, sound: bool) -> String {
     match (failure, sound) {
         (Failure::Unsupported, false) => {
             tr("This GPU can't encode that format. Try H.264 or a lower resolution.")
@@ -672,6 +672,10 @@ fn failure_text(failure: Failure, sound: bool) -> String {
         (Failure::ReplacesOriginal, _) => {
             tr("This file is one of the project's originals. Choose another name.")
         }
+        (Failure::Clip(file), _) => trf(
+            "{} can't be read to the end of its clip. Check the file and try again.",
+            &[file],
+        ),
         (Failure::Other, _) | (Failure::Unsupported, true) => {
             tr("Something went wrong while exporting. Try again.")
         }
@@ -1408,7 +1412,7 @@ impl ExportVm {
             Some(Outcome::Failed(failure, sound)) => {
                 state.set_failed(true);
                 state.set_paused(false);
-                state.set_failure(failure_text(*failure, *sound).into());
+                state.set_failure(failure_text(failure, *sound).into());
             }
             _ => state.set_failed(false),
         }
@@ -1542,11 +1546,12 @@ fn finished(ui: &Rc<Ui>, result: Result<ExportResult, ExportError>) {
                 Some((saved_text(sound), name))
             }
             export_run::Ended::Failed(failure) => {
+                let why = failure_text(&failure, sound);
                 x.outcome = Some(Outcome::Failed(failure, sound));
                 if watching {
                     x.show_progress(ui);
                 }
-                Some((tr("The export didn't finish"), failure_text(failure, sound)))
+                Some((tr("The export didn't finish"), why))
             }
         };
         x.show_status(ui);
@@ -2868,10 +2873,17 @@ mod tests {
     /// No text about a sound's export speaks of a video, a frame or a codec, in either language.
     #[test]
     fn a_sounds_texts_name_no_video() {
-        use Failure::{MissingMedia, Other, ReplacesOriginal, Storage, Unsupported};
+        use Failure::{Clip, MissingMedia, Other, ReplacesOriginal, Storage, Unsupported};
         let texts = || {
-            let failures = [Unsupported, MissingMedia, Storage, ReplacesOriginal, Other];
-            let mut texts = failures.map(|f| failure_text(f, true)).to_vec();
+            let failures = [
+                Unsupported,
+                MissingMedia,
+                Storage,
+                ReplacesOriginal,
+                Other,
+                Clip("song.mp3".into()),
+            ];
+            let mut texts = failures.map(|f| failure_text(&f, true)).to_vec();
             texts.push(saved_text(true));
             texts.push(run(sound()).done_line());
             texts.push(run(sound()).settings_line('.'));
@@ -2891,10 +2903,24 @@ mod tests {
                 assert_eq!(found, None, "{text}");
             }
         }
-        assert_eq!(polish[5], "Dźwięk zapisany");
-        assert_eq!(polish[6], "0:00 z 0:42");
+        assert_eq!(polish[6], "Dźwięk zapisany");
+        assert_eq!(polish[7], "0:00 z 0:42");
         assert_eq!(saved_text(false), "Video saved");
-        assert!(failure_text(Storage, false).contains("video"));
+        assert!(failure_text(&Storage, false).contains("video"));
+    }
+
+    /// The file that can't be read is named, in both languages, for a video's export and a
+    /// sound's (#423).
+    #[test]
+    fn a_clip_that_cant_be_read_is_named() {
+        let failure = Failure::Clip("beach.mp4".into());
+        let texts = || [false, true].map(|sound| failure_text(&failure, sound));
+        let english =
+            "beach.mp4 can't be read to the end of its clip. Check the file and try again.";
+        assert_eq!(texts(), [english; 2]);
+        let polish = "Nie da się odczytać pliku beach.mp4 do końca klipu. Sprawdź plik i spróbuj \
+                      ponownie.";
+        assert_eq!(crate::tr::in_polish(texts), [polish; 2]);
     }
 
     #[test]

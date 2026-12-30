@@ -288,6 +288,9 @@ impl VideoSource {
                         playback,
                     ),
                 };
+                if let Err(e) = &result {
+                    log::warn!("decoding {} failed: {e}", path.display());
+                }
                 let (lock, cv) = &*thread_shared;
                 let mut s = lock.lock().unwrap();
                 if let Err(e) = result {
@@ -459,6 +462,14 @@ impl VideoSource {
     pub fn error(&self) -> Option<String> {
         let s = self.shared.0.lock().unwrap();
         s.error.clone().or_else(|| s.damaged.clone())
+    }
+
+    /// Why the frame showing at `time_us` (media time) isn't certain and never will be: the source
+    /// failed for good before a later one came (#423). `None` where the file is only damaged or has
+    /// ended: what there is shows then.
+    pub fn failed_before(&self, time_us: i64) -> Option<String> {
+        let s = self.shared.0.lock().unwrap();
+        s.error.clone().filter(|_| !s.settled(time_us))
     }
 
     /// How many frames the decoder has put out, shown or not: what reading the file cost (the
