@@ -47,10 +47,16 @@ pub fn read_photo(demuxer: &mut Demuxer) -> Result<RgbaImage, MediaError> {
 /// it, without converting or turning its pixels: a tile grid's picture turned by the grid's
 /// rotation, else the first frame of the main stream, its sides swapped when its orientation
 /// turns it a quarter. A single picture's first frame is decoded (its orientation is on the
-/// frame), from where the demuxer is.
+/// frame), from where the demuxer is. Of a tile grid only the last tile is decoded, the one a
+/// file cut short doesn't have whole (#420): the whole of a phone's photo takes a quarter of a
+/// second.
 pub fn photo_size(demuxer: &mut Demuxer) -> Result<(i32, i32), MediaError> {
     let (width, height, upright) = match demuxer.tile_grid() {
-        Some(grid) => (grid.width, grid.height, Upright::turned(grid.rotation)),
+        Some(grid) => {
+            let last = grid.tiles.iter().map(|t| t.stream).max();
+            first_frames(demuxer, last.as_slice(), |_, _| Ok(()))?;
+            (grid.width, grid.height, Upright::turned(grid.rotation))
+        }
         None => {
             let (stream, rotation) = main_picture(demuxer)?;
             let mut size = None;
@@ -263,9 +269,7 @@ fn first_frames(
     let mut left: Vec<usize> = streams.to_vec();
     while !left.is_empty() {
         let Some(packet) = demuxer.read()? else {
-            return Err(MediaError::Unsupported(format!(
-                "no picture in streams {left:?}"
-            )));
+            return Err(MediaError::Damaged);
         };
         let stream = packet.stream_index();
         let Some(i) = left.iter().position(|&s| s == stream) else {
@@ -283,11 +287,7 @@ fn first_frames(
             match decoder.receive() {
                 Ok(Some(frame)) => break frame,
                 Ok(None) => continue,
-                Err(MediaError::Eof) => {
-                    return Err(MediaError::Unsupported(format!(
-                        "no picture in stream {stream}"
-                    )));
-                }
+                Err(MediaError::Eof) => return Err(MediaError::Damaged),
                 Err(e) => return Err(e),
             }
         };

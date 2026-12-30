@@ -365,6 +365,21 @@ fn imported_media_goes_on_the_timeline_and_can_be_looked_at() {
             .refused("import_media", json!({"paths": ["relative.mp4"]}))
             .contains("absolute")
     );
+    // A photo cut short while it was copied is refused with its name, and the whole one before
+    // it isn't imported either (#420).
+    let cut = agent.root.join("cut.heic");
+    let whole = std::fs::read(test_file("media", "photo-grid.heic")).unwrap();
+    std::fs::write(&cut, &whole[..whole.len() * 60 / 100]).unwrap();
+    let refused = agent.refused(
+        "import_media",
+        json!({"paths": [test_file("media", "photo.png"), cut]}),
+    );
+    assert!(
+        refused.ends_with(
+            "cut.heic\" can't be imported: no picture can be decoded, the file is damaged"
+        ),
+        "{refused}"
+    );
 
     // A second clip of its middle second, right after the first.
     let added = agent.ok(

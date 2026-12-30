@@ -14,7 +14,8 @@ pub enum MediaError {
     Unsupported(String),
     #[error("end of stream")]
     Eof,
-    /// No picture of a video can be decoded: its packets are damaged (#325).
+    /// No picture of a video or photo can be decoded: its packets are damaged (#325) or missing
+    /// (#420).
     #[error("no picture can be decoded, the file is damaged")]
     Damaged,
     #[error("I/O: {0}")]

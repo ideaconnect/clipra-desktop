@@ -8,8 +8,9 @@ use clipra_media::{Demuxer, MediaError, StreamKind, fingerprint, photo_size};
 use clipra_model::{MediaAsset, MediaKind};
 
 /// Container formats that hold a still picture, or that Clipra shows as one: an animation (GIF,
-/// WebP, PNG) as its first frame, and a JPEG with a second picture behind it (`jpeg_mpf`, new in
-/// FFmpeg 9.1) as its first picture.
+/// WebP, PNG, JPEG XL) as its first frame, and a JPEG with a second picture behind it (`jpeg_mpf`,
+/// new in FFmpeg 9.1) as its first picture. JPEG XL is here although the FFmpeg we ship can't
+/// decode it: as a photo it is refused, otherwise it would be a video (#420).
 const PHOTO_FORMATS: &[&str] = &[
     "image2",
     "png_pipe",
@@ -22,6 +23,7 @@ const PHOTO_FORMATS: &[&str] = &[
     "tiff_pipe",
     "gif",
     "jpegxl_pipe",
+    "jpegxl_anim",
 ];
 
 /// Major brands of a still image in an ISO base media file (HEIF, HEIC and AVIF), which FFmpeg
@@ -51,26 +53,17 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
     if let Some(v) = &video
         && kind != MediaKind::Audio
     {
-        // A tile grid (a phone's HEIC) is the picture: the stream picked is one of its tiles.
-        let (width, height, rotation) = match demuxer.tile_grid() {
-            Some(grid) => (grid.width, grid.height, grid.rotation),
-            None => (v.width, v.height, v.rotation),
-        };
         // Photos are stored upright, as they are drawn; videos keep their rotation.
-        let swap = rotation % 180 != 0;
         if kind == MediaKind::Photo {
-            // The size thumbnails and stills show it at (`photo_size`): a single picture's
-            // orientation (a JPEG's EXIF) is on its decoded frame, not on the stream. A first
-            // frame that does not decode keeps the stream's size, turned by its rotation.
-            (asset.width, asset.height) = photo_size(&mut demuxer).unwrap_or(if swap {
-                (height, width)
-            } else {
-                (width, height)
-            });
+            // The size thumbnails and stills show it at. A photo that can't be decoded is
+            // refused: its clip would show nothing (#420).
+            (asset.width, asset.height) = photo_size(&mut demuxer)?;
         } else {
-            asset.width = width;
-            asset.height = height;
-            asset.rotation = rotation;
+            // A tile grid is the picture: the stream picked is one of its tiles.
+            (asset.width, asset.height, asset.rotation) = match demuxer.tile_grid() {
+                Some(grid) => (grid.width, grid.height, grid.rotation),
+                None => (v.width, v.height, v.rotation),
+            };
         }
     }
     if kind != MediaKind::Photo {
