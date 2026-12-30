@@ -7,10 +7,12 @@ use crate::caption_text::CaptionText;
 use crate::captions::{CaptionPosition, CaptionSegments, CaptionSpec, CaptionStyle};
 use crate::clip::{Clip, ClipType};
 use crate::edit::caption_translation::ShowCaptionLanguage;
-use crate::edit::clip_commands::{IN_SYNC_US, MIN_CLIP_US};
+use crate::edit::clip_commands::{IN_SYNC_US, MIN_CLIP_US, SetTranscripts};
 use crate::edit::edit_command::{EditCommand, EditRejected, NewId, Reason, rejected};
 use crate::kotlin::coerce_in;
-use crate::project::{Layer, LinkGroup, Project, Word, WordKind, shared};
+use crate::project::{
+    CaptionOptions, Layer, LinkGroup, Project, Transcript, Word, WordKind, shared,
+};
 use crate::srt::Cue;
 
 /// Turns the transcripts of `source_clip_ids` into caption clips (#45), one undo step:
@@ -240,6 +242,116 @@ impl EditCommand for CreateCaptions {
         } else {
             ShowCaptionLanguage::new("").apply(&edited)
         }
+    }
+}
+
+/// Auto captions' answer (#387): what was heard in `clip_ids` of `started` (the project when the
+/// run began), stored and made into captions ([`SetTranscripts`], [`CreateCaptions`]) only for the
+/// clips of the project as it is now that it still fits ([`Self::fitting`]). A clip it doesn't fit
+/// keeps the transcript and the captions it has. With no clip left the edit is refused
+/// ([`Reason::ClipNotFound`]). The check and the edit are one command, so they see the same project.
+#[derive(Clone, Debug)]
+pub struct CaptionsIfTheyFit {
+    pub started: Arc<Project>,
+    pub clip_ids: Vec<String>,
+    pub transcripts: Vec<Transcript>,
+    pub options: CaptionOptions,
+    pub new_id: NewId,
+}
+
+impl CaptionsIfTheyFit {
+    pub fn new(
+        started: Arc<Project>,
+        clip_ids: Vec<String>,
+        transcripts: Vec<Transcript>,
+        options: CaptionOptions,
+    ) -> Self {
+        Self {
+            started,
+            clip_ids,
+            transcripts,
+            options,
+            new_id: NewId::random(),
+        }
+    }
+
+    /// The command with its new ids from `new_id`.
+    pub fn ids(self, new_id: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            new_id: NewId::from_fn(new_id),
+            ..self
+        }
+    }
+
+    /// The clips of `now` that the words fit, each with the clip of the run they were heard in:
+    /// that clip itself while it plays the same media (words are timed on the media, so a trim or
+    /// a new speed keeps them), and the parts split off it since, and copies of them.
+    pub fn fitting(&self, now: &Project) -> Vec<(String, String)> {
+        let mut fitting: Vec<(String, String)> = Vec::new();
+        for id in &self.clip_ids {
+            let Some((_, heard)) = self.started.find_clip(id) else {
+                continue;
+            };
+            for clip in now.layers.iter().flat_map(|l| &l.clips) {
+                let fits = if clip.id == *id {
+                    media_of(clip) == media_of(heard)
+                } else {
+                    // The cheap test first: most clips of a captioned project are captions.
+                    Self::is_part(clip, heard)
+                        && self.started.find_clip(&clip.id).is_none()
+                        && !fitting.iter().any(|(it, _)| *it == clip.id)
+                };
+                if fits {
+                    fitting.push((clip.id.clone(), id.clone()));
+                }
+            }
+        }
+        fitting
+    }
+
+    /// Whether `clip` plays a part of what `heard` played, as a clip of the same type. A detached
+    /// sound is of another type: its words stay with the video. A still plays no stretch.
+    fn is_part(clip: &Clip, heard: &Clip) -> bool {
+        let (Some(part), Some(whole)) = (&clip.source, &heard.source) else {
+            return false;
+        };
+        clip.r#type == heard.r#type
+            && part.media_id == whole.media_id
+            && part.in_point_us < part.out_point_us
+            && whole.in_point_us <= part.in_point_us
+            && part.out_point_us <= whole.out_point_us
+    }
+}
+
+fn media_of(clip: &Clip) -> Option<&str> {
+    clip.source.as_ref().map(|s| s.media_id.as_str())
+}
+
+impl EditCommand for CaptionsIfTheyFit {
+    fn apply(&self, project: &Project) -> Result<Project, EditRejected> {
+        let fitting = self.fitting(project);
+        if fitting.is_empty() {
+            return Err(EditRejected::with_message(
+                Reason::ClipNotFound,
+                "every clip that was heard is gone or plays other media now",
+            ));
+        }
+        let transcripts = fitting
+            .iter()
+            .filter_map(|(clip_id, heard)| {
+                let transcript = self.transcripts.iter().find(|t| t.clip_id == *heard)?;
+                Some(Transcript {
+                    clip_id: clip_id.clone(),
+                    ..transcript.clone()
+                })
+            })
+            .collect();
+        let edited = SetTranscripts::new(transcripts, self.options).apply(project)?;
+        CreateCaptions {
+            new_id: self.new_id.clone(),
+            ..CreateCaptions::new(fitting.into_iter().map(|(clip_id, _)| clip_id))
+        }
+        .apply(&edited)
     }
 }
 

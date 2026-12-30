@@ -37,8 +37,8 @@ mod transition_commands;
 pub use add_adjustment::AddAdjustment;
 pub use apply_text_template::ApplyTextTemplate;
 pub use caption_commands::{
-    CreateCaptions, EditCaptionWord, ImportCaptions, MergeCaptions, ReplaceInCaptions,
-    SetCaptionLook, SplitCaption,
+    CaptionsIfTheyFit, CreateCaptions, EditCaptionWord, ImportCaptions, MergeCaptions,
+    ReplaceInCaptions, SetCaptionLook, SplitCaption,
 };
 pub use caption_translation::{CaptionSentences, ShowCaptionLanguage, TranslateCaptions};
 pub use clip_commands::{
