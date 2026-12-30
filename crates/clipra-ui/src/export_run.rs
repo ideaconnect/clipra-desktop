@@ -2,6 +2,7 @@
 //! export screens show (the cover and the filmstrip), and what a failed export tells the user.
 //! Results come back to the UI thread through [`post`].
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -59,9 +60,9 @@ pub fn failure_of(error: &ExportError) -> Option<Failure> {
             NOT_FOUND => Failure::MissingMedia,
             _ => Failure::Other,
         },
-        ExportError::Media(MediaError::Eof | MediaError::Damaged) | ExportError::Gpu(_) => {
-            Failure::Other
-        }
+        ExportError::Media(MediaError::Eof | MediaError::Damaged)
+        | ExportError::Gpu(_)
+        | ExportError::Panicked(_) => Failure::Other,
     })
 }
 
@@ -99,6 +100,23 @@ pub fn ended(cancelled: bool, result: Result<ExportResult, ExportError>) -> Ende
             Ended::Failed(failure_of(&e).unwrap_or(Failure::Other))
         }
     }
+}
+
+/// What `export` answers, or [`ExportError::Panicked`] when it panics: the run has to end with
+/// a result, or no other export can start (#388).
+fn caught(
+    export: impl FnOnce() -> Result<ExportResult, ExportError>,
+) -> Result<ExportResult, ExportError> {
+    // Unwind safety is asserted for the progress callback, which borrows the run's throttle
+    // mutably: nothing reads it after a panic.
+    catch_unwind(AssertUnwindSafe(export)).unwrap_or_else(|panic| {
+        let why = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(ExportError::Panicked(why))
+    })
 }
 
 /// The file the engine writes into until the video is complete (`export::partial_path`).
@@ -142,12 +160,14 @@ pub fn start(
                 stabilizer: &stabilizer,
             };
             let mut last: Option<Instant> = None;
-            let result = export_project(&services, &project, &settings, out, &control, &mut |p| {
-                if last.is_none_or(|l| l.elapsed() >= PROGRESS_EVERY) {
-                    last = Some(Instant::now());
-                    let (done, total) = (p.frames_done, p.frames_total);
-                    post(move |ui| progressed(ui, done, total));
-                }
+            let result = caught(|| {
+                export_project(&services, &project, &settings, out, &control, &mut |p| {
+                    if last.is_none_or(|l| l.elapsed() >= PROGRESS_EVERY) {
+                        last = Some(Instant::now());
+                        let (done, total) = (p.frames_done, p.frames_total);
+                        post(move |ui| progressed(ui, done, total));
+                    }
+                })
             });
             post(move |ui| finished(ui, result));
         })
@@ -361,6 +381,47 @@ mod tests {
         assert!(matches!(
             ended(false, Err(storage_full())),
             Ended::Failed(Failure::Storage)
+        ));
+    }
+
+    /// A panic's text is a `&str` when it is a plain one, a `String` when it is formatted.
+    #[test]
+    fn an_export_that_panics_is_a_failed_one() {
+        // Not known to the compiler, which would otherwise make a plain text of the second.
+        let picture = std::hint::black_box(15);
+        for (result, text) in [
+            (caught(|| panic!("no picture")), "no picture"),
+            (caught(|| panic!("no picture {picture}")), "no picture 15"),
+        ] {
+            let error = result.as_ref().unwrap_err().to_string();
+            assert!(error.contains(text), "{error}");
+            assert!(matches!(
+                ended(false, result),
+                Ended::Failed(Failure::Other)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_panic_after_the_cancel_is_no_failure() {
+        let result = caught(|| panic!("no picture"));
+        assert!(matches!(ended(true, result), Ended::Cancelled));
+    }
+
+    #[test]
+    fn what_an_export_answers_comes_through() {
+        let done = ExportResult {
+            path: PathBuf::from("video.mp4"),
+            frames: 30,
+            encoder: "test",
+            elapsed: Duration::from_secs(1),
+            extras: Vec::new(),
+        };
+        let kept = caught(|| Ok(done)).unwrap();
+        assert_eq!((kept.path, kept.frames), (PathBuf::from("video.mp4"), 30));
+        assert!(matches!(
+            caught(|| Err(storage_full())),
+            Err(ExportError::Media(MediaError::Io(e))) if e.kind() == std::io::ErrorKind::StorageFull
         ));
     }
 }
