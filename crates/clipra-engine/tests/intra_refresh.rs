@@ -249,7 +249,7 @@ fn an_export_from_the_middle_has_its_pictures() {
         let mut timeline = clip_of(&path, (1_800_000, long_us), 60, false);
         (timeline.width, timeline.height) = (320, 192);
         if !encodes(gpu, (320, 192)) {
-            return;
+            continue;
         }
         let request = ExportRequest {
             timeline: Arc::new(timeline),
@@ -297,7 +297,7 @@ fn a_file_that_starts_at_a_refreshed_picture_gets_its_proxy() {
     }
     for (on, gpu) in gpus() {
         if !encodes(gpu, (160, 96)) {
-            return;
+            continue;
         }
         let proxy = folder.0.join(format!("{on:?}.mp4"));
         let (hw, stop) = (gpu.hw.as_deref(), AtomicBool::new(false));

@@ -1615,12 +1615,26 @@ mod tests {
         let got = numbers(&mut decoder, &packets[62..]);
         let all = in_software(REFRESH, &packets[62..]);
         assert_eq!(got, all.iter().map(|p| p.0).collect::<Vec<i64>>());
-        // Once a picture is out, nothing is.
-        let (mut decoder, packets) = on_the_gpu(NUMBERS);
-        for packet in &packets {
-            let came = numbers_of(&mut decoder, std::slice::from_ref(packet));
-            let fallback = decoder.fallback.as_ref().unwrap();
-            assert!(fallback.sent.is_empty() || came.is_empty() && !fallback.has_frame);
+    }
+
+    /// Once a picture is out nothing is kept, also when it shows before the last key packet's, which
+    /// can have a wrong time, hours after all others (#355).
+    #[test]
+    fn no_packet_of_h264_is_kept_after_the_first_picture() {
+        for late in [0, HOURS] {
+            let (mut decoder, mut packets) = on_the_gpu(NUMBERS);
+            // SAFETY: the packet just read.
+            unsafe {
+                (*packets[2].ptr).flags |= sys::AV_PKT_FLAG_KEY as i32;
+                (*packets[2].ptr).pts += late;
+            }
+            let mut came = 0;
+            for (n, packet) in packets.iter().enumerate() {
+                came += numbers_of(&mut decoder, std::slice::from_ref(packet)).len();
+                let kept = decoder.fallback.as_ref().unwrap().sent.len();
+                assert_eq!(kept, if came == 0 { n + 1 } else { 0 }, "after packet {n}");
+            }
+            assert!(came > 170, "{came} pictures");
         }
     }
 
