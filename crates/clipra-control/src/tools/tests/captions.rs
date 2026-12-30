@@ -2,7 +2,11 @@
 //! replace_in_captions, edit_caption_word, split_caption, merge_captions, show_caption_language,
 //! translate_captions, auto_captions.
 
+use clipra_model::{CaptionOptions, CaptionsIfTheyFit, Transcript, Word};
+
 use super::*;
+use crate::jobs::JobEnd;
+use crate::tools::captions::add_captions;
 
 /// Imports two cues (0 to 1 s "Hello there world", 1 to 2 s "Second line here") from an .srt
 /// file into the open project, and returns the two caption clips' ids, in time order.
@@ -488,4 +492,80 @@ fn auto_captions_refuses_without_whisper_or_a_model() {
         );
     }
     assert_eq!(agent.project(), before);
+}
+
+/// Two clips of one file, and what Auto captions heard in them: three words and two.
+fn heard_in_two_clips(agent: &Agent) -> (String, String, CaptionsIfTheyFit) {
+    let (first, _media) = opened_clip(agent);
+    let copy = agent.ok("duplicate_clip", json!({"clip_id": first}));
+    let second = copy["added_clips"][0].as_str().unwrap().to_string();
+    let words = |said: &[&str]| -> Vec<Word> {
+        said.iter()
+            .zip(0..)
+            .map(|(text, i)| Word::new(*text, i * 500_000, i * 500_000 + 400_000))
+            .collect()
+    };
+    let transcripts = vec![
+        Transcript::new(&first, "en", words(&["one", "two", "three"])),
+        Transcript::new(&second, "pl", words(&["raz", "dwa"])),
+    ];
+    let clip_ids = vec![first.clone(), second.clone()];
+    let heard = CaptionsIfTheyFit::new(
+        agent.project(),
+        clip_ids,
+        transcripts,
+        CaptionOptions::default(),
+    );
+    (first, second, heard)
+}
+
+#[test]
+fn auto_captions_leaves_out_a_clip_that_got_other_media_while_it_ran() {
+    let agent = Agent::new("auto-captions-left-out");
+    let (first, second, heard) = heard_in_two_clips(&agent);
+    let other = json!({"clip_id": first, "path": golden("quadrants.mp4")});
+    agent.ok("replace_media", other);
+    let JobEnd::Done(answer) = add_captions(agent.host.as_ref(), heard.clone()) else {
+        panic!("the second clip still plays what was heard");
+    };
+    assert_eq!(
+        answer,
+        json!({
+            "captions": 1,
+            "words": 2,
+            "clips": [second],
+            "languages": ["pl"],
+            "left_out": [first],
+        })
+    );
+
+    let other = json!({"clip_id": second, "path": golden("quadrants.mp4")});
+    agent.ok("replace_media", other);
+    let before = agent.project();
+    let JobEnd::Failed(why) = add_captions(agent.host.as_ref(), heard) else {
+        panic!("no clip plays what was heard");
+    };
+    assert!(
+        why.contains("every clip that was heard is gone or plays other media now"),
+        "{why}"
+    );
+    assert_eq!(agent.project(), before);
+}
+
+#[test]
+fn auto_captions_answers_without_left_out_when_every_clip_still_fits() {
+    let agent = Agent::new("auto-captions-all-kept");
+    let (first, second, heard) = heard_in_two_clips(&agent);
+    let JobEnd::Done(answer) = add_captions(agent.host.as_ref(), heard) else {
+        panic!("nothing changed while it ran");
+    };
+    assert_eq!(
+        answer,
+        json!({
+            "captions": 2,
+            "words": 5,
+            "clips": [first, second],
+            "languages": ["en", "pl"],
+        })
+    );
 }

@@ -13,9 +13,7 @@ use clipra_ml::{AiModel, ModelCatalog, ModelStore};
 pub(crate) use clipra_model::caption_sources::{
     ListenTo, heard, replacing, replacing_locked, sources,
 };
-use clipra_model::{
-    AllOf, CaptionOptions, Clip, CreateCaptions, EditCommand, Project, Reason, SetTranscripts,
-};
+use clipra_model::{CaptionOptions, CaptionsIfTheyFit, Clip, Project, Reason};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::languages::{self, AUTO, LANGUAGES};
@@ -105,6 +103,16 @@ impl Setup {
     pub fn import_refused(&mut self, reason: Reason) {
         self.import_locked = reason == Reason::LayerLocked;
         self.import_failed = !self.import_locked;
+    }
+
+    /// What a run heard was refused. With no clip left that plays it (#387) the run has failed,
+    /// and the setup says so; whether it does. Any other reason is for the editor to say.
+    pub fn run_refused(&mut self, reason: Reason) -> bool {
+        let failed = reason == Reason::ClipNotFound;
+        if failed {
+            self.transcription = Transcription::Failed;
+        }
+        failed
     }
 }
 
@@ -416,8 +424,9 @@ impl EditorVm {
                         }
                     },
                     &stop,
-                );
-                post(move |_| with_editor(|e, ui| e.transcribed(ui, result, clip_ids, options)));
+                )
+                .map(|transcripts| CaptionsIfTheyFit::new(project, clip_ids, transcripts, options));
+                post(move |_| with_editor(|e, ui| e.transcribed(ui, result)));
             });
         if let Err(e) = spawned {
             log::warn!("can't start transcribing: {e}");
@@ -427,30 +436,26 @@ impl EditorVm {
     }
 
     /// The transcription ended: its transcripts and captions go into the project.
-    fn transcribed(
-        &mut self,
-        ui: &Rc<Ui>,
-        result: Result<Vec<clipra_model::Transcript>, TranscribeError>,
-        clip_ids: Vec<String>,
-        options: CaptionOptions,
-    ) {
+    fn transcribed(&mut self, ui: &Rc<Ui>, result: Result<CaptionsIfTheyFit, TranscribeError>) {
         self.captions.setup.stop = None;
         match result {
-            Ok(transcripts) => {
+            Ok(heard) => {
                 self.captions.setup.transcription = Transcription::Idle;
-                let words: usize = transcripts.iter().map(|t| t.words.len()).sum();
+                let words: usize = heard.transcripts.iter().map(|t| t.words.len()).sum();
                 log::info!("transcribed {words} words");
-                let commands: Vec<Box<dyn EditCommand>> = vec![
-                    Box::new(SetTranscripts::new(transcripts, options)),
-                    Box::new(CreateCaptions::new(clip_ids)),
-                ];
-                if self.edit(ui, AllOf::new(commands)) {
-                    let state = ui.window.global::<CaptionsState>();
-                    state.set_setup_open(false);
-                    state.set_tab(crate::CaptionsTab::Style);
-                    ui.window
-                        .global::<crate::EditorState>()
-                        .set_tool(crate::EditorTool::Captions);
+                match self.try_edit(ui, heard) {
+                    Ok(()) => {
+                        let state = ui.window.global::<CaptionsState>();
+                        state.set_setup_open(false);
+                        state.set_tab(crate::CaptionsTab::Style);
+                        ui.window
+                            .global::<crate::EditorState>()
+                            .set_tool(crate::EditorTool::Captions);
+                    }
+                    Err(refused) if self.captions.setup.run_refused(refused.reason) => {
+                        log::warn!("no captions added: {refused}");
+                    }
+                    Err(refused) => self.refused(ui, &refused),
                 }
             }
             Err(TranscribeError::Cancelled) => {
@@ -521,7 +526,7 @@ mod tests {
     use std::collections::HashMap;
 
     use clipra_model::{
-        CaptionSpec, ClipType, Layer, LinkGroup, MediaAsset, MediaKind, MediaRef,
+        CaptionSpec, ClipType, EditCommand, Layer, LinkGroup, MediaAsset, MediaKind, MediaRef,
         TranslateCaptions, Word,
     };
 
@@ -749,5 +754,23 @@ mod tests {
         setup.import_failed = true;
         let line = generate_line(&setup, &project, &clips);
         assert_eq!("Couldn't read captions from that file", line.note);
+    }
+
+    /// A run with no clip left to caption (#387) has failed and says so; any other refusal is
+    /// the editor's to say, and leaves the setup idle.
+    #[test]
+    fn a_run_with_no_clip_left_says_the_transcription_failed() {
+        let project = test_project();
+        let mut setup = Setup::new(None);
+        let clips = heard(&project, setup.listen_to, false);
+
+        assert!(!setup.run_refused(Reason::LayerLocked));
+        assert_eq!(Transcription::Idle, setup.transcription);
+
+        assert!(setup.run_refused(Reason::ClipNotFound));
+        let line = generate_line(&setup, &project, &clips);
+        assert_eq!("Transcription failed. Try again.", line.note);
+        assert!(line.warning);
+        assert!(line.enabled);
     }
 }
