@@ -26,8 +26,9 @@ wgpu-hal = { version = "30", features = ["vulkan"] }
 ash = "0.38"
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "accessibility", "unstable-wgpu-30"] }
 slint-build = "~1.19"
-# Slint's headless testing backend and core, for the UI's keyboard and accessibility tests: they
-# find elements by accessible label and role, and read the focused element as AccessKit does.
+# Slint's headless testing backend and core. The UI's keyboard and accessibility tests find
+# elements by accessible label and role, and read the focused element as AccessKit does; the app
+# reads from the core whether anything has the keyboard (`clipra-ui`, `keep_keyboard`).
 # Pinned to the exact Slint release, as they are Slint's internals.
 i-slint-backend-testing = "=1.19.1"
 i-slint-core = "=1.19.1"
