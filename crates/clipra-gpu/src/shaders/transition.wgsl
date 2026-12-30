@@ -1,8 +1,9 @@
 // One of the 24 transitions (#26), numbered as `Transitions::ALL`, the mobile TRANSITION
 // program: the outgoing clip (`clip_a`) and the incoming one (`clip_b`), each drawn alone and
 // placed, combined at `progress` (eased). It works inside `region` (left, bottom, width, height
-// in GL texture coordinates; the whole frame in a project), so motion stays within it. Output
-// is straight alpha, blended like a layer.
+// in GL texture coordinates; the whole frame in a project), so motion stays within it. It works
+// on straight colours; its inputs and output are premultiplied, and the output is blended like
+// a layer.
 
 struct Params {
     // Left, bottom, width, height in GL texture coordinates.
@@ -33,18 +34,7 @@ fn at(t: texture_2d<f32>, d: vec2f) -> vec4f {
     if (d.x < 0.0 || d.x > 1.0 || d.y < 0.0 || d.y > 1.0) {
         return vec4f(0.0);
     }
-    return tex(t, params.region.xy + vec2f(d.x, 1.0 - d.y) * params.region.zw);
-}
-
-fn premul(c: vec4f) -> vec4f {
-    return vec4f(c.rgb * c.a, c.a);
-}
-
-fn unpremul(p: vec4f) -> vec4f {
-    if (p.a > 0.0) {
-        return vec4f(p.rgb / p.a, p.a);
-    }
-    return vec4f(0.0);
+    return straight(t, params.region.xy + vec2f(d.x, 1.0 - d.y) * params.region.zw);
 }
 
 fn blend(x: vec4f, y: vec4f, k: f32) -> vec4f {
@@ -249,5 +239,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
         let spread = p * 1.3 - 0.1;
         c = blend(a, b, 1.0 - smoothstep(spread - 0.01, spread + 0.01, r));
     }
-    return stored(c);
+    return stored(premul(c));
 }

@@ -5,8 +5,10 @@
 //!
 //! Conventions, as on mobile:
 //!
-//! - Pictures are upright (top row first) and hold straight (not premultiplied) alpha. Only the
-//!   transition and gradient maths premultiply, inside the shader.
+//! - Pictures are upright (top row first). They come in with straight (not premultiplied) alpha,
+//!   and the clip pass multiplies while it reads them. Every texture of the compositor's own is
+//!   premultiplied, so that no read mixes the colour of an empty pixel in; a shader that
+//!   calculates with colours divides right after it reads and multiplies right before it writes.
 //! - Texture coordinates in parameters (quads, matrices, regions) are GL ones: origin at the
 //!   bottom-left, y up. Mask and overlay positions are fractions of the picture, y down.
 //! - Targets of the compositor are [`TARGET_FORMAT`] (16-bit float, ADR 0004); every pass
@@ -198,7 +200,7 @@ const UNIFORM_ALIGN: usize = 256;
 /// How a draw writes to its target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Load {
-    /// Clears the whole target to this colour (straight RGBA) first.
+    /// Clears the whole target to this colour (premultiplied RGBA) first.
     Clear([f32; 4]),
     /// Keeps what the target holds.
     Keep,

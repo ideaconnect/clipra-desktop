@@ -61,8 +61,8 @@ impl PersonMask {
 /// The cutout pass's parameters (the mobile `cutoutPass` uniforms).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutoutParams {
-    /// 0 the layers below (straight alpha), 1 the blurred background, 2 a colour, 3 the
-    /// weighted background the blur behind blurs.
+    /// 0 the layers below, 1 the blurred background, 2 a colour, 3 the weighted background the
+    /// blur behind blurs.
     pub behind: i32,
     /// Straight RGB, 0 to 1.
     pub color: [f32; 3],

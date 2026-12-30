@@ -34,8 +34,9 @@ impl BlendPass {
         }
     }
 
-    /// Writes `layer` (straight alpha) blended with `mode` over `canvas` into `target` (another
-    /// texture of the same size; a pass cannot read its own target).
+    /// Writes `layer` (premultiplied) at `opacity`, blended with `mode` over `canvas`, into
+    /// `target` (another texture of the same size; a pass cannot read its own target).
+    #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
         device: &wgpu::Device,
@@ -44,6 +45,7 @@ impl BlendPass {
         layer: &wgpu::TextureView,
         target: &wgpu::TextureView,
         mode: BlendMode,
+        opacity: f32,
     ) {
         self.program.draw(
             device,
@@ -51,7 +53,9 @@ impl BlendPass {
             target,
             Load::TRANSPARENT,
             &Quad::FULL,
-            Uniforms::default().ivec4([blend_index(mode), 0, 0, 0]),
+            Uniforms::default()
+                .ivec4([blend_index(mode), 0, 0, 0])
+                .vec4([opacity, 0.0, 0.0, 0.0]),
             &[canvas, layer],
             0,
             None,

@@ -111,9 +111,9 @@ fn lut(c: vec3f) -> vec3f {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4f {
-    let source = tex(picture, in.tex);
+    let source = straight(picture, in.tex);
     if (in.tex.x < params.shape.w) {
-        return stored(source);
+        return stored(premul(source));
     }
     var c = source.rgb * params.gain.xyz;
     c = (c - 0.5) * params.shape.x + 0.5;
@@ -135,5 +135,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
             c += (1.0 - c) * -vignette * 0.5 * f;
         }
     }
-    return stored(vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), source.a));
+    return stored(premul(vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), source.a)));
 }

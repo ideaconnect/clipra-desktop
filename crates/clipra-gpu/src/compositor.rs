@@ -7,7 +7,8 @@
 //!
 //! It knows nothing of projects or the timeline: the engine describes each frame as a
 //! [`Frame`] (what to draw, where, with what look) and the compositor records the passes.
-//! Pictures are upright with straight alpha, as everywhere in the compositor.
+//! Pictures are upright and come in with straight alpha; the clip pass, which reads them,
+//! multiplies, so every texture of the compositor's own is premultiplied.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -196,6 +197,9 @@ impl Target {
 #[derive(Clone)]
 struct Picture {
     view: wgpu::TextureView,
+    /// It has straight alpha, as a picture from outside does; the compositor's own textures are
+    /// premultiplied.
+    straight: bool,
 }
 
 /// A prepared clip: its picture after the look, where it lands, its opacity and cell.
@@ -335,6 +339,7 @@ impl Compositor {
             &a,
             Load::TRANSPARENT,
             &picture.view,
+            picture.straight,
             &Quad::placed(corners, small[0], small[1], fill.crop),
             1.0,
             ClipBlend::Replace,
@@ -364,6 +369,7 @@ impl Compositor {
             &self.canvas[self.current].view,
             Load::Keep,
             &a,
+            false,
             &Quad::placed(corners, self.width, self.height, [0.0; 4]),
             fill.opacity,
             ClipBlend::Over,
@@ -378,7 +384,7 @@ impl Compositor {
         clip: &ClipDraw<'_>,
         time: f32,
     ) {
-        let Some(prepared) = self.prepare(device, encoder, clip, time) else {
+        let Some(mut prepared) = self.prepare(device, encoder, clip, time) else {
             return;
         };
         if clip.blend == BlendMode::Normal {
@@ -389,6 +395,7 @@ impl Compositor {
                 &self.canvas[self.current].view,
                 Load::Keep,
                 &prepared.picture.view,
+                prepared.picture.straight,
                 &prepared.quad,
                 prepared.opacity,
                 ClipBlend::Over,
@@ -396,10 +403,12 @@ impl Compositor {
             );
             return;
         }
-        // Other modes read the canvas: draw the clip alone, then blend it into the other canvas.
+        // Other modes read the canvas: draw the clip alone, then blend it into the other canvas at
+        // its opacity, as on mobile.
+        let opacity = std::mem::replace(&mut prepared.opacity, 1.0);
         let layer = self.clip_target.view.clone();
         self.draw_alone(device, encoder, &layer, Some(&prepared));
-        self.blend_layer(device, encoder, clip.blend);
+        self.blend_layer(device, encoder, clip.blend, opacity);
     }
 
     /// The clip's picture through its look, with where it lands; `None` when it draws nothing.
@@ -442,6 +451,7 @@ impl Compositor {
             .filter(|c| c.settings.key.is_some() || c.mask.is_some());
         let raw = Picture {
             view: picture.clone(),
+            straight: true,
         };
         if filters.is_empty()
             && grading.is_none()
@@ -482,6 +492,7 @@ impl Compositor {
             target,
             Load::TRANSPARENT,
             &prepared.picture.view,
+            prepared.picture.straight,
             &prepared.quad,
             prepared.opacity,
             ClipBlend::Replace,
@@ -489,12 +500,13 @@ impl Compositor {
         );
     }
 
-    /// Blends the clip layer (straight alpha) into the other canvas with `mode`.
+    /// Blends the clip layer (premultiplied) into the other canvas with `mode` at `opacity`.
     fn blend_layer(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         mode: BlendMode,
+        opacity: f32,
     ) {
         let source = self.current;
         self.current = 1 - self.current;
@@ -505,6 +517,7 @@ impl Compositor {
             &self.clip_target.view,
             &self.canvas[self.current].view,
             mode,
+            opacity,
         );
     }
 
@@ -525,6 +538,7 @@ impl Compositor {
         }
         let below = Picture {
             view: self.canvas[self.current].view.clone(),
+            straight: false,
         };
         let adjusted = self.filtered(
             device,
@@ -544,6 +558,7 @@ impl Compositor {
             &below.view,
             Load::Keep,
             &adjusted.view,
+            adjusted.straight,
             &Quad::FULL,
             adjustment.opacity,
             ClipBlend::Over,
@@ -593,7 +608,8 @@ impl Compositor {
         } else {
             transition.to_blend
         };
-        self.blend_layer(device, encoder, mode);
+        // The sides have their opacities already.
+        self.blend_layer(device, encoder, mode, 1.0);
     }
 
     /// The picture through its stabilization, grade, filters and cutout: drawn upright into an
@@ -633,6 +649,7 @@ impl Compositor {
             &views[0],
             Load::TRANSPARENT,
             &picture.view,
+            picture.straight,
             &Quad::FULL.with_matrix(steady.unwrap_or(IDENTITY)),
             1.0,
             ClipBlend::Replace,
@@ -769,6 +786,7 @@ impl Compositor {
         }
         Picture {
             view: views[current].clone(),
+            straight: false,
         }
     }
 }
@@ -820,7 +838,7 @@ fn fill_corners(corners: [[f32; 2]; 4], target: [u32; 2]) -> Option<[[f32; 2]; 4
     Some([at(-0.5, -0.5), at(0.5, -0.5), at(-0.5, 0.5), at(0.5, 0.5)])
 }
 
-/// Clears `target` to `color` (straight RGBA).
+/// Clears `target` to `color` (premultiplied RGBA).
 fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: [f32; 4]) {
     let [r, g, b, a] = color.map(|c| c as f64);
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
