@@ -31,12 +31,12 @@ use clipra_ml::vision::{Face, FaceDetector, Picture, PixelRect, Range, merge};
 use clipra_model::face_tracking::Tile;
 use clipra_model::stabilizing::Stabilizing;
 use clipra_model::{Clip, FaceBox, FaceSample, FaceTracking, MediaAsset, MediaKind};
-use clipra_platform::uri_path;
 use thiserror::Error;
 
 use crate::cache::MediaCache;
 use crate::jobs::{Jobs, Priority, Turn};
 use crate::partial_file::PartialFile;
+use crate::resolver::DesktopResolver;
 
 /// The whole picture is looked at no larger than this; the detector sees 128 or 192 px of it
 /// anyway (mobile `FRAME_SIDE`).
@@ -291,11 +291,10 @@ impl FaceTracks {
             return Ok(None);
         };
         let mut detector = FaceDetector::new(query.range, self.options)?;
-        let original = uri_path(&asset.uri)
-            .filter(|p| p.is_file())
-            .ok_or_else(|| FaceTrackError::Picture("the media is missing".into()));
+        let file = DesktopResolver::proxy_or_original(&self.cache, asset)
+            .ok_or_else(|| FaceTrackError::Picture("the media is missing".into()))?;
         if asset.kind == MediaKind::Photo {
-            let photo = crate::timeline_compositor::decode_photo(&original?, PHOTO_SIDE, u32::MAX)
+            let photo = crate::timeline_compositor::decode_photo(&file, PHOTO_SIDE, u32::MAX)
                 .map_err(|e| FaceTrackError::Picture(e.to_string()))?;
             let (w, h) = (photo.width() as usize, photo.height() as usize);
             let picture = Picture::new(w, h, photo.as_raw());
@@ -305,8 +304,6 @@ impl FaceTracks {
             let box_ = FaceTracking::follow(&[boxes(&faces)], 0, query.near)[0];
             return Ok(Some(vec![FaceSample::new(0, box_)]));
         }
-        let proxy = self.cache.proxy(&asset.id);
-        let file = if proxy.is_file() { proxy } else { original? };
         let clip = &query.clip;
         // The frame each sample shows (any speed, forwards or reversed).
         let times: Vec<i64> = (0..clip.duration_us.max(0))

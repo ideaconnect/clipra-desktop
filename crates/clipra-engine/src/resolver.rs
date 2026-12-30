@@ -55,6 +55,12 @@ impl DesktopResolver {
         uri_path(&asset.uri).filter(|p| p.is_file())
     }
 
+    /// The file to read `asset`'s pictures from: a video's proxy once it is made, else the
+    /// original; `None` when neither is there.
+    pub fn proxy_or_original(cache: &MediaCache, asset: &MediaAsset) -> Option<PathBuf> {
+        cache.proxy_of(asset).or_else(|| Self::original(asset))
+    }
+
     /// Whether `asset` is missing (deleted, moved, or a phone's `content://` link): it plays as
     /// missing media until it is relinked (ADR 0003).
     pub fn is_missing(asset: &MediaAsset) -> bool {
@@ -122,10 +128,7 @@ impl MediaResolver for DesktopResolver {
 
     fn source(&self, asset: &MediaAsset) -> Option<PathBuf> {
         if let Purpose::Preview { proxies: true } = self.purpose {
-            let proxy = self.cache.proxy(&asset.id);
-            if proxy.is_file() {
-                return Some(proxy);
-            }
+            return Self::proxy_or_original(&self.cache, asset);
         }
         Self::original(asset)
     }
@@ -211,4 +214,47 @@ pub fn import_lut(luts_dir: &Path, file: &Path) -> std::io::Result<String> {
         .unwrap_or_default();
     std::fs::write(luts_dir.join(format!("{hash}.name")), name)?;
     Ok(format!("imported:{hash}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use clipra_model::MediaKind;
+
+    use super::*;
+    use crate::import::file_uri;
+
+    /// Only a video is read from its proxy. A photo can have an old one, which 1.1.0 made when it
+    /// took the photo for a video (#418).
+    #[test]
+    fn only_a_video_is_read_from_its_proxy() {
+        let root = std::env::temp_dir().join(format!("clipra-proxy-{}", crate::library::new_id()));
+        let cache = MediaCache::new(root.join("cache"));
+        let write = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "file").unwrap();
+        };
+        let original = root.join("original");
+        let proxy = cache.proxy("m");
+        for (kind, takes_proxy) in [
+            (MediaKind::Video, true),
+            (MediaKind::Photo, false),
+            (MediaKind::Audio, false),
+        ] {
+            let asset = MediaAsset::new("m", file_uri(&original), kind);
+            let read = || DesktopResolver::proxy_or_original(&cache, &asset);
+            std::fs::remove_dir_all(&root).ok();
+            assert_eq!(None, read(), "{kind:?}: nothing there");
+            write(&original);
+            assert_eq!(Some(original.clone()), read(), "{kind:?}: no proxy");
+            assert_eq!(None, cache.proxy_of(&asset), "{kind:?}: no proxy");
+            write(&proxy);
+            let expected = if takes_proxy { &proxy } else { &original };
+            assert_eq!(Some(expected.clone()), read(), "{kind:?}: both");
+            std::fs::remove_file(&original).unwrap();
+            let expected = takes_proxy.then(|| proxy.clone());
+            assert_eq!(expected, read(), "{kind:?}: no original");
+            assert_eq!(expected, cache.proxy_of(&asset), "{kind:?}: no original");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
 }

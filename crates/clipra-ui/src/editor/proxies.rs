@@ -101,7 +101,7 @@ impl EditorVm {
         let in_use = project
             .media
             .iter()
-            .any(|a| a.kind == MediaKind::Video && ui.ctx.cache.proxy(&a.id).is_file());
+            .any(|a| ui.ctx.cache.proxy_of(a).is_some());
         if in_use {
             Proxies::InUse
         } else {

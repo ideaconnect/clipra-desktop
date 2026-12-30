@@ -34,12 +34,12 @@ use clipra_model::{ClipType, MediaAsset, MediaKind, Project};
 
 use crate::cache::MediaCache;
 use crate::failed_media::FailedMedia;
-use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
 use crate::motion::{Gray, Motion, MotionEstimator, Prepared};
 use crate::motion_gpu::GpuMotionEstimator;
 use crate::partial_file::PartialFile;
 use crate::render::media::CameraMotion;
+use crate::resolver::DesktopResolver;
 use crate::video_import::FrameImporter;
 
 /// The width frames are analysed at.
@@ -723,12 +723,7 @@ impl Stabilizer {
     /// The file `asset` is analysed from: its proxy, or its original; `None` when neither is
     /// there.
     fn source(&self, asset: &MediaAsset) -> Option<PathBuf> {
-        let proxy = self.cache.proxy(&asset.id);
-        if proxy.exists() {
-            Some(proxy)
-        } else {
-            uri_path(&asset.uri).filter(|p| p.is_file())
-        }
+        DesktopResolver::proxy_or_original(&self.cache, asset)
     }
 
     fn set_progress(&self, media_id: &str, progress: Option<f32>) {

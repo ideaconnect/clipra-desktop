@@ -215,13 +215,9 @@ impl Cutouts {
     /// The file the masks of `asset` are made from: a video's proxy, or `path`, its original;
     /// `None` when neither is there.
     fn source(&self, asset: &MediaAsset, path: &Path) -> Option<PathBuf> {
-        if asset.kind == MediaKind::Video {
-            let proxy = self.cache.proxy(&asset.id);
-            if proxy.is_file() {
-                return Some(proxy);
-            }
-        }
-        Some(path.to_path_buf()).filter(|p| p.is_file())
+        self.cache
+            .proxy_of(asset)
+            .or_else(|| Some(path.to_path_buf()).filter(|p| p.is_file()))
     }
 
     fn make(
