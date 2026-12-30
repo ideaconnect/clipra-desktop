@@ -145,11 +145,21 @@ impl Project {
     /// same content, so the same id) keeps its id and what describes it, and takes the picked
     /// file's link and name (#214): that file was opened a moment ago, so its link works, while
     /// the project's own may be gone. Every clip of it then plays again, as it was edited.
+    ///
+    /// One exception, the desktop's only (#398; mobile's `withAsset` has none): a video of length
+    /// 0 that the import calls a photo was a photo read wrongly before, and takes the import's
+    /// description.
     pub fn with_asset(&self, picked: MediaAsset) -> Project {
         let Some(known) = self.asset(&picked.id) else {
             let mut p = self.clone();
             p.media.push(picked);
             return p;
+        };
+        let was_no_video = known.kind == MediaKind::Video && known.duration_us == 0;
+        let described = if was_no_video && picked.kind == MediaKind::Photo {
+            picked.clone()
+        } else {
+            known.clone()
         };
         let linked = MediaAsset {
             uri: picked.uri.clone(),
@@ -169,7 +179,7 @@ impl Project {
             } else {
                 picked.taken_at_millis
             },
-            ..known.clone()
+            ..described
         };
         if &linked == known {
             return self.clone();

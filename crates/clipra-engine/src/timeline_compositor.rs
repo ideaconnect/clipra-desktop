@@ -963,6 +963,8 @@ mod tests {
             ("photo-exif6.jpg", (48, 64)),
             ("photo-exif5.jpg", (48, 64)),
             ("photo-exif6.tif", (48, 64)),
+            ("photo-anim.webp", (64, 48)),
+            ("photo-anim.png", (64, 48)),
         ] {
             let photo =
                 decode_photo(&media(name), 4096, 16384).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -991,6 +993,9 @@ mod tests {
             ("photo-exif6.jpg", 10.0),
             ("photo-exif5.jpg", 10.0),
             ("photo-exif6.tif", 10.0),
+            // The first of an animation's frames.
+            ("photo-anim.webp", 8.0),
+            ("photo-anim.png", 1.0),
         ] {
             let photo = decode_photo(&media(name), 4096, 16384).unwrap();
             let want = if name.contains("rot") {
@@ -1138,6 +1143,7 @@ mod tests {
         for (name, want, alpha, turned) in [
             ("photo-p3.jpg", P3, 255, false),
             ("photo-p3-exif6.jpg", P3, 255, true),
+            ("photo-p3-exif6-mpf.jpg", P3, 255, true),
             ("photo-adobe-rgb.jpg", ADOBE_RGB, 255, false),
             ("photo-p3-deep.png", P3, 128, false),
             ("photo-p3-mac.png", P3, 255, false),
@@ -1192,7 +1198,12 @@ mod tests {
     /// (#110).
     #[test]
     fn a_photo_draws_at_the_size_it_imports_at() {
-        for name in ["photo-exif6.jpg", "photo-exif5.jpg", "photo-exif6.tif"] {
+        for name in [
+            "photo-exif6.jpg",
+            "photo-exif5.jpg",
+            "photo-exif6.tif",
+            "photo-p3-exif6-mpf.jpg",
+        ] {
             let path = media(name);
             let drawn = decode_photo(&path, 4096, 16384).unwrap().dimensions();
             let asset = crate::import::inspect(&path).unwrap();

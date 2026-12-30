@@ -59,6 +59,11 @@ fn every_photo_type_is_a_photo() {
         ("photo-exif6.jpg", (48, 64)),
         ("photo-exif5.jpg", (48, 64)),
         ("photo-exif6.tif", (48, 64)),
+        // A second picture in a JPEG and the frames of an animation don't make a video of it
+        // (#398). The JPEG's first picture is stored 128 x 64 with orientation 6.
+        ("photo-p3-exif6-mpf.jpg", (64, 128)),
+        ("photo-anim.webp", (64, 48)),
+        ("photo-anim.png", (64, 48)),
     ] {
         let photo = inspect(&media(name)).unwrap();
         assert_eq!(photo.kind, MediaKind::Photo, "{name}");
