@@ -191,6 +191,7 @@ Screens: `TabletCaptions`, `TabletCaptions--transcribe-tab`, `CaptionsSetup`, `C
 - Options: highlight each word as it is spoken, remove filler words, put captions on a new top layer.
 - Captions are clips on a layer, linked to the source clip they came from.
 - Generate does not replace captions on a locked layer, translations included. Auto captions says "That layer is locked" and Generate is off. A run whose layer is locked while it transcribes changes nothing and says the same. Import .srt from Auto captions over captions on a locked layer says it too.
+- A run adds captions only to the clips that still play what it heard. A clip deleted or replaced meanwhile is left out and keeps the captions it has, and a part cut off meanwhile gets its own. With no clip left nothing changes and Auto captions says "Transcription failed. Try again."
 - Styles: Clean, Bold pop, Boxed, Karaoke, Minimal. Position Top, Middle, Bottom; size; max 2 lines per caption.
 - Editing: click a word to edit, split, merge with next, words to check (low confidence, underlined), search and replace.
 - Export and import `.srt`.

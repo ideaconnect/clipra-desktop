@@ -13,9 +13,9 @@ use clipra_ml::whisper::AUTO;
 use clipra_ml::{AiModel, CaptionTranslator, Marian, ModelCatalog, TranslateError, Whisper};
 use clipra_model::caption_sources::{ListenTo, heard};
 use clipra_model::{
-    AllOf, CaptionOptions, CaptionPosition, CaptionStyle, CreateCaptions, EditCaptionWord,
-    EditCommand, ImportCaptions, MergeCaptions, ReplaceInCaptions, SetCaptionLook, SetTranscripts,
-    ShowCaptionLanguage, SplitCaption, Srt, TranslateCaptions,
+    CaptionOptions, CaptionPosition, CaptionStyle, CaptionsIfTheyFit, EditCaptionWord, EditCommand,
+    ImportCaptions, MergeCaptions, ReplaceInCaptions, SetCaptionLook, ShowCaptionLanguage,
+    SplitCaption, Srt, Transcript, TranslateCaptions,
 };
 use serde_json::{Value, json};
 
@@ -33,7 +33,8 @@ pub fn tools() -> Vec<Tool> {
             title: "Auto captions",
             description: "Transcribes speech with Whisper on this machine and adds word-timed \
                 captions linked to the clips they were heard in (generating again replaces \
-                them). Needs a Whisper model (list_models, download_model). Runs as a job.",
+                them). A clip deleted or given other media while it runs is left out \
+                (left_out). Needs a Whisper model (list_models, download_model). Runs as a job.",
             effect: Effect::Edits,
             network: false,
             schema: schema(
@@ -352,36 +353,44 @@ fn auto_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             &stop,
         );
         match result {
-            Ok(transcripts) => {
-                let words: usize = transcripts.iter().map(|t| t.words.len()).sum();
-                let languages: Vec<String> =
-                    transcripts.iter().map(|t| t.language.clone()).collect();
-                let commands: Vec<Box<dyn EditCommand>> = vec![
-                    Box::new(SetTranscripts::new(transcripts, options)),
-                    Box::new(CreateCaptions::new(clip_ids.clone())),
-                ];
-                match apply_to(host.as_ref(), &project.id, Box::new(AllOf::new(commands))) {
-                    Ok(()) => {
-                        let captions = host
-                            .project()
-                            .ok()
-                            .flatten()
-                            .map_or(0, |p| p.original_captions().len());
-                        JobEnd::Done(json!({
-                            "captions": captions,
-                            "words": words,
-                            "clips": clip_ids,
-                            "languages": languages,
-                        }))
-                    }
-                    Err(why) => JobEnd::Failed(why),
-                }
-            }
+            Ok(transcripts) => add_captions(
+                host.as_ref(),
+                CaptionsIfTheyFit::new(project, clip_ids, transcripts, options),
+            ),
             Err(TranscribeError::Cancelled) => JobEnd::Cancelled,
             Err(e) => JobEnd::Failed(e.to_string()),
         }
     });
     Ok(call.wait_for(&job, wait_seconds(args)))
+}
+
+/// Puts what Auto captions heard into the project it started on, for the clips it still fits
+/// (#387), and answers with what came of it.
+pub(super) fn add_captions(host: &dyn Host, heard: CaptionsIfTheyFit) -> JobEnd {
+    if let Err(why) = apply_to(host, &heard.started.id, Box::new(heard.clone())) {
+        return JobEnd::Failed(why);
+    }
+    let Ok(Some(project)) = host.project() else {
+        return JobEnd::Failed("The project was closed as the captions were added.".into());
+    };
+    let fitting = heard.fitting(&project);
+    let fits = |id: &str| fitting.iter().any(|(_, heard_in)| heard_in == id);
+    let kept: Vec<&Transcript> = heard
+        .transcripts
+        .iter()
+        .filter(|t| fits(&t.clip_id))
+        .collect();
+    let mut answer = json!({
+        "captions": project.original_captions().len(),
+        "words": kept.iter().map(|t| t.words.len()).sum::<usize>(),
+        "clips": fitting.iter().map(|(clip_id, _)| clip_id).collect::<Vec<_>>(),
+        "languages": kept.iter().map(|t| &t.language).collect::<Vec<_>>(),
+    });
+    let left_out: Vec<&String> = heard.clip_ids.iter().filter(|id| !fits(id)).collect();
+    if !left_out.is_empty() {
+        answer["left_out"] = json!(left_out);
+    }
+    JobEnd::Done(answer)
 }
 
 fn translate_captions(call: &Call<'_>, args: &Args<'_>) -> Outcome {

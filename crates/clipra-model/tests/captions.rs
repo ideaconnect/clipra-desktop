@@ -629,3 +629,324 @@ fn running_again_over_a_translation_on_a_locked_layer_is_refused_and_changes_not
     assert_eq!(Reason::LayerLocked, error.reason);
     assert_eq!(locked, **history.project());
 }
+
+// #387: a run hears "a" (2 to 12 s of "old", a word a second) and "b" (0 to 5 s of "other"), and
+// its result only goes to the clips it still fits when it ends.
+
+const SEC: i64 = 1_000_000;
+
+/// A video clip that plays `from` to `to` seconds of `media`, starting at `at` seconds.
+fn video(id: &str, media: &str, from: i64, to: i64, at: i64) -> Clip {
+    Clip {
+        source: Some(MediaRef::new(media, from * SEC, to * SEC)),
+        ..Clip::new(id, ClipType::Video, at * SEC, (to - from) * SEC)
+    }
+}
+
+fn asset(id: &str) -> MediaAsset {
+    MediaAsset {
+        duration_us: 30 * SEC,
+        has_audio: true,
+        ..MediaAsset::new(id, format!("file:///{id}.mp4"), MediaKind::Video)
+    }
+}
+
+/// The words said from `from` to `to` seconds of `media`, one a second: "old2", "old3" and on.
+fn one_a_second(media: &str, from: i64, to: i64) -> Vec<String> {
+    (from..to).map(|s| format!("{media}{s}")).collect()
+}
+
+fn transcript(clip_id: &str, media: &str, from: i64, to: i64) -> Transcript {
+    let words = one_a_second(media, from, to)
+        .into_iter()
+        .zip(from..)
+        .map(|(text, s)| Word::new(text, s * SEC, s * SEC + SEC / 2))
+        .collect();
+    Transcript::new(clip_id, "en", words)
+}
+
+/// Ids "`prefix`0", "`prefix`1" and on: a prefix of its own for each command, so none collide.
+fn numbered(prefix: &'static str) -> impl Fn() -> String + Send + Sync + 'static {
+    let next = AtomicUsize::new(0);
+    move || format!("{prefix}{}", next.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The project as the run began: "a" from 0 to 10 s and "b" from 20 to 25 s.
+fn heard_project() -> Project {
+    Project {
+        media: vec![asset("old"), asset("other"), asset("new")],
+        layers: vec![Layer {
+            clips: vec![
+                Arc::new(video("a", "old", 2, 12, 0)),
+                Arc::new(video("b", "other", 0, 5, 20)),
+            ],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("p", "p")
+    }
+}
+
+/// `project` with captions on "a" from an earlier run.
+fn captioned(mut project: Project) -> Project {
+    project.transcripts.push(Arc::new(Transcript::new(
+        "a",
+        "en",
+        vec![w("Earlier.", 3.0, 3.5)],
+    )));
+    CreateCaptions::new(["a"])
+        .ids(numbered("earlier"))
+        .apply(&project)
+        .unwrap()
+}
+
+/// What the run hands back: it began on `started` and heard "a" and "b".
+fn run(started: &Project) -> CaptionsIfTheyFit {
+    CaptionsIfTheyFit::new(
+        Arc::new(started.clone()),
+        vec!["a".into(), "b".into()],
+        vec![
+            transcript("a", "old", 2, 12),
+            transcript("b", "other", 0, 5),
+        ],
+        CaptionOptions::default(),
+    )
+    .ids(numbered("run"))
+}
+
+/// The captions made from `clip_id`, in timeline order.
+fn captions_of<'a>(project: &'a Project, clip_id: &str) -> Vec<&'a Clip> {
+    let mut captions: Vec<&Clip> = project
+        .captions_made_from(&[clip_id.to_string()])
+        .iter()
+        .map(|id| project.find_clip(id).unwrap().1)
+        .collect();
+    captions.sort_by_key(|c| c.start_us);
+    captions
+}
+
+/// The words of `clip_id`'s transcript, and those of the captions made from it.
+fn says(project: &Project, clip_id: &str) -> (Vec<String>, Vec<String>) {
+    let transcript = project
+        .transcripts
+        .iter()
+        .filter(|t| t.clip_id == clip_id)
+        .flat_map(|t| t.words.iter().map(|w| w.text.clone()))
+        .collect();
+    let captions = captions_of(project, clip_id)
+        .iter()
+        .flat_map(|c| caption(c).words.iter().map(|w| w.text.clone()))
+        .collect();
+    (transcript, captions)
+}
+
+/// [`says`] of a clip that has `transcript` and captions of `shown`.
+fn both(transcript: &[String], shown: &[String]) -> (Vec<String>, Vec<String>) {
+    (transcript.to_vec(), shown.to_vec())
+}
+
+/// What each video clip says, in timeline order, with the seconds of its media it plays.
+fn spoken(project: &Project) -> Vec<(i64, i64, Vec<String>, Vec<String>)> {
+    let mut clips: Vec<&Clip> = project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .map(Arc::as_ref)
+        .filter(|c| c.r#type == ClipType::Video)
+        .collect();
+    clips.sort_by_key(|c| c.start_us);
+    clips
+        .iter()
+        .map(|c| {
+            let (transcript, captions) = says(project, &c.id);
+            let source = c.source.as_ref().unwrap();
+            (
+                source.in_point_us / SEC,
+                source.out_point_us / SEC,
+                transcript,
+                captions,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_run_leaves_out_a_clip_replaced_while_it_ran() {
+    let started = captioned(heard_project());
+    let mut history = EditHistory::new(started.clone());
+    let replaced = history.apply(ReplaceMedia::new("a", "new")).unwrap();
+    let done = history.apply(run(&started)).unwrap();
+    assert_eq!((vec![], vec!["Earlier.".to_string()]), says(&done, "a"));
+    assert_eq!(captions_of(&replaced, "a"), captions_of(&done, "a"));
+    let other = one_a_second("other", 0, 5);
+    assert_eq!(both(&other, &other), says(&done, "b"));
+    assert_eq!(replaced, history.undo());
+
+    // With the Replace undone before the run ends, the clip gets its words.
+    history.undo();
+    let done = history.apply(run(&started)).unwrap();
+    let old = one_a_second("old", 2, 12);
+    assert_eq!(both(&old, &old), says(&done, "a"));
+}
+
+#[test]
+fn a_run_leaves_no_transcript_of_a_deleted_clip() {
+    let started = heard_project();
+    let deleted = DeleteClip::new("a").apply(&started).unwrap();
+    let done = run(&started).apply(&deleted).unwrap();
+    assert!(done.transcripts.iter().all(|t| t.clip_id == "b"));
+    let other = one_a_second("other", 0, 5);
+    assert_eq!(both(&other, &other), says(&done, "b"));
+}
+
+#[test]
+fn a_clip_trimmed_moved_or_sped_up_while_the_run_went_on_keeps_its_words() {
+    let started = heard_project();
+    let twice = Speed {
+        rate: 2.0,
+        ..Speed::default()
+    };
+    let edits: [(Box<dyn EditCommand>, i64); 3] = [
+        (Box::new(TrimClip::new("a", Edge::Start, 2 * SEC)), 4),
+        (Box::new(MoveClip::new("a", 40 * SEC)), 2),
+        (Box::new(SetSpeed::new("a", twice)), 2),
+    ];
+    let heard = one_a_second("old", 2, 12);
+    for (edit, first_played) in edits {
+        let edited = edit.apply(&started).unwrap();
+        let done = run(&started).apply(&edited).unwrap();
+        let played = one_a_second("old", first_played, 12);
+        assert_eq!(both(&heard, &played), says(&done, "a"));
+    }
+}
+
+#[test]
+fn a_run_with_no_clip_left_is_refused_and_records_no_step() {
+    let started = heard_project();
+    let mut history = EditHistory::new(started.clone());
+    history.apply(ReplaceMedia::new("a", "new")).unwrap();
+    let before = history.apply(DeleteClip::new("b")).unwrap();
+    let mut command = run(&started);
+    command.options.highlight_words = !command.options.highlight_words;
+    let refused = history.apply(command).unwrap_err();
+    assert_eq!(Reason::ClipNotFound, refused.reason);
+    assert_eq!(before, *history.project());
+    // The two edits are all there is to undo.
+    history.undo();
+    history.undo();
+    assert!(!history.can_undo());
+}
+
+#[test]
+fn a_clip_cut_while_the_run_went_on_gets_the_words_of_every_part() {
+    let started = heard_project();
+    let cuts: [fn(&Project) -> Project; 4] = [
+        |p| {
+            let split = SplitClip::new("a", 4 * SEC).ids(numbered("cut"));
+            split.apply(p).unwrap()
+        },
+        |p| {
+            let range = 3 * SEC..=5 * SEC;
+            let cut = CutTimeRanges::new(vec![range]).ids(numbered("cut"));
+            cut.apply(p).unwrap()
+        },
+        |p| {
+            let freeze = FreezeFrame::new("a", 4 * SEC).ids(numbered("cut"));
+            freeze.apply(p).unwrap()
+        },
+        |p| {
+            let copied = CopiedClips::of(p, &["a".to_string()]).unwrap();
+            let paste = PasteClips::new(copied, 30 * SEC).ids(numbered("cut"));
+            paste.apply(p).unwrap()
+        },
+    ];
+    for cut in cuts {
+        let during = spoken(&run(&started).apply(&cut(&started)).unwrap());
+        let after = spoken(&cut(&run(&started).apply(&started).unwrap()));
+        assert_eq!(after, during);
+        // "a", the part cut off it or the copy, and "b"; a still plays no stretch of its media.
+        let captioned = during
+            .iter()
+            .filter(|(from, to, _, captions)| from < to && !captions.is_empty())
+            .count();
+        assert_eq!(3, captioned, "{during:?}");
+    }
+}
+
+#[test]
+fn a_run_gives_no_words_to_clips_it_did_not_hear() {
+    // "c" plays the same media as "a" and was there when the run began, but was not heard.
+    let started = heard_project().update_layer("L1", |mut l| {
+        l.clips.insert(1, Arc::new(video("c", "old", 4, 6, 12)));
+        l
+    });
+    let mut history = EditHistory::new(started.clone());
+    history
+        .apply(ExtractAudio::new("a").ids(numbered("sound")))
+        .unwrap();
+    // The whole file added again.
+    let again = asset("old").clip_at("again", 0);
+    history
+        .apply(AddClip::new(again, LayerTarget::NewOnTop("top".into())))
+        .unwrap();
+    let done = history.apply(run(&started)).unwrap();
+    for id in ["sound0", "again", "c"] {
+        assert!(done.find_clip(id).is_some(), "{id}");
+        assert_eq!((vec![], vec![]), says(&done, id), "{id}");
+    }
+    let old = one_a_second("old", 2, 12);
+    assert_eq!(both(&old, &old), says(&done, "a"));
+}
+
+#[test]
+fn a_part_split_off_gets_the_words_without_its_first_part() {
+    let started = heard_project();
+    let split = SplitClip::new("a", 4 * SEC)
+        .ids(numbered("cut"))
+        .apply(&started)
+        .unwrap();
+    let replaced = ReplaceMedia::new("a", "new").apply(&split).unwrap();
+    let done = run(&started).apply(&replaced).unwrap();
+    assert_eq!((vec![], vec![]), says(&done, "a"));
+    let (heard, played) = (one_a_second("old", 2, 12), one_a_second("old", 6, 12));
+    assert_eq!(both(&heard, &played), says(&done, "cut0"));
+}
+
+#[test]
+fn a_part_of_two_heard_clips_gets_its_words_once() {
+    // "twin" plays the same stretch as "a", and the run hears both.
+    let mut started = heard_project();
+    started.layers.push(Layer {
+        clips: vec![Arc::new(video("twin", "old", 2, 12, 0))],
+        ..Layer::new("L2")
+    });
+    let mut command = run(&started);
+    command.clip_ids.push("twin".into());
+    command.transcripts.push(transcript("twin", "old", 2, 12));
+    let split = SplitClip::new("a", 4 * SEC)
+        .ids(numbered("cut"))
+        .apply(&started)
+        .unwrap();
+    let done = command.apply(&split).unwrap();
+    let (heard, played) = (one_a_second("old", 2, 12), one_a_second("old", 6, 12));
+    assert_eq!(both(&heard, &played), says(&done, "cut0"));
+    let first_part = one_a_second("old", 2, 6);
+    assert_eq!(both(&heard, &first_part), says(&done, "a"));
+    assert_eq!(both(&heard, &heard), says(&done, "twin"));
+}
+
+#[test]
+fn a_locked_captions_layer_refuses_the_run_only_while_their_clip_still_fits() {
+    let started = captioned(heard_project());
+    let home = started.layers.last().unwrap().id.clone();
+    let locked = SetLayerLocked::new(home, true).apply(&started).unwrap();
+    let mut history = EditHistory::new(locked.clone());
+    let refused = history.apply(run(&started)).unwrap_err();
+    assert_eq!(Reason::LayerLocked, refused.reason);
+    assert_eq!(locked, **history.project());
+
+    history.apply(ReplaceMedia::new("a", "new")).unwrap();
+    let done = history.apply(run(&started)).unwrap();
+    assert_eq!(captions_of(&locked, "a"), captions_of(&done, "a"));
+    let other = one_a_second("other", 0, 5);
+    assert_eq!(both(&other, &other), says(&done, "b"));
+}
