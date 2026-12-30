@@ -104,10 +104,9 @@ impl TimelineCompositor {
     }
 
     /// As [`TimelineCompositor::new`], for the preview, which is drawn on the window's thread:
-    /// photos are decoded on a thread of their own, one at a time, from [`PHOTOS_AHEAD_US`]
-    /// before they show, so that decoding one doesn't hold the window up (#390). A photo due
-    /// while it is still being decoded is waited for, and one that wasn't started is decoded on
-    /// the spot.
+    /// photos are decoded on a thread of their own, one at a time, from two seconds before they
+    /// show, so that decoding one doesn't hold the window up (#390). A photo due while it is
+    /// still being decoded is waited for, and one that wasn't started is decoded on the spot.
     pub fn for_preview(max_image_side: u32) -> Self {
         Self {
             photos_ahead: true,
