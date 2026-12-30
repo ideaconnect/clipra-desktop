@@ -1,12 +1,15 @@
 //! An export of a small timeline: every frame, the sound, the right length.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clipra_engine::FrameImporter;
 use clipra_engine::TimelineCompositor;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
+use clipra_engine::player::{Compositor, FrameRequest};
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
+use clipra_engine::source::GpuFrameRef;
 use clipra_gpu::SharedDevice;
 use clipra_media::{
     Demuxer, HwDevice, MediaError, StreamKind, VideoCodecKind, VideoEncoder, VideoEncoderConfig,
@@ -325,6 +328,75 @@ fn a_failed_rename_leaves_no_partial_file() {
     );
     assert!(!dir.join("video.mp4.part").exists());
     assert!(out.is_dir());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// [`TimelineCompositor`] that panics at its 15th picture with the video's frame in hand, as a
+/// wgpu error that nothing handles does inside it.
+struct PanicsAtThe15th {
+    compositor: TimelineCompositor,
+    pictures: u32,
+}
+
+impl Compositor for PanicsAtThe15th {
+    fn draw(&mut self, request: &FrameRequest<'_>, frames: &mut [(&RenderClip, GpuFrameRef<'_>)]) {
+        self.pictures += 1;
+        // The frame holds its source's lock, which the panic poisons.
+        if self.pictures == 15 && !frames.is_empty() {
+            panic!("a panic in the drawing");
+        }
+        self.compositor.draw(request, frames);
+    }
+}
+
+/// A panic in the drawing unwinds out of [`export`] instead of ending the process: no file is
+/// left, and the next export on the same device works (#388).
+#[test]
+fn a_panic_in_the_drawing_leaves_no_file_and_the_next_export_works() {
+    let Some((gpu, hw, importer)) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(hw.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("panic");
+    let mut request = ExportRequest {
+        timeline: timeline(),
+        codec: VideoCodec::H264,
+        bitrate: 2_000_000,
+        fps: 30,
+        out: dir.join("first.mp4"),
+        extras: Default::default(),
+        project: None,
+        cover_us: 0,
+    };
+    let run = |request: &ExportRequest, compositor: &mut dyn Compositor| {
+        export(
+            &gpu,
+            hw.as_ref(),
+            &importer,
+            compositor,
+            request,
+            &ExportControl::default(),
+            &mut |_| {},
+        )
+    };
+
+    let mut panics = PanicsAtThe15th {
+        compositor: TimelineCompositor::new(1920),
+        pictures: 0,
+    };
+    let panic = catch_unwind(AssertUnwindSafe(|| run(&request, &mut panics)))
+        .expect_err("the 15th picture panics");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"a panic in the drawing")
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    request.out = dir.join("second.mp4");
+    let result = run(&request, &mut TimelineCompositor::new(1920)).unwrap();
+    assert_eq!(result.frames, 30);
     std::fs::remove_dir_all(&dir).ok();
 }
 

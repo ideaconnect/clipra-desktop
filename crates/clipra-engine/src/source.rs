@@ -427,14 +427,16 @@ impl Drop for VideoSource {
         self.commands.send(Command::Stop).ok();
         {
             let (lock, cv) = &*self.shared;
-            let mut s = lock.lock().unwrap();
+            // A panic with a frame in hand has poisoned the lock. A second one here, while the
+            // first unwinds, would end the process.
+            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             s.generation += 1;
             cv.notify_all();
         }
         if let Some(t) = self.thread.take() {
             t.join().ok();
         }
-        let mut s = self.shared.0.lock().unwrap();
+        let mut s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
         for f in s.frames.drain(..) {
             f.release_after(&self.gpu.queue);
         }

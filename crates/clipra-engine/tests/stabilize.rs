@@ -6,6 +6,7 @@
 
 mod shaky;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -236,6 +237,37 @@ fn the_analysis_is_kept_in_the_cache_and_can_be_stopped() {
     asset.uri = "file:///nowhere/gone.mp4".into();
     assert!(!stabilizer.prepare(&asset, &|| false));
     assert!(stabilizer.failed().contains("gone"));
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A panic in an analysis poisons its media's lock; the media can still be analysed afterwards
+/// (#388). On the CPU, so it needs no GPU.
+#[test]
+fn a_media_whose_analysis_panicked_can_be_analysed_again() {
+    let root = std::env::temp_dir().join(format!(
+        "clipra-stabilize-panic-{}",
+        clipra_engine::library::new_id()
+    ));
+    let cache = MediaCache::new(&root);
+    let stabilizer = Stabilizer::new(cache.clone(), None, None);
+    let clip = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/small-h264.mp4");
+    let asset = MediaAsset::new("small", file_uri(&clip), MediaKind::Video);
+
+    let asks = AtomicUsize::new(0);
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        stabilizer.prepare(&asset, &|| {
+            assert!(
+                asks.fetch_add(1, Ordering::Relaxed) < 2,
+                "asked a third time"
+            );
+            false
+        })
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(asks.load(Ordering::Relaxed), 3);
+
+    assert!(stabilizer.prepare(&asset, &|| false));
+    assert!(cache.stabilize("small").exists());
     std::fs::remove_dir_all(root).ok();
 }
 
