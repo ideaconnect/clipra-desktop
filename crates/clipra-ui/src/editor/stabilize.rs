@@ -15,6 +15,38 @@ use super::{EditorVm, label_of, with_editor};
 use crate::app::Ui;
 use crate::{EditorMessage, StabilizeAnalysis, StabilizeState};
 
+/// What the panel was last filled with. It is filled with every refresh, and Strength and Crop
+/// are written only when the project changed them (#379).
+#[derive(Default)]
+pub(super) struct Filled {
+    /// The clip, and its stabilization, that Strength shows.
+    strength: Option<(String, Option<Stabilization>)>,
+    /// The clip Crop was worked out for.
+    crop: Option<Clip>,
+}
+
+impl Filled {
+    /// The strength to show for `clip`; `None` when it was filled in already, so that writing
+    /// it again doesn't take back what is being set on the slider and not reported yet.
+    fn strength(&mut self, clip: &Clip) -> Option<i32> {
+        let now = Some((clip.id.clone(), clip.stabilize));
+        if self.strength == now {
+            return None;
+        }
+        self.strength = now;
+        Some(clip.stabilize.unwrap_or_default().strength)
+    }
+
+    /// Whether Crop has to be worked out for `clip`: it takes every frame of the clip.
+    fn crop(&mut self, clip: &Clip) -> bool {
+        let changed = self.crop.as_ref() != Some(clip);
+        if changed {
+            self.crop = Some(clip.clone());
+        }
+        changed
+    }
+}
+
 impl EditorVm {
     /// Stabilize on the toolbar: the panel for the selected video clip.
     pub(crate) fn open_stabilize(&mut self, ui: &Rc<Ui>) {
@@ -28,6 +60,7 @@ impl EditorVm {
             return;
         }
         self.stabilize_clip = Some(id);
+        self.stabilize_filled = Filled::default();
         self.refresh_stabilize(ui);
         ui.window.global::<StabilizeState>().set_shown(true);
     }
@@ -61,6 +94,8 @@ impl EditorVm {
         if self.edit(ui, SetStabilize::new(clip.id, stabilization)) && strength.is_some() {
             self.request_motion(ui, &asset);
         }
+        // A refused step goes back.
+        self.stabilize_filled.strength = None;
         self.refresh_stabilize(ui);
     }
 
@@ -97,26 +132,30 @@ impl EditorVm {
         self.refresh_stabilize(ui);
     }
 
-    /// Fills the panel: the switch, the strength and how far the analysis is.
+    /// Fills the panel: the switch, the strength and how far the analysis is; closes it once
+    /// its clip is gone. Called with every refresh of the editor.
     pub(crate) fn refresh_stabilize(&mut self, ui: &Rc<Ui>) {
-        let state = ui.window.global::<StabilizeState>();
         let Some((clip, asset)) = self.stabilize_target() else {
-            state.set_shown(false);
+            self.close_stabilize(ui);
             return;
         };
+        let state = ui.window.global::<StabilizeState>();
         state.set_clip(label_of(&clip, Some(&asset)).into());
         state.set_on(clip.stabilize.is_some());
-        let strength = clip
-            .stabilize
-            .map_or(Stabilization::default().strength, |s| s.strength);
-        state.set_strength(strength as f32);
+        if let Some(strength) = self.stabilize_filled.strength(&clip) {
+            state.set_strength(strength as f32);
+        }
         let stabilizer = &ui.ctx.stabilizer;
         let analysis = if clip.stabilize.is_none() {
             StabilizeAnalysis::Off
         } else if let Some(motion) = stabilizer.motion(&asset.id) {
-            let crop =
-                Stabilizing::stabilize(&motion.played_by(&clip), strength, motion.aspect).crop();
-            state.set_crop(crop);
+            if self.stabilize_filled.crop(&clip) {
+                let strength = clip.stabilize.unwrap_or_default().strength;
+                let crop =
+                    Stabilizing::stabilize(&motion.played_by(&clip), strength, motion.aspect)
+                        .crop();
+                state.set_crop(crop);
+            }
             StabilizeAnalysis::Ready
         } else if stabilizer.failed().contains(&asset.id) {
             StabilizeAnalysis::Failed
@@ -173,4 +212,63 @@ pub(super) fn bind(ui: &Rc<Ui>) {
     state.on_cancel(|| with_editor(|e, ui| e.cancel_stabilize(ui)));
     state.on_retry(|| with_editor(|e, ui| e.retry_stabilize(ui)));
     state.on_done(|| with_editor(|e, ui| e.close_stabilize(ui)));
+}
+
+#[cfg(test)]
+mod tests {
+    use clipra_model::MediaRef;
+
+    use super::*;
+
+    const SEC: i64 = 1_000_000;
+
+    fn steadied() -> Clip {
+        Clip {
+            source: Some(MediaRef::new("m", 0, 10 * SEC)),
+            stabilize: Some(Stabilization::default()),
+            ..Clip::new("c", ClipType::Video, 0, 10 * SEC)
+        }
+    }
+
+    #[test]
+    fn strength_is_filled_again_only_when_the_project_changed_it() {
+        let mut filled = Filled::default();
+        let mut clip = steadied();
+        assert_eq!(filled.strength(&clip), Some(50));
+        assert_eq!(filled.strength(&clip), None);
+        // Moved on the timeline: what is being set on the slider stays.
+        clip.start_us = SEC;
+        assert_eq!(filled.strength(&clip), None);
+        clip.stabilize = Some(Stabilization { strength: 70 });
+        assert_eq!(filled.strength(&clip), Some(70));
+        // Off shows the default, which is also news after on at that same strength (Ctrl+Z).
+        clip.stabilize = Some(Stabilization::default());
+        assert_eq!(filled.strength(&clip), Some(50));
+        clip.stabilize = None;
+        assert_eq!(filled.strength(&clip), Some(50));
+        let another = Clip {
+            id: "d".into(),
+            ..clip
+        };
+        assert_eq!(filled.strength(&another), Some(50));
+    }
+
+    #[test]
+    fn crop_is_worked_out_again_only_when_the_clip_changed() {
+        let mut filled = Filled::default();
+        let mut clip = steadied();
+        assert!(filled.crop(&clip));
+        assert!(!filled.crop(&clip));
+        clip.source = Some(MediaRef::new("m", 2 * SEC, 10 * SEC));
+        clip.duration_us = 8 * SEC;
+        assert!(filled.crop(&clip), "a trim");
+        clip.stabilize = Some(Stabilization { strength: 70 });
+        assert!(filled.crop(&clip), "another strength");
+        assert!(!filled.crop(&clip));
+        let another = Clip {
+            id: "d".into(),
+            ..clip
+        };
+        assert!(filled.crop(&another), "another clip");
+    }
 }
