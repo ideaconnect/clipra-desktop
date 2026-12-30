@@ -813,9 +813,12 @@ fn a_clip_trimmed_moved_or_sped_up_while_the_run_went_on_keeps_its_words() {
     let heard = one_a_second("old", 2, 12);
     for (edit, first_played) in edits {
         let edited = edit.apply(&started).unwrap();
-        let done = run(&started).apply(&edited).unwrap();
+        let mut command = run(&started);
+        command.options.highlight_words = !command.options.highlight_words;
+        let done = command.apply(&edited).unwrap();
         let played = one_a_second("old", first_played, 12);
         assert_eq!(both(&heard, &played), says(&done, "a"));
+        assert_eq!(command.options, done.caption_options);
     }
 }
 
@@ -888,8 +891,15 @@ fn a_run_gives_no_words_to_clips_it_did_not_hear() {
     history
         .apply(AddClip::new(again, LayerTarget::NewOnTop("top".into())))
         .unwrap();
+    // The same media from before "a"'s stretch into it, and from inside it to past its end.
+    for (id, from, to) in [("early", 1, 6), ("late", 6, 13)] {
+        let clip = video(id, "old", from, to, 0);
+        history
+            .apply(AddClip::new(clip, LayerTarget::NewOnTop(id.into())))
+            .unwrap();
+    }
     let done = history.apply(run(&started)).unwrap();
-    for id in ["sound0", "again", "c"] {
+    for id in ["sound0", "again", "c", "early", "late"] {
         assert!(done.find_clip(id).is_some(), "{id}");
         assert_eq!((vec![], vec![]), says(&done, id), "{id}");
     }

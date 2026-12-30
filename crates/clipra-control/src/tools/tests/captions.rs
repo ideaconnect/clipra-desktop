@@ -553,6 +553,29 @@ fn auto_captions_leaves_out_a_clip_that_got_other_media_while_it_ran() {
 }
 
 #[test]
+fn auto_captions_leaves_out_a_replaced_clip_whose_split_off_part_is_kept() {
+    let agent = Agent::new("auto-captions-left-out-part-kept");
+    let (first, second, heard) = heard_in_two_clips(&agent);
+    let split = agent.ok("split_clip", json!({"clip_id": first, "at_us": 500_000}));
+    let part = split["added_clips"][0].as_str().unwrap().to_string();
+    let other = json!({"clip_id": first, "path": golden("quadrants.mp4")});
+    agent.ok("replace_media", other);
+    let JobEnd::Done(answer) = add_captions(agent.host.as_ref(), heard) else {
+        panic!("the split-off part still plays what was heard");
+    };
+    assert_eq!(
+        answer,
+        json!({
+            "captions": 2,
+            "words": 5,
+            "clips": [part, second],
+            "languages": ["en", "pl"],
+            "left_out": [first],
+        })
+    );
+}
+
+#[test]
 fn auto_captions_answers_without_left_out_when_every_clip_still_fits() {
     let agent = Agent::new("auto-captions-all-kept");
     let (first, second, heard) = heard_in_two_clips(&agent);
