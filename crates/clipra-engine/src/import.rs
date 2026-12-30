@@ -7,12 +7,17 @@ use std::path::Path;
 use clipra_media::{Demuxer, MediaError, StreamKind, fingerprint, photo_size};
 use clipra_model::{MediaAsset, MediaKind};
 
-/// Container formats that hold a still picture.
+/// Container formats that hold a still picture, or that Clipra shows as one: an animation (GIF,
+/// WebP, PNG) as its first frame, and a JPEG with a second picture behind it (`jpeg_mpf`, new in
+/// FFmpeg 9.1) as its first picture.
 const PHOTO_FORMATS: &[&str] = &[
     "image2",
     "png_pipe",
+    "apng",
     "jpeg_pipe",
+    "jpeg_mpf",
     "webp_pipe",
+    "webp_anim",
     "bmp_pipe",
     "tiff_pipe",
     "gif",
