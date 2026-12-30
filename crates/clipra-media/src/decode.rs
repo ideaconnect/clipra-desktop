@@ -258,6 +258,10 @@ pub struct VideoDecoder {
     late: Option<i64>,
     /// The file's name, for the log.
     file: String,
+    /// Whether the stream has started since opening or a flush: a key packet was sent, or one of
+    /// H.264 whose picture needs no earlier ones. Until then the H.264 packets whose pictures do
+    /// are left out ([`Self::send`]).
+    started: bool,
     /// The damaged packets passed over since opening or a flush...
     refused: u32,
     /// ...whether one was logged...
@@ -290,9 +294,9 @@ impl Drop for Context {
 
 /// What the default decoder of a codec (dav1d for AV1) needs to take over from one on the GPU:
 ///
-/// - Where the GPU can't start, after opening or a flush (#415): at a picture of H.264 that needs
-///   earlier ones, or because it refuses a packet before the first frame is out. After that frame
-///   a refusal is a failure of the GPU, and ends the decoder.
+/// - Where the GPU can't start, after opening or a flush (#415): at a key packet of H.264 whose
+///   picture needs earlier ones, or because it refuses a packet before the first frame is out.
+///   After that frame a refusal is a failure of the GPU, and ends the decoder.
 /// - From FFmpeg's `av1`, which decodes only on the GPU, also where its hwaccel refuses the stream
 ///   (a profile the GPU doesn't decode) when it sees the first frame, or a later key frame that
 ///   changes the profile (#73).
@@ -303,16 +307,14 @@ struct Fallback {
     gpu_only: bool,
     /// The stream's parameters, to open it with.
     params: *mut sys::AVCodecParameters,
-    /// The packets sent (`None`: the end of the stream) since the first key packet, or with
-    /// `gpu_only` since the last one, kept until the GPU puts out a frame of them: what the
-    /// software decoder decodes again.
+    /// The packets sent (`None`: the end of the stream) since the stream started
+    /// ([`VideoDecoder::started`]), or with `gpu_only` since the last key packet, kept until the
+    /// GPU puts out a frame of them: what the software decoder decodes again.
     sent: Vec<Option<Packet>>,
     /// Whether packets are kept: from the start or a flush, and with `gpu_only` from each key
     /// packet, until a frame of them comes out.
     keeping: bool,
-    /// Whether a key packet was sent since the start or a flush...
-    has_key: bool,
-    /// ...and whether a frame came out.
+    /// Whether a frame came out since the start or a flush.
     has_frame: bool,
     /// The time of the last key packet (the stream's time base), when known.
     key_pts: Option<i64>,
@@ -339,7 +341,6 @@ impl Fallback {
             params,
             sent: Vec::new(),
             keeping: true,
-            has_key: false,
             has_frame: false,
             key_pts: None,
             shown: None,
@@ -351,22 +352,22 @@ impl Fallback {
     }
 
     /// Keeps `packet`, about to be sent, while the GPU hasn't put out a frame since the last key
-    /// packet, or without `gpu_only` since the start or a flush.
-    fn keep(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
+    /// packet, or without `gpu_only` since the start or a flush. `started` says whether the stream
+    /// had started before this packet ([`VideoDecoder::started`]).
+    fn keep(&mut self, packet: Option<&Packet>, started: bool) -> Result<(), MediaError> {
         let key = packet.filter(|p| p.is_key());
         // Without `gpu_only` a frame can still be on its way when the next key packet comes, so
-        // those from the first one on are kept. Before that one nothing shows, in software either,
-        // and it can be long in coming: only the packet that the GPU may refuse now is kept.
+        // those from the start on are kept. The start can be long in coming: before it only the
+        // packet that the GPU may refuse now is kept.
         let anew = if self.gpu_only {
             key.is_some()
         } else {
-            !self.has_key
+            !started
         };
         if anew {
             self.sent.clear();
         }
         if let Some(p) = key {
-            self.has_key = true;
             self.keeping |= self.gpu_only;
             self.key_pts = (p.pts() != sys::AV_NOPTS_VALUE).then_some(p.pts());
         }
@@ -374,25 +375,6 @@ impl Fallback {
             self.sent.push(packet.map(Packet::share).transpose()?);
         }
         Ok(())
-    }
-
-    /// Whether `packet`, about to be kept, is H.264 that the GPU can't start with: the first key
-    /// packet since the start or a flush, with a picture that needs earlier ones, as most have in a
-    /// file with intra refresh. The GPU refuses it or, worse, decodes it from nothing, and all that
-    /// refer to it are black (#415). With a frame out before it, the GPU had started already.
-    fn cant_start_with(&self, packet: &Packet) -> bool {
-        if !packet.is_key() || self.has_key || self.has_frame {
-            return false;
-        }
-        // SAFETY: the parameters and the packet are valid, and their data as long as they say.
-        unsafe {
-            let (params, packet) = (&*self.params, &*packet.ptr);
-            params.codec_id == sys::AVCodecID::AV_CODEC_ID_H264
-                && h264::needs_earlier(
-                    bytes(packet.data, packet.size),
-                    h264::length_bytes(bytes(params.extradata, params.extradata_size)),
-                )
-        }
     }
 
     /// The GPU put out a frame that shows at `pts` and whose packet said `own`: it decodes the
@@ -421,7 +403,6 @@ impl Fallback {
     fn restart(&mut self) {
         self.sent.clear();
         self.keeping = true;
-        self.has_key = false;
         self.has_frame = false;
         self.key_pts = None;
         self.shown = None;
@@ -587,6 +568,7 @@ impl VideoDecoder {
                 ),
                 late: None,
                 file: crate::demux::cstr((*demuxer.ctx).url),
+                started: false,
                 refused: 0,
                 logged: false,
                 gave_picture: false,
@@ -610,7 +592,33 @@ impl VideoDecoder {
     }
 
     /// Sends a packet, or `None` to drain the decoder at the end of the stream.
+    ///
+    /// Before the stream has started, an H.264 packet whose picture needs earlier ones is left
+    /// out, unless it is a key packet: those pictures are not there, as in a file that starts
+    /// inside a group of pictures, and a decoder makes them up or refuses the packet (#426). A
+    /// key packet that needs them has the software decoder take over from one on the GPU (#415).
     pub fn send(&mut self, packet: Option<&Packet>) -> Result<(), MediaError> {
+        let started = self.started;
+        let mut cant_start = false;
+        if let Some(packet) = packet
+            && !started
+        {
+            let needs_earlier = self.needs_earlier(packet);
+            cant_start = needs_earlier == Some(true);
+            if cant_start && !packet.is_key() {
+                // Left out. The next picture starts where this one ends.
+                // SAFETY: ptr is a valid packet for the packet's life.
+                let (dts, duration) = unsafe { ((*packet.ptr).dts, (*packet.ptr).duration) };
+                let from = if dts == sys::AV_NOPTS_VALUE {
+                    self.next_pts
+                } else {
+                    Some(dts)
+                };
+                self.next_pts = from.map(|from| from + duration);
+                return Ok(());
+            }
+            self.started = packet.is_key() || needs_earlier == Some(false);
+        }
         // Should the first picture from here have no time, as the last one of an AVI, it shows
         // when its packet is decoded (#323).
         if self.next_pts.is_none()
@@ -621,8 +629,7 @@ impl VideoDecoder {
             self.next_pts = (dts != sys::AV_NOPTS_VALUE).then_some(dts);
         }
         if let Some(fallback) = &mut self.fallback {
-            let cant_start = packet.is_some_and(|packet| fallback.cant_start_with(packet));
-            fallback.keep(packet)?;
+            fallback.keep(packet, started)?;
             if cant_start {
                 let file = &self.file;
                 log::info!("{file}: decoding in software, the picture here needs earlier ones");
@@ -636,6 +643,22 @@ impl VideoDecoder {
             return Ok(());
         }
         self.send_now(packet)
+    }
+
+    /// Whether the first picture of `packet` needs earlier ones ([`h264::needs_earlier`]);
+    /// `None` when that can't be said, as of every codec but H.264.
+    fn needs_earlier(&self, packet: &Packet) -> Option<bool> {
+        if self.codec != sys::AVCodecID::AV_CODEC_ID_H264 {
+            return None;
+        }
+        // SAFETY: the context is open and the packet valid, and their data as long as they say.
+        unsafe {
+            let (ctx, packet) = (&*self.ctx.0, &*packet.ptr);
+            h264::needs_earlier(
+                bytes(packet.data, packet.size),
+                h264::length_bytes(bytes(ctx.extradata, ctx.extradata_size)),
+            )
+        }
     }
 
     /// Hands `packet` to FFmpeg.
@@ -900,6 +923,7 @@ impl VideoDecoder {
         self.skip_through = None;
         self.next_pts = None;
         self.late = None;
+        self.started = false;
         self.refused = 0;
         self.until_key = false;
         self.owed = 0;
@@ -1492,6 +1516,8 @@ mod tests {
             (REFRESH, &[0, 2, 4, 8, 16, 32, 63, 64, 125, 128][..]),
             (NUMBERS, &[0, 1, 30, 60, 61, 120]),
             ("field-pictures.mp4", &[0, 26]),
+            // Only H.264 is looked at.
+            ("small-hevc10.mp4", &[0]),
         ] {
             for &from in starts {
                 let (mut decoder, packets) = on_the_gpu(file);
@@ -1534,6 +1560,102 @@ mod tests {
             (0..180).collect::<Vec<i64>>()
         );
         assert!(!stays(&decoder));
+    }
+
+    /// The decoder of [`on_the_gpu`] when `gpu`, else one in software, and the file's packets.
+    fn gpu_or_software(file: &str, gpu: bool) -> (VideoDecoder, Vec<Packet>) {
+        if gpu {
+            return on_the_gpu(file);
+        }
+        let (mut decoder, packets) = as_on_the_gpu(file);
+        decoder.as_on_gpu = false;
+        (decoder, packets)
+    }
+
+    /// #426: a decoder gets nothing before the first H.264 picture it can start with, on the GPU
+    /// as in software, and none of what is left out counts as refused. A flush is a new start.
+    #[test]
+    fn h264_is_given_nothing_before_a_picture_it_can_start_with() {
+        for (file, from, start) in [(NUMBERS, 30, 60), (NUMBERS, 59, 60), (REFRESH, 9, 16)] {
+            for gpu in [true, false] {
+                let (mut decoder, packets) = gpu_or_software(file, gpu);
+                let expected = in_software(file, &packets[start..]);
+                for flushed in [false, true] {
+                    let what = format!("{file} from {from}, GPU {gpu}, flushed {flushed}");
+                    for packet in &packets[from..start] {
+                        let came = numbers_of(&mut decoder, std::slice::from_ref(packet));
+                        assert!(came.is_empty(), "{what}: {came:?}");
+                        assert_eq!(decoder.owed, 0, "{what}: FFmpeg was given a packet");
+                    }
+                    assert!(
+                        pictures(&mut decoder, &packets[start..]) == expected,
+                        "{what}"
+                    );
+                    assert_eq!(decoder.refused, 0, "{what}");
+                    let on = (decoder.as_on_gpu, decoder.fallback.is_some());
+                    assert_eq!(on, (gpu, gpu), "{what}");
+                    decoder.flush();
+                }
+            }
+        }
+    }
+
+    /// #426: a packet without a slice is no start, as one of zeros, where a part of a file was
+    /// never written.
+    #[test]
+    fn a_packet_without_a_slice_starts_nothing() {
+        let (mut decoder, mut packets) = on_the_gpu(NUMBERS);
+        bytes(&mut packets[30]).fill(0);
+        numbers_of(&mut decoder, &packets[30..31]);
+        let owed = decoder.owed;
+        for n in 31..60 {
+            numbers_of(&mut decoder, &packets[n..=n]);
+            assert_eq!(decoder.owed, owed, "packet {n} was given to FFmpeg");
+        }
+        let expected = in_software(NUMBERS, &packets[60..]);
+        assert!(pictures(&mut decoder, &packets[60..]) == expected);
+        assert!(stays(&decoder));
+    }
+
+    /// #426: the pictures after those left out keep their places, also where only packets that
+    /// are left out have times, as in a broadcast whose packets mostly have none.
+    #[test]
+    fn pictures_after_those_left_out_keep_their_places() {
+        // The last packet with times, and how much too early the first one is decoded.
+        for (timed, early) in [(9, 0), (13, HOURS)] {
+            for gpu in [true, false] {
+                let (mut decoder, mut packets) = gpu_or_software(REFRESH, gpu);
+                for packet in &mut packets[timed + 1..] {
+                    // SAFETY: the packet just read.
+                    unsafe {
+                        (*packet.ptr).pts = sys::AV_NOPTS_VALUE;
+                        (*packet.ptr).dts = sys::AV_NOPTS_VALUE;
+                    }
+                }
+                // SAFETY: the packet just read.
+                unsafe { (*packets[9].ptr).dts -= early };
+                assert_eq!(
+                    numbers(&mut decoder, &packets[9..]),
+                    (16..180).collect::<Vec<i64>>(),
+                    "times up to packet {timed}, GPU {gpu}"
+                );
+            }
+        }
+    }
+
+    /// #426: an I picture that isn't marked as a key packet starts the stream too, and what is
+    /// sent from it on is kept for the software decoder, as from a key packet.
+    #[test]
+    fn packets_are_kept_from_an_i_picture_that_is_no_key_packet() {
+        let (mut decoder, mut packets) = on_the_gpu(NUMBERS);
+        // SAFETY: the packet just read.
+        unsafe { (*packets[60].ptr).flags &= !(sys::AV_PKT_FLAG_KEY as i32) };
+        let (came, answer) = refused_at_the_last(&mut decoder, &packets[30..=62]);
+        assert!(came.is_empty(), "{came:?}");
+        answer.unwrap();
+        assert!(!stays(&decoder));
+        let got = numbers(&mut decoder, &packets[63..]);
+        assert_eq!(got, (60..180).collect::<Vec<i64>>());
     }
 
     /// The error of a GPU that refuses a packet, as VA-API gives it.
@@ -1599,22 +1721,19 @@ mod tests {
         assert_eq!(got, (0..180).collect::<Vec<i64>>());
     }
 
-    /// Before the first key packet there is nothing to show, up to a file's end if it has none:
-    /// only the packet the GPU may refuse is kept, not all of the file.
+    /// Before the start there is nothing to show, up to a file's end where there is none: H.264
+    /// whose pictures need earlier ones is not kept, and of another codec only the packet that the
+    /// GPU may refuse now, not all of the file.
     #[test]
-    fn what_comes_before_the_first_key_packet_is_not_kept() {
-        let (mut decoder, packets) = on_the_gpu(REFRESH);
-        for packet in &packets[33..62] {
-            numbers_of(&mut decoder, std::slice::from_ref(packet));
-            let kept = decoder.fallback.as_ref().unwrap().sent.len();
-            assert_eq!(kept, 1);
+    fn what_comes_before_the_start_is_not_kept() {
+        for (file, before, kept) in [(REFRESH, 33..62, 0), ("small-hevc10.mp4", 1..30, 1)] {
+            let (mut decoder, packets) = on_the_gpu(file);
+            for n in before {
+                numbers_of(&mut decoder, &packets[n..=n]);
+                let fallback = decoder.fallback.as_ref().unwrap();
+                assert_eq!(fallback.sent.len(), kept, "{file}, packet {n}");
+            }
         }
-        // Refused there, the GPU is not asked again, and the pictures come once there are any.
-        decoder.failed(refusal()).unwrap();
-        assert!(!stays(&decoder));
-        let got = numbers(&mut decoder, &packets[62..]);
-        let all = in_software(REFRESH, &packets[62..]);
-        assert_eq!(got, all.iter().map(|p| p.0).collect::<Vec<i64>>());
     }
 
     /// Once a picture is out nothing is kept, also when it shows before the last key packet's, which
