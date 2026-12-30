@@ -756,30 +756,19 @@ fn upright(turn: i32) -> Mat4 {
 /// PNG are read with the `image` crate; the other types the import dialog offers (WebP, BMP,
 /// TIFF, GIF, AVIF, HEIC and HEIF) with FFmpeg ([`clipra_media::read_photo`]: a HEIC grid
 /// whole and turned by its `irot`, a single picture turned and mirrored by its decoded frame's
-/// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept. The colours are sRGB's
-/// (#383): a JPEG or PNG with an ICC profile is converted by it here, and `read_photo`'s
-/// pictures are converted already. A picture is made smaller by [`smaller`].
+/// orientation, where FFmpeg puts a WebP's or TIFF's EXIF), alpha kept. FFmpeg also reads
+/// whatever `image` can't: a photo of another type than its name says, and a damaged or unusual
+/// JPEG or PNG, since import goes by FFmpeg (#411). The colours are sRGB's (#383): a JPEG or PNG
+/// with an ICC profile is converted by it here, and `read_photo`'s pictures are converted
+/// already. A picture is made smaller by [`smaller`].
 pub(crate) fn decode_photo(
     path: &Path,
     max_side: u32,
     limit: u32,
 ) -> Result<image::RgbaImage, MediaError> {
-    use image::ImageDecoder;
-
-    let decoded = image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder();
-    let (mut picture, orientation, profile) = match decoded {
-        Ok(mut decoder) => {
-            let orientation = decoder
-                .orientation()
-                .unwrap_or(image::metadata::Orientation::NoTransforms);
-            // A profile that can't be read leaves the pixels as they are.
-            let profile = decoder.icc_profile().ok().flatten();
-            let picture = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
-            (picture, orientation, profile)
-        }
-        Err(image::ImageError::Unsupported(_)) => {
+    let (mut picture, orientation, profile) = match read_jpeg_or_png(path) {
+        Ok(photo) => photo,
+        Err(_) => {
             let photo = clipra_media::read_photo(&mut Demuxer::open(path)?)?;
             let picture = image::RgbaImage::from_raw(photo.width, photo.height, photo.pixels)
                 .ok_or_else(|| MediaError::Unsupported("a photo of the wrong size".into()))?;
@@ -789,7 +778,6 @@ pub(crate) fn decode_photo(
                 None,
             )
         }
-        Err(e) => return Err(image_error(e)),
     };
     let (width, height) = (picture.width(), picture.height());
     let longest = width.max(height);
@@ -807,6 +795,29 @@ pub(crate) fn decode_photo(
         clipra_media::icc_to_srgb(&mut picture, &profile);
     }
     Ok(picture)
+}
+
+/// The JPEG or PNG at `path` as the `image` crate reads it: its pixels as stored, its EXIF
+/// orientation and its ICC profile.
+fn read_jpeg_or_png(
+    path: &Path,
+) -> image::ImageResult<(
+    image::DynamicImage,
+    image::metadata::Orientation,
+    Option<Vec<u8>>,
+)> {
+    use image::ImageDecoder;
+
+    let mut decoder = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    // A profile that can't be read leaves the pixels as they are.
+    let profile = decoder.icc_profile().ok().flatten();
+    let picture = image::DynamicImage::from_decoder(decoder)?;
+    Ok((picture, orientation, profile))
 }
 
 /// `picture` made smaller by the whole number `sample`: each pixel is the mean of `sample` x
@@ -855,13 +866,6 @@ fn means<const C: usize>(pixels: &[u8], width: u32, sample: u32, w: u32, h: u32)
         }
     }
     small
-}
-
-fn image_error(e: image::ImageError) -> MediaError {
-    match e {
-        image::ImageError::IoError(e) => MediaError::Io(e),
-        e => MediaError::Unsupported(e.to_string()),
-    }
 }
 
 /// An 8-bit RGBA texture to upload a picture into (as an uploaded Android bitmap).
@@ -1023,6 +1027,79 @@ mod tests {
         let decoded = decode_photo(&path, max_side, 16384);
         std::fs::remove_file(&path).unwrap();
         decoded.unwrap()
+    }
+
+    /// `bytes` in a file whose name ends in `extension`, imported and read as drawing reads it:
+    /// a photo, drawn at the size it was imported at. `what` names it when it isn't.
+    fn drawn_from(bytes: &[u8], extension: &str, what: &str) -> image::RgbaImage {
+        let name = format!("clipra-photo-{}.{extension}", crate::library::new_id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let asset = crate::import::inspect(&path);
+        let decoded = decode_photo(&path, 4096, 16384);
+        std::fs::remove_file(&path).unwrap();
+        let asset = asset.unwrap_or_else(|e| panic!("{what} import: {e}"));
+        let drawn = decoded.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(asset.kind, clipra_model::MediaKind::Photo, "{what}");
+        assert_eq!(
+            (asset.width, asset.height),
+            (drawn.width() as i32, drawn.height() as i32),
+            "{what}"
+        );
+        drawn
+    }
+
+    /// #411: a file whose name says another type than its content is drawn as the content.
+    #[test]
+    fn a_photo_is_drawn_whatever_its_name_says() {
+        for (name, extension) in [
+            ("photo.heic", "jpg"),
+            ("photo.heic", "png"),
+            ("photo-rot.heic", "jpg"),
+            ("photo-grid.heic", "jpg"),
+            ("photo-p3.heic", "png"),
+            ("photo.avif", "jpg"),
+            ("photo-exif6.jpg", "png"),
+            ("photo.png", "heic"),
+        ] {
+            let what = format!("{name} as .{extension}");
+            let bytes = std::fs::read(media(name)).unwrap();
+            let drawn = drawn_from(&bytes, extension, &what);
+            let under_its_own_name = decode_photo(&media(name), 4096, 16384).unwrap();
+            assert!(drawn == under_its_own_name, "{what}");
+        }
+    }
+
+    /// #411: a PNG that `image` refuses and FFmpeg reads is drawn, and turned and converted to
+    /// sRGB once.
+    #[test]
+    fn a_damaged_png_photo_is_drawn() {
+        let whole = std::fs::read(media("photo.png")).unwrap();
+        let mut bad_checksum = whole.clone();
+        // The first byte of IHDR's checksum.
+        bad_checksum[29] ^= 0xff;
+        // The last 12 bytes are IEND.
+        let without_end = &whole[..whole.len() - 12];
+        let want = decode_photo(&media("photo.png"), 4096, 16384).unwrap();
+        for (bytes, what) in [(&bad_checksum[..], "checksum"), (without_end, "no IEND")] {
+            assert!(drawn_from(bytes, "png", what) == want, "{what}");
+        }
+
+        // The same with a colour profile and an EXIF orientation, which `image` reads before it
+        // fails at the end of the file.
+        let mut turned = std::fs::read(media("photo-p3-mac.png")).unwrap();
+        turned.truncate(turned.len() - 12);
+        // An eXIf chunk of orientation 6 (a quarter clockwise), after IHDR.
+        let exif = b"\0\0\0\x1aeXIfII*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0\xb7\x48\x11\x29";
+        turned.splice(33..33, *exif);
+        let drawn = drawn_from(&turned, "png", "turned");
+        let upright = decode_photo(&media("photo-p3-mac.png"), 4096, 16384).unwrap();
+        let want = image::imageops::rotate90(&upright);
+        assert_eq!(drawn.dimensions(), want.dimensions());
+        for (x, y, pixel) in drawn.enumerate_pixels() {
+            let want = want.get_pixel(x, y);
+            assert!(near(pixel, want, 2), "{x}, {y}: {pixel:?}, not {want:?}");
+        }
     }
 
     /// #382: a photo with see-through pixels that is made smaller takes no colour from them, so
