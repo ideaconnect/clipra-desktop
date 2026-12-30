@@ -1176,12 +1176,15 @@ mod tests {
         }
     }
 
-    /// `image`, which draws a PNG, doesn't pass its primaries number on, so a still doesn't go
-    /// by it either (#383): the two show it alike.
+    /// A PNG that names its colours by number alone keeps its pixels, drawn and in stills:
+    /// `image`, which reads it for both, doesn't pass the number on. A still read by
+    /// `read_photo` would be converted by it (#399).
     #[test]
-    fn a_png_photo_that_names_its_colours_by_number_is_drawn_and_shown_alike() {
-        let [(_, drawn), (_, still)] = both_readers("photo-p3-cicp.png");
-        assert!(drawn == still);
+    fn a_png_photo_with_only_the_number_of_its_colours_keeps_its_pixels() {
+        for (reader, picture) in both_readers("photo-p3-cicp.png") {
+            // The second patch, as stored.
+            assert_eq!(picture.get_pixel(48, 16).0, [234, 51, 35, 255], "{reader}");
+        }
     }
 
     /// A photo is drawn at the size it was imported at, so the panels that lay a clip out by

@@ -23,19 +23,17 @@ const MAX_CANVAS_PIXELS: i64 = 16_384 * 16_384;
 /// demuxer just opened reads from the start).
 ///
 /// The colours are sRGB's (#383): converted when the file has an ICC profile that says other
-/// ones, or, in a HEIC or AVIF without a profile, the number of other primaries.
+/// ones, or, without a profile, the number of other primaries.
 pub fn read_photo(demuxer: &mut Demuxer) -> Result<RgbaImage, MediaError> {
     if let Some(grid) = demuxer.tile_grid() {
         let picture = grid_picture(demuxer, &grid)?;
         return Ok(Upright::turned(grid.rotation).apply(picture));
     }
     let (stream, rotation) = main_picture(demuxer)?;
-    // HEIF, HEIC and AVIF come through the MP4 demuxer.
-    let heif = demuxer.format_name().split(',').any(|f| f == "mp4");
     let mut picture = None;
     first_frames(demuxer, &[stream], |_, frame| {
         let mut rgba = to_rgba_as_tagged(&frame)?;
-        if let Some(colours) = Colours::of(&frame, None, heif) {
+        if let Some(colours) = Colours::of(&frame, None) {
             colours.convert(&mut rgba.pixels);
         }
         picture = Some((rgba, upright_of(&frame, rotation)));
@@ -136,10 +134,9 @@ enum Colours {
 
 impl Colours {
     /// What `frame` says: `grid_profile` (a tile grid's own) before the frame's ICC profile,
-    /// and without either the number of its primaries, when `by_number`. That is for HEIF and
-    /// AVIF only: `image`, which draws JPEG and PNG, doesn't pass a PNG's number on. `None` for
-    /// PQ and HLG, which stay as they are.
-    fn of(frame: &Frame, grid_profile: Option<&[u8]>, by_number: bool) -> Option<Self> {
+    /// and without either the number of its primaries. `None` for PQ and HLG, which stay as
+    /// they are.
+    fn of(frame: &Frame, grid_profile: Option<&[u8]>) -> Option<Self> {
         if frame.color().is_hdr() {
             return None;
         }
@@ -155,10 +152,9 @@ impl Colours {
         });
         match profile {
             Some(profile) => Some(Self::Profile(profile)),
-            None if by_number => u8::try_from(frame.color().primaries)
+            None => u8::try_from(frame.color().primaries)
                 .ok()
                 .map(Self::Primaries),
-            None => None,
         }
     }
 
@@ -240,7 +236,7 @@ fn grid_picture(demuxer: &mut Demuxer, grid: &TileGrid) -> Result<RgbaImage, Med
     // The grid's own profile, else what the first tile decoded says.
     let mut colours = None;
     first_frames(demuxer, &streams, |stream, frame| {
-        colours.get_or_insert_with(|| Colours::of(&frame, grid.profile.as_deref(), true));
+        colours.get_or_insert_with(|| Colours::of(&frame, grid.profile.as_deref()));
         let tile = to_rgba_as_tagged(&frame)?;
         for at in grid.tiles.iter().filter(|t| t.stream == stream) {
             place(&mut canvas, &tile, at.x, at.y);
@@ -406,20 +402,16 @@ mod tests {
     }
 
     /// What a frame says of its colours: a tile grid's own profile before the frame's, its
-    /// primaries' number only where it counts (HEIF and AVIF), and nothing of PQ's or HLG's.
+    /// primaries' number without either, and nothing of PQ's or HLG's.
     #[test]
-    fn a_frame_s_colours_are_a_profile_or_where_it_counts_a_number() {
+    fn a_frame_s_colours_are_a_profile_or_else_a_number() {
         use sys::AVColorTransferCharacteristic as Transfer;
         let frame = Frame::in_memory(sys::AVPixelFormat::AV_PIX_FMT_RGBA, 2, 2).unwrap();
         // SAFETY: the frame is the test's own.
         unsafe { (*frame.raw()).color_primaries = sys::AVColorPrimaries::AVCOL_PRI_SMPTE432 };
         let profile = |bytes: &[u8]| Some(Colours::Profile(bytes.to_vec()));
-        assert_eq!(
-            Colours::of(&frame, None, true),
-            Some(Colours::Primaries(12))
-        );
-        assert_eq!(Colours::of(&frame, None, false), None);
-        assert_eq!(Colours::of(&frame, Some(b"grid"), false), profile(b"grid"));
+        assert_eq!(Colours::of(&frame, None), Some(Colours::Primaries(12)));
+        assert_eq!(Colours::of(&frame, Some(b"grid")), profile(b"grid"));
         // SAFETY: the side data is made for the frame with room for the three bytes.
         unsafe {
             let side = sys::av_frame_new_side_data(
@@ -429,15 +421,15 @@ mod tests {
             );
             std::ptr::copy_nonoverlapping(b"own".as_ptr(), (*side).data, 3);
         }
-        assert_eq!(Colours::of(&frame, None, false), profile(b"own"));
-        assert_eq!(Colours::of(&frame, Some(b"grid"), true), profile(b"grid"));
+        assert_eq!(Colours::of(&frame, None), profile(b"own"));
+        assert_eq!(Colours::of(&frame, Some(b"grid")), profile(b"grid"));
         for transfer in [
             Transfer::AVCOL_TRC_SMPTE2084,
             Transfer::AVCOL_TRC_ARIB_STD_B67,
         ] {
             // SAFETY: the frame is the test's own.
             unsafe { (*frame.raw()).color_trc = transfer };
-            assert_eq!(Colours::of(&frame, Some(b"grid"), true), None);
+            assert_eq!(Colours::of(&frame, Some(b"grid")), None);
         }
     }
 
