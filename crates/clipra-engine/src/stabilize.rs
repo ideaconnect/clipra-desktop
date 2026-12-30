@@ -688,7 +688,8 @@ impl Stabilizer {
             let mut state = self.state.lock().unwrap();
             state.locks.entry(asset.id.clone()).or_default().clone()
         };
-        let _one_at_a_time = lock.lock().unwrap();
+        // An analysis that panicked has poisoned it; the lock guards no data.
+        let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
         let file = self.cache.stabilize(&asset.id);
         if file.exists() {
             self.state.lock().unwrap().failed.forget(&asset.id);

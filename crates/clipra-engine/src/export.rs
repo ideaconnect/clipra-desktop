@@ -57,6 +57,10 @@ pub enum ExportError {
     /// Nothing of a project that is only sound can be read (#326).
     #[error("the files of the project's sounds are missing")]
     MissingMedia,
+    /// The export panicked, with the panic's text. The engine doesn't catch panics itself: the
+    /// window's export thread makes this one (#388).
+    #[error("stopped on an internal error: {0}")]
+    Panicked(String),
 }
 
 /// Pause, resume and cancel, shared with the export thread.
