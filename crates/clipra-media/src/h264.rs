@@ -13,12 +13,13 @@ pub(crate) fn length_bytes(extradata: &[u8]) -> Option<usize> {
 
 /// Whether the first picture of `packet` refers to earlier ones: a slice of it is predicted (P, B
 /// or SP). At such a picture a decoder can start only where the encoder spreads its key frames
-/// over several pictures (intra refresh), and shows nothing before it has them all. `length_bytes`
-/// is what [`length_bytes`] says of the stream.
+/// over several pictures (intra refresh), and shows nothing before it has them all. `None` when
+/// the packet has no slice of a known type: it says nothing of a picture. `length_bytes` is what
+/// [`length_bytes`] says of the stream.
 ///
 /// A packet can hold both fields of a picture. The second one may refer to the first, so it
 /// doesn't count.
-pub(crate) fn needs_earlier(packet: &[u8], length_bytes: Option<usize>) -> bool {
+pub(crate) fn needs_earlier(packet: &[u8], length_bytes: Option<usize>) -> Option<bool> {
     let mut sliced = false;
     for unit in Units(packet, length_bytes) {
         let Some((first_mb, slice_type)) = slice(unit) else {
@@ -26,15 +27,16 @@ pub(crate) fn needs_earlier(packet: &[u8], length_bytes: Option<usize>) -> bool 
         };
         // Another picture's first slice.
         if sliced && first_mb == 0 {
-            return false;
+            return Some(false);
         }
         // 0 to 4 are P, B, I, SP and SI, and 5 to 9 the same where the whole picture is of it.
-        if matches!(slice_type, 0 | 1 | 3 | 5 | 6 | 8) {
-            return true;
+        match slice_type {
+            0 | 1 | 3 | 5 | 6 | 8 => return Some(true),
+            2 | 4 | 7 | 9 => sliced = true,
+            _ => {}
         }
-        sliced = true;
     }
-    false
+    sliced.then_some(false)
 }
 
 /// The NAL units of a packet, up to one that doesn't fit into it.
@@ -131,7 +133,7 @@ mod tests {
         length_bytes: Option<usize>,
     ) -> Vec<usize> {
         (0..packets.len())
-            .filter(|&n| packets[n].1 && needs_earlier(&packets[n].0, length_bytes))
+            .filter(|&n| packets[n].1 && needs_earlier(&packets[n].0, length_bytes) == Some(true))
             .collect()
     }
 
@@ -174,7 +176,7 @@ mod tests {
         assert_eq!(packets.iter().filter(|p| p.1).count(), 3);
         assert!(key_packets_that_need_earlier(&packets, lengths).is_empty());
         // Its other pictures do, but for none that a camera could start with.
-        assert!(needs_earlier(&packets[1].0, lengths));
+        assert_eq!(needs_earlier(&packets[1].0, lengths), Some(true));
     }
 
     /// A NAL unit of type `kind` that starts with the numbers of a slice's header, and more of it.
@@ -200,7 +202,7 @@ mod tests {
 
     /// Whether the first picture in a packet of `units` needs earlier ones: the same with lengths
     /// of any size and with start codes.
-    fn needs(units: &[Vec<u8>]) -> bool {
+    fn needs(units: &[Vec<u8>]) -> Option<bool> {
         let parted = [1, 2, 3, 4].map(|bytes| {
             let packet: Vec<u8> = units
                 .iter()
@@ -227,37 +229,46 @@ mod tests {
                 unit(SEI, 0, 0),
                 unit(SLICE, 0, slice_type),
             ];
-            assert_eq!(needs(&picture), expected, "slice type {slice_type}");
+            assert_eq!(needs(&picture), Some(expected), "slice type {slice_type}");
         }
-        assert!(!needs(&[unit(IDR, 0, 7)]));
-        assert!(!needs(&[unit(DELIMITER, 0, 0)]), "no slice");
-        assert!(!needs(&[]), "nothing");
+        assert_eq!(needs(&[unit(IDR, 0, 7)]), Some(false));
+    }
+
+    /// #426: a packet without a slice of a known type says nothing of a picture.
+    #[test]
+    fn a_packet_without_a_known_slice_says_nothing() {
+        assert_eq!(needs(&[unit(SEI, 0, 0)]), None, "an SEI alone");
+        assert_eq!(needs(&[unit(SLICE, 0, 10)]), None, "slice type 10");
+        assert_eq!(needs(&[unit(DELIMITER, 0, 0)]), None, "no slice");
+        assert_eq!(needs(&[]), None, "nothing");
     }
 
     /// An encoder can code the rows it refreshes as I slices and the others as P slices.
     #[test]
     fn a_p_slice_after_an_i_slice_of_one_picture_counts() {
-        assert!(needs(&[unit(SLICE, 0, 2), unit(SLICE, 60, 0)]));
-        assert!(needs(&[
-            unit(SLICE, 0, 2),
-            unit(SLICE, 30, 2),
-            unit(SLICE, 60, 1)
-        ]));
+        let with_p = [unit(SLICE, 0, 2), unit(SLICE, 60, 0)];
+        assert_eq!(needs(&with_p), Some(true));
+        let with_b = [unit(SLICE, 0, 2), unit(SLICE, 30, 2), unit(SLICE, 60, 1)];
+        assert_eq!(needs(&with_b), Some(true));
         // The last macroblock of the largest picture there is, which takes the most bits.
-        assert!(needs(&[unit(SLICE, 0, 2), unit(SLICE, 139_263, 8)]));
-        assert!(!needs(&[unit(SLICE, 0, 2), unit(SLICE, 139_263, 9)]));
+        let last_p = [unit(SLICE, 0, 2), unit(SLICE, 139_263, 8)];
+        assert_eq!(needs(&last_p), Some(true));
+        let last_i = [unit(SLICE, 0, 2), unit(SLICE, 139_263, 9)];
+        assert_eq!(needs(&last_i), Some(false));
     }
 
     /// A camera can put the two fields of a key frame in one packet, an I field and a P field that
     /// refers to it.
     #[test]
     fn a_second_field_in_the_packet_does_not_count() {
-        assert!(!needs(&[unit(SLICE, 0, 2), unit(SLICE, 0, 0)]));
-        assert!(!needs(&[unit(IDR, 0, 7), unit(SLICE, 0, 5)]));
+        let i_then_p = [unit(SLICE, 0, 2), unit(SLICE, 0, 0)];
+        assert_eq!(needs(&i_then_p), Some(false));
+        let idr_then_p = [unit(IDR, 0, 7), unit(SLICE, 0, 5)];
+        assert_eq!(needs(&idr_then_p), Some(false));
         let fields = [(0, 2), (40, 2), (0, 0), (40, 0)].map(|(mb, kind)| unit(SLICE, mb, kind));
-        assert!(!needs(&fields));
+        assert_eq!(needs(&fields), Some(false));
         // The first one does.
-        assert!(needs(&[unit(SLICE, 0, 0), unit(SLICE, 0, 0)]));
+        assert_eq!(needs(&[unit(SLICE, 0, 0), unit(SLICE, 0, 0)]), Some(true));
     }
 
     /// A packet that breaks off or holds anything is read as far as it goes.
@@ -267,22 +278,21 @@ mod tests {
         let packet = &packets[62].0;
         for end in 0..packet.len() {
             // Its slice is the last unit.
-            assert!(!needs_earlier(&packet[..end], lengths), "{end} bytes");
+            assert_eq!(needs_earlier(&packet[..end], lengths), None, "{end} bytes");
             needs_earlier(&with_start_codes(packet, lengths)[..end], None);
         }
         for byte in [0, 0xff] {
             for lengths in [None, Some(1), Some(4)] {
-                assert!(
-                    !needs_earlier(&[byte; 100], lengths),
+                assert_eq!(
+                    needs_earlier(&[byte; 100], lengths),
+                    None,
                     "{byte:#x}, {lengths:?}"
                 );
             }
         }
         // A slice whose numbers never end.
-        assert!(!needs_earlier(
-            &[0, 0, 1, 0x61, 0, 0, 3, 0, 0, 3, 0, 0],
-            None
-        ));
+        let endless = [0, 0, 1, 0x61, 0, 0, 3, 0, 0, 3, 0, 0];
+        assert_ne!(needs_earlier(&endless, None), Some(true));
         assert_eq!(length_bytes(&[]), None);
         assert_eq!(
             length_bytes(&[1, 100, 0, 12]),
