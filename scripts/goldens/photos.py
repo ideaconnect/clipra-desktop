@@ -28,6 +28,8 @@ numbers stand for other colours than sRGB's, by an ICC profile made here or by n
 - photo-p3-deep.png: the patches as a PNG of 16 bits a channel, half transparent, in Display P3.
 - photo-p3-cicp.png: the patches as a PNG that names Display P3 by number (cICP), without a
   profile.
+- photo-p3-mac.png: the patches as a PNG with a Display P3 profile (iCCP) and after it that
+  number, as a Mac's screenshots have them.
 - photo-p3.heic: one HEVC image item with a Display P3 profile.
 - photo-p3-tiles.heic, photo-p3-grid.heic: a grid of two tiles with the profile on the tiles
   alone, and on the grid alone.
@@ -342,7 +344,7 @@ def patch_rows():
 
 
 def png(depth, colour_type, extra, pixel):
-    """The patches as a PNG with the chunk `extra` (its type and data) and each colour as
+    """The patches as a PNG with the chunks `extra` (each its type and data) and each colour as
     `pixel` gives its bytes."""
 
     def chunk(kind, data):
@@ -351,7 +353,7 @@ def png(depth, colour_type, extra, pixel):
     rows = b"".join((b"\0" + b"".join(pixel(c) for c in row)) * SIDE for row in patch_rows())
     header = struct.pack(">IIBBBBB", 4 * SIDE, 2 * SIDE, depth, colour_type, 0, 0, 0)
     return (
-        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(*extra)
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + b"".join(chunk(*c) for c in extra)
         + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
     )
 
@@ -374,9 +376,11 @@ def color_files(work):
     write("photo-inks.jpg", with_profile(jpeg, INKS))
     # 16 bits a channel with alpha 128.
     iccp = (b"iCCP", b"icc\0\0" + zlib.compress(P3))
-    write("photo-p3-deep.png", png(16, 6, iccp, lambda c: struct.pack(">4H", *(v * 257 for v in (*c, 128)))))
+    write("photo-p3-deep.png", png(16, 6, [iccp], lambda c: struct.pack(">4H", *(v * 257 for v in (*c, 128)))))
     # Display P3's primaries (12), sRGB's curve (13), RGB (0), full range (1).
-    write("photo-p3-cicp.png", png(8, 2, (b"cICP", bytes([12, 13, 0, 1])), bytes))
+    cicp = (b"cICP", bytes([12, 13, 0, 1]))
+    write("photo-p3-cicp.png", png(8, 2, [cicp], bytes))
+    write("photo-p3-mac.png", png(8, 2, [iccp, cicp], bytes))
 
     full_range = "scale=out_color_matrix=smpte170m:out_range=full,format=yuv420p"
     x265 = "keyint=1:bframes=0:log-level=error:range=full:colormatrix=smpte170m"

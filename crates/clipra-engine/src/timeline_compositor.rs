@@ -1140,6 +1140,7 @@ mod tests {
             ("photo-p3-exif6.jpg", P3, 255, true),
             ("photo-adobe-rgb.jpg", ADOBE_RGB, 255, false),
             ("photo-p3-deep.png", P3, 128, false),
+            ("photo-p3-mac.png", P3, 255, false),
             ("photo-p3.heic", P3, 255, false),
             ("photo-p3-tiles.heic", P3, 255, false),
             ("photo-p3-grid.heic", P3, 255, false),
@@ -1175,12 +1176,15 @@ mod tests {
         }
     }
 
-    /// `image`, which draws a PNG, doesn't pass its primaries number on, so a still doesn't go
-    /// by it either (#383): the two show it alike.
+    /// A PNG that names its colours by number alone keeps its pixels, drawn and in stills:
+    /// `image`, which reads it for both, doesn't pass the number on. A still read by
+    /// `read_photo` would be converted by it (#399).
     #[test]
-    fn a_png_photo_that_names_its_colours_by_number_is_drawn_and_shown_alike() {
-        let [(_, drawn), (_, still)] = both_readers("photo-p3-cicp.png");
-        assert!(drawn == still);
+    fn a_png_photo_with_only_the_number_of_its_colours_keeps_its_pixels() {
+        for (reader, picture) in both_readers("photo-p3-cicp.png") {
+            // The second patch, as stored.
+            assert_eq!(picture.get_pixel(48, 16).0, [234, 51, 35, 255], "{reader}");
+        }
     }
 
     /// A photo is drawn at the size it was imported at, so the panels that lay a clip out by
@@ -1505,7 +1509,9 @@ mod tests {
             return;
         };
         let timeline = photos([photo_clip("p", 900_000, "due/slow red")]);
-        assert_eq!(preview.draw(&timeline, 0), NONE);
+        for time_us in [0, 8_000, 16_000] {
+            assert_eq!(preview.draw(&timeline, time_us), NONE);
+        }
         assert_eq!(preview.draw(&timeline, 900_000), RED);
         assert_eq!(reads("due/slow red"), 1);
     }

@@ -83,7 +83,7 @@ fn keeps_colours(transform: &Transform8BitExecutor) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use moxcms::{ColorProfile, Xyzd};
+    use moxcms::{ColorProfile, Xyzd, curve_from_gamma};
 
     use super::*;
 
@@ -187,6 +187,28 @@ mod tests {
         let mut pixels = cube.clone();
         icc_to_srgb(&mut pixels, &encoded(srgb));
         assert!(pixels == cube);
+    }
+
+    /// A profile that moves colours by only a few levels, as the monitor's profile in a Mac's
+    /// screenshot can, is converted: sRGB's primaries, with a curve of 2.2 in place of sRGB's.
+    #[test]
+    fn a_profile_close_to_srgb_s_is_converted() {
+        let mut close = ColorProfile::new_srgb();
+        close.cicp = None;
+        let curve = curve_from_gamma(2.2);
+        close.red_trc = Some(curve.clone());
+        close.green_trc = Some(curve.clone());
+        close.blue_trc = Some(curve);
+        // Greys in the file, and what they are in sRGB, worked out from the two curves.
+        let greys = [(16, 7), (32, 26), (64, 62), (128, 129), (255, 255)];
+        let mut pixels: Vec<u8> = greys.iter().flat_map(|&(g, _)| [g, g, g, 255]).collect();
+        icc_to_srgb(&mut pixels, &encoded(close));
+        for (pixel, (grey, want)) in pixels.as_chunks::<4>().0.iter().zip(greys) {
+            assert!(
+                pixel[..3].iter().all(|c| c.abs_diff(want) <= 1),
+                "{grey}: {pixel:?}, not {want}"
+            );
+        }
     }
 
     /// A grey profile, HDR's, and bytes that are no profile leave the pixels. (One of CMYK inks
