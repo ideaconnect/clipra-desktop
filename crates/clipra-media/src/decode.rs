@@ -1024,10 +1024,10 @@ impl VideoDecoder {
             self.as_on_gpu = false;
         }
         self.started &= fallback.keeping || !fallback.all_the_way;
-        // The end of the stream is kept only with packets before it.
+        // The end of the stream is kept only with packets before it. A second one does nothing.
         let ended = self.ended || matches!(self.replay.back(), Some(None));
         self.replay = std::mem::take(&mut fallback.sent).into();
-        if ended && !matches!(self.replay.back(), Some(None)) {
+        if ended {
             self.replay.push_back(None);
         }
         self.skip_through = fallback.shown;
@@ -1950,6 +1950,22 @@ mod tests {
         }
     }
 
+    /// #376, #431: so they do where the pictures after the start are late by less than it is. By how
+    /// much they were late says nothing of the start, which is decoded again after them.
+    #[test]
+    fn a_start_later_than_what_follows_it_keeps_its_place_after_damage() {
+        let (_, mut packets) = as_on_the_gpu(NUMBERS);
+        // SAFETY: the packets just read.
+        unsafe {
+            (*packets[60].ptr).pts += HOURS + 15_360;
+            for packet in &packets[70..75] {
+                (*packet.ptr).pts += HOURS;
+            }
+        }
+        bytes(&mut packets[90]).fill(0xff);
+        as_in_software(NUMBERS, &packets, "a start a second later than the others");
+    }
+
     /// #426, #431: so does an I picture that starts the stream and isn't marked as a key packet.
     #[test]
     fn a_late_first_picture_that_is_no_key_packet_keeps_its_place_after_damage() {
@@ -2017,6 +2033,20 @@ mod tests {
         assert_eq!(got, (0..before).chain(120..180).collect::<Vec<i64>>());
     }
 
+    /// A start with a wrong time after such a gap follows the last picture that is out, not the place
+    /// of the packets let go, where it would be taken for one that is out already.
+    #[test]
+    fn a_late_start_after_a_gap_follows_the_last_picture() {
+        let (mut decoder, mut packets) = that_keeps(60..95);
+        // SAFETY: the packet just read.
+        unsafe { (*packets[120].ptr).pts += HOURS };
+        bytes(&mut packets[119]).fill(0xff);
+        let mut got = numbers_of(&mut decoder, &packets[..119]);
+        let before = got.len() as i64;
+        got.extend(numbers(&mut decoder, &packets[119..]));
+        assert_eq!(got, (0..=before).chain(121..180).collect::<Vec<i64>>());
+    }
+
     /// Where nothing is kept a failure of the GPU is the error (#325), and what FFmpeg decodes in
     /// software itself, as the GPU doesn't take the profile, goes on over damage and marks.
     #[test]
@@ -2050,6 +2080,19 @@ mod tests {
         let size = |of: &[Packet]| of.iter().map(Packet::size).sum::<usize>();
         assert!(size(&packets[..60]) > size(&packets[60..95]), "too small");
         assert!(size(&packets[60..=100]) < size(&packets[..61]), "too big");
+    }
+
+    /// A flush lets go of all that was kept, and of what was counted and noted of it.
+    #[test]
+    fn a_flush_lets_go_of_what_was_kept() {
+        let (mut decoder, packets) = on_the_gpu(NUMBERS);
+        numbers_of(&mut decoder, &packets[..100]);
+        let kept = decoder.fallback.as_ref().unwrap();
+        assert!(kept.bytes > 0 && !kept.starts.is_empty() && kept.place.is_some());
+        decoder.flush();
+        let kept = decoder.fallback.as_ref().unwrap();
+        assert!(kept.sent.is_empty() && kept.starts.is_empty() && kept.place.is_none());
+        assert_eq!(kept.bytes, 0);
     }
 
     /// The end of the stream isn't lost where the packets before it were too many to keep: a caller
