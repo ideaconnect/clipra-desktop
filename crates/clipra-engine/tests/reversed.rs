@@ -957,7 +957,7 @@ fn export_project(
         clipra_ml::ModelStore::new(dir.join("models")),
     );
     let analyzer = SoundAnalyzer::new(cache.clone());
-    let drawn = sound_prep::prepare(project, &voices, &analyzer, cache, &|| false);
+    let drawn = sound_prep::prepare(project, &voices, &analyzer, cache, &|| false).unwrap();
     let media = DesktopResolver::new(cache.clone(), dir.join("luts"), Purpose::Export);
     let timeline = ProjectRender::timeline_with(&drawn, &media, width, height, 30);
     let out = dir.join("export.mp4");

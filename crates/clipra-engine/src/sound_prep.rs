@@ -11,6 +11,7 @@ use std::sync::Arc;
 use clipra_model::{Clip, ClipType, MediaAsset, Project};
 
 use crate::cache::MediaCache;
+use crate::export::ExportError;
 use crate::resolver::DesktopResolver;
 use crate::reversed::ReversedSounds;
 use crate::sound_analysis::{SoundAnalyzer, loudness};
@@ -18,14 +19,15 @@ use crate::voice_cleaner::{VoiceCleaner, played};
 
 /// Makes `project`'s sound ready for the export and gives it back with every normalized clip
 /// measured on what it plays. `stopped` may block while the export is paused (#167, mobile
-/// `PauseGate.stopCheck`), and ends the work early once the export was cancelled.
+/// `PauseGate.stopCheck`), and ends the work early once the export was cancelled. It fails when a
+/// reversed clip's sound can't be made ([`ReversedSounds::prepare_all`]).
 pub fn prepare(
     project: &Project,
     voices: &VoiceCleaner,
     analyzer: &SoundAnalyzer,
     cache: &MediaCache,
     stopped: &dyn Fn() -> bool,
-) -> Project {
+) -> Result<Project, ExportError> {
     for clip in project.layers.iter().flat_map(|l| &l.clips) {
         let (cleanup, noise) = (clip.audio.voice_cleanup, clip.audio.noise_reduction);
         if cleanup.is_none() && noise.is_none() {
@@ -35,16 +37,16 @@ pub fn prepare(
             continue;
         };
         if stopped() {
-            return project.clone();
+            return Ok(project.clone());
         }
         if let Err(e) = voices.prepare(asset, cleanup, noise, stopped) {
             log::warn!("voice cleanup of {} for the export: {e}", asset.id);
         }
     }
     // After the voices: a reversed clip plays its cleaned voice back to front (#22).
-    ReversedSounds::prepare_all(project, cache, stopped);
+    ReversedSounds::prepare_all(project, cache, stopped)?;
     analyzer.prepare(project, stopped);
-    measured(project, cache, stopped)
+    Ok(measured(project, cache, stopped))
 }
 
 /// `project` with every normalized clip (#37) measured on what the export plays: its cleaned or

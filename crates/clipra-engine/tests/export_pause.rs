@@ -165,7 +165,7 @@ fn a_stopped_preparation_measures_nothing() {
     let voices = VoiceCleaner::new(cache.clone(), ModelStore::new(dir.join("models")));
     let analyzer = SoundAnalyzer::new(cache.clone());
 
-    let prepared = sound_prep::prepare(&project, &voices, &analyzer, &cache, &|| true);
+    let prepared = sound_prep::prepare(&project, &voices, &analyzer, &cache, &|| true).unwrap();
     for clip in prepared.layers.iter().flat_map(|l| &l.clips) {
         assert!(clip.audio.measured_lufs.is_none(), "{}", clip.id);
     }
@@ -222,7 +222,8 @@ fn a_paused_preparation_holds_until_it_resumes() {
     std::thread::spawn(move || {
         let prepared = sound_prep::prepare(&project2, &voices2, &analyzer2, &cache2, &|| {
             control2.stop_check()
-        });
+        })
+        .unwrap();
         tx.send(prepared).ok();
     });
 
@@ -291,7 +292,8 @@ fn a_cancel_while_paused_ends_the_preparation_without_a_resume() {
     std::thread::spawn(move || {
         let prepared = sound_prep::prepare(&project2, &voices2, &analyzer2, &cache2, &|| {
             control2.stop_check()
-        });
+        })
+        .unwrap();
         tx.send(prepared).ok();
     });
 

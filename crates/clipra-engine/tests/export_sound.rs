@@ -5,7 +5,11 @@
 //!
 //! The sounds are written and read here byte by byte, not with the writer under test.
 
+#[path = "common/unreadable.rs"]
+mod unreadable;
+
 use std::f64::consts::TAU;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,9 +23,14 @@ use clipra_engine::export::{
 use clipra_engine::import::file_uri;
 use clipra_engine::sound_analysis::SoundAnalyzer;
 use clipra_engine::voice_cleaner::VoiceCleaner;
+use clipra_media::MediaError;
 use clipra_ml::ModelStore;
 use clipra_model::export::{ExportExtra, ExportSettings, SoundFormat};
-use clipra_model::{Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, shared};
+use clipra_model::speed_curve::SpeedCurve;
+use clipra_model::{
+    Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, Speed, shared,
+};
+use unreadable::unreadable_from_1s;
 
 const RATE: u32 = 48_000;
 /// The tone on the left, and the one on the right.
@@ -470,4 +479,233 @@ fn only_the_project_is_saved_next_to_a_sound() {
     let otio = dir.join("videos").join("trip.otio");
     assert_eq!(done.extras, [(ExportExtra::Project, otio)]);
     assert_eq!(dir.exported(), ["trip.otio", "trip.wav"]);
+}
+
+/// The ways a clip reads its sound: as it is, through Sonic at a speed and on a ramp, and back
+/// to front, there on a ramp too.
+fn ways() -> [(&'static str, Speed); 5] {
+    let speed = |rate, ramp: Option<&str>, reverse| Speed {
+        rate,
+        ramp: ramp.map(String::from),
+        reverse,
+        ..Speed::default()
+    };
+    [
+        ("1x", speed(1.0, None, false)),
+        ("2x", speed(2.0, None, false)),
+        ("a ramp", speed(1.0, Some("montage"), false)),
+        ("reversed", speed(1.0, None, true)),
+        ("a reversed ramp", speed(1.0, Some("montage"), true)),
+    ]
+}
+
+/// Adds a layer to `project` with a clip of `file` that plays `stretch` of it at `speed`, from
+/// `start_us` on. The file's name is its media id: a reversed sound is cached under it.
+fn add_sound(
+    project: &mut Project,
+    file: &Path,
+    start_us: i64,
+    stretch: Range<i64>,
+    speed: &Speed,
+) {
+    let id = file.file_name().unwrap().to_string_lossy().into_owned();
+    project.media.push(MediaAsset {
+        has_audio: true,
+        duration_us: 3_000_000,
+        ..MediaAsset::new(id.clone(), file_uri(file), MediaKind::Audio)
+    });
+    let length_us = SpeedCurve::timeline_duration(speed, stretch.end - stretch.start);
+    let clip = Clip {
+        source: Some(MediaRef::new(id.clone(), stretch.start, stretch.end)),
+        speed: speed.clone(),
+        ..Clip::new(id.clone(), ClipType::Audio, start_us, length_us)
+    };
+    project.layers.push(Layer {
+        clips: shared([clip]),
+        ..Layer::new(id)
+    });
+}
+
+/// `file` alone, `stretch` of it at `speed`.
+fn alone(file: &Path, stretch: Range<i64>, speed: &Speed) -> Project {
+    let mut project = Project::new("p", "Trip");
+    add_sound(&mut project, file, 0, stretch, speed);
+    project
+}
+
+/// Asserts that `result` is the error of a sound that can't be read, and that it names `file`.
+fn assert_unreadable(file: &Path, what: &str, result: &Result<ExportResult, ExportError>) {
+    match result {
+        Err(error @ ExportError::Clip { file: named, .. }) => {
+            assert_eq!(named, file, "{what}");
+            let text = error.to_string();
+            assert!(text.contains(&*file.to_string_lossy()), "{what}: {text}");
+        }
+        _ => panic!("{what}: {result:?}"),
+    }
+}
+
+/// The first second of `result`'s left side has the tone of `tones.wav`.
+fn assert_tone_of_tones(what: &str, result: Result<ExportResult, ExportError>) {
+    let done = result.unwrap_or_else(|e| panic!("{what}: {e}"));
+    let wav = read_wav(&done.path);
+    let heard = loudness_of(LEFT_HZ, &wav.left[..RATE as usize], RATE);
+    assert!((heard - AMPLITUDE).abs() < 0.001, "{what}: {heard}");
+}
+
+/// A sound that can't be read to where its clip needs it fails the export, which names the file
+/// and keeps nothing (#432), however the clip reads it.
+#[test]
+fn a_sound_that_cant_be_read_to_where_its_clip_needs_it_fails_the_export() {
+    let dir = Dir::new("unreadable");
+    let broken = unreadable_from_1s(&dir.0, "tone-fragments.m4a");
+    for (way, speed) in ways() {
+        let project = alone(&broken, 0..3_000_000, &speed);
+        let result = export(&dir, &project, &at_rate(48_000));
+        assert_unreadable(&broken, way, &result);
+        assert_eq!(dir.exported(), [""; 0], "{way}");
+    }
+}
+
+/// Only what a clip needs counts (#432): the same file exports its first half second and its
+/// first 0.9 s, before what can't be read, and from 2.4 s on, past it. A sound is decoded from
+/// 0.2 s before its clip, so a clip from 2 s would start inside it.
+#[test]
+fn a_sound_clear_of_what_cant_be_read_exports() {
+    let dir = Dir::new("unreadable-elsewhere");
+    let broken = unreadable_from_1s(&dir.0, "tone-fragments.m4a");
+    for stretch in [0..500_000, 0..900_000, 2_400_000..3_000_000] {
+        for (way, speed) in ways() {
+            let what = format!("{way} of {stretch:?}");
+            let project = alone(&broken, stretch.clone(), &speed);
+            let out = dir.join("videos").join("trip.wav");
+            let control = ExportControl::default();
+            // Slower than the decoder, which then reads on to what can't be read while the
+            // clip still plays what is before it.
+            let result = export_to(
+                &dir,
+                &project,
+                &at_rate(48_000),
+                out,
+                &control,
+                &mut |_, _| std::thread::sleep(Duration::from_millis(20)),
+            );
+            let done = result.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let left = read_wav(&done.path).left;
+            let rms = (left.iter().map(|s| s * s).sum::<f64>() / left.len() as f64).sqrt();
+            // FFmpeg's sine is at an eighth of full scale: 0.088 RMS.
+            assert!(rms > 0.07, "{what}: {rms}");
+        }
+    }
+}
+
+/// A clip that isn't heard fails nothing (#432): on a muted layer, or turned all the way down.
+#[test]
+fn a_sound_that_cant_be_read_and_isnt_heard_fails_nothing() {
+    let dir = Dir::new("unheard");
+    let broken = unreadable_from_1s(&dir.0, "tone-fragments.m4a");
+    write_tones(&dir.join("tones.wav"));
+    for (way, speed) in ways() {
+        for muted in [true, false] {
+            let mut project = project(&dir.join("tones.wav"), 2_000_000);
+            add_sound(&mut project, &broken, 0, 0..3_000_000, &speed);
+            let layer = &mut project.layers[1];
+            layer.muted = muted;
+            if !muted {
+                Arc::make_mut(&mut layer.clips[0]).audio.volume = 0.0;
+            }
+            let what = format!("{way}, muted {muted}");
+            assert_tone_of_tones(&what, export(&dir, &project, &at_rate(48_000)));
+        }
+    }
+}
+
+/// A file that is gone before its clip starts was there when the export began: that fails too
+/// (#432).
+#[test]
+fn a_sound_that_is_gone_before_its_clip_starts_fails_the_export() {
+    let dir = Dir::new("gone");
+    let (first, second) = (dir.join("first.wav"), dir.join("second.wav"));
+    write_tones(&first);
+    write_tones(&second);
+    let mut project = alone(&first, 0..1_000_000, &Speed::default());
+    add_sound(
+        &mut project,
+        &second,
+        1_000_000,
+        0..1_000_000,
+        &Speed::default(),
+    );
+    let out = dir.join("videos").join("trip.wav");
+    let control = ExportControl::default();
+    let result = export_to(
+        &dir,
+        &project,
+        &at_rate(48_000),
+        out,
+        &control,
+        &mut |_, _| {
+            std::fs::remove_file(&second).ok();
+        },
+    );
+    assert_unreadable(&second, "gone", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
+/// Damage, a file without sound and a missing file are no file that can't be read (#432): the
+/// export goes on without them.
+#[test]
+fn a_damaged_a_soundless_and_a_missing_sound_fail_nothing() {
+    let dir = Dir::new("damaged");
+    write_tones(&dir.join("tones.wav"));
+    // All of the tone's packets overwritten: nothing of it can be decoded.
+    let damaged = dir.join("damaged.m4a");
+    let mut bytes = std::fs::read(media("tone-440-44k.m4a")).unwrap();
+    let data = bytes.windows(4).position(|name| name == b"mdat").unwrap();
+    let size = u32::from_be_bytes(bytes[data - 4..data].try_into().unwrap()) as usize;
+    for (i, byte) in bytes[data + 4..data + size - 4].iter_mut().enumerate() {
+        *byte = (i * 37 + 11) as u8;
+    }
+    std::fs::write(&damaged, bytes).unwrap();
+
+    let files = [damaged, media("small-h264.mp4"), dir.join("gone.m4a")];
+    for file in files {
+        for (way, speed) in ways() {
+            let mut project = project(&dir.join("tones.wav"), 2_000_000);
+            add_sound(&mut project, &file, 0, 0..1_000_000, &speed);
+            let what = format!("{way} of {}", file.display());
+            assert_tone_of_tones(&what, export(&dir, &project, &at_rate(48_000)));
+        }
+    }
+}
+
+/// A reversed clip's sound is made in the cache first: where that can't be written, the export
+/// fails (#432). A sound that plays forwards needs no cache.
+#[test]
+fn a_reversed_sound_that_cant_be_cached_fails_the_export() {
+    let dir = Dir::new("no-cache");
+    write_tones(&dir.join("tones.wav"));
+    // A file where the cache's folder should be.
+    std::fs::write(dir.join("cache"), b"").unwrap();
+    for (way, speed) in ways() {
+        let project = alone(&dir.join("tones.wav"), 0..1_000_000, &speed);
+        let result = export(&dir, &project, &at_rate(48_000));
+        if speed.reverse {
+            assert!(
+                matches!(result, Err(ExportError::Media(MediaError::Io(_)))),
+                "{way}: {result:?}"
+            );
+        } else {
+            let done = result.unwrap_or_else(|e| panic!("{way}: {e}"));
+            std::fs::remove_file(done.path).unwrap();
+        }
+        assert_eq!(dir.exported(), [""; 0], "{way}");
+    }
+}
+
+/// A test's sound from the repository's `tests/media`.
+fn media(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/media")
+        .join(name)
 }
