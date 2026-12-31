@@ -8,7 +8,8 @@ mod wrong_time;
 use std::path::{Path, PathBuf};
 
 use clipra_media::{
-    AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind, VideoDecoder,
+    AudioChunk, AudioDecoder, AudioEncoder, CHANNELS, Demuxer, MediaError, Muxer, SAMPLE_RATE,
+    StreamKind, VideoDecoder,
 };
 use wrong_time::{
     CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, written,
@@ -56,6 +57,49 @@ fn chunks((mut demuxer, stream): (Demuxer, usize)) -> Vec<AudioChunk> {
             Err(e) => panic!("{e}"),
         }
     }
+}
+
+/// Where the main sound has no decoder, the file's other one is taken (#435). Some iPhone videos
+/// are like that: a spatial sound that FFmpeg can't decode, then a stereo one.
+#[test]
+fn a_sound_without_a_decoder_gives_way_to_one_with_it() {
+    let path = std::env::temp_dir().join(format!("clipra-two-sounds-{}.m4a", std::process::id()));
+    let mut sounds = [192_000, 64_000].map(|bitrate| AudioEncoder::open(bitrate).unwrap());
+    let mut muxer = Muxer::create(&path).unwrap();
+    let tracks = sounds
+        .each_ref()
+        .map(|sound| muxer.add_audio(sound).unwrap());
+    muxer.start().unwrap();
+    // A second of noise, so that each encoder needs the bits it was given.
+    let mut seed = 435u32;
+    let noise: Vec<f32> = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as f32 / 65_536.0 - 0.5
+    })
+    .take(SAMPLE_RATE as usize * CHANNELS)
+    .collect();
+    for (sound, track) in sounds.iter_mut().zip(tracks) {
+        sound.push(&noise).unwrap();
+        sound.finish().unwrap();
+        while let Ok(Some(packet)) = sound.receive() {
+            muxer.write(track, packet).unwrap();
+        }
+    }
+    muxer.finish().unwrap();
+    assert_eq!(open_at(&path).1, 0, "the first sound is the main one");
+
+    // The first sound's codec gets a name that no FFmpeg knows. `esds` would say AAC again.
+    let mut bytes = std::fs::read(&path).unwrap();
+    for (name, other) in [(b"mp4a", b"zzzz"), (b"esds", b"free")] {
+        let at = bytes.windows(4).position(|w| w == name).unwrap();
+        bytes[at..at + 4].copy_from_slice(other);
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let opened = open_at(&path);
+    assert_eq!(opened.1, 1);
+    let frames: usize = chunks(opened).iter().map(AudioChunk::frames).sum();
+    assert!(frames >= SAMPLE_RATE as usize, "{frames}");
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

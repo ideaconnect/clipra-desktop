@@ -383,7 +383,9 @@ impl Demuxer {
         }
     }
 
-    /// The main stream of `kind`.
+    /// The main stream of `kind`, as FFmpeg picks it: a sound among those it has a decoder for, if
+    /// there are any. Some iPhone videos have a spatial sound that it can't decode (`apac`) before
+    /// the stereo one, marked as the default (#435).
     pub fn best_stream(&self, kind: StreamKind) -> Option<usize> {
         let media = match kind {
             StreamKind::Video => sys::AVMediaType::AVMEDIA_TYPE_VIDEO,
@@ -391,6 +393,16 @@ impl Demuxer {
             StreamKind::Subtitle => sys::AVMediaType::AVMEDIA_TYPE_SUBTITLE,
             StreamKind::Other => return None,
         };
+        // Not for a picture: a video without a decoder would give way to its cover.
+        if kind == StreamKind::Audio {
+            // FFmpeg passes over streams without a decoder when it can say which one it found.
+            let mut decoder = ptr::null();
+            // SAFETY: the context is open, and `decoder` outlives the call.
+            let i = unsafe { sys::av_find_best_stream(self.ctx, media, -1, -1, &mut decoder, 0) };
+            if i >= 0 {
+                return Some(i as usize);
+            }
+        }
         let i = unsafe { sys::av_find_best_stream(self.ctx, media, -1, -1, ptr::null_mut(), 0) };
         (i >= 0).then_some(i as usize)
     }
