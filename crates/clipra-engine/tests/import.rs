@@ -1,10 +1,14 @@
 //! Importing files gives the mobile media id and the right kind and size.
 
+#[path = "../../clipra-media/tests/common/damage.rs"]
+mod damage;
+
 use std::path::PathBuf;
 
 use clipra_engine::import::inspect;
 use clipra_media::MediaError;
 use clipra_model::{ClipType, MediaAsset, MediaKind};
+use damage::damaged;
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -124,6 +128,62 @@ fn a_photo_that_cannot_be_drawn_is_refused() {
     ] {
         assert_eq!(cut(name, percent, false).ok(), Some(size), "{name}");
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A video or a sound that FFmpeg has no decoder for is refused, and the error names its codec
+/// (#435): its clip would be empty or silent. The files are whole ones whose codec was given a
+/// name that no FFmpeg knows.
+#[test]
+fn a_file_without_a_decoder_is_refused() {
+    let path =
+        std::env::temp_dir().join(format!("clipra-codec-{}", clipra_engine::library::new_id()));
+    let import = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        inspect(&path)
+    };
+    let read = |name: &str| std::fs::read(media(name)).unwrap();
+    let renamed = |mut bytes: Vec<u8>, codec: &[u8; 4]| {
+        let places: Vec<usize> = (0..bytes.len() - 3)
+            .filter(|&at| bytes[at..].starts_with(codec))
+            .collect();
+        assert!(!places.is_empty(), "{codec:?}");
+        for at in places {
+            bytes[at..at + 4].copy_from_slice(b"zzzz");
+        }
+        import(&bytes)
+    };
+    // A cover (14: a PNG) at the end of `moov`, the last box of the file.
+    let boxed = |name: &[u8; 4], content: &[u8]| {
+        let size = (content.len() as u32 + 8).to_be_bytes();
+        [&size[..], name, content].concat()
+    };
+    let png = [&[0, 0, 0, 14, 0, 0, 0, 0], &read("photo.png")[..]].concat();
+    let cover = boxed(b"ilst", &boxed(b"covr", &boxed(b"data", &png)));
+    let mut covered = read("bursts-gap.mp4");
+    let moov = covered.windows(4).position(|w| w == b"moov").unwrap() - 4;
+    let size = (covered.len() - moov + cover.len()) as u32;
+    covered[moov..moov + 4].copy_from_slice(&size.to_be_bytes());
+    covered.extend(cover);
+
+    let (named, unnamed) = ("no decoder for zzzz", "no decoder for an unknown codec");
+    for (what, bytes, codec, says) in [
+        ("a video", read("small-h264.mp4"), b"avc1", named),
+        // Not taken as a sound, though it has one, nor for its cover.
+        ("with a sound", read("bursts-gap.mp4"), b"avc1", named),
+        ("with a cover", covered, b"avc1", named),
+        // Matroska names its codecs in words, which FFmpeg doesn't pass on.
+        ("a sound", read("bursts-gap.mka"), b"_AAC", unnamed),
+    ] {
+        let refused = renamed(bytes, codec).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(says.to_string()), "{what}");
+    }
+    // A video is imported for its picture, whatever its sound is.
+    let silent = renamed(read("bursts-gap.mkv"), b"_AAC").unwrap();
+    assert_eq!(silent.kind, MediaKind::Video);
+    // So is one that is only damaged, even in every packet (#325).
+    let packets = import(&damaged(&media("small-h264.mp4"), 0..30)).unwrap();
+    assert_eq!(packets.kind, MediaKind::Video);
     std::fs::remove_file(path).unwrap();
 }
 

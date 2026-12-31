@@ -513,7 +513,7 @@ impl VideoDecoder {
             let st = demuxer.stream(stream);
             let par = (*st).codecpar;
             let id = (*par).codec_id;
-            let software = sys::avcodec_find_decoder(id);
+            let software = demuxer.decoder(stream)?;
             use sys::AVHWDeviceType as D;
             use sys::AVPixelFormat as F;
             let device = match (path, hw) {
@@ -530,12 +530,6 @@ impl VideoDecoder {
                 (!codec.is_null()).then_some((codec, buf, format))
             });
             let codec = device.map_or(software, |(codec, ..)| codec);
-            if codec.is_null() {
-                return Err(MediaError::Unsupported(format!(
-                    "no decoder for {}",
-                    crate::demux::cstr(sys::avcodec_get_name(id))
-                )));
-            }
             let ctx = open_codec(
                 codec,
                 par,
@@ -543,7 +537,7 @@ impl VideoDecoder {
                 device.map(|(_, buf, format)| (buf, format)),
                 threads,
             )?;
-            let fallback = if device.is_some() && !software.is_null() {
+            let fallback = if device.is_some() {
                 Some(Fallback::new(software, codec != software, par)?)
             } else {
                 None

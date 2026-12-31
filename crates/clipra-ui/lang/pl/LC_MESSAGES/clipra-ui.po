@@ -1935,8 +1935,8 @@ msgstr "Coś poszło nie tak podczas eksportu. Spróbuj ponownie."
 msgid "This file is one of the project's originals. Choose another name."
 msgstr "Ten plik jest jednym z oryginałów projektu. Wybierz inną nazwę."
 
-msgid "{} can't be read to the end of its clip. Check the file and try again."
-msgstr "Nie da się odczytać pliku {} do końca klipu. Sprawdź plik i spróbuj ponownie."
+msgid "Clipra can't read {} to the end of its clip. Check the file, or replace or remove the clip, and try again."
+msgstr "Clipra nie może odczytać pliku {} do końca klipu. Sprawdź plik albo zamień lub usuń klip i spróbuj ponownie."
 
 msgid "Video saved"
 msgstr "Film zapisany"
