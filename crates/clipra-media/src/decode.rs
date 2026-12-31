@@ -248,7 +248,8 @@ pub struct VideoDecoder {
     /// When the last frame put out ends (the stream's time base), when known: a program stream
     /// gives a time only to the first picture that starts in a packet, and the next ones follow
     /// it (#306). Until a frame is out, after opening or a flush, the decoding time of the
-    /// first packet sent (#323).
+    /// first packet sent (#323), or where packets were left out before it the end of the last of
+    /// them (#426).
     next_pts: Option<i64>,
     /// How long the file says it is (the stream's time base). 0 when it doesn't: its pictures
     /// end after that, so all their times are taken.
@@ -617,7 +618,10 @@ impl VideoDecoder {
                 self.next_pts = from.map(|from| from + duration);
                 return Ok(());
             }
-            self.started = packet.is_key() || needs_earlier == Some(false);
+            // A key packet of H.264 that says nothing of a picture is damaged, and no start. In a
+            // stream that says so of each, none is left out either: FFmpeg reads more than we do.
+            let says = needs_earlier.is_some() || self.codec != sys::AVCodecID::AV_CODEC_ID_H264;
+            self.started = (packet.is_key() && says) || needs_earlier == Some(false);
         }
         // Should the first picture from here have no time, as the last one of an AVI, it shows
         // when its packet is decoded (#323).
@@ -1719,6 +1723,74 @@ mod tests {
         answer.unwrap();
         let got = numbers(&mut decoder, &packets[3..]);
         assert_eq!(got, (0..180).collect::<Vec<i64>>());
+    }
+
+    /// #431: a key packet that says nothing of a picture is damaged, and no start: what refers to it is
+    /// left out, on the GPU as in software.
+    #[test]
+    fn a_key_packet_without_a_slice_starts_nothing() {
+        for byte in [0, 0xff] {
+            for gpu in [true, false] {
+                let (mut decoder, mut packets) = gpu_or_software(NUMBERS, gpu);
+                bytes(&mut packets[60]).fill(byte);
+                assert!(numbers_of(&mut decoder, &packets[60..120]).is_empty());
+                // FFmpeg can take the zeros, but nothing after them.
+                assert!(
+                    decoder.owed <= 1,
+                    "{byte:#x}, GPU {gpu}: {} sent",
+                    decoder.owed
+                );
+                let got = pictures(&mut decoder, &packets[120..]);
+                let expected = in_software(NUMBERS, &packets[120..]);
+                assert!(
+                    got == expected,
+                    "{byte:#x}, GPU {gpu}: {} pictures",
+                    got.len()
+                );
+            }
+        }
+    }
+
+    /// FFmpeg reads more than we do, as start codes in a stream that says it has lengths. What we can't
+    /// read is decoded all the same.
+    #[test]
+    fn h264_that_only_ffmpeg_can_read_is_decoded() {
+        for gpu in [true, false] {
+            let (mut decoder, mut packets) = gpu_or_software(NUMBERS, gpu);
+            for packet in &mut packets {
+                let mut rest = bytes(packet);
+                while let Some((length, after)) = rest.split_first_chunk_mut::<4>() {
+                    let size = u32::from_be_bytes(*length) as usize;
+                    *length = [0, 0, 0, 1];
+                    rest = &mut after[size..];
+                }
+                assert_eq!(decoder.needs_earlier(packet), None);
+            }
+            assert_eq!(
+                numbers(&mut decoder, &packets),
+                (0..180).collect::<Vec<i64>>(),
+                "GPU {gpu}"
+            );
+            assert_eq!(stays(&decoder), gpu);
+        }
+    }
+
+    /// #426: a transport stream parts the units by start codes, where an MP4 has their lengths.
+    #[test]
+    fn a_transport_stream_is_given_nothing_before_a_picture_it_can_start_with() {
+        let file = "frame-numbers.mts";
+        for gpu in [true, false] {
+            let (mut decoder, mut packets) = gpu_or_software(file, gpu);
+            packets.retain(|packet| packet.stream_index() == 0);
+            for packet in &packets[23..60] {
+                numbers_of(&mut decoder, std::slice::from_ref(packet));
+                assert_eq!(decoder.owed, 0, "GPU {gpu}");
+            }
+            assert!(
+                pictures(&mut decoder, &packets[60..]) == in_software(file, &packets[60..]),
+                "GPU {gpu}"
+            );
+        }
     }
 
     /// Before the start there is nothing to show, up to a file's end where there is none: H.264
