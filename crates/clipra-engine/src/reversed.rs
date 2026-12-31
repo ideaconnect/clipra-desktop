@@ -411,8 +411,6 @@ pub struct ReversedVideos {
     maker: Arc<Maker>,
     /// One copy at a time: each holds a decoder, an encoder and its kept frames.
     worker: Jobs,
-    /// Copies queued or being made, by file.
-    queued: Arc<Mutex<HashSet<PathBuf>>>,
     /// Copies this maker couldn't make: the file to make and the file tried.
     failed: Arc<Mutex<HashSet<(PathBuf, PathBuf)>>>,
 }
@@ -457,7 +455,6 @@ impl ReversedVideos {
                 cancel: AtomicBool::new(false),
             }),
             worker: Jobs::new(1),
-            queued: Arc::default(),
             failed: Arc::default(),
         }
     }
@@ -483,14 +480,10 @@ impl ReversedVideos {
                 continue;
             };
             let tried = (job.file.clone(), job.path.clone());
-            if job.file.is_file()
-                || self.failed.lock().unwrap().contains(&tried)
-                || !self.queued.lock().unwrap().insert(job.file.clone())
-            {
+            if job.file.is_file() || self.failed.lock().unwrap().contains(&tried) {
                 continue;
             }
-            let (maker, queued, failed) =
-                (self.maker.clone(), self.queued.clone(), self.failed.clone());
+            let (maker, failed) = (self.maker.clone(), self.failed.clone());
             let key = format!("reversed video {}", job.file.display());
             self.worker.add(key, Priority::Background, move || {
                 // A file that is gone by now was not tried: it is read again once it is back.
@@ -500,7 +493,6 @@ impl ReversedVideos {
                 {
                     failed.lock().unwrap().insert(tried);
                 }
-                queued.lock().unwrap().remove(&job.file);
             });
         }
     }
@@ -531,7 +523,7 @@ impl ReversedVideos {
 
     /// Copies queued or being made.
     pub fn pending(&self) -> usize {
-        self.queued.lock().unwrap().len()
+        self.worker.pending()
     }
 }
 

@@ -818,6 +818,34 @@ fn a_copy_that_failed_is_made_from_a_file_in_another_place() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Once no copy is pending the next one can be asked for: the job of the last one must not take
+/// the request with it as it ends (#429).
+#[test]
+fn a_copy_can_be_asked_for_as_soon_as_none_is_pending() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("copy-again");
+    let (project, _, copies) = one_reversed_video(gpu, &dir);
+    // No videos, each in another place, so each is tried once.
+    let files: Vec<PathBuf> = (0..500).map(|i| dir.join(format!("{i}.mp4"))).collect();
+    for file in &files {
+        std::fs::write(file, "no video").unwrap();
+    }
+    let ask = |file: &Path| copies.request_all(&project, &ReadFrom(file.to_path_buf()), &|_| false);
+    for (i, file) in files.iter().enumerate() {
+        ask(file);
+        let asked = Instant::now();
+        while copies.pending() > 0 {
+            assert!(asked.elapsed() < WAIT, "copy {i} never ended");
+            std::hint::spin_loop();
+        }
+    }
+    for (i, file) in files.iter().enumerate() {
+        ask(file);
+        assert_eq!(copies.pending(), 0, "file {i} was not tried");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // Not on Windows, which doesn't delete a file that FFmpeg holds open.
 #[cfg(not(windows))]
 #[test]
