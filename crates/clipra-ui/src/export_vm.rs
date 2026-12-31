@@ -673,7 +673,7 @@ fn failure_text(failure: &Failure, sound: bool) -> String {
             tr("This file is one of the project's originals. Choose another name.")
         }
         (Failure::Clip(file), _) => trf(
-            "{} can't be read to the end of its clip. Check the file and try again.",
+            "Clipra can't read {} to the end of its clip. Check the file, or replace or remove the clip, and try again.",
             &[file],
         ),
         (Failure::Other, _) | (Failure::Unsupported, true) => {
@@ -2915,11 +2915,11 @@ mod tests {
     fn a_clip_that_cant_be_read_is_named() {
         let failure = Failure::Clip("beach.mp4".into());
         let texts = || [false, true].map(|sound| failure_text(&failure, sound));
-        let english =
-            "beach.mp4 can't be read to the end of its clip. Check the file and try again.";
+        let english = "Clipra can't read beach.mp4 to the end of its clip. Check the file, or \
+                       replace or remove the clip, and try again.";
         assert_eq!(texts(), [english; 2]);
-        let polish = "Nie da się odczytać pliku beach.mp4 do końca klipu. Sprawdź plik i spróbuj \
-                      ponownie.";
+        let polish = "Clipra nie może odczytać pliku beach.mp4 do końca klipu. Sprawdź plik albo \
+                      zamień lub usuń klip i spróbuj ponownie.";
         assert_eq!(crate::tr::in_polish(texts), [polish; 2]);
     }
 
