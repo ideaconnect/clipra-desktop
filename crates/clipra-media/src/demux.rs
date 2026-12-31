@@ -407,6 +407,34 @@ impl Demuxer {
         (i >= 0).then_some(i as usize)
     }
 
+    /// An error that names the stream's codec when FFmpeg has no decoder for it: nothing of the
+    /// stream is ever shown or heard then (#435).
+    pub fn check_decoder(&self, stream: usize) -> Result<(), MediaError> {
+        self.decoder(stream).map(|_| ())
+    }
+
+    /// FFmpeg's default decoder for `stream`.
+    pub(crate) fn decoder(&self, stream: usize) -> Result<*const sys::AVCodec, MediaError> {
+        // SAFETY: the stream and its parameters live as long as the demuxer.
+        let (id, tag) = unsafe {
+            let par = (*self.stream(stream)).codecpar;
+            ((*par).codec_id, (*par).codec_tag)
+        };
+        // SAFETY: only looks the codec up in FFmpeg's list.
+        let decoder = unsafe { sys::avcodec_find_decoder(id) };
+        if !decoder.is_null() {
+            return Ok(decoder);
+        }
+        // A codec that FFmpeg doesn't know has the file's own four letters, if any.
+        let codec = match (id, tag) {
+            (sys::AVCodecID::AV_CODEC_ID_NONE, 0) => "an unknown codec".into(),
+            (sys::AVCodecID::AV_CODEC_ID_NONE, tag) => tag.to_le_bytes().escape_ascii().to_string(),
+            // SAFETY: the name is a string of FFmpeg's own.
+            _ => cstr(unsafe { sys::avcodec_get_name(id) }),
+        };
+        Err(MediaError::Unsupported(format!("no decoder for {codec}")))
+    }
+
     /// The tile grid that is the file's main picture (a HEIF grid image whose item is the
     /// primary one), if there is one. Its tiles are streams too, and [`Self::best_stream`] may
     /// pick one of them, or the thumbnail, as if it were the picture.

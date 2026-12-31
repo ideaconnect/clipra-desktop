@@ -91,7 +91,7 @@ Screens: `TabletEditor`, `TabletEditor--after-split`, `Editor`, `Editor--no-clip
   - On Home: a new project with them, as with "Open with".
   - On the timeline's lanes: a marker shows where they land while they are dragged. Dropped, they are imported and placed one after another from the time under the pointer (snapped, as a clip being moved), on that lane, or on a new layer when dropped above the top one. If they don't fit there (an overlap, a locked layer), the editor says why and they go to the media library only. One undo step.
   - Anywhere else in the editor (the media library, the preview): imported as Import media does.
-  - Files that can't be read are left out, and the editor says "Couldn't read that file".
+  - Files that can't be read are left out, and the editor says "Couldn't read that file". So are files that Clipra has no decoder for: a video whose picture is of such a type (some cameras' raw video), or a sound.
   - On Wayland the drop comes with the pointer's place. Elsewhere (X11; later Windows) winit gives the files without one, so they are imported as Import media does wherever they are dropped. In the Flatpak, files offered through the file transfer portal (GNOME's Files, for one) are taken that way, so files outside the home folder and removable media can be dropped too.
 - Media already in the library drags onto any layer.
 
