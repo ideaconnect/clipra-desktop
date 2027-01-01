@@ -60,6 +60,10 @@ pub struct StreamInfo {
     pub height: i32,
     /// Clockwise rotation to show the picture upright (0, 90, 180, 270).
     pub rotation: i32,
+    /// When it starts, from the file's start: a picture can start after its sound. 0 when the
+    /// file doesn't say.
+    pub start_us: i64,
+    /// Its own length, from its start; 0 when the file doesn't say.
     pub duration_us: i64,
     pub time_base: (i32, i32),
     /// Average frame rate as a fraction; (0, 1) when unknown.
@@ -345,6 +349,11 @@ impl Demuxer {
                 }
             };
             let tb = (*stream).time_base;
+            let start_us = if (*stream).start_time != sys::AV_NOPTS_VALUE {
+                sys::av_rescale_q((*stream).start_time, tb, sys::AV_TIME_BASE_Q) - self.origin_us
+            } else {
+                0
+            };
             let duration_us = if (*stream).duration > 0 && (*stream).duration != sys::AV_NOPTS_VALUE
             {
                 sys::av_rescale_q((*stream).duration, tb, sys::AV_TIME_BASE_Q)
@@ -377,6 +386,7 @@ impl Demuxer {
                 width: (*par).width - crop[2] - crop[3],
                 height: (*par).height - crop[0] - crop[1],
                 rotation,
+                start_us,
                 duration_us,
                 time_base: (tb.num, tb.den),
                 frame_rate: (fr.num, fr.den.max(1)),
@@ -1040,6 +1050,7 @@ mod tests {
             "bursts-gap.mkv",
             "bursts-gap.mka",
             "frame-numbers.mkv",
+            "frame-numbers-mpeg2.mkv",
             "late-100s.mkv",
         ] {
             let file = written(unfinished(&media(name)));
@@ -1080,7 +1091,7 @@ mod tests {
         let mut bytes = std::fs::read(media("frame-numbers.mts")).unwrap();
         let tail = bytes.len() - bytes.len() / 10;
         bytes[tail..].fill(0);
-        for more in [0, 300_000] {
+        for more in [0, 3_000_000] {
             bytes.resize(bytes.len() + more, 0);
             let file = copy("zeros.mts", &bytes);
             let pictures = packets_of(&file, StreamKind::Video);
@@ -1137,6 +1148,15 @@ mod tests {
         let read = packets_of(&file, StreamKind::Audio);
         std::fs::remove_file(file).ok();
         assert_eq!(read, whole - 1);
+    }
+
+    /// A file that names its length is not read for it, so an import takes no longer than it has
+    /// to (#448).
+    #[test]
+    fn a_file_that_names_its_length_is_not_read() {
+        let mut demuxer = Demuxer::open(&media("bursts-gap.mkv")).unwrap();
+        demuxer.length_us();
+        assert!(demuxer.read().unwrap().is_some());
     }
 
     /// The length of a file that starts late is read from its last packets. One that is late is

@@ -12,13 +12,19 @@
 //! Without ONNX Runtime (`cargo xtask onnxruntime`) the tests skip with a message, and the
 //! export without a GPU or an H.264 encoder.
 
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
+
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use clipra_engine::cache::MediaCache;
 use clipra_engine::cutouts::{CutoutError, CutoutFailure, Cutouts};
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
-use clipra_engine::import::file_uri;
+use clipra_engine::import::{file_uri, inspect};
 use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::media::{CutoutMasks, MASK_SIZE};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
@@ -32,6 +38,7 @@ use clipra_model::export::VideoCodec;
 use clipra_model::{
     Behind, Clip, ClipType, Cutout, Layer, MediaAsset, MediaKind, MediaRef, Project, TextColors,
 };
+use wrong_time::{unfinished, written};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -100,6 +107,52 @@ fn a_video_gets_one_mask_per_frame_on_a_job_once() {
     );
     let shown = resolver.cutout(&media).expect("the resolver opens them");
     assert_eq!(30, shown.times_us().len());
+    std::fs::remove_dir_all(cache.root()).ok();
+}
+
+/// The progress goes from 0 towards 1 with every picture, also over a video that names no length,
+/// one that starts late and one whose sound outlasts its picture (#453).
+#[test]
+fn the_progress_rises_to_the_end_of_the_picture() {
+    if !available() {
+        return;
+    }
+    let cache = cache("progress");
+    let cutouts = cutouts(&cache);
+    let media = root().join("tests/media");
+    let unfinished_file = written(unfinished(&media.join("frame-numbers.mkv")));
+
+    // One value for each picture, the first of them 0.
+    for (path, values) in [
+        (unfinished_file.clone(), 180),
+        (media.join("late-100s.mkv"), 180),
+        (media.join("bursts-gap.mp4"), 30),
+    ] {
+        let asset = inspect(&path).unwrap();
+        let seen = RefCell::new(Vec::new());
+        let made = cutouts.prepare(&asset, &path, &|| {
+            seen.borrow_mut().push(cutouts.progress()[&asset.id]);
+            false
+        });
+        assert!(made.unwrap());
+        let mut seen = seen.into_inner();
+        seen.dedup();
+        println!(
+            "{}: {} values, {:?} to {:?}",
+            asset.display_name,
+            seen.len(),
+            seen.first(),
+            seen.last()
+        );
+        assert_eq!(seen.len(), values, "{path:?}: {seen:?}");
+        assert_eq!(seen[0], 0.0, "{path:?}");
+        assert!(seen.windows(2).all(|p| p[0] < p[1]), "{path:?}: {seen:?}");
+        assert!(
+            (0.9..=1.0).contains(&seen[values - 1]),
+            "{path:?}: {seen:?}"
+        );
+    }
+    std::fs::remove_file(unfinished_file).ok();
     std::fs::remove_dir_all(cache.root()).ok();
 }
 
