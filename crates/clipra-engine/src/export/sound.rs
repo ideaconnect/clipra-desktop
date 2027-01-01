@@ -10,8 +10,8 @@ use clipra_model::export::ExportSettings;
 use clipra_model::{Clip, Project};
 
 use super::{
-    ExportControl, ExportError, ExportProgress, ExportResult, Written, is_original, partial_path,
-    save,
+    ExportControl, ExportError, ExportProgress, ExportResult, Written, is_original, left_out,
+    nothing_went_away, partial_path, save,
 };
 use crate::audio_mix::PreviewMixer;
 use crate::cache::MediaCache;
@@ -64,6 +64,7 @@ pub fn export_sound(
     if !project.heard_clips().any(readable) {
         return Err(ExportError::MissingMedia);
     }
+    let before = left_out(project);
     let resolver = DesktopResolver::new(services.cache.clone(), services.luts, Purpose::Export);
     let prepared = crate::sound_prep::prepare(
         project,
@@ -78,6 +79,8 @@ pub fn export_sound(
 
     let started = Instant::now();
     let timeline = Arc::new(ProjectRender::timeline(&prepared, &resolver));
+    // After the timeline, as in `export_project`.
+    nothing_went_away(project, &before)?;
     let mut mixer = PreviewMixer::for_export(timeline, 0);
     let mut resampler = match rate {
         SAMPLE_RATE => None,
