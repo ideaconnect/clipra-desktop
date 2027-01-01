@@ -266,14 +266,15 @@ pub fn export(
                 {
                     let open =
                         |hw| VideoSource::open_read(&read, time, gpu.clone(), hw, importer.clone());
+                    let unread = |error| ExportError::Clip {
+                        file: read.path.clone(),
+                        error,
+                    };
                     let source = match sources.remove(&clip.id) {
                         Some(source) => source,
-                        None => open(hw.cloned())?,
+                        None => open(hw.cloned()).map_err(|e| unread(e.to_string()))?,
                     };
-                    let source = certain(source, time, || open(None)).map_err(|error| {
-                        let file = read.path.clone();
-                        ExportError::Clip { file, error }
-                    })?;
+                    let source = certain(source, time, || open(None)).map_err(unread)?;
                     sources.insert(clip.id.clone(), source);
                 }
             }

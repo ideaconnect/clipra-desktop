@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use clipra_engine::FrameImporter;
 use clipra_engine::TimelineCompositor;
-use clipra_engine::export::{ExportControl, ExportError, ExportRequest, ExportResult, export};
+use clipra_engine::export::{
+    ExportControl, ExportError, ExportProgress, ExportRequest, ExportResult, export,
+};
 use clipra_engine::player::{Compositor, FrameRequest};
 use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use clipra_engine::source::GpuFrameRef;
@@ -935,23 +937,34 @@ fn numbers_clip(
 
 /// Exports `clips`, one after the other on one layer, into `out`.
 fn export_clips(
-    (gpu, hw, importer): &GpuSetup,
+    setup: &GpuSetup,
     clips: Vec<RenderClip>,
     out: &Path,
+) -> Result<ExportResult, ExportError> {
+    export_layers(setup, vec![RenderLayer::new(clips)], out, &mut |_| {})
+}
+
+/// Exports `layers`, from L1 up, into `out`, reporting to `progress`.
+fn export_layers(
+    (gpu, hw, importer): &GpuSetup,
+    layers: Vec<RenderLayer>,
+    out: &Path,
+    progress: &mut dyn FnMut(ExportProgress),
 ) -> Result<ExportResult, ExportError> {
     let request = ExportRequest {
         timeline: Arc::new(RenderTimeline {
             width: 320,
             height: 240,
             frame_rate: 30,
-            duration_us: clips
+            duration_us: layers
                 .iter()
+                .flat_map(|l| &l.clips)
                 .map(|c| c.start_us + c.duration_us)
                 .max()
                 .unwrap(),
             background: 0xFF000000,
             blurred_fill: false,
-            layers: vec![RenderLayer::new(clips)],
+            layers,
         }),
         codec: VideoCodec::H264,
         bitrate: 2_000_000,
@@ -968,8 +981,39 @@ fn export_clips(
         &mut TimelineCompositor::new(1920),
         &request,
         &ExportControl::default(),
-        &mut |_| {},
+        progress,
     )
+}
+
+/// A video that is gone when its clip starts fails the export, which names it (#444).
+#[test]
+fn a_video_gone_when_its_clip_starts_is_named() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("video-gone");
+    let video = dir.join("later.mp4");
+    std::fs::copy(numbers(), &video).unwrap();
+    let out = dir.join("video.mp4");
+    let clips = vec![
+        numbers_clip(&numbers(), 0, 0, 500_000, false),
+        numbers_clip(&video, 500_000, 0, 500_000, false),
+    ];
+    let result = export_layers(&setup, vec![RenderLayer::new(clips)], &out, &mut |p| {
+        if p.frames_done == 1 {
+            std::fs::remove_file(&video).unwrap();
+        }
+    });
+    assert!(
+        matches!(&result, Err(ExportError::Clip { file, .. }) if *file == video),
+        "{result:?}"
+    );
+    assert!(!out.exists());
+    assert!(!dir.join("video.mp4.part").exists());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A clip whose video can't be read to where the clip needs it fails the export, which names the
