@@ -3,7 +3,7 @@
 //! Results come back to the UI thread through [`post`].
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -30,7 +30,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 pub enum Failure {
     /// No encoder here takes the format.
     Unsupported,
-    /// A clip's file can't be read any more.
+    /// The files of a project that is only sound are missing (#326).
     MissingMedia,
     /// The disk is full.
     Storage,
@@ -39,33 +39,35 @@ pub enum Failure {
     /// A clip's video or sound can't be read to where the clip needs it: the file's name (#423,
     /// #432).
     Clip(String),
+    /// A photo that the video needs can't be read: the file's name (#444).
+    Photo(String),
     Other,
 }
 
 /// What failed `error` was; `None` for a cancelled export, which is no failure.
 pub fn failure_of(error: &ExportError) -> Option<Failure> {
-    /// `AVERROR(ENOSPC)` and `AVERROR(ENOENT)`: FFmpeg's codes are negated errno values.
+    /// `AVERROR(ENOSPC)`: FFmpeg's codes are negated errno values.
     const NO_SPACE: i32 = -28;
-    const NOT_FOUND: i32 = -2;
+    let name = |file: &Path| {
+        file.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     Some(match error {
         ExportError::Cancelled => return None,
         ExportError::ReplacesOriginal => Failure::ReplacesOriginal,
         ExportError::MissingMedia => Failure::MissingMedia,
-        ExportError::Clip { file, .. } => Failure::Clip(
-            file.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ),
+        ExportError::Clip { file, .. } => Failure::Clip(name(file)),
+        ExportError::Photo { file, .. } => Failure::Photo(name(file)),
         ExportError::Media(MediaError::Unsupported(_)) => Failure::Unsupported,
         // The engine's own file work: the folder, the rename, the extras.
         ExportError::Media(MediaError::Io(e)) => match e.kind() {
             std::io::ErrorKind::StorageFull => Failure::Storage,
             _ => Failure::Other,
         },
-        // FFmpeg: a clip's file that is gone, or a full disk while writing.
+        // FFmpeg: a full disk while writing.
         ExportError::Media(MediaError::Ffmpeg { code, .. }) => match *code {
             NO_SPACE => Failure::Storage,
-            NOT_FOUND => Failure::MissingMedia,
             _ => Failure::Other,
         },
         ExportError::Media(MediaError::Eof | MediaError::Damaged)
@@ -238,12 +240,6 @@ mod tests {
             message: "No space left on device".into(),
         });
         assert_eq!(failure_of(&full), Some(Failure::Storage));
-        let gone = ExportError::Media(MediaError::Ffmpeg {
-            context: "open the input",
-            code: -2,
-            message: "No such file or directory".into(),
-        });
-        assert_eq!(failure_of(&gone), Some(Failure::MissingMedia));
         // No file of a project that is only sound is there (#326).
         assert_eq!(
             failure_of(&ExportError::MissingMedia),
@@ -268,6 +264,15 @@ mod tests {
             error: "Cannot allocate memory".into(),
         };
         assert_eq!(failure_of(&clip), Some(Failure::Clip("beach.mp4".into())));
+        // A photo that a frame needs and that can't be read, by its name (#444).
+        let photo = ExportError::Photo {
+            file: PathBuf::from("photos").join("beach.heic"),
+            error: "a photo of the wrong size".into(),
+        };
+        assert_eq!(
+            failure_of(&photo),
+            Some(Failure::Photo("beach.heic".into()))
+        );
     }
 
     #[test]
