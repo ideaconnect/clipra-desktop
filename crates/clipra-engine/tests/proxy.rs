@@ -1,4 +1,4 @@
-//! A proxy is a smaller H.264 copy with the same length, frame rate and sound.
+//! A proxy is a smaller H.264 copy with the same length, sound and times of its pictures.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -26,7 +26,7 @@ mod wrong_time;
 
 use bursts::{GAP_MS, assert_bursts};
 use damage::damaged;
-use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_inside, late_stretch, written};
+use wrong_time::{CLUSTER_MS, LATE_CLUSTERS, late_inside, late_stretch, slower, written};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -116,6 +116,184 @@ fn times_in(path: &Path) -> Vec<i64> {
             Err(MediaError::Eof) => return times,
             Err(e) => panic!("{}: {e}", path.display()),
         }
+    }
+}
+
+/// The key frames of `path`: when each shows, and how many pictures there are from it to the next.
+fn groups_in(path: &Path) -> Vec<(i64, usize)> {
+    let mut demuxer = Demuxer::open(path).unwrap();
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    let mut groups = Vec::new();
+    while let Some(packet) = demuxer.read().unwrap() {
+        if packet.stream_index() != stream {
+            continue;
+        }
+        if packet.is_key() {
+            groups.push((demuxer.packet_time_us(&packet).expect("its time"), 0));
+        }
+        groups.last_mut().expect("a key frame first").1 += 1;
+    }
+    groups
+}
+
+/// The frame rate that `path` names.
+fn rate_of(path: &Path) -> (i32, i32) {
+    let demuxer = Demuxer::open(path).unwrap();
+    let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+    demuxer.stream_info(stream).frame_rate
+}
+
+/// The Matroska file `name`, saying that each of its pictures lasts `ns`: the rate it names. Their
+/// times stay.
+fn naming(name: &str, ns: u32) -> Vec<u8> {
+    let mut bytes = std::fs::read(media(name)).unwrap();
+    // `DefaultDuration`, a number of 3 or 4 bytes; the picture's is the first.
+    let id = [0x23, 0xe3, 0x83];
+    let at = bytes.windows(3).position(|w| w == id).unwrap() + 4;
+    let long = usize::from(bytes[at - 1] & 0x7f);
+    bytes[at..at + long].copy_from_slice(&ns.to_be_bytes()[4 - long..]);
+    bytes
+}
+
+/// Asserts that each picture of `source`, which names the frame rate `rate`, shows in its proxy
+/// exactly when it does in `source`, and that no key frame of the proxy has more than `most`
+/// pictures up to the next. The proxy, or `None` where none can be made.
+fn in_step(name: &str, source: &Path, rate: (i32, i32), most: usize) -> Option<PathBuf> {
+    assert_eq!(rate_of(source), rate, "{name}: the rate the file names");
+    let proxy = small_proxy(name, source)?;
+    assert_eq!(times_in(&proxy), times_in(source), "{name}");
+    let groups = groups_in(&proxy);
+    assert!(groups.iter().all(|g| g.1 <= most), "{name}: {groups:?}");
+    Some(proxy)
+}
+
+/// [`in_step`] for a Matroska file of `bytes`.
+fn assert_in_step(name: &str, bytes: Vec<u8>, rate: (i32, i32), most: usize) {
+    let source = written(bytes);
+    let proxy = in_step(name, &source, rate, most);
+    std::fs::remove_file(source).ok();
+    if let Some(proxy) = proxy {
+        std::fs::remove_file(proxy).ok();
+    }
+}
+
+/// Pictures that come at uneven times, about 4 a second here, where the file names 30 (#452).
+#[test]
+fn a_proxy_keeps_uneven_times() {
+    let bytes = slower(std::fs::read(media("bursts-gap.mkv")).unwrap(), 7);
+    assert_in_step("uneven", bytes, (30, 1), 30);
+}
+
+/// Pictures that come faster than the file says: none is pushed back behind the one before (#452).
+#[test]
+fn a_proxy_keeps_times_closer_than_the_rate_named() {
+    let bytes = naming("bursts-gap.mkv", 66_666_667);
+    assert_in_step("closer", bytes, (15, 1), 15);
+}
+
+/// A rate of 1000 is no rate but how fine a file's times are: a recording of a browser that was
+/// copied into a new file names it. The proxy has a key frame for every 30 pictures (#452).
+#[test]
+fn a_proxy_has_key_frames_where_the_file_names_1000_pictures_a_second() {
+    let bytes = naming("frame-numbers.mkv", 1_000_000);
+    assert_in_step("thousand", bytes, (1000, 1), 30);
+}
+
+/// Less than one picture in two seconds rounds to no rate at all, with which no encoder opens
+/// (#452).
+#[test]
+fn a_file_that_names_a_picture_every_4_s_gets_a_proxy() {
+    let bytes = naming("bursts-gap.mkv", 4_000_000_000);
+    assert_in_step("slow", bytes, (1, 4), 1);
+}
+
+/// 59.94 pictures a second, which are not 60 (#452).
+#[test]
+fn a_proxy_keeps_the_times_of_a_broken_rate() {
+    let mut bytes = std::fs::read(media("../golden/frame-numbers.mp4")).unwrap();
+    // `mdhd`: version and flags, two dates, then how many ticks a second has.
+    let at = bytes.windows(4).position(|w| w == b"mdhd").unwrap() + 16;
+    assert_eq!(bytes[at..at + 4], 15_360u32.to_be_bytes());
+    bytes[at..at + 4].copy_from_slice(&15_345u32.to_be_bytes());
+    let source = folder().join("59.94.mp4");
+    std::fs::write(&source, bytes).unwrap();
+    let proxy = in_step("broken", &source, (15_345, 256), 60);
+    std::fs::remove_dir_all(source.parent().unwrap()).ok();
+    if let Some(proxy) = proxy {
+        std::fs::remove_file(proxy).ok();
+    }
+}
+
+/// A picture that starts after its file's sound, by 21.333 ms here, does so in the proxy (#452).
+#[test]
+fn a_late_picture_is_late_in_the_proxy() {
+    let source = media("frame-numbers.mts");
+    assert_eq!(times_in(&source)[0], 21_333);
+    if let Some(proxy) = in_step("late-picture", &source, (60, 1), 60) {
+        std::fs::remove_file(proxy).ok();
+    }
+}
+
+/// The same in a file without sound, as an AVI with B-frames: the proxy has that picture at 0 too,
+/// as it counts from there. Without it, every picture would be 33 ms early (#452).
+#[test]
+fn a_late_picture_without_a_sound_is_late_in_the_proxy() {
+    let source = media("frame-numbers.avi");
+    let mut times = times_in(&source);
+    assert_eq!(times[0], 33_333);
+    times.insert(0, 0);
+    let Some(proxy) = small_proxy("late-alone", &source) else {
+        return;
+    };
+    assert_eq!(times_in(&proxy), times);
+    std::fs::remove_file(proxy).ok();
+}
+
+/// MP4 can't say that a picture stands for more than 35 minutes in microseconds. Such a file gets
+/// no proxy, rather than one in which everything after that picture is in the wrong place (#452).
+#[test]
+fn a_picture_that_stands_for_too_long_for_a_proxy_gets_none() {
+    let Some((gpu, hw)) = proxy_maker() else {
+        return;
+    };
+    let dir = folder();
+    let (source, out) = (dir.join("still.png"), dir.join("proxy.mp4"));
+    // Three pictures: how long the first one stands is a number of 2 bytes, over another one.
+    let mut bytes = std::fs::read(media("photo-anim.png")).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"fcTL").unwrap() + 24;
+    for (seconds, whole) in [(2_100u16, true), (2_200, false)] {
+        bytes[at..at + 2].copy_from_slice(&seconds.to_be_bytes());
+        bytes[at + 2..at + 4].copy_from_slice(&1u16.to_be_bytes());
+        std::fs::write(&source, &bytes).unwrap();
+        let times = times_in(&source);
+        assert_eq!(times[1], i64::from(seconds) * 1_000_000);
+        let stop = AtomicBool::new(false);
+        let made = make_proxy(&gpu, hw.as_ref(), &source, &out, 120, &stop);
+        assert_eq!(made.is_ok(), whole, "{seconds} s: {made:?}");
+        if whole {
+            assert_eq!(times_in(&out), times);
+            std::fs::remove_file(&out).unwrap();
+        }
+        assert_eq!(names(&dir), ["still.png"]);
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// At a steady rate the proxy has that rate, and a key frame at each whole second.
+#[test]
+fn a_proxy_of_a_steady_rate_has_a_key_frame_every_second() {
+    for (name, rate, seconds) in [
+        ("small-h264.mp4", 30, 1),
+        ("../golden/frame-numbers.mp4", 60, 3),
+    ] {
+        let most = rate as usize;
+        let Some(proxy) = in_step("steady", &media(name), (rate, 1), most) else {
+            return;
+        };
+        assert_eq!(rate_of(&proxy), (rate, 1), "{name}");
+        let each_second: Vec<_> = (0..seconds).map(|s| (s * 1_000_000, most)).collect();
+        assert_eq!(groups_in(&proxy), each_second, "{name}");
+        std::fs::remove_file(proxy).ok();
     }
 }
 
