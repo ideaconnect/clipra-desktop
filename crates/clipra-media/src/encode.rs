@@ -971,7 +971,13 @@ impl Muxer {
         }
     }
 
-    fn add(&mut self, enc: *mut sys::AVCodecContext, duration: i64) -> Result<usize, MediaError> {
+    /// Adds a stream of `enc`'s, whose times the file counts in `ticks` or finer.
+    fn add(
+        &mut self,
+        enc: *mut sys::AVCodecContext,
+        ticks: sys::AVRational,
+        duration: i64,
+    ) -> Result<usize, MediaError> {
         unsafe {
             let st = sys::avformat_new_stream(self.ctx, ptr::null());
             if st.is_null() {
@@ -982,7 +988,7 @@ impl Muxer {
                 sys::avcodec_parameters_from_context((*st).codecpar, enc),
             )?;
             crop_coded_padding((*st).codecpar);
-            (*st).time_base = (*enc).time_base;
+            (*st).time_base = ticks;
             self.streams.push(((*st).index, (*enc).time_base, duration));
             Ok(self.streams.len() - 1)
         }
@@ -991,11 +997,22 @@ impl Muxer {
     /// Adds the encoder's stream. Video packets last one frame (the encoder's time base is
     /// one frame): without durations, the MP4 edit list would end a frame early with B-frames.
     pub fn add_video(&mut self, enc: &VideoEncoder) -> Result<usize, MediaError> {
-        self.add(enc.ctx(), 1)
+        // SAFETY: the encoder's context is open as long as the encoder is there.
+        let frame = unsafe { (*enc.ctx()).time_base };
+        self.add(enc.ctx(), frame, 1)
+    }
+
+    /// [`add_video`](Self::add_video) for pictures that [`write_at`](Self::write_at) puts at their
+    /// own times: the file counts this stream in microseconds, so each keeps its time exactly
+    /// (#452).
+    pub fn add_video_in_us(&mut self, enc: &VideoEncoder) -> Result<usize, MediaError> {
+        self.add(enc.ctx(), sys::AV_TIME_BASE_Q, 1)
     }
 
     pub fn add_audio(&mut self, enc: &AudioEncoder) -> Result<usize, MediaError> {
-        self.add(enc.ctx(), 0)
+        // SAFETY: as above.
+        let sample = unsafe { (*enc.ctx()).time_base };
+        self.add(enc.ctx(), sample, 0)
     }
 
     /// Writes the header; call after adding every stream.
@@ -1017,9 +1034,11 @@ impl Muxer {
     }
 
     /// [`write`](Self::write) for pictures that don't come at a steady rate (#446): the encoder
-    /// counts them, and picture `n` shows at `times_us[n]`, rounded down to the file's ticks (at
-    /// most 100 us each). The times start at 0, rise by more than a tick from one to the next, and
-    /// hold every picture the encoder was sent.
+    /// counts them, and picture `n` shows at `times_us[n]`, rounded down to the file's ticks: of a
+    /// microsecond in a stream of [`add_video_in_us`](Self::add_video_in_us), else at most 100 us
+    /// each. The times start at 0 or later, rise by a tick or more from one to the next, and hold
+    /// every picture the encoder was sent. An error where two are further apart than MP4 can say,
+    /// 2^31 ticks: 35 minutes in microseconds.
     pub fn write_at(
         &mut self,
         stream: usize,
@@ -1063,8 +1082,17 @@ impl Muxer {
                         down,
                     ))
                 };
+                // MP4 has 31 bits for the time from one decoding to the next, and for the time from
+                // there until the picture shows. FFmpeg only warns, and puts this picture and all
+                // after it right behind the last one.
+                let before = ticks(decoded - 1, (*pkt).dts - (*pkt).duration)?;
                 (*pkt).pts = ticks(shown, (*pkt).pts)?;
                 (*pkt).dts = ticks(decoded, (*pkt).dts)?;
+                if (*pkt).pts - before >= i64::from(i32::MAX) {
+                    return Err(MediaError::Unsupported(
+                        "a picture that stands for too long for an MP4".into(),
+                    ));
+                }
             }
             check("write", sys::av_interleaved_write_frame(self.ctx, pkt))?;
         }

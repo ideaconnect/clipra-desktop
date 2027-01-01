@@ -56,7 +56,8 @@ impl DesktopResolver {
     }
 
     /// The file to read `asset`'s pictures from: a video's proxy once it is made, else the
-    /// original; `None` when neither is there.
+    /// original, else the proxy that an older Clipra made ([`MediaCache::proxy_of`]); `None` when
+    /// none is there.
     pub fn proxy_or_original(cache: &MediaCache, asset: &MediaAsset) -> Option<PathBuf> {
         cache.proxy_of(asset).or_else(|| Self::original(asset))
     }
@@ -255,6 +256,42 @@ mod tests {
             assert_eq!(expected, read(), "{kind:?}: no original");
             assert_eq!(expected, cache.proxy_of(&asset), "{kind:?}: no original");
         }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The proxy that 1.1.0 made, some of whose pictures show early or late, is read only while
+    /// neither the new one nor the original is there (#452), and goes once the new one is.
+    #[test]
+    fn an_old_proxy_is_read_only_while_nothing_else_is_there() {
+        let root = std::env::temp_dir().join(format!("clipra-proxy-{}", crate::library::new_id()));
+        let cache = MediaCache::new(root.join("cache"));
+        let original = root.join("original");
+        let (old, new) = (root.join("cache/proxies/m.mp4"), cache.proxy("m"));
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        for file in [&original, &old, &new] {
+            std::fs::write(file, "file").unwrap();
+        }
+        let video = MediaAsset::new("m", file_uri(&original), MediaKind::Video);
+        let photo = MediaAsset::new("m", file_uri(&original), MediaKind::Photo);
+        let read = |asset| DesktopResolver::proxy_or_original(&cache, asset);
+
+        assert_eq!(Some(new.clone()), read(&video), "all three");
+        std::fs::remove_file(&original).unwrap();
+        assert_eq!(Some(new.clone()), read(&video), "both proxies");
+        std::fs::remove_file(&new).unwrap();
+        assert_eq!(Some(old.clone()), read(&video), "the old one");
+        assert_eq!(Some(old.clone()), cache.proxy_of(&video), "the old one");
+        assert_eq!(None, read(&photo), "a photo's old one");
+        std::fs::write(&original, "file").unwrap();
+        assert_eq!(Some(original.clone()), read(&video), "and the original");
+        assert_eq!(None, cache.proxy_of(&video), "and the original");
+
+        std::fs::write(&new, "file").unwrap();
+        cache.remove_old_proxy("m");
+        assert!(!old.exists());
+        assert!(new.exists() && original.exists());
+        // Nothing to do without one.
+        cache.remove_old_proxy("m");
         std::fs::remove_dir_all(root).ok();
     }
 }
