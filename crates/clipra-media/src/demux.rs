@@ -124,6 +124,18 @@ impl Packet {
         unsafe { (*self.ptr).stream_index as usize }
     }
 
+    /// Whether the demuxer says that a part of the packet is missing or wrong.
+    pub(crate) fn is_corrupt(&self) -> bool {
+        // SAFETY: ptr is a valid packet for the packet's life.
+        unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_CORRUPT as i32 != 0 }
+    }
+
+    /// How many bytes it has.
+    pub(crate) fn size(&self) -> usize {
+        // SAFETY: as above.
+        unsafe { (*self.ptr).size as usize }
+    }
+
     pub fn is_key(&self) -> bool {
         unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_KEY as i32 != 0 }
     }
