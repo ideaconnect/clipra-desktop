@@ -26,7 +26,8 @@ mod wrong_time;
 
 use bursts::{GAP_MS, STILL_MS, assert_bursts, starts_ms};
 use wrong_time::{
-    CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, written,
+    CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, unfinished,
+    written,
 };
 
 const SEC: i64 = 1_000_000;
@@ -719,6 +720,7 @@ fn assert_clips_as_whole(what: &str, bytes: Vec<u8>, late_ms: Range<f64>) {
 }
 
 /// A clip from after the end that the file names has only the file's own times to go by (#333).
+/// So has every clip of a recording that was never finished, which names none (#448).
 #[test]
 fn a_file_with_no_length_or_a_short_one_plays_as_the_whole_one() {
     let file = tone().with_file_name("bursts-gap.mkv");
@@ -726,6 +728,7 @@ fn a_file_with_no_length_or_a_short_one_plays_as_the_whole_one() {
         let bytes = said_length(&file, ms);
         assert_clips_as_whole(&format!("length {ms} ms"), bytes, 0.0..0.0);
     }
+    assert_clips_as_whole("unfinished", unfinished(&file), 0.0..0.0);
 }
 
 /// A time after the file's end makes no silence, from wherever the clip starts (#333). FFmpeg 9.0

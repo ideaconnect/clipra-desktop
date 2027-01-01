@@ -146,17 +146,19 @@ impl Project {
     /// file's link and name (#214): that file was opened a moment ago, so its link works, while
     /// the project's own may be gone. Every clip of it then plays again, as it was edited.
     ///
-    /// One exception, the desktop's only (#398; mobile's `withAsset` has none): a video of length
-    /// 0 that the import calls a photo was a photo read wrongly before, and takes the import's
-    /// description.
+    /// One exception, the desktop's only (mobile's `withAsset` has none): a video or sound of
+    /// length 0 takes the import's description when that has a length, as one of a file that says
+    /// none was once imported without one (#448), or calls it a photo, as some photos were once
+    /// read as videos (#398).
     pub fn with_asset(&self, picked: MediaAsset) -> Project {
         let Some(known) = self.asset(&picked.id) else {
             let mut p = self.clone();
             p.media.push(picked);
             return p;
         };
-        let was_no_video = known.kind == MediaKind::Video && known.duration_us == 0;
-        let described = if was_no_video && picked.kind == MediaKind::Photo {
+        let was_empty = known.kind != MediaKind::Photo && known.duration_us == 0;
+        let read_anew = picked.duration_us > 0 || picked.kind == MediaKind::Photo;
+        let described = if was_empty && read_anew {
             picked.clone()
         } else {
             known.clone()

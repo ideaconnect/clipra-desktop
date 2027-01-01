@@ -82,6 +82,17 @@ pub fn said_length(path: &Path, ms: f64) -> Vec<u8> {
     bytes
 }
 
+/// The file at `path` as a recording that was never finished, as when the recorder is killed: it
+/// says no length, and the list of its places (`Cues`), which is written last, is not there (#448).
+pub fn unfinished(path: &Path) -> Vec<u8> {
+    let mut bytes = said_length(path, 0.0);
+    // The last one: `SeekHead` names it further up.
+    let cues = [0x1c, 0x53, 0xbb, 0x6b];
+    let at = bytes.windows(4).rposition(|w| w == cues);
+    bytes.truncate(at.expect("no `Cues` in the file"));
+    bytes
+}
+
 /// The file at `path` saying that it is 40 s long, with each cluster of `late` as late as it says:
 /// (when the cluster starts, by how much it is moved), in ms. No time is after the file's end. One
 /// moved by `0 - ms` in wrapping numbers is that much too early.

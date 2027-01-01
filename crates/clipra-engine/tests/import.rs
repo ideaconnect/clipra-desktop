@@ -2,6 +2,10 @@
 
 #[path = "../../clipra-media/tests/common/damage.rs"]
 mod damage;
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
 
 use std::path::PathBuf;
 
@@ -9,6 +13,7 @@ use clipra_engine::import::inspect;
 use clipra_media::MediaError;
 use clipra_model::{ClipType, MediaAsset, MediaKind};
 use damage::damaged;
+use wrong_time::{unfinished, written};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -185,6 +190,50 @@ fn a_file_without_a_decoder_is_refused() {
     let packets = import(&damaged(&media("small-h264.mp4"), 0..30)).unwrap();
     assert_eq!(packets.kind, MediaKind::Video);
     std::fs::remove_file(path).unwrap();
+}
+
+/// A file that doesn't say how long it is, as a Matroska recording that was never finished or a
+/// FLAC written to a pipe, is as long as its packets. It is refused when they give no length
+/// either, and so is a sound without a single sample (#448). `tone-pipe.flac` was made with:
+///
+/// ```text
+/// ffmpeg -f lavfi -i "aevalsrc='0.4*sin(2*PI*440*t)':s=8000:d=0.5" -c:a flac -bitexact -f flac -
+///     > tone-pipe.flac
+/// ```
+#[test]
+fn a_file_that_says_no_length() {
+    let import = |bytes: &[u8]| {
+        let file = written(bytes.to_vec());
+        let asset = inspect(&file);
+        std::fs::remove_file(file).ok();
+        asset
+    };
+    let refused = |bytes: &[u8]| import(bytes).map_err(|e| e.to_string());
+    let no_length = Err("no length: neither the file nor its packets give one".to_string());
+    for (name, kind) in [
+        ("bursts-gap.mkv", MediaKind::Video),
+        ("bursts-gap.mka", MediaKind::Audio),
+    ] {
+        let mut bytes = unfinished(&media(name));
+        let asset = import(&bytes).unwrap();
+        assert_eq!(asset.kind, kind, "{name}");
+        let length_us = asset.duration_us;
+        let three_s = 2_998_000..=3_002_000;
+        assert!(three_s.contains(&length_us), "{name}: {length_us} us");
+        // Cut off in its first cluster, before any packet is whole.
+        let cluster = [0x1f, 0x43, 0xb6, 0x75];
+        let at = bytes.windows(4).position(|w| w == cluster).unwrap();
+        bytes.truncate(at + 100);
+        assert_eq!(refused(&bytes), no_length, "{name}");
+    }
+
+    let piped = inspect(&media("tone-pipe.flac")).unwrap();
+    assert_eq!((piped.kind, piped.duration_us), (MediaKind::Audio, 500_000));
+
+    // 16-bit mono at 8 kHz, and no data.
+    let empty_wav = b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\
+        \x02\0\x10\0data\0\0\0\0";
+    assert_eq!(refused(empty_wav), no_length);
 }
 
 /// A JPEG XL, still or animated, is a photo where FFmpeg has a decoder for it and refused where it
