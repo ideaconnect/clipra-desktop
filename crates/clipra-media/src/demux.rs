@@ -718,7 +718,24 @@ impl Demuxer {
     fn read_file(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };
         let packet = Packet::new(pkt);
-        let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
+        // Where the reader was in the file at the error before.
+        let mut before = None;
+        let r = loop {
+            let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
+            // These two are not always the end of what can be read: asked again, FFmpeg's reader
+            // can go on, as after a broken header or among zeros (#442). A failed read stays an
+            // error: FFmpeg then answers with it. A failed call leaves the packet blank.
+            if r != sys::AVERROR_INVALIDDATA && r != sys::AVERROR_EAGAIN {
+                break r;
+            }
+            // SAFETY: the context is open; asking where it is (1 is `SEEK_CUR`) moves nothing.
+            let at = unsafe { sys::avio_seek((*self.ctx).pb, 0, 1) };
+            // No further on: the reader would give the same answer for ever.
+            if before.is_some_and(|before| at <= before) {
+                break r;
+            }
+            before = Some(at);
+        };
         if r == sys::AVERROR_EOF {
             return Ok(None);
         }
@@ -918,7 +935,7 @@ mod wrong_time;
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::wrong_time::{CLUSTER_MS, late_inside, slower, unfinished, written};
     use super::*;
@@ -1034,6 +1051,92 @@ mod tests {
             let three_s = 2_998_000..=3_002_000;
             assert!(three_s.contains(&length_us), "{name}: {length_us} us");
         }
+    }
+
+    /// `bytes` in a file of their own, whose name ends in `name`.
+    fn copy(name: &str, bytes: &[u8]) -> PathBuf {
+        let name = format!("clipra-demux-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// How many packets of the stream of `kind` the file at `path` gives, up to its end.
+    fn packets_of(path: &Path, kind: StreamKind) -> usize {
+        let mut demuxer = Demuxer::open(path).unwrap();
+        let stream = demuxer.best_stream(kind);
+        let mut packets = 0;
+        while let Some(packet) = demuxer.read().unwrap() {
+            packets += usize::from(Some(packet.stream_index()) == stream);
+        }
+        packets
+    }
+
+    /// A recording that ends in zeros, as a camera that lost its power might leave it: FFmpeg
+    /// answers "try again" for them, with the last picture before them still to come, and with
+    /// many of them that answer comes long before the end (#442).
+    #[test]
+    fn a_recording_that_ends_in_zeros_is_read_to_its_end() {
+        let mut bytes = std::fs::read(media("frame-numbers.mts")).unwrap();
+        let tail = bytes.len() - bytes.len() / 10;
+        bytes[tail..].fill(0);
+        for more in [0, 300_000] {
+            bytes.resize(bytes.len() + more, 0);
+            let file = copy("zeros.mts", &bytes);
+            let pictures = packets_of(&file, StreamKind::Video);
+            std::fs::remove_file(file).ok();
+            assert_eq!(pictures, 160, "{more} zeros more");
+        }
+    }
+
+    /// A raw AAC file that ends inside a packet's header is "invalid data" to FFmpeg there, and
+    /// its end all the same. A read that failed stays an error (#442).
+    #[test]
+    fn a_sound_that_ends_inside_a_header_is_read_to_its_end() {
+        let mut bytes = std::fs::read(media("tone.aac")).unwrap();
+        bytes.extend_from_within(..3);
+        let file = copy("stray.aac", &bytes);
+        let whole = packets_of(&media("tone.aac"), StreamKind::Audio);
+        assert_eq!(packets_of(&file, StreamKind::Audio), whole);
+
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        // SAFETY: the context is open, and so is its file. -5 is `AVERROR(EIO)`.
+        unsafe { (*(*demuxer.ctx).pb).error = -5 };
+        let error = loop {
+            match demuxer.read() {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the failed read is taken for the end"),
+                Err(error) => break error,
+            }
+        };
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+        assert!(error.unreadable(), "{error}");
+    }
+
+    /// A header in the middle that says its packet has no bytes: only that packet is lost, and
+    /// the sound goes on after it (#442).
+    #[test]
+    fn a_broken_header_loses_only_its_packet() {
+        let mut bytes = std::fs::read(media("tone.aac")).unwrap();
+        // Where each packet starts: its header says how many bytes it has, in 13 bits.
+        let mut starts = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            starts.push(at);
+            let [a, b, c] = [bytes[at + 3], bytes[at + 4], bytes[at + 5]].map(usize::from);
+            at += (a & 3) << 11 | b << 3 | c >> 5;
+        }
+        // One in the last fifth: opening the file reads its beginning.
+        let at = starts[starts.len() * 9 / 10];
+        bytes[at + 3] &= !3;
+        bytes[at + 4] = 0;
+        bytes[at + 5] &= 0x1f;
+        let file = copy("broken-header.aac", &bytes);
+        let whole = packets_of(&media("tone.aac"), StreamKind::Audio);
+        let read = packets_of(&file, StreamKind::Audio);
+        std::fs::remove_file(file).ok();
+        assert_eq!(read, whole - 1);
     }
 
     /// The length of a file that starts late is read from its last packets. One that is late is

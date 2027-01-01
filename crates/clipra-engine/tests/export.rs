@@ -988,6 +988,35 @@ fn export_layers(
     )
 }
 
+/// A recording that ends in zeros has no pictures there: its last one stands, as in any
+/// recording that was cut off, forwards and back to front (#442). In software: the last picture
+/// can be cut short, and damaged files are not for a GPU yet (#369).
+#[test]
+fn a_clip_of_a_recording_that_ends_in_zeros_exports() {
+    let Some((gpu, _, importer)) = gpu_and_importer() else {
+        return;
+    };
+    let setup = (gpu, None, importer);
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("zeros");
+    let path = dir.join("zeros.mts");
+    let mut bytes = std::fs::read(media("frame-numbers.mts")).unwrap();
+    let tail = bytes.len() - bytes.len() / 10;
+    bytes[tail..].fill(0);
+    std::fs::write(&path, bytes).unwrap();
+    for reverse in [false, true] {
+        let clip = numbers_clip(&path, 0, 0, 3_000_000, reverse);
+        let result = export_clips(&setup, vec![clip], &dir.join("video.mp4"));
+        assert!(
+            matches!(&result, Ok(done) if done.frames == 90),
+            "reversed {reverse}: {result:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A video that is gone when its clip starts fails the export, which names it (#444).
 #[test]
 fn a_video_gone_when_its_clip_starts_is_named() {

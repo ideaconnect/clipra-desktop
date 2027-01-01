@@ -567,6 +567,48 @@ fn a_sound_that_cant_be_read_to_where_its_clip_needs_it_fails_the_export() {
     }
 }
 
+/// A raw AAC file that ends inside a packet's header has all of its sound: it exports like the
+/// whole file, however the clip reads it, also where the clip is longer than the sound (#442).
+#[test]
+fn a_sound_that_ends_inside_a_header_exports_like_the_whole_one() {
+    let dir = Dir::new("inside-a-header");
+    let whole = media("tone.aac");
+    let mut bytes = std::fs::read(&whole).unwrap();
+    bytes.extend_from_within(..3);
+    let stray = dir.join("stray.aac");
+    std::fs::write(&stray, bytes).unwrap();
+    for (way, speed) in ways() {
+        let exported = |file: &Path| {
+            let project = alone(file, 0..3_000_000, &speed);
+            let done = export(&dir, &project, &at_rate(48_000));
+            let done = done.unwrap_or_else(|e| panic!("{way}: {e}"));
+            read_wav(&done.path).left
+        };
+        let sound = exported(&whole);
+        // FFmpeg's sine is at an eighth of full scale.
+        assert!(sound.iter().any(|s| *s > 0.1), "{way}: silent");
+        assert!(exported(&stray) == sound, "{way}: not the same sound");
+    }
+}
+
+/// Every reversed clip's sound is made before the export renders, not only the first one's: with
+/// the second clip's file unreadable the export fails and names it.
+#[test]
+fn a_second_reversed_sound_that_cant_be_read_fails_the_export() {
+    let dir = Dir::new("unreadable-second");
+    let broken = unreadable_from_1s(&dir.0, "tone-fragments.m4a");
+    write_tones(&dir.join("tones.wav"));
+    let reversed = Speed {
+        reverse: true,
+        ..Speed::default()
+    };
+    let mut project = alone(&dir.join("tones.wav"), 0..3_000_000, &reversed);
+    add_sound(&mut project, &broken, 3_000_000, 0..3_000_000, &reversed);
+    let result = export(&dir, &project, &at_rate(48_000));
+    assert_unreadable(&broken, "reversed", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
 /// Only what a clip needs counts (#432): the same file exports its first half second and its
 /// first 0.9 s, before what can't be read, and from 2.4 s on, past it. A sound is decoded from
 /// 0.2 s before its clip, so a clip from 2 s would start inside it.
