@@ -408,6 +408,20 @@ fn a_steadied_face_moves_with_the_picture_it_was_found_in() {
             .expect("not stopped")
     };
 
+    let cut = |in_us: i64, reverse: bool| Clip {
+        source: Some(MediaRef::new(asset.id.clone(), in_us, in_us + 2_000_000)),
+        speed: Speed {
+            reverse,
+            ..Speed::default()
+        },
+        duration_us: 2_000_000,
+        ..whole.clone()
+    };
+
+    // Cut between two pictures, a forwards clip draws the same ones as cut on the first of them,
+    // so the face is found where it is in those.
+    assert_eq!(found(&cut(500_000, false)), found(&cut(517_000, false)));
+
     // On the video's frame 15, and between it and the next.
     for (in_us, reverse) in [
         (500_000, false),
@@ -415,15 +429,7 @@ fn a_steadied_face_moves_with_the_picture_it_was_found_in() {
         (500_000, true),
         (517_000, true),
     ] {
-        let mut clip = Clip {
-            source: Some(MediaRef::new(asset.id.clone(), in_us, in_us + 2_000_000)),
-            speed: Speed {
-                reverse,
-                ..Speed::default()
-            },
-            duration_us: 2_000_000,
-            ..whole.clone()
-        };
+        let mut clip = cut(in_us, reverse);
         let as_shot = found(&clip);
         clip.stabilize = Some(Stabilization::default());
         let steadied = found(&clip);
