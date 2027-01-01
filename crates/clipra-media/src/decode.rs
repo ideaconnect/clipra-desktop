@@ -127,8 +127,9 @@ pub fn choose_decoder(op: Option<u32>, picture: Picture, support: &DecodeSupport
 /// up: a broken file is not read to its end for each thumbnail.
 const GIVE_UP_AFTER: u32 = 600;
 
-/// How many bytes of H.264 are kept for the software decoder at most ([`Fallback::sent`]): five
-/// seconds at 100 Mbit/s. A stream can go on without another start to its end.
+/// How many bytes of H.264 or HEVC are kept for the software decoder at most
+/// ([`Fallback::sent`]): five seconds at 100 Mbit/s. A stream can go on without another start to
+/// its end.
 const KEPT_AT_MOST: usize = 64 << 20;
 
 /// Whether FFmpeg's error `code` from a video decoder means a damaged packet, which is passed
@@ -142,10 +143,8 @@ fn is_damage(code: i32, hwaccel: bool) -> bool {
 /// Whether after FFmpeg's error `code` from a decoder of `codec` the packets up to the next key
 /// packet are left out: AV1 or VP9 with a hwaccel, on a damaged packet. FFmpeg goes on with the
 /// references it had before a lost picture, and the GPU would read the next ones with the wrong
-/// ones, which can hang its video decoder. H.264 and HEVC leave nothing out. FFmpeg makes up what
-/// is missing only in software, so for H.264 the software decoder takes over ([`Fallback`]). HEVC
-/// goes on: where the GPU refuses a picture, that ends the decoder or, before its first picture,
-/// has the software decoder take over too.
+/// ones, which can hang its video decoder. H.264 and HEVC leave nothing out: the software decoder
+/// takes over ([`Fallback`]).
 fn waits_for_key(codec: sys::AVCodecID, hwaccel: bool, code: i32) -> bool {
     use sys::AVCodecID as C;
     hwaccel
@@ -302,10 +301,12 @@ impl Drop for Context {
 ///
 /// - Where the GPU can't start, after opening or a flush (#415): at a key packet of H.264 whose
 ///   picture needs earlier ones, or because it refuses a packet before the first frame is out.
-///   After that frame a refusal is a failure of the GPU, and ends the decoder, but for H.264.
-/// - From H.264 also after a damaged packet, and wherever else the GPU fails (#431). The GPU would
-///   decode what refers to the lost picture wrong, refuse it or hang on it. The packets are kept
-///   from the last start whose picture is out, so none is missing.
+///   After that frame a refusal is a failure of the GPU, and ends the decoder, but for H.264 and
+///   HEVC.
+/// - From H.264 (#431) and HEVC (#441) also after a damaged packet, and wherever else the GPU
+///   fails. The GPU would decode what is left of a damaged picture, and what refers to it, wrong,
+///   refuse it or hang on it. The packets are kept from the last start whose picture is out, so
+///   the change itself loses no picture.
 /// - From FFmpeg's `av1`, which decodes only on the GPU, also where its hwaccel refuses the stream
 ///   (a profile the GPU doesn't decode) when it sees the first frame, or a later key frame that
 ///   changes the profile (#73).
@@ -321,7 +322,7 @@ struct Fallback {
     /// GPU puts out a frame of them, or with `all_the_way` from the last start whose picture is
     /// out: what the software decoder decodes again.
     sent: Vec<Option<Packet>>,
-    /// Whether packets are kept all the way, also once a frame of them is out: of H.264.
+    /// Whether packets are kept all the way, also once a frame of them is out: of H.264 and HEVC.
     all_the_way: bool,
     /// With `all_the_way`: the starts in `sent`, each with its place there and when its packet
     /// says that it shows. A start is a key packet that needs no earlier pictures and has a
@@ -371,7 +372,10 @@ impl Fallback {
             gpu_only,
             params,
             sent: Vec::new(),
-            all_the_way: unsafe { (*par).codec_id } == sys::AVCodecID::AV_CODEC_ID_H264,
+            all_the_way: matches!(
+                unsafe { (*par).codec_id },
+                sys::AVCodecID::AV_CODEC_ID_H264 | sys::AVCodecID::AV_CODEC_ID_HEVC
+            ),
             starts: VecDeque::new(),
             place: None,
             bytes: 0,
@@ -711,9 +715,10 @@ impl VideoDecoder {
         {
             let needs_earlier = self.needs_earlier(packet);
             // FFmpeg can hold back a picture after an I picture that isn't marked as a key packet.
-            starts = packet.is_key()
-                && needs_earlier == Some(false)
-                && packet.pts() != sys::AV_NOPTS_VALUE;
+            // A key packet of HEVC never needs earlier ones.
+            let whole =
+                needs_earlier == Some(false) || self.codec == sys::AVCodecID::AV_CODEC_ID_HEVC;
+            starts = packet.is_key() && whole && packet.pts() != sys::AV_NOPTS_VALUE;
             cant_start = !started && needs_earlier == Some(true);
             if cant_start && !packet.is_key() {
                 // Left out. The next picture starts where this one ends.
@@ -787,8 +792,9 @@ impl VideoDecoder {
             }
             self.until_key = false;
         }
-        // The demuxer says that a part of it is missing, as after a lost packet of a transport
-        // stream. On the GPU FFmpeg would hand on what is left, and say nothing (#431).
+        // The demuxer says that a part of it is missing, or in a transport stream that lost a
+        // packet a part of the one after it. On the GPU FFmpeg would hand on what is left, and say
+        // nothing (#431, #441).
         if packet.is_some_and(Packet::is_corrupt)
             && self.fallback.as_ref().is_some_and(|f| f.all_the_way)
             && self.goes_to_software(sys::AVERROR_INVALIDDATA)
@@ -910,7 +916,8 @@ impl VideoDecoder {
     /// read before it has one: the default decoder takes over, and has its own go at the
     /// packets. It does for any codec when the GPU refuses a packet before a picture is out since
     /// the start or a flush: the packet's may need others that were never decoded (#415). And it
-    /// does for H.264 on any error, a damaged packet's too (#431): [`Self::goes_to_software`].
+    /// does for H.264 and HEVC on any error, a damaged packet's too (#431, #441):
+    /// [`Self::goes_to_software`].
     /// Any other damaged packet ([`is_damage`]) is passed over, and the log names the file
     /// once; some leave out the packets after them too ([`waits_for_key`]). Any other failure
     /// is the error. (The error code alone doesn't tell a refusal:
@@ -963,9 +970,9 @@ impl VideoDecoder {
         let hwaccel = self.has_hwaccel();
         self.fallback.as_ref().is_some_and(|fallback| {
             if fallback.all_the_way {
-                // With the packets kept no picture is lost. Without them those up to the next start
-                // are. After damage the GPU would only get them wrong, but where it failed that
-                // must not pass for the whole (#325).
+                // With the packets kept this loses no picture. Without them those up to the next
+                // start are lost. After damage the GPU would only get them wrong, but where it
+                // failed that must not pass for the whole (#325).
                 fallback.keeping || (hwaccel && is_damage(r, hwaccel))
             } else if hwaccel {
                 !is_damage(r, hwaccel) && !fallback.has_frame
@@ -1282,7 +1289,7 @@ mod tests {
     }
 
     /// #325: on the GPU, what follows a refused AV1 or VP9 packet is left out up to the next
-    /// key packet. H.264 and HEVC go on.
+    /// key packet. H.264 and HEVC leave nothing out.
     #[test]
     fn only_av1_and_vp9_on_the_gpu_leave_packets_out_after_invalid_data() {
         use sys::AVCodecID as C;
@@ -1620,10 +1627,18 @@ mod tests {
         (with_fallback(decoder, file), packets)
     }
 
-    /// The pictures that come out of `packets`, each with its number and its brightness (luma).
+    /// The pictures that come out of `packets`, each with its number and its brightness (luma). Only
+    /// what shows of each row: HEVC leaves anything in the bytes after it.
     fn pictures(decoder: &mut VideoDecoder, packets: &[Packet]) -> Vec<(i64, Vec<u8>)> {
         let frames = frames_from(decoder, packets.iter().map(Some).chain([None]));
-        let picture = |frame: &Frame| (number(frame), frame.plane(0).unwrap().0.to_vec());
+        let picture = |frame: &Frame| {
+            // SAFETY: FFmpeg's description of the frame's format, which is static.
+            let bytes = unsafe { (*sys::av_pix_fmt_desc_get(frame.format())).comp[0].step };
+            let shows = (frame.width() * bytes) as usize;
+            let (luma, stride) = frame.plane(0).unwrap();
+            let rows: Vec<&[u8]> = luma.chunks(stride).map(|row| &row[..shows]).collect();
+            (number(frame), rows.concat())
+        };
         frames.iter().map(picture).collect()
     }
 
@@ -1641,6 +1656,12 @@ mod tests {
 
     const REFRESH: &str = "frame-numbers-refresh.mp4";
     const NUMBERS: &str = "../golden/frame-numbers.mp4";
+    /// 30 pictures of HEVC, 30 a second. Packets 0 and 12 are key packets, and three pictures show
+    /// before that of packet 12 but come after it.
+    const HEVC_8: &str = "small-hevc.mp4";
+    /// As many at 10 bits. Only packet 0 is a key packet.
+    const HEVC_10: &str = "small-hevc10.mp4";
+    const VP9_NUMBERS: &str = "frame-numbers-vp9.mp4";
 
     /// #415: H.264 whose first key packet is a picture that needs earlier ones, as most are with
     /// intra refresh, is decoded in software, also in a file cut out a few packets before it. Its
@@ -1673,7 +1694,7 @@ mod tests {
             (NUMBERS, &[0, 1, 30, 60, 61, 120]),
             ("field-pictures.mp4", &[0, 26]),
             // Only H.264 is looked at.
-            ("small-hevc10.mp4", &[0]),
+            (HEVC_10, &[0]),
         ] {
             for &from in starts {
                 let (mut decoder, packets) = on_the_gpu(file);
@@ -1853,11 +1874,11 @@ mod tests {
         }
     }
 
-    /// Of HEVC nothing is kept once a picture is out. A refusal then is a failure of the GPU: what was
+    /// Of VP9 nothing is kept once a picture is out. A refusal then is a failure of the GPU: what was
     /// made so far must not pass for the whole (#325).
     #[test]
-    fn a_refusal_of_hevc_after_the_first_picture_is_the_error() {
-        let (mut decoder, packets) = on_the_gpu("small-hevc10.mp4");
+    fn a_refusal_of_vp9_after_the_first_picture_is_the_error() {
+        let (mut decoder, packets) = on_the_gpu(VP9_NUMBERS);
         let (came, answer) = refused_at_the_last(&mut decoder, &packets[..20]);
         assert!(!came.is_empty());
         assert!(answer.is_err());
@@ -1985,13 +2006,126 @@ mod tests {
             unsafe { (*packets[n].ptr).flags |= sys::AV_PKT_FLAG_CORRUPT as i32 };
             as_in_software(NUMBERS, &packets, &format!("packet {n} marked"));
         }
-        // Another codec's is.
-        let (mut decoder, mut packets) = on_the_gpu("small-hevc10.mp4");
+        // One of VP9 is.
+        let (mut decoder, mut packets) = on_the_gpu(VP9_NUMBERS);
         // SAFETY: the packet just read.
         unsafe { (*packets[3].ptr).flags |= sys::AV_PKT_FLAG_CORRUPT as i32 };
         numbers(&mut decoder, &packets);
         assert!(stays(&decoder));
         assert_eq!(decoder.refused, 0);
+    }
+
+    /// #441: so it is with HEVC, whichever packet is marked.
+    #[test]
+    fn a_marked_hevc_packet_has_the_software_decoder_take_over() {
+        for file in [HEVC_8, HEVC_10] {
+            for n in 0..30 {
+                let (_, mut packets) = as_on_the_gpu(file);
+                // SAFETY: the packet just read.
+                unsafe { (*packets[n].ptr).flags |= sys::AV_PKT_FLAG_CORRUPT as i32 };
+                as_in_software(file, &packets, &format!("{file}, packet {n} marked"));
+            }
+        }
+    }
+
+    /// #441: and with one that FFmpeg refuses. It leaves out what refers to the lost picture, in
+    /// software as on the GPU. Without the only key packet no picture ever comes.
+    #[test]
+    fn a_refused_hevc_packet_has_the_software_decoder_take_over() {
+        for (file, from) in [(HEVC_8, 0), (HEVC_10, 1)] {
+            for n in from..30 {
+                let (_, mut packets) = as_on_the_gpu(file);
+                bytes(&mut packets[n]).fill(0xff);
+                as_in_software(file, &packets, &format!("{file}, packet {n} damaged"));
+            }
+        }
+    }
+
+    /// #441: a transport stream that lost a packet. The mark is on the picture before the damaged one,
+    /// so the GPU gets neither. Nothing is marked where no picture comes before it, or nothing after
+    /// the lost packet shows that it is missing. The file is the picture of `small-hevc.mp4`:
+    /// `ffmpeg -i small-hevc.mp4 -map 0:v:0 -c copy -f mpegts small-hevc.ts`.
+    #[test]
+    fn hevc_damaged_by_a_lost_packet_is_not_given_to_the_gpu() {
+        const FILE: &str = "small-hevc.ts";
+        let contents = |packets: &mut [Packet]| -> Vec<Vec<u8>> {
+            packets.iter_mut().map(|p| bytes(p).to_vec()).collect()
+        };
+        let (_, mut packets) = as_on_the_gpu(FILE);
+        let whole = contents(&mut packets);
+        let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+        let stream = std::fs::read(media.join(FILE)).unwrap();
+        let name = format!("clipra-lost-packet-{}.ts", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let file = path.to_str().unwrap();
+        let mut marks = 0;
+        for (n, lost) in stream.chunks(188).enumerate() {
+            // The picture's, by their number (PID). The others are the stream's tables.
+            if u16::from_be_bytes([lost[1], lost[2]]) & 0x1fff != 0x100 {
+                continue;
+            }
+            let rest = [&stream[..n * 188], &stream[(n + 1) * 188..]].concat();
+            std::fs::write(&path, rest).unwrap();
+            let (mut decoder, mut packets) = on_the_gpu(file);
+            let left = contents(&mut packets);
+            let damaged = (whole.iter().zip(&left).position(|(a, b)| a != b)).expect("damage");
+            let marked = packets.iter().position(Packet::is_corrupt);
+            match marked {
+                Some(marked) => assert_eq!(marked + 1, damaged, "without packet {n}"),
+                None => assert!([0, 29].contains(&damaged), "without packet {n}: {damaged}"),
+            }
+            marks += usize::from(marked.is_some());
+            let mut got = Vec::new();
+            for (at, packet) in packets.iter().enumerate() {
+                got.extend(numbers_of(&mut decoder, std::slice::from_ref(packet)));
+                let given = stays(&decoder);
+                assert_eq!(given, marked.is_none_or(|marked| at < marked), "{n}, {at}");
+            }
+            got.extend(numbers(&mut decoder, &[]));
+            // What FFmpeg makes of a half picture can differ from run to run, but not which come.
+            let expected = in_software(file, &packets);
+            let expected: Vec<i64> = expected.iter().map(|picture| picture.0).collect();
+            assert_eq!(got, expected, "without packet {n}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(marks > 100, "{marks} marked");
+    }
+
+    /// #441: HEVC is kept from the last key packet whose picture is out, and an undamaged file stays on
+    /// the GPU.
+    #[test]
+    fn hevc_is_kept_from_the_last_key_packet_whose_picture_is_out() {
+        let (mut decoder, packets) = on_the_gpu(HEVC_8);
+        let mut last = -1;
+        for n in 0..packets.len() {
+            let came = numbers_of(&mut decoder, &packets[n..=n]);
+            last = came.into_iter().fold(last, i64::max);
+            // The picture of packet 12 is the sixteenth, half a second in.
+            let from = if last < 30 { 0 } else { 12 };
+            let kept = decoder.fallback.as_ref().unwrap().sent.len();
+            assert_eq!(kept, n + 1 - from, "after packet {n}");
+        }
+        assert!(last >= 30, "up to picture {last}");
+        assert_eq!(decoder.fallback.as_ref().unwrap().sent.len(), 18);
+        numbers(&mut decoder, &[]);
+        assert!(stays(&decoder));
+        assert_eq!(decoder.refused, 0);
+    }
+
+    /// #441: a GPU that fails in the middle of HEVC doesn't end it, and no picture is missing.
+    #[test]
+    fn a_refusal_of_hevc_has_the_software_decoder_take_over() {
+        for file in [HEVC_8, HEVC_10] {
+            for last in 0..30 {
+                let (mut decoder, packets) = on_the_gpu(file);
+                let (mut got, answer) = refused_at_the_last(&mut decoder, &packets[..=last]);
+                answer.unwrap();
+                assert!(!stays(&decoder), "{file}, refused at {last}");
+                got.extend(numbers(&mut decoder, &packets[last + 1..]));
+                let expected: Vec<i64> = (0..30).map(|n| 2 * n).collect();
+                assert_eq!(got, expected, "{file}, refused at {last}");
+            }
+        }
     }
 
     /// [`on_the_gpu`] of [`NUMBERS`], which keeps no more bytes than `packets` of the file have.
@@ -2025,6 +2159,27 @@ mod tests {
         assert_eq!(decoder.owed, sent, "nothing goes in before the next start");
         got.extend(numbers(&mut decoder, &packets[120..]));
         assert_eq!(got, (0..before).chain(120..180).collect::<Vec<i64>>());
+    }
+
+    /// #441: so it does with HEVC. What comes after the damage is not looked at there: FFmpeg itself
+    /// leaves out the pictures that need some it never had.
+    #[test]
+    fn hevc_damage_where_too_much_came_to_keep_it_leaves_a_gap() {
+        let (mut decoder, mut packets) = on_the_gpu(HEVC_8);
+        let most = packets[..3].iter().map(Packet::size).sum();
+        decoder.fallback.as_mut().unwrap().at_most = most;
+        // SAFETY: the packet just read.
+        unsafe { (*packets[8].ptr).flags |= sys::AV_PKT_FLAG_CORRUPT as i32 };
+        let mut got = numbers_of(&mut decoder, &packets[..8]);
+        assert!(stays(&decoder));
+        assert!(decoder.fallback.as_ref().unwrap().sent.is_empty());
+        let before = got.len() as i64;
+        assert!((1..=8).contains(&before), "{before} pictures");
+        got.extend(numbers(&mut decoder, &packets[8..]));
+        assert!(!stays(&decoder));
+        // The next start is packet 12, whose picture is the sixteenth.
+        let expected: Vec<i64> = (0..before).chain(15..30).map(|n| 2 * n).collect();
+        assert_eq!(got, expected);
     }
 
     /// A start with a wrong time after such a gap follows the last picture that is out, not the place
@@ -2181,10 +2336,14 @@ mod tests {
 
     /// Before the start there is nothing to show, up to a file's end where there is none: H.264
     /// whose pictures need earlier ones is not kept, and of another codec only the packet that the
-    /// GPU may refuse now, not all of the file.
+    /// GPU may refuse now, not all of the file, whether it is kept all the way later (HEVC) or not.
     #[test]
     fn what_comes_before_the_start_is_not_kept() {
-        for (file, before, kept) in [(REFRESH, 33..62, 0), ("small-hevc10.mp4", 1..30, 1)] {
+        for (file, before, kept) in [
+            (REFRESH, 33..62, 0),
+            (HEVC_10, 1..30, 1),
+            (VP9_NUMBERS, 1..30, 1),
+        ] {
             let (mut decoder, packets) = on_the_gpu(file);
             for n in before {
                 numbers_of(&mut decoder, &packets[n..=n]);
@@ -2193,7 +2352,7 @@ mod tests {
             }
         }
         // The key packet that starts the stream is kept without what came before it.
-        let (mut decoder, packets) = on_the_gpu("small-hevc10.mp4");
+        let (mut decoder, packets) = on_the_gpu(HEVC_10);
         numbers_of(&mut decoder, &packets[1..2]);
         numbers_of(&mut decoder, &packets[..1]);
         assert_eq!(decoder.fallback.as_ref().unwrap().sent.len(), 1);
@@ -2225,12 +2384,12 @@ mod tests {
         }
     }
 
-    /// Damage of HEVC is passed over on the GPU, also before the first picture. FFmpeg's own decoding
+    /// Damage of VP9 is passed over on the GPU, also before the first picture. FFmpeg's own decoding
     /// in software, after the GPU refused the profile, passes over everything, as before.
     #[test]
     fn neither_damage_nor_ffmpegs_own_fallback_has_the_software_decoder_take_over() {
         for (on_the_gpu_still, code) in [(true, sys::AVERROR_INVALIDDATA), (false, refusal())] {
-            let (mut decoder, packets) = on_the_gpu("small-hevc10.mp4");
+            let (mut decoder, packets) = on_the_gpu(VP9_NUMBERS);
             decoder.as_on_gpu = on_the_gpu_still;
             decoder.send(Some(&packets[0])).unwrap();
             decoder.failed(code).unwrap();
