@@ -124,7 +124,10 @@ impl Packet {
         unsafe { (*self.ptr).stream_index as usize }
     }
 
-    /// Whether the demuxer says that a part of the packet is missing or wrong.
+    /// Whether the demuxer says that a part of the packet is missing or wrong, or in a transport
+    /// stream of the one after it: FFmpeg hands a picture on when the next one begins, with what
+    /// it knows of that one (`parse_packet` in its `libavformat/demux.c`). So nothing says it of the
+    /// first picture after opening or a seek.
     pub(crate) fn is_corrupt(&self) -> bool {
         // SAFETY: ptr is a valid packet for the packet's life.
         unsafe { (*self.ptr).flags & sys::AV_PKT_FLAG_CORRUPT as i32 != 0 }
