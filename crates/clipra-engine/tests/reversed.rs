@@ -684,6 +684,46 @@ fn a_copy_holds_each_picture_once_where_it_begins() {
     for (time_us, due_us) in times.iter().zip(due) {
         assert!((due_us - 100..=due_us).contains(time_us), "{times:?}");
     }
+    // Played, each stands as long as it does in the slide show: one after another, then by jumps.
+    let played = [
+        (35_999_000, 32_000_000),
+        (32_000_000, 32_000_000),
+        (31_999_000, 24_000_000),
+        (4_000_000, 0),
+    ];
+    let jumped = [
+        (20_000_000, 16_000_000),
+        (33_000_000, 32_000_000),
+        (5_000_000, 0),
+    ];
+    let read = Playback::Mirrored {
+        mirror_us: 36_000_000,
+    };
+    let source = VideoSource::open_as(
+        out,
+        read,
+        played[0].0,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    let assert_shown = |asked_us: i64, begins_us: i64| {
+        let time_us = shown(&source, asked_us);
+        assert!(
+            (begins_us..=begins_us + 100).contains(&time_us),
+            "asked for {asked_us}: {time_us}"
+        );
+    };
+    for (asked_us, begins_us) in played {
+        assert_shown(asked_us, begins_us);
+    }
+    for (asked_us, begins_us) in jumped {
+        source.seek(asked_us);
+        assert_shown(asked_us, begins_us);
+    }
+    // Windows keeps a file that is open.
+    drop(source);
     std::fs::remove_dir_all(&dir).ok();
 }
 
