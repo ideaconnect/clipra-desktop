@@ -28,6 +28,7 @@ use crate::cutout_file::{MaskFile, MaskWriter};
 use crate::failed_media::FailedMedia;
 use crate::import::uri_path;
 use crate::jobs::{Jobs, Priority};
+use crate::progress_length::ProgressLength;
 use crate::render::media::MASK_SIZE;
 
 /// Photos are decoded no larger than this before the model squeezes them (mobile
@@ -234,7 +235,7 @@ impl Cutouts {
         let done = if asset.kind == MediaKind::Photo {
             photo(source, &mut maker, &mut writer)
         } else {
-            self.video(&asset.id, source, &mut maker, &mut writer, stopped)
+            self.video(asset, source, &mut maker, &mut writer, stopped)
         };
         match done {
             Ok(true) => {
@@ -250,7 +251,7 @@ impl Cutouts {
 
     fn video(
         &self,
-        media_id: &str,
+        asset: &MediaAsset,
         path: &Path,
         maker: &mut MaskMaker,
         writer: &mut MaskWriter,
@@ -261,7 +262,7 @@ impl Cutouts {
             .best_stream(StreamKind::Video)
             .ok_or_else(|| CutoutError::Picture("no picture".into()))?;
         let rotation = demuxer.stream_info(stream).rotation;
-        let duration = demuxer.duration_us().max(1);
+        let length = ProgressLength::of(&demuxer, stream, asset.duration_us);
         let mut decoder = VideoDecoder::new(&demuxer, stream, None)?;
         let side = MASK_SIZE as u32;
         let mut last: Option<i64> = None;
@@ -296,11 +297,8 @@ impl Cutouts {
                 let upright = turn(&square.pixels, MASK_SIZE, rotation);
                 writer.add(time, maker.next(&upright)?)?;
                 last = Some(time);
-                let done = (time as f64 / duration as f64).clamp(0.0, 1.0) as f32;
-                self.working
-                    .lock()
-                    .unwrap()
-                    .insert(media_id.to_owned(), done);
+                let done = length.share(time);
+                self.working.lock().unwrap().insert(asset.id.clone(), done);
                 if stopped() {
                     return Ok(false);
                 }
