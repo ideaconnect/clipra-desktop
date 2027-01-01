@@ -253,10 +253,15 @@ impl Demuxer {
     }
 
     /// How long the file plays. Matroska, WebM, Opus and WMA files say when they end, not how long
-    /// they are, so in a file whose times start late the last packets tell (#306). It reads them:
-    /// seek before you read on.
+    /// they are, so in a file whose times start late the last packets tell (#306). A file that says
+    /// neither, as a browser's recording made in slices or a FLAC written to a pipe, is read to its
+    /// end: its packets tell, and it is 0 when they don't either (#448). It reads them: seek before
+    /// you read on.
     pub fn length_us(&mut self) -> i64 {
         let said = self.duration_us();
+        if said == 0 {
+            return self.read_end_us();
+        }
         // SAFETY: the context is open.
         let measured = unsafe { (*self.ctx).duration_estimation_method }
             == sys::AVDurationEstimationMethod::AVFMT_DURATION_FROM_PTS;
@@ -273,14 +278,22 @@ impl Demuxer {
         };
         let mut end_us = 0;
         if self.seek(stream, said).is_ok() {
-            while let Ok(Some(packet)) = self.read() {
-                // Its stream goes on after one that is late.
-                if !packet.late {
-                    end_us = end_us.max(self.span_us(&packet).map_or(0, |(_, until_us)| until_us));
-                }
-            }
+            end_us = self.read_end_us();
         }
         if end_us > 0 { end_us } else { said }
+    }
+
+    /// Reads on to the end of the file, or to an error: the latest end of the packets read, 0 when
+    /// none says when it shows.
+    fn read_end_us(&mut self) -> i64 {
+        let mut end_us = 0;
+        while let Ok(Some(packet)) = self.read() {
+            // Its stream goes on after one that is late.
+            if !packet.late {
+                end_us = end_us.max(self.span_us(&packet).map_or(0, |(_, until_us)| until_us));
+            }
+        }
+        end_us
     }
 
     pub fn stream_count(&self) -> usize {
@@ -907,7 +920,7 @@ mod wrong_time;
 mod tests {
     use std::path::PathBuf;
 
-    use super::wrong_time::{CLUSTER_MS, late_inside, slower, written};
+    use super::wrong_time::{CLUSTER_MS, late_inside, slower, unfinished, written};
     use super::*;
 
     fn media(name: &str) -> PathBuf {
@@ -1000,6 +1013,27 @@ mod tests {
     fn slow_pictures_before_a_late_stretch_are_not_late() {
         let late = late_inside(&media("bursts-gap.mkv"), &[(CLUSTER_MS[1], 218)]);
         assert!(late_when_slower(late).into_iter().eq(13..23));
+    }
+
+    /// A Matroska recording that was never finished says no length. Its packets give it: up to
+    /// where the last one ends, that of the sound too, counted from the file's first time (#448).
+    #[test]
+    fn a_file_that_says_no_length_is_as_long_as_its_packets() {
+        for name in [
+            "bursts-gap.mkv",
+            "bursts-gap.mka",
+            "frame-numbers.mkv",
+            "late-100s.mkv",
+        ] {
+            let file = written(unfinished(&media(name)));
+            let mut demuxer = Demuxer::open(&file).unwrap();
+            assert_eq!(demuxer.duration_us(), 0, "{name}");
+            let length_us = demuxer.length_us();
+            drop(demuxer);
+            std::fs::remove_file(file).ok();
+            let three_s = 2_998_000..=3_002_000;
+            assert!(three_s.contains(&length_us), "{name}: {length_us} us");
+        }
     }
 
     /// The length of a file that starts late is read from its last packets. One that is late is

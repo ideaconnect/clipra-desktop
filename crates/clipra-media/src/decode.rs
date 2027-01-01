@@ -255,8 +255,8 @@ pub struct VideoDecoder {
     /// first packet sent (#323), or where packets were left out before it the end of the last of
     /// them (#426).
     next_pts: Option<i64>,
-    /// How long the file says it is (the stream's time base). 0 when it doesn't: its pictures
-    /// end after that, so all their times are taken.
+    /// How long the file says it is (the stream's time base). 0 when it doesn't: all the times
+    /// of its pictures are taken then ([`Self::shows_at`]).
     length: i64,
     /// How late the last time was that was not believed ([`Self::shows_at`]). `None` until there
     /// is one, after opening or a flush.
@@ -888,7 +888,8 @@ impl VideoDecoder {
     ///
     /// A time after the end that the file names is not believed, as in a damaged file it would
     /// hold the picture before it for hours: the picture follows that one (#355). Where that one
-    /// ends after the end too, the file holds more than it says, and its times are taken.
+    /// ends after the end too, the file holds more than it says, and its times are taken. So are
+    /// all those of a file that names no end (#448).
     fn shows_at(&mut self, frame: &sys::AVFrame) -> Option<i64> {
         let known = |time: i64| (time != sys::AV_NOPTS_VALUE).then_some(time);
         // After a wrong time FFmpeg's guess goes by the decoding times, and those it works out
@@ -898,7 +899,10 @@ impl VideoDecoder {
             return self.next_pts;
         };
         let end = self.length;
-        let Some(next) = self.next_pts.filter(|&next| said > end && next <= end) else {
+        let Some(next) = self
+            .next_pts
+            .filter(|&next| end > 0 && said > end && next <= end)
+        else {
             return Some(said);
         };
         // A stretch can be late as a whole (a cluster of Matroska): its pictures keep their
@@ -2417,11 +2421,11 @@ mod tests {
         }
     }
 
-    /// When each picture of a file of 1000 units shows: its packets say `said` and last `long`,
-    /// and the first shows at 0.
-    fn places(long: i64, said: &[i64]) -> Vec<i64> {
+    /// When each picture of a file that names `end` units as its length (0: none) shows: its
+    /// packets say `said` and last `long`, and the first shows at 0.
+    fn places(end: i64, long: i64, said: &[i64]) -> Vec<i64> {
         let (mut decoder, _) = as_on_the_gpu("frame-numbers-av1.mp4");
-        decoder.length = 1000;
+        decoder.length = end;
         let frame = Frame {
             // SAFETY: an empty frame, freed with its `Frame`.
             ptr: unsafe { sys::av_frame_alloc() },
@@ -2459,23 +2463,28 @@ mod tests {
                     late(&|n| [0, 11_000, 5_000][n / 5 % 3]),
                 ),
             ] {
-                let got = places(long, &said);
+                let got = places(1000, long, &said);
                 let off = got.iter().zip(&right).map(|(a, b)| a.abs_diff(*b)).max();
                 assert!(off <= Some(1), "{what}, {long} long: {got:?}");
             }
         }
         // A pause inside a late stretch stays.
         assert_eq!(
-            places(40, &[0, 5_040, 5_300, 5_340]),
+            places(1000, 40, &[0, 5_040, 5_300, 5_340]),
             [0, 40, 300, 340],
             "a pause"
         );
         // The length can be the last picture's start: one that is late follows on there...
-        assert_eq!(places(500, &[0, 500, 5_000]), [0, 500, 1_000]);
+        assert_eq!(places(1000, 500, &[0, 500, 5_000]), [0, 500, 1_000]);
         // ...and one that says the end itself is right, after a pause too.
-        assert_eq!(places(40, &[0, 1_000]), [0, 1_000]);
+        assert_eq!(places(1000, 40, &[0, 1_000]), [0, 1_000]);
         // Where the one before ends after the end, the file holds more than it says.
-        assert_eq!(places(501, &[0, 501, 1_500]), [0, 501, 1_500]);
+        assert_eq!(places(1000, 501, &[0, 501, 1_500]), [0, 501, 1_500]);
+        // A file that names no end has every time taken, also where its pictures say no length,
+        // so that the next one is due where the first shows (#448).
+        for long in [0, 16] {
+            assert_eq!(places(0, long, &[0, 68, 134]), [0, 68, 134], "{long} long");
+        }
     }
 
     fn name(codec: *const sys::AVCodec) -> String {

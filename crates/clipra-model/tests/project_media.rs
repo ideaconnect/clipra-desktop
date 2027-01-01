@@ -176,6 +176,32 @@ fn a_video_of_length_0_imported_again_as_a_photo_is_the_photo() {
     );
 }
 
+/// #448: a video or sound that didn't say how long it is was imported with length 0. Importing
+/// such a file again takes what the import says about it now; the desktop's own, as a video of
+/// length 0 that was a photo is.
+#[test]
+fn a_video_or_sound_of_length_0_imported_again_takes_its_length() {
+    let sound = MediaAsset {
+        duration_us: 5 * SEC,
+        has_audio: true,
+        ..MediaAsset::new("habitat", "content://media/76", MediaKind::Audio)
+    };
+    let mut old = project();
+    old.media = [tram(), sound.clone()]
+        .map(|m| MediaAsset {
+            duration_us: 0,
+            ..m
+        })
+        .to_vec();
+
+    for picked in [tram(), sound] {
+        let relinked = old.with_asset(picked.clone());
+
+        assert_eq!(Some(&picked), relinked.asset(&picked.id));
+        assert_eq!(old.layers, relinked.layers);
+    }
+}
+
 #[test]
 fn a_project_from_before_216_learns_the_size_and_date_taken() {
     let mut old = project();

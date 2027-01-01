@@ -86,6 +86,13 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
     }
     if kind != MediaKind::Photo {
         asset.duration_us = demuxer.length_us();
+        // Its clip would be empty and never play (#448): raw H.264 says no time at all, and a
+        // sound without a single sample has none to say.
+        if asset.duration_us == 0 {
+            return Err(MediaError::Unsupported(
+                "no length: neither the file nor its packets give one".into(),
+            ));
+        }
         asset.has_audio = audio.is_some();
     }
     if kind == MediaKind::Video {
