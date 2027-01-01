@@ -387,6 +387,16 @@ impl Clip {
         Some(media.in_point_us + SpeedCurve::source_offset(&self.speed, span, offset_us))
     }
 
+    /// The media time the clip's picture is looked up at: it shows the last one at or before that.
+    pub fn picture_time_at(&self, offset_us: i64) -> Option<i64> {
+        let moment = self.media_time_at(offset_us)?;
+        if !self.speed.plays_backwards() {
+            return Some(moment);
+        }
+        let from = self.source.as_ref()?.in_point_us;
+        Some((moment - SpeedCurve::BACKWARDS_US).max(from))
+    }
+
     /// When `media_us` of the clip's media asset plays on the timeline (#22), or `None` when the
     /// clip has no media or holds a frame. Times outside the clip's media fall outside the clip.
     pub fn timeline_at(&self, media_us: i64) -> Option<i64> {

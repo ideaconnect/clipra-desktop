@@ -107,6 +107,13 @@ impl CameraMotion {
         ))
     }
 
+    /// When the frame showing at `media_us` begins: the time of the last step at or before it,
+    /// or of the first one.
+    pub fn frame_at(&self, media_us: i64) -> i64 {
+        let after = self.steps.partition_point(|step| step.time_us <= media_us);
+        (self.steps.get(after.saturating_sub(1))).map_or(media_us, |step| step.time_us)
+    }
+
     /// The steps into the frames `clip` plays, or, for a freeze frame's still, those of the part
     /// it was frozen from (#143).
     pub fn played_by(&self, clip: &Clip) -> Vec<CameraStep> {
