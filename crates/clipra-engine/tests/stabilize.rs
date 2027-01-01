@@ -5,7 +5,12 @@
 //! export made before the analysis ran is steadied too (#156).
 
 mod shaky;
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +34,7 @@ use clipra_model::{
     Clip, ClipType, Format, FrameRate, Layer, MediaAsset, MediaKind, MediaRef, Project, Resolution,
     Stabilization,
 };
+use wrong_time::{unfinished, written};
 
 /// The share of the shake an export of the stabilized clip may keep (mobile `STEADIED`; on the
 /// Pixel 9 emulator it kept 18 %, and all of it when the export didn't analyse the clip first).
@@ -156,6 +162,7 @@ fn the_shake_is_found_and_steadied_on_the_gpu_and_the_cpu() {
     let started = Instant::now();
     let gpu = analyse(
         &setup.clip,
+        0,
         Device::Gpu {
             gpu: &setup.gpu,
             hw: setup.hw.as_deref(),
@@ -179,7 +186,7 @@ fn the_shake_is_found_and_steadied_on_the_gpu_and_the_cpu() {
     check_shake_found_and_steadied(&gpu.motion, "GPU");
 
     let started = Instant::now();
-    let cpu = analyse(&setup.clip, Device::Cpu, &mut |_| {}, &|| false)
+    let cpu = analyse(&setup.clip, 0, Device::Cpu, &mut |_| {}, &|| false)
         .unwrap()
         .unwrap();
     eprintln!(
@@ -271,6 +278,46 @@ fn a_media_whose_analysis_panicked_can_be_analysed_again() {
     std::fs::remove_dir_all(root).ok();
 }
 
+/// The progress goes from 0 towards 1 with every batch, also over a video that names no length,
+/// one that starts late and one whose sound outlasts its picture (#453). On the CPU, so it needs
+/// no GPU.
+#[test]
+fn the_progress_rises_to_the_end_of_the_picture() {
+    let root = std::env::temp_dir().join(format!(
+        "clipra-stabilize-progress-{}",
+        clipra_engine::library::new_id()
+    ));
+    let stabilizer = Stabilizer::new(MediaCache::new(&root), None, None);
+    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+    let unfinished_file = written(unfinished(&media.join("frame-numbers.mkv")));
+
+    // 0, then one value for each batch of 12 pictures.
+    for (path, values) in [
+        (unfinished_file.clone(), 16),
+        (media.join("late-100s.mkv"), 16),
+        (media.join("bursts-gap.mp4"), 4),
+    ] {
+        let asset = inspect(&path).unwrap();
+        let seen = RefCell::new(Vec::new());
+        assert!(stabilizer.prepare(&asset, &|| {
+            seen.borrow_mut().push(stabilizer.progress()[&asset.id]);
+            false
+        }));
+        let mut seen = seen.into_inner();
+        seen.dedup();
+        eprintln!("{}: {seen:?}", asset.display_name);
+        assert_eq!(seen.len(), values, "{path:?}: {seen:?}");
+        assert_eq!(seen[0], 0.0, "{path:?}");
+        assert!(seen.windows(2).all(|p| p[0] < p[1]), "{path:?}: {seen:?}");
+        assert!(
+            (0.9..=1.0).contains(&seen[values - 1]),
+            "{path:?}: {seen:?}"
+        );
+    }
+    std::fs::remove_file(unfinished_file).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
 /// How far the picture moves across from frame to frame, on average, in widths.
 fn shake_of(motion: &CameraMotion) -> f64 {
     let steps = &motion.steps[1..];
@@ -351,6 +398,7 @@ fn an_export_before_the_analysis_is_steadied() {
     );
     let exported = analyse(
         &out,
+        0,
         Device::Gpu {
             gpu: &setup.gpu,
             hw: setup.hw.as_deref(),

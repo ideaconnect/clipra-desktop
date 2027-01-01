@@ -201,7 +201,7 @@ fn bench(gpu: &Arc<SharedDevice>, hw: Option<&HwDevice>, path: &Path, runs: usiz
         let mut steps = 0;
         let cpu_before = cpu_seconds();
         let seconds = best(runs, || {
-            let a = analyse(path, device, &mut |_| {}, &|| false)
+            let a = analyse(path, 0, device, &mut |_| {}, &|| false)
                 .unwrap()
                 .unwrap();
             steps = a.motion.steps.len();

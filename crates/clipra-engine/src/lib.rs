@@ -19,6 +19,7 @@ pub mod motion;
 pub mod motion_gpu;
 mod partial_file;
 pub mod player;
+mod progress_length;
 pub mod proxy;
 pub mod reframer;
 pub mod relink;
