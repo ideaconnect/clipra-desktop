@@ -132,6 +132,7 @@ impl TimelineCompositor {
             .state
             .get_or_insert_with(|| GpuState::new(device, self.max_image_side, self.decode));
         state.frame += 1;
+        state.unread = None;
         if state.compositor.as_ref().map(Compositor::size) != Some(size) {
             state.compositor = Some(Compositor::new(
                 device,
@@ -255,6 +256,10 @@ impl crate::player::Compositor for TimelineCompositor {
             frames.iter_mut().map(|(c, f)| (*c, &mut **f)).collect();
         self.render(&request.input(), &mut frames, request.target);
     }
+
+    fn unread_photo(&self) -> Option<(PathBuf, String)> {
+        self.state.as_ref()?.unread.clone()
+    }
 }
 
 /// A clip's picture this frame.
@@ -299,10 +304,10 @@ struct VideoTexture {
     as_shot: Option<([u32; 2], wgpu::TextureView)>,
 }
 
-/// A photo of a media, decoded (or not, when it couldn't be) from `path`.
+/// A photo of a media, decoded from `path`, or why it couldn't be.
 struct Photo {
     path: PathBuf,
-    texture: Option<(wgpu::TextureView, [u32; 2])>,
+    texture: Result<(wgpu::TextureView, [u32; 2]), String>,
     /// The last frame that showed it, or that it was coming up at.
     last_used: u64,
 }
@@ -361,6 +366,8 @@ struct GpuState {
     pending: Vec<wgpu::CommandBuffer>,
     /// Frames drawn, for the caches' ages.
     frame: u64,
+    /// The first photo the last frame asked for that has no picture, and why (#444).
+    unread: Option<(PathBuf, String)>,
     /// Text and captions, made the first time one shows (`Err`: the renderer can't start).
     text: Option<Result<TextRenderer, ()>>,
 }
@@ -384,6 +391,7 @@ impl GpuState {
             blank: blank.create_view(&Default::default()),
             pending: Vec::new(),
             frame: 0,
+            unread: None,
             text: None,
         }
     }
@@ -541,12 +549,18 @@ impl GpuState {
         }
         let photo = self.photos.get_mut(media_id).expect("just made");
         photo.last_used = self.frame;
-        let (view, size) = photo.texture.as_ref()?;
-        Some(Shown {
-            view: view.clone(),
-            size: *size,
-            media_us: None,
-        })
+        match &photo.texture {
+            Ok((view, size)) => Some(Shown {
+                view: view.clone(),
+                size: *size,
+                media_us: None,
+            }),
+            Err(why) => {
+                self.unread
+                    .get_or_insert_with(|| (photo.path.clone(), why.clone()));
+                None
+            }
+        }
     }
 
     /// The longest side photos are decoded for, and the most the GPU takes ([`decode_photo`]).
@@ -582,11 +596,11 @@ impl GpuState {
                     },
                     texture.size(),
                 );
-                Some((texture.create_view(&Default::default()), size))
+                Ok((texture.create_view(&Default::default()), size))
             }
             Err(e) => {
                 log::warn!("cannot draw the photo {}: {e}", path.display());
-                None
+                Err(e.to_string())
             }
         };
         self.photos.insert(
@@ -910,6 +924,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::player::Compositor as _;
     use crate::render::timeline::RenderLayer;
 
     fn read(m: &Mat4, u: f32, v: f32) -> (f32, f32) {
@@ -1655,6 +1670,10 @@ mod tests {
             for time_us in [100_000, 200_000, 900_000, 950_000] {
                 assert_eq!(preview.draw(&timeline, time_us), NONE, "{file} {time_us}");
                 assert!(preview.decoding().is_none(), "{file} {time_us}");
+                // Only a frame that shows it misses it (#444).
+                let unread = preview.compositor.unread_photo().map(|(path, _)| path);
+                let shows = (time_us >= 900_000).then(|| PathBuf::from(file));
+                assert_eq!(unread, shows, "{file} {time_us}");
             }
             assert_eq!(reads(file), 1, "{file}");
         }

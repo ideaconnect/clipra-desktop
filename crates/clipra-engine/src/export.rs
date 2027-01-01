@@ -65,6 +65,9 @@ pub enum ExportError {
     /// (#423, #432).
     #[error("{}: {error}", file.display())]
     Clip { file: PathBuf, error: String },
+    /// A frame needs a photo that can't be read: the file, and why (#444).
+    #[error("{}: {error}", file.display())]
+    Photo { file: PathBuf, error: String },
 }
 
 /// Pause, resume and cancel, shared with the export thread.
@@ -298,6 +301,9 @@ pub fn export(
                 size: (w, h),
             };
             compositor.draw(&frame_request, &mut frames);
+            if let Some((file, error)) = compositor.unread_photo() {
+                return Err(ExportError::Photo { file, error });
+            }
             if wants_cover
                 && cover.is_none()
                 && t + (1_000_000 / fps as i64) > request.cover_us.min(timeline.duration_us - 1)
