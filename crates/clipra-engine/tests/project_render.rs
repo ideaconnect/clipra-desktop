@@ -1406,26 +1406,39 @@ fn a_stabilized_clip_stays_steady_in_its_transitions() {
 fn nothing_inside_a_clip_changes_by_its_transition() {
     for motion in [hand_held(), raised()] {
         for (way, speed, transition_us) in ways() {
-            let project = steadied_pair(&speed, transition_us);
-            let cut = Project {
-                transitions: Vec::new(),
-                ..project.clone()
-            };
-            for project in [&project, &cut] {
-                let timeline = ProjectRender::timeline(project, &filming(&motion));
-                for clip in &timeline.layers[0].clips {
-                    // The clip steadied over its own frames alone.
-                    let alone = motion.over(project.find_clip(&clip.id).unwrap().1).unwrap();
-                    let stabilized = clip.stabilized.as_ref().expect("steadied");
-                    assert!(alone.zoom > 1.0, "{way}: nothing to steady");
-                    assert_eq!(alone.zoom, stabilized.zoom, "{way}: {}", clip.id);
-                    for &media_us in &alone.times_us {
+            // At the default strength and at a weak one: each clip is steadied at its own.
+            for strength in [Stabilization::default().strength, 10] {
+                let mut project = steadied_pair(&speed, transition_us);
+                for clip in &mut project.layers[0].clips {
+                    Arc::make_mut(clip).stabilize = Some(Stabilization { strength });
+                }
+                let cut = Project {
+                    transitions: Vec::new(),
+                    ..project.clone()
+                };
+                for project in [&project, &cut] {
+                    let timeline = ProjectRender::timeline(project, &filming(&motion));
+                    for clip in &timeline.layers[0].clips {
+                        // The clip steadied over its own frames alone.
+                        let own = project.find_clip(&clip.id).unwrap().1;
+                        let alone = motion.over(own).unwrap();
                         assert_eq!(
-                            alone.at(media_us),
-                            stabilized.at(media_us),
-                            "{way}: {} at {media_us}",
+                            Stabilizing::stabilize(&motion.played_by(own), strength, motion.aspect),
+                            alone,
+                            "{way}: {} at strength {strength}",
                             clip.id
                         );
+                        let stabilized = clip.stabilized.as_ref().expect("steadied");
+                        assert!(alone.zoom > 1.0, "{way}: nothing to steady");
+                        assert_eq!(alone.zoom, stabilized.zoom, "{way}: {}", clip.id);
+                        for &media_us in &alone.times_us {
+                            assert_eq!(
+                                alone.at(media_us),
+                                stabilized.at(media_us),
+                                "{way}: {} at {media_us}, strength {strength}",
+                                clip.id
+                            );
+                        }
                     }
                 }
             }
