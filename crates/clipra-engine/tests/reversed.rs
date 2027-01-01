@@ -73,8 +73,8 @@ use clipra_media::{AudioDecoder, Demuxer, MediaError, StreamKind, VideoDecoder, 
 use clipra_model::export::VideoCodec;
 use clipra_model::shared;
 use clipra_model::{
-    Clip, ClipType, Format, FrameRate, Layer, MediaAsset, MediaKind, MediaRef, Project, Speed,
-    TextSpec,
+    Clip, ClipType, EditCommand, Format, FrameRate, FreezeFrame, Layer, MediaAsset, MediaKind,
+    MediaRef, Project, Speed, TextSpec,
 };
 use common::*;
 
@@ -683,6 +683,42 @@ fn a_copy_holds_each_picture_once_where_it_begins() {
     assert_eq!(times.len(), due.len(), "{times:?}");
     for (time_us, due_us) in times.iter().zip(due) {
         assert!((due_us - 100..=due_us).contains(time_us), "{times:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The still of a reversed clip holds the picture at the playhead, which is the one the clip goes on
+/// with after it (#446).
+#[test]
+fn a_freeze_frame_of_a_reversed_clip_holds_the_picture_at_the_playhead() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("freeze");
+    let asset = inspect(&frame_numbers()).unwrap();
+    let media = DesktopResolver::new(
+        MediaCache::new(dir.join("cache")),
+        dir.join("luts"),
+        Purpose::Export,
+    );
+    let shown = |project: &Project, times: &[i64]| -> Vec<i64> {
+        let timeline =
+            ProjectRender::timeline_with(project, &media, WIDTH as i32, HEIGHT as i32, 30);
+        let mut offscreen = Offscreen::new(gpu);
+        times
+            .iter()
+            .map(|&time_us| number(&offscreen.render(&timeline, time_us), BAR))
+            .collect()
+    };
+    let clip = reversed_clip("clip", ClipType::Video, &asset, 500_000, 1_500_000);
+    let project = project_of(vec![asset], vec![vec![clip]]);
+    // Where picture 66 begins in the media, and in the middle of picture 65.
+    for at_us in [400_000, 408_000] {
+        assert_eq!(shown(&project, &[at_us]), [65], "at {at_us} us");
+        let freeze = FreezeFrame::new("clip", at_us);
+        let still_us = freeze.duration_us;
+        let frozen = freeze.apply(&project).unwrap();
+        // The still's first and last moment, and the first one after it.
+        let times = [at_us, at_us + still_us - 1, at_us + still_us];
+        assert_eq!(shown(&frozen, &times), [65, 65, 65], "frozen at {at_us} us");
     }
     std::fs::remove_dir_all(&dir).ok();
 }

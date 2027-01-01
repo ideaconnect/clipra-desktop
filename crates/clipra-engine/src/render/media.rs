@@ -76,18 +76,26 @@ impl CameraMotion {
 
     /// `clip` steadied for drawing: as [`Self::over`] does it, and also the frames beyond its in
     /// and out points that a transition can show, as far as the clip's zoom covers them (#445).
-    /// A freeze frame's still holds one frame, so it is steadied as `over` does it.
+    /// A freeze frame's still holds one frame, of the part it was frozen from or, when that plays
+    /// backwards, the one before it (#446).
     pub fn shown(&self, clip: &Clip) -> Option<Stabilized> {
-        if clip.frozen_from.is_some() {
-            return self.over(clip);
-        }
         let settings = clip.stabilize.filter(|_| clip.r#type == ClipType::Video)?;
         let source = clip.source.as_ref()?;
-        let from = source.in_point_us.min(source.out_point_us);
-        let to = source.in_point_us.max(source.out_point_us);
-        // The media a transition of the longest kind shows before the clip and after it.
-        let reach = Transitions::MAX_DURATION_US / 2;
-        let around = clip.media_range_of(-reach, clip.duration_us + reach)?;
+        let part = clip.frozen_from.as_ref().unwrap_or(source);
+        let from = part.in_point_us.min(part.out_point_us);
+        let to = part.in_point_us.max(part.out_point_us);
+        let around = if clip.frozen_from.is_some() {
+            let held = self
+                .steps
+                .iter()
+                .rfind(|step| step.time_us <= source.in_point_us);
+            let held = held.map_or(source.in_point_us, |step| step.time_us);
+            held..=held
+        } else {
+            // The media a transition of the longest kind shows before the clip and after it.
+            let reach = Transitions::MAX_DURATION_US / 2;
+            clip.media_range_of(-reach, clip.duration_us + reach)?
+        };
         let steps = self.between(from.min(*around.start()), to.max(*around.end()));
         let played = steps.partition_point(|step| step.time_us < from)
             ..steps.partition_point(|step| step.time_us <= to);
@@ -219,10 +227,14 @@ mod tests {
 
     /// walk frozen at 1 s for 2 s: the left part is "walk", the still "still".
     fn frozen(speed: Speed) -> Project {
+        frozen_at(SEC, speed)
+    }
+
+    fn frozen_at(at_us: i64, speed: Speed) -> Project {
         let ids = Mutex::new(VecDeque::from(["walk-2", "still"]));
         FreezeFrame {
             duration_us: 2 * SEC,
-            ..FreezeFrame::new("walk", SEC)
+            ..FreezeFrame::new("walk", at_us)
         }
         .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
         .apply(&walk(speed))
@@ -252,6 +264,45 @@ mod tests {
             assert!(steadied.zoom > 1.05, "zoom {}", steadied.zoom);
             let held = still.source.as_ref().unwrap().in_point_us;
             assert_ne!(Correction::NONE, steadied.at(held));
+        }
+    }
+
+    /// A reversed clip's still holds the picture that comes after the last one of the part it was
+    /// frozen from (#446): it is drawn where that part leaves off, not a shake beside it.
+    #[test]
+    fn a_reversed_still_goes_on_from_the_part_it_was_frozen_from() {
+        let motion = shaking();
+        let mut across = 0.0;
+        let places: Vec<f32> = (motion.steps.iter())
+            .map(|step| {
+                across += step.dx;
+                across
+            })
+            .collect();
+        let reversed = Speed {
+            reverse: true,
+            ..Speed::default()
+        };
+        // Cut where a picture of the media begins, and between two.
+        for at_us in [SEC, SEC + 10_000] {
+            let edited = frozen_at(at_us, reversed.clone());
+            let (left, still) = (clip(&edited, "walk"), clip(&edited, "still"));
+            // Where a clip draws the picture that shows at `media_us`.
+            let drawn = |clip: &Clip, media_us: i64| {
+                let steadied = motion.shown(clip).unwrap();
+                let i = motion.steps.partition_point(|s| s.time_us <= media_us) - 1;
+                (i, places[i] + steadied.at(motion.steps[i].time_us).dx)
+            };
+            let (last, from) = drawn(left, left.source.as_ref().unwrap().in_point_us + 32_000);
+            let (held, to) = drawn(still, still.source.as_ref().unwrap().in_point_us);
+            assert_eq!(held + 1, last, "frozen at {at_us}");
+            let (moved, camera) = ((to - from).abs(), (places[held] - places[last]).abs());
+            assert!(
+                moved < camera / 3.0,
+                "frozen at {at_us}: {moved} of the camera's {camera}"
+            );
+            let zoom = |steadied: Option<Stabilized>| steadied.unwrap().zoom;
+            assert_eq!(zoom(motion.over(left)), zoom(motion.shown(still)));
         }
     }
 
