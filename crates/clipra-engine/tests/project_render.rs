@@ -5,32 +5,37 @@
 //! it, until the edit commands are ported.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use clipra_engine::frame_builder::{FramePlan, PlannedClip, PlannedDraw, PlannedTransition};
+use clipra_engine::frame_builder::{
+    FramePlan, PlannedClip, PlannedDraw, PlannedTransition, video_time_us,
+};
 use clipra_engine::render::{
-    LiveColor, LiveEdits, MediaResolver, Picture, ProjectRender, RenderClip, RenderSource,
-    RenderTimeline,
+    CameraMotion, LiveColor, LiveEdits, MediaResolver, Picture, ProjectRender, RenderClip,
+    RenderSource, RenderTimeline,
 };
 use clipra_model::animations::{Animations, TextMotion};
 use clipra_model::cube_lut::Luts;
 use clipra_model::shared;
+use clipra_model::stabilizing::{CameraStep, Stabilizing};
 use clipra_model::{
     Animation, Background, BlendMode, CaptionSpec, CaptionStyle, CellRect, ChromaKey, Clip,
-    ClipType, ColorGrade, Cutout, Easing, Effect, Format, FrameRate, Keyframe, Keyframed, Layer,
-    Layout, Mask, MaskShape, MediaAsset, MediaKind, MediaRef, Project, Resolution, Speed,
-    Stabilization, TextSpec, Transform, Transition, Word,
+    ClipType, ColorGrade, Cutout, Easing, EditCommand, Effect, Format, FrameRate, FreezeFrame,
+    Keyframe, Keyframed, Layer, Layout, Mask, MaskShape, MediaAsset, MediaKind, MediaRef, Project,
+    Resolution, Speed, SpeedCurve, Stabilization, TextSpec, Transform, Transition, Word,
 };
 
 /// Proxies for every media but the one that's gone; no pictures. It can also have reversed
-/// copies of pictures (asks for them are kept) and sounds decoded to PCM.
+/// copies of pictures (asks for them are kept), sounds decoded to PCM and the camera's motion.
 #[derive(Default)]
 struct Resolver {
     reversed_videos: bool,
     decoded_sounds: bool,
     asked: RefCell<Vec<(String, i64, i64)>>,
+    camera: Option<Arc<CameraMotion>>,
 }
 
 impl MediaResolver for Resolver {
@@ -63,6 +68,10 @@ impl MediaResolver for Resolver {
     fn decoded_sound(&self, asset: &MediaAsset) -> Option<PathBuf> {
         self.decoded_sounds
             .then(|| PathBuf::from("sounds").join(format!("{}.wav", asset.id)))
+    }
+
+    fn camera_motion(&self, _asset: &MediaAsset) -> Option<Arc<CameraMotion>> {
+        self.camera.clone()
     }
 }
 
@@ -1185,4 +1194,319 @@ fn a_gesture_reaches_every_piece_of_its_clip() {
             assert_eq!(dragged, card.transform, "at {time_us}");
         }
     }
+}
+
+// A stabilized clip in its transitions (#445). Two clips play 6 s to 10 s of a 16 s media, so
+// each shows media beyond its in and out points while the transition on their cut plays.
+
+const SEC: i64 = 1_000_000;
+/// The frames a second of the camera and of these projects.
+const FPS: i64 = 30;
+const PARTS: [&str; 4] = ["across", "down", "angle", "scale"];
+
+/// The time of frame `i`, in the media and on the timeline.
+fn frame_us(i: i64) -> i64 {
+    i * SEC / FPS
+}
+
+/// A hand-held camera for 16 s, shaking in all four parts.
+fn hand_held() -> CameraMotion {
+    CameraMotion {
+        aspect: 16.0 / 9.0,
+        steps: (0..16 * FPS)
+            .map(|i| {
+                let t = i as f32;
+                CameraStep::new(
+                    frame_us(i),
+                    0.02 * (0.9 * t).sin(),
+                    0.012 * (1.3 * t + 1.0).sin(),
+                    0.01 * (0.7 * t + 2.0).sin(),
+                    1.0 + 0.008 * (1.1 * t + 3.0).sin(),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// [`hand_held`], with the phone raised in the half second before the clips' in point and
+/// lowered in the half second after their out point, by a quarter of the width each time.
+fn raised() -> CameraMotion {
+    let mut motion = hand_held();
+    for i in 0..FPS / 2 {
+        motion.steps[(6 * FPS - i) as usize].dy -= 0.25 / (FPS / 2) as f32;
+        motion.steps[(10 * FPS + 1 + i) as usize].dy += 0.25 / (FPS / 2) as f32;
+    }
+    motion
+}
+
+fn filming(motion: &CameraMotion) -> Resolver {
+    Resolver {
+        camera: Some(Arc::new(motion.clone())),
+        ..Resolver::default()
+    }
+}
+
+/// Two stabilized clips at `speed` that meet in a transition of `transition_us`.
+fn steadied_pair(speed: &Speed, transition_us: i64) -> Project {
+    let duration = SpeedCurve::timeline_duration(speed, 4 * SEC);
+    let clip = |id: &str, start: i64| Clip {
+        source: Some(MediaRef::new("v", 6 * SEC, 10 * SEC)),
+        speed: speed.clone(),
+        stabilize: Some(Stabilization::default()),
+        ..Clip::new(id, ClipType::Video, start, duration)
+    };
+    let base = project();
+    Project {
+        format: Format {
+            frame_rate: FrameRate::Fps30,
+            ..base.format
+        },
+        media: vec![MediaAsset {
+            duration_us: 16 * SEC,
+            ..MediaAsset::new("v", "content://media/1", MediaKind::Video)
+        }],
+        layers: vec![layer("L1", vec![clip("a", 0), clip("b", duration)])],
+        transitions: vec![Transition {
+            duration_us: transition_us,
+            ..Transition::new("t", "L1", duration, "dissolve")
+        }],
+        ..base
+    }
+}
+
+/// The speeds and transition lengths the two clips are tried at.
+fn ways() -> Vec<(&'static str, Speed, i64)> {
+    let constant = |rate: f64, reverse: bool| Speed {
+        rate,
+        reverse,
+        ..Speed::default()
+    };
+    let ramp = |reverse: bool| Speed {
+        reverse,
+        ramp: Some(SpeedCurve::CUSTOM.to_string()),
+        custom: Some(vec![0.5, 2.0, 4.0]),
+        ramp_steps: SpeedCurve::steps_for(4 * SEC),
+        ..Speed::default()
+    };
+    vec![
+        ("1x, 0.6 s", constant(1.0, false), 600_000),
+        ("1x, 2 s", constant(1.0, false), 2 * SEC),
+        ("2x", constant(2.0, false), 600_000),
+        ("4x, 2 s", constant(4.0, false), 2 * SEC),
+        ("reversed", constant(1.0, true), 600_000),
+        ("reversed 2x", constant(2.0, true), 600_000),
+        ("ramp, 2 s", ramp(false), 2 * SEC),
+        ("reversed ramp, 2 s", ramp(true), 2 * SEC),
+    ]
+}
+
+/// The timeline's frames in `range`.
+fn frames_in(range: Range<i64>) -> Vec<i64> {
+    (0..)
+        .map(frame_us)
+        .skip_while(|&t| t < range.start)
+        .take_while(|&t| t < range.end)
+        .collect()
+}
+
+/// The camera's frame `clip` shows at `time_us`: as the decoder gives it, the last at or before
+/// the media time asked for.
+fn camera_frame(motion: &CameraMotion, clip: &RenderClip, time_us: i64) -> usize {
+    let media_us = video_time_us(clip, FPS as i32, time_us).expect("a video");
+    motion.steps.partition_point(|s| s.time_us <= media_us) - 1
+}
+
+/// Where the camera has got to at each of its frames: across, down, turned, and the logarithm of
+/// its scale.
+fn camera_places(motion: &CameraMotion) -> Vec<[f32; 4]> {
+    motion
+        .steps
+        .iter()
+        .scan([0.0f32; 4], |place, s| {
+            for (place, step) in place.iter_mut().zip([s.dx, s.dy, s.angle, s.scale.ln()]) {
+                *place += step;
+            }
+            Some(*place)
+        })
+        .collect()
+}
+
+/// Where `clip` draws the picture it shows at `time_us`: the camera's place, corrected.
+fn drawn(motion: &CameraMotion, clip: &RenderClip, time_us: i64) -> [f32; 4] {
+    let i = camera_frame(motion, clip, time_us);
+    let stabilized = clip.stabilized.as_ref().expect("steadied");
+    let correction = stabilized.at(motion.steps[i].time_us);
+    let [x, y, angle, scale] = camera_places(motion)[i];
+    [
+        x + correction.dx,
+        y + correction.dy,
+        angle + correction.angle,
+        scale + correction.scale.ln(),
+    ]
+}
+
+/// How far `at` moves from each of `times` to the next, added up, each part on its own.
+fn movement(times: &[i64], at: impl Fn(i64) -> [f32; 4]) -> [f32; 4] {
+    times.windows(2).fold([0.0; 4], |mut sum, pair| {
+        let (from, to) = (at(pair[0]), at(pair[1]));
+        for part in 0..4 {
+            sum[part] += (to[part] - from[part]).abs();
+        }
+        sum
+    })
+}
+
+/// The two clips of `timeline` and the time their transition plays over.
+fn joined(timeline: &RenderTimeline) -> ([&RenderClip; 2], Range<i64>) {
+    let layer = &timeline.layers[0];
+    let [a, b] = layer.clips.as_slice() else {
+        panic!("two clips on L1");
+    };
+    let [t] = layer.transitions.as_slice() else {
+        panic!("one transition on L1");
+    };
+    ([a, b], t.start_us..t.start_us + t.duration_us)
+}
+
+// T1
+#[test]
+fn a_stabilized_clip_stays_steady_in_its_transitions() {
+    let motion = hand_held();
+    let places = camera_places(&motion);
+    let mut shaky = Vec::new();
+    for (way, speed, transition_us) in ways() {
+        let project = steadied_pair(&speed, transition_us);
+        let timeline = ProjectRender::timeline(&project, &filming(&motion));
+        let ([a, b], window) = joined(&timeline);
+        for (half, clip, range) in [
+            ("after the cut", a, b.start_us..window.end),
+            ("before the cut", b, window.start..b.start_us),
+        ] {
+            let times = frames_in(range);
+            let steadied = movement(&times, |t| drawn(&motion, clip, t));
+            let camera = movement(&times, |t| places[camera_frame(&motion, clip, t)]);
+            for part in 0..4 {
+                assert!(
+                    camera[part] > 0.0,
+                    "{way}, {half}: {} is still",
+                    PARTS[part]
+                );
+                let share = steadied[part] / camera[part];
+                if share > 1.0 / 3.0 {
+                    shaky.push(format!("{way}, {half}, {}: {share:.2}", PARTS[part]));
+                }
+            }
+        }
+    }
+    assert!(shaky.is_empty(), "moves with the camera: {shaky:#?}");
+}
+
+// T2
+#[test]
+fn nothing_inside_a_clip_changes_by_its_transition() {
+    for motion in [hand_held(), raised()] {
+        for (way, speed, transition_us) in ways() {
+            let project = steadied_pair(&speed, transition_us);
+            let cut = Project {
+                transitions: Vec::new(),
+                ..project.clone()
+            };
+            for project in [&project, &cut] {
+                let timeline = ProjectRender::timeline(project, &filming(&motion));
+                for clip in &timeline.layers[0].clips {
+                    // The clip steadied over its own frames alone.
+                    let alone = motion.over(project.find_clip(&clip.id).unwrap().1).unwrap();
+                    let stabilized = clip.stabilized.as_ref().expect("steadied");
+                    assert!(alone.zoom > 1.0, "{way}: nothing to steady");
+                    assert_eq!(alone.zoom, stabilized.zoom, "{way}: {}", clip.id);
+                    for &media_us in &alone.times_us {
+                        assert_eq!(
+                            alone.at(media_us),
+                            stabilized.at(media_us),
+                            "{way}: {} at {media_us}",
+                            clip.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// T3
+#[test]
+fn no_frame_a_clip_shows_needs_more_zoom_than_the_clip_has() {
+    for motion in [hand_held(), raised()] {
+        for (way, speed, transition_us) in ways() {
+            let project = steadied_pair(&speed, transition_us);
+            let timeline = ProjectRender::timeline(&project, &filming(&motion));
+            let ([a, b], window) = joined(&timeline);
+            for (clip, shown) in [(a, 0..window.end), (b, window.start..timeline.duration_us)] {
+                let stabilized = clip.stabilized.as_ref().expect("steadied");
+                for time_us in frames_in(shown) {
+                    let i = camera_frame(&motion, clip, time_us);
+                    let correction = stabilized.at(motion.steps[i].time_us);
+                    let needed = Stabilizing::zoom_for(&[correction], motion.aspect);
+                    assert!(
+                        needed <= stabilized.zoom,
+                        "{way}: {} at {time_us} needs {needed}, has {}",
+                        clip.id,
+                        stabilized.zoom
+                    );
+                }
+            }
+        }
+    }
+}
+
+// T4
+#[test]
+fn nothing_jumps_from_the_frame_before_the_cut_to_the_one_at_it() {
+    let motion = hand_held();
+    let places = camera_places(&motion);
+    let mut jumps = Vec::new();
+    for (way, speed, transition_us) in ways() {
+        let project = steadied_pair(&speed, transition_us);
+        let timeline = ProjectRender::timeline(&project, &filming(&motion));
+        let ([a, b], window) = joined(&timeline);
+        let frames = frames_in(window);
+        let at_cut = frames.iter().position(|&t| t >= b.start_us).unwrap();
+        // The outgoing clip leaves its own frames at the cut, the incoming one comes to them.
+        for clip in [a, b] {
+            let jump = movement(&frames[at_cut - 1..=at_cut], |t| drawn(&motion, clip, t));
+            let camera = movement(&frames, |t| places[camera_frame(&motion, clip, t)]);
+            for part in 0..4 {
+                let share = jump[part] / (camera[part] / (frames.len() - 1) as f32);
+                if share > 1.0 / 3.0 {
+                    jumps.push(format!("{way}, {}, {}: {share:.2}", clip.id, PARTS[part]));
+                }
+            }
+        }
+    }
+    assert!(jumps.is_empty(), "jumps at the cut: {jumps:#?}");
+}
+
+// T5
+#[test]
+fn a_still_looks_as_the_part_before_it_that_starts_with_a_transition() {
+    let motion = hand_held();
+    let project = steadied_pair(&Speed::default(), 600_000);
+    let ids = Mutex::new(VecDeque::from(["b-rest", "still"]));
+    // b is frozen 2 s in, at media 8 s.
+    let frozen = FreezeFrame::new("b", 6 * SEC)
+        .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
+        .apply(&project)
+        .unwrap();
+    let timeline = ProjectRender::timeline(&frozen, &filming(&motion));
+    assert_eq!(1, timeline.layers[0].transitions.len());
+    let stabilized = |id: &str| {
+        let clip = timeline.layers[0].clips.iter().find(|c| c.id == id);
+        clip.and_then(|c| c.stabilized.clone()).expect("steadied")
+    };
+    let (before, still) = (stabilized("b"), stabilized("still"));
+    let held = frozen.find_clip("still").unwrap().1.source.as_ref();
+    let held_us = held.unwrap().in_point_us;
+    assert!(still.zoom > 1.0, "nothing to steady");
+    assert_eq!(still.zoom, before.zoom);
+    assert_eq!(still.at(held_us), before.at(held_us));
 }
