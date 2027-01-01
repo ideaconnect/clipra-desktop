@@ -211,6 +211,19 @@ fn a_violent_shake_is_held_to_the_most_zoom() {
 }
 
 #[test]
+fn around_fewer_than_two_played_frames_or_at_no_strength_nothing_is_corrected() {
+    // What a clip shows outside its frames (#445) is steadied only where the clip itself is.
+    let steps = handheld(60);
+    for (played, strength) in [(30..30, 50), (30..31, 50), (10..50, 0)] {
+        let around = Stabilizing::stabilize_around(&steps, played, strength, ASPECT);
+        assert_eq!(1.0, around.zoom);
+        for step in &steps {
+            assert_eq!(Correction::NONE, around.at(step.time_us));
+        }
+    }
+}
+
+#[test]
 fn between_frames_the_correction_is_in_between() {
     let stabilized = Stabilized {
         times_us: vec![0, 100],

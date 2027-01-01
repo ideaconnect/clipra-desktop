@@ -10,7 +10,7 @@ use std::fmt::Debug;
 
 use clipra_model::cutout_math::CutoutMath;
 use clipra_model::stabilizing::{CameraStep, Stabilized, Stabilizing};
-use clipra_model::{Clip, ClipType};
+use clipra_model::{Clip, ClipType, Transitions};
 
 /// The side of a person mask, in cells.
 pub const MASK_SIZE: usize = CutoutMath::MASK_SIZE as usize;
@@ -74,6 +74,31 @@ impl CameraMotion {
         ))
     }
 
+    /// `clip` steadied for drawing: as [`Self::over`] does it, and also the frames beyond its in
+    /// and out points that a transition can show, as far as the clip's zoom covers them (#445).
+    /// A freeze frame's still holds one frame, so it is steadied as `over` does it.
+    pub fn shown(&self, clip: &Clip) -> Option<Stabilized> {
+        if clip.frozen_from.is_some() {
+            return self.over(clip);
+        }
+        let settings = clip.stabilize.filter(|_| clip.r#type == ClipType::Video)?;
+        let source = clip.source.as_ref()?;
+        let from = source.in_point_us.min(source.out_point_us);
+        let to = source.in_point_us.max(source.out_point_us);
+        // The media a transition of the longest kind shows before the clip and after it.
+        let reach = Transitions::MAX_DURATION_US / 2;
+        let around = clip.media_range_of(-reach, clip.duration_us + reach)?;
+        let steps = self.between(from.min(*around.start()), to.max(*around.end()));
+        let played = steps.partition_point(|step| step.time_us < from)
+            ..steps.partition_point(|step| step.time_us <= to);
+        Some(Stabilizing::stabilize_around(
+            &steps,
+            played,
+            settings.strength,
+            self.aspect,
+        ))
+    }
+
     /// The steps into the frames `clip` plays, or, for a freeze frame's still, those of the part
     /// it was frozen from (#143).
     pub fn played_by(&self, clip: &Clip) -> Vec<CameraStep> {
@@ -82,6 +107,11 @@ impl CameraMotion {
         };
         let from = source.in_point_us.min(source.out_point_us);
         let to = source.in_point_us.max(source.out_point_us);
+        self.between(from, to)
+    }
+
+    /// The steps into the frames from `from` to `to` of the media.
+    fn between(&self, from: i64, to: i64) -> Vec<CameraStep> {
         self.steps
             .iter()
             .filter(|step| step.time_us >= from && step.time_us <= to)
@@ -269,5 +299,44 @@ mod tests {
             .collect();
         assert_eq!(first, steps);
         assert_eq!(61, steps.len());
+    }
+
+    // For drawing, a clip is also steadied where a transition shows it (#445).
+
+    /// A stabilized clip of `duration_us` that plays media 3-5 s at `rate`.
+    fn playing(rate: f64, duration_us: i64) -> Clip {
+        let mut clip = Clip::new("walk", ClipType::Video, 0, duration_us);
+        clip.source = Some(MediaRef::new("walk", 3 * SEC, 5 * SEC));
+        clip.speed = Speed {
+            rate,
+            ..Speed::default()
+        };
+        clip.stabilize = Some(Stabilization::default());
+        clip
+    }
+
+    #[test]
+    fn a_clip_is_steadied_as_far_as_the_longest_transition_shows_it() {
+        let motion = shaking();
+        let reach = |clip: &Clip| {
+            let times = motion.shown(clip).unwrap().times_us;
+            (times[0], times[times.len() - 1])
+        };
+        // The longest transition shows 1 s of the timeline before the clip and after it: 1 s of
+        // media at 1x, 2 s at 2x.
+        assert_eq!((2 * SEC, 6 * SEC), reach(&playing(1.0, 2 * SEC)));
+        assert_eq!((SEC, 7 * SEC), reach(&playing(2.0, SEC)));
+        // Only video is steadied.
+        let mut photo = playing(1.0, 2 * SEC);
+        photo.r#type = ClipType::Photo;
+        assert_eq!(None, motion.shown(&photo));
+    }
+
+    #[test]
+    fn a_clip_that_holds_a_frame_is_steadied_over_all_of_its_part() {
+        // It shows one moment of its media, so nothing is beyond its part.
+        let motion = shaking();
+        let held = playing(0.0, 2 * SEC);
+        assert_eq!(motion.over(&held), motion.shown(&held));
     }
 }

@@ -600,10 +600,11 @@ impl ProjectRender {
                 })
             }
         });
-        // Steadied (#54) once the media is analysed, over the part the clip plays.
+        // Steadied (#54) once the media is analysed: over the part the clip plays, and beside it
+        // for its transitions (#445).
         let stabilized = clip
             .stabilize
-            .and_then(|_| media.camera_motion(asset)?.over(clip))
+            .and_then(|_| media.camera_motion(asset)?.shown(clip))
             .map(Arc::new);
         Some(RenderClip {
             stabilized,
