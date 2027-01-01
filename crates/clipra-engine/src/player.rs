@@ -9,6 +9,7 @@
 //! clock falls back to wall time.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -39,6 +40,12 @@ const MIX_FRAMES: usize = 480;
 /// visible video clip that has one ready.
 pub trait Compositor {
     fn draw(&mut self, request: &FrameRequest<'_>, frames: &mut [(&RenderClip, GpuFrameRef<'_>)]);
+
+    /// A photo that the last frame drawn is missing, as it can't be read: its file, and why
+    /// (#444). For the export; the preview goes on without it.
+    fn unread_photo(&self) -> Option<(PathBuf, String)> {
+        None
+    }
 }
 
 /// What one preview frame is drawn from and into.

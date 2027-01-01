@@ -657,10 +657,7 @@ fn failure_text(failure: &Failure, sound: bool) -> String {
         (Failure::Unsupported, false) => {
             tr("This GPU can't encode that format. Try H.264 or a lower resolution.")
         }
-        (Failure::MissingMedia, false) => {
-            tr("A clip's photo or video can't be read any more. Check the clips marked as missing.")
-        }
-        (Failure::MissingMedia, true) => {
+        (Failure::MissingMedia, _) => {
             tr("A clip's sound can't be read any more. Check the clips marked as missing.")
         }
         (Failure::Storage, false) => {
@@ -674,6 +671,10 @@ fn failure_text(failure: &Failure, sound: bool) -> String {
         }
         (Failure::Clip(file), _) => trf(
             "Clipra can't read {} to the end of its clip. Check the file, or replace or remove the clip, and try again.",
+            &[file],
+        ),
+        (Failure::Photo(file), _) => trf(
+            "Clipra can't read {}. Check the file, or replace or remove the clip, and try again.",
             &[file],
         ),
         (Failure::Other, _) | (Failure::Unsupported, true) => {
@@ -2921,6 +2922,27 @@ mod tests {
         let polish = "Clipra nie może odczytać pliku beach.mp4 do końca klipu. Sprawdź plik albo \
                       zamień lub usuń klip i spróbuj ponownie.";
         assert_eq!(crate::tr::in_polish(texts), [polish; 2]);
+    }
+
+    /// The photo that can't be read is named, in both languages (#444).
+    #[test]
+    fn a_photo_that_cant_be_read_is_named() {
+        let failure = Failure::Photo("beach.heic".into());
+        let texts = || [failure_text(&failure, false)];
+        assert_eq!(
+            texts(),
+            [
+                "Clipra can't read beach.heic. Check the file, or replace or remove the clip, and \
+              try again."
+            ]
+        );
+        assert_eq!(
+            crate::tr::in_polish(texts),
+            [
+                "Clipra nie może odczytać pliku beach.heic. Sprawdź plik albo zamień lub usuń klip \
+              i spróbuj ponownie."
+            ]
+        );
     }
 
     #[test]

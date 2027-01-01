@@ -11,9 +11,13 @@ use std::sync::Arc;
 
 use clipra_engine::FrameImporter;
 use clipra_engine::TimelineCompositor;
-use clipra_engine::export::{ExportControl, ExportError, ExportRequest, ExportResult, export};
+use clipra_engine::export::{
+    ExportControl, ExportError, ExportProgress, ExportRequest, ExportResult, export,
+};
 use clipra_engine::player::{Compositor, FrameRequest};
-use clipra_engine::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
+use clipra_engine::render::timeline::{
+    Picture, RenderClip, RenderLayer, RenderSource, RenderTimeline,
+};
 use clipra_engine::source::GpuFrameRef;
 use clipra_gpu::SharedDevice;
 use clipra_media::{
@@ -935,23 +939,34 @@ fn numbers_clip(
 
 /// Exports `clips`, one after the other on one layer, into `out`.
 fn export_clips(
-    (gpu, hw, importer): &GpuSetup,
+    setup: &GpuSetup,
     clips: Vec<RenderClip>,
     out: &Path,
+) -> Result<ExportResult, ExportError> {
+    export_layers(setup, vec![RenderLayer::new(clips)], out, &mut |_| {})
+}
+
+/// Exports `layers`, from L1 up, into `out`, reporting to `progress`.
+fn export_layers(
+    (gpu, hw, importer): &GpuSetup,
+    layers: Vec<RenderLayer>,
+    out: &Path,
+    progress: &mut dyn FnMut(ExportProgress),
 ) -> Result<ExportResult, ExportError> {
     let request = ExportRequest {
         timeline: Arc::new(RenderTimeline {
             width: 320,
             height: 240,
             frame_rate: 30,
-            duration_us: clips
+            duration_us: layers
                 .iter()
+                .flat_map(|l| &l.clips)
                 .map(|c| c.start_us + c.duration_us)
                 .max()
                 .unwrap(),
             background: 0xFF000000,
             blurred_fill: false,
-            layers: vec![RenderLayer::new(clips)],
+            layers,
         }),
         codec: VideoCodec::H264,
         bitrate: 2_000_000,
@@ -968,8 +983,170 @@ fn export_clips(
         &mut TimelineCompositor::new(1920),
         &request,
         &ExportControl::default(),
-        &mut |_| {},
+        progress,
     )
+}
+
+/// A video that is gone when its clip starts fails the export, which names it (#444).
+#[test]
+fn a_video_gone_when_its_clip_starts_is_named() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("video-gone");
+    let video = dir.join("later.mp4");
+    std::fs::copy(numbers(), &video).unwrap();
+    let out = dir.join("video.mp4");
+    let clips = vec![
+        numbers_clip(&numbers(), 0, 0, 500_000, false),
+        numbers_clip(&video, 500_000, 0, 500_000, false),
+    ];
+    let result = export_layers(&setup, vec![RenderLayer::new(clips)], &out, &mut |p| {
+        if p.frames_done == 1 {
+            std::fs::remove_file(&video).unwrap();
+        }
+    });
+    assert!(
+        matches!(&result, Err(ExportError::Clip { file, .. }) if *file == video),
+        "{result:?}"
+    );
+    assert!(!out.exists());
+    assert!(!dir.join("video.mp4.part").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A second of the photo `file` of the clip `id` from `start_us`.
+fn photo_clip(id: &str, file: &Path, start_us: i64, duration_us: i64) -> RenderClip {
+    let photo = Picture::Photo {
+        media_id: file.to_string_lossy().into_owned(),
+        path: file.into(),
+    };
+    RenderClip::new(id, start_us, duration_us, RenderSource::Image(photo))
+}
+
+/// A photo that shows and can't be read fails the export at its first frame, which names the file
+/// and keeps nothing (#444): deleted once the export runs, or cut short. Whole, the same photos
+/// export.
+#[test]
+fn a_photo_that_cant_be_read_fails_the_export() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("photo");
+    let out = dir.join("video.mp4");
+    for (name, deleted) in [
+        ("photo.webp", true),
+        ("photo.webp", false),
+        ("photo-grid.heic", false),
+    ] {
+        let file = dir.join(name);
+        std::fs::copy(media(name), &file).unwrap();
+        let clips = || {
+            vec![
+                photo_clip("good", &media("photo.jpg"), 0, 500_000),
+                photo_clip("second", &file, 500_000, 500_000),
+            ]
+        };
+        let result = export_clips(&setup, clips(), &out);
+        assert!(
+            matches!(&result, Ok(done) if done.frames == 30),
+            "{name}: {result:?}"
+        );
+        std::fs::remove_file(&out).unwrap();
+
+        if !deleted {
+            let whole = std::fs::read(&file).unwrap();
+            std::fs::write(&file, &whole[..whole.len() * 6 / 10]).unwrap();
+        }
+        let mut frames = 0;
+        let result = export_layers(&setup, vec![RenderLayer::new(clips())], &out, &mut |p| {
+            frames = p.frames_done;
+            if deleted && p.frames_done == 1 {
+                std::fs::remove_file(&file).unwrap();
+            }
+        });
+        match &result {
+            Err(error @ ExportError::Photo { file: named, .. }) => {
+                assert_eq!(named, &file, "{name}");
+                let text = error.to_string();
+                assert!(text.contains(&*file.to_string_lossy()), "{text}");
+            }
+            _ => panic!("{name}, deleted {deleted}: {result:?}"),
+        }
+        assert_eq!(frames, 15, "{name}, deleted {deleted}");
+        assert!(!out.exists(), "{name}, deleted {deleted}");
+        assert!(
+            !dir.join("video.mp4.part").exists(),
+            "{name}, deleted {deleted}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A photo that isn't drawn isn't read, so one that isn't there fails nothing on a hidden layer
+/// or at opacity 0 (#444).
+#[test]
+fn a_photo_that_doesnt_show_fails_nothing() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("photo-unseen");
+    let gone = dir.join("gone.jpg");
+    let hidden = RenderLayer {
+        hidden: true,
+        ..RenderLayer::new(vec![photo_clip("hidden", &gone, 0, 500_000)])
+    };
+    let clear = RenderClip {
+        opacity: 0.0,
+        ..photo_clip("clear", &gone, 0, 500_000)
+    };
+    let good = photo_clip("good", &media("photo.jpg"), 0, 500_000);
+    let layers = vec![
+        RenderLayer::new(vec![good]),
+        hidden,
+        RenderLayer::new(vec![clear]),
+    ];
+    let result = export_layers(&setup, layers, &dir.join("video.mp4"), &mut |_| {});
+    assert!(
+        matches!(&result, Ok(done) if done.frames == 15),
+        "{result:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A photo that shows in the last frame only fails the export too (#444).
+#[test]
+fn a_photo_that_cant_be_read_in_the_last_frame_fails_the_export() {
+    let Some(setup) = gpu_and_importer() else {
+        return;
+    };
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("photo-last");
+    let gone = dir.join("gone.jpg");
+    let out = dir.join("video.mp4");
+    let clips = vec![
+        photo_clip("good", &media("photo.jpg"), 0, 966_667),
+        photo_clip("last", &gone, 966_667, 33_333),
+    ];
+    let result = export_clips(&setup, clips, &out);
+    assert!(
+        matches!(&result, Err(ExportError::Photo { file, .. }) if *file == gone),
+        "{result:?}"
+    );
+    assert!(!out.exists());
+    assert!(!dir.join("video.mp4.part").exists());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A clip whose video can't be read to where the clip needs it fails the export, which names the

@@ -1917,9 +1917,6 @@ msgstr "Eksport się nie zakończył"
 msgid "This GPU can't encode that format. Try H.264 or a lower resolution."
 msgstr "Ta karta graficzna nie koduje tego formatu. Wybierz H.264 lub niższą rozdzielczość."
 
-msgid "A clip's photo or video can't be read any more. Check the clips marked as missing."
-msgstr "Nie da się już odczytać zdjęcia lub filmu z klipu. Sprawdź klipy oznaczone jako brakujące."
-
 msgid "A clip's sound can't be read any more. Check the clips marked as missing."
 msgstr "Nie da się już odczytać dźwięku z klipu. Sprawdź klipy oznaczone jako brakujące."
 
@@ -1937,6 +1934,9 @@ msgstr "Ten plik jest jednym z oryginałów projektu. Wybierz inną nazwę."
 
 msgid "Clipra can't read {} to the end of its clip. Check the file, or replace or remove the clip, and try again."
 msgstr "Clipra nie może odczytać pliku {} do końca klipu. Sprawdź plik albo zamień lub usuń klip i spróbuj ponownie."
+
+msgid "Clipra can't read {}. Check the file, or replace or remove the clip, and try again."
+msgstr "Clipra nie może odczytać pliku {}. Sprawdź plik albo zamień lub usuń klip i spróbuj ponownie."
 
 msgid "Video saved"
 msgstr "Film zapisany"
