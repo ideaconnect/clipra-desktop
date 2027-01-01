@@ -1,6 +1,10 @@
 //! A video source seeks and hands out the frame due at a time.
 
 mod common;
+// Only some of its copies are made here.
+#[allow(dead_code)]
+#[path = "../../clipra-media/tests/common/wrong_time.rs"]
+mod wrong_time;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +16,7 @@ use clipra_engine::source::{Kept, Playback, VideoSource};
 use clipra_gpu::SharedDevice;
 use clipra_media::HwDevice;
 use common::{Offscreen, gpu, render_once, timeline};
+use wrong_time::{unfinished, written};
 
 fn media(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -603,6 +608,26 @@ fn trimmed(name: &str, copy: &str, pictures: u64, all: u64) -> PathBuf {
     let path = dir.join(copy);
     std::fs::write(&path, bytes).unwrap();
     path
+}
+
+/// A recording that was never finished says no length and has no list of its places. Jumps in it,
+/// forwards and back, show what they show in the whole file (#448).
+#[test]
+fn jumps_in_an_unfinished_recording_show_what_the_whole_file_shows() {
+    let Some(gpu) = gpu() else { return };
+    let copy = written(unfinished(&media("bursts-gap.mkv")));
+    let [whole, cut] = [media("bursts-gap.mkv"), copy.clone()].map(|path| opened_at(gpu, path, 0));
+    // Across the key frame at 0.5 s, and past the last picture.
+    for time_us in [
+        900_000, 200_000, 700_000, 0, 566_700, 433_400, 1_500_000, 100_000,
+    ] {
+        whole.seek(time_us);
+        cut.seek(time_us);
+        let (shown, due) = (due_at(&cut, time_us), due_at(&whole, time_us));
+        assert_eq!(shown, due, "at {time_us} us");
+    }
+    drop(cut);
+    std::fs::remove_file(copy).ok();
 }
 
 /// `slides.mkv` holds 77 pictures, one every 8 s, and its packets say that each shows for 16 ms.
