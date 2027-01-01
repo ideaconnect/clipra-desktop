@@ -2,18 +2,19 @@
 
 use clipra_media::Demuxer;
 
-/// The length a job's progress over a video is measured against; 0 when none is known.
+/// When the picture of a video ends, from the file's start, which a job's progress over it is
+/// measured against; 0 when no length is known.
 #[derive(Clone, Copy)]
 pub(crate) struct ProgressLength(i64);
 
 impl ProgressLength {
-    /// The picture `stream`'s own length, else `asset_us`, the length the import measured, else
-    /// the file's. The file's comes last: a Matroska file that starts late says when it ends, not
-    /// how long it is.
+    /// By the picture `stream`'s own length, which counts from its first picture, else `asset_us`,
+    /// the length the import measured, else the file's. The file's comes last: a Matroska file
+    /// that starts late says when it ends, not how long it is.
     pub(crate) fn of(demuxer: &Demuxer, stream: usize, asset_us: i64) -> Self {
-        let own_us = demuxer.stream_info(stream).duration_us;
-        Self(if own_us > 0 {
-            own_us
+        let info = demuxer.stream_info(stream);
+        Self(if info.duration_us > 0 {
+            info.start_us + info.duration_us
         } else if asset_us > 0 {
             asset_us
         } else {
@@ -21,7 +22,8 @@ impl ProgressLength {
         })
     }
 
-    /// The share of it before `time_us`, 0 to 1; 0 when no length is known.
+    /// How far `time_us`, from the file's start, is on the way there, 0 to 1; 0 when no length is
+    /// known.
     pub(crate) fn share(self, time_us: i64) -> f32 {
         if self.0 <= 0 {
             return 0.0;
@@ -49,6 +51,8 @@ mod tests {
             (media("late-100s.mkv"), 0, 1.5 / 103.0),
             // 1 s of picture, 3 s of sound.
             (media("bursts-gap.mp4"), 3_000_000, 1.0),
+            // 3 s of picture, which starts 21 ms after the sound.
+            (media("frame-numbers.mts"), 0, 1.5 / 3.021_333),
         ] {
             let demuxer = Demuxer::open(&path).unwrap();
             let stream = demuxer.best_stream(StreamKind::Video).unwrap();

@@ -60,6 +60,10 @@ pub struct StreamInfo {
     pub height: i32,
     /// Clockwise rotation to show the picture upright (0, 90, 180, 270).
     pub rotation: i32,
+    /// When it starts, from the file's start: a picture can start after its sound. 0 when the
+    /// file doesn't say.
+    pub start_us: i64,
+    /// Its own length, from its start; 0 when the file doesn't say.
     pub duration_us: i64,
     pub time_base: (i32, i32),
     /// Average frame rate as a fraction; (0, 1) when unknown.
@@ -345,6 +349,11 @@ impl Demuxer {
                 }
             };
             let tb = (*stream).time_base;
+            let start_us = if (*stream).start_time != sys::AV_NOPTS_VALUE {
+                sys::av_rescale_q((*stream).start_time, tb, sys::AV_TIME_BASE_Q) - self.origin_us
+            } else {
+                0
+            };
             let duration_us = if (*stream).duration > 0 && (*stream).duration != sys::AV_NOPTS_VALUE
             {
                 sys::av_rescale_q((*stream).duration, tb, sys::AV_TIME_BASE_Q)
@@ -377,6 +386,7 @@ impl Demuxer {
                 width: (*par).width - crop[2] - crop[3],
                 height: (*par).height - crop[0] - crop[1],
                 rotation,
+                start_us,
                 duration_us,
                 time_base: (tb.num, tb.den),
                 frame_rate: (fr.num, fr.den.max(1)),
