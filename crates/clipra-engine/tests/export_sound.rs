@@ -742,6 +742,21 @@ fn a_sound_that_goes_away_while_the_export_gets_ready_fails_it() {
     assert_eq!(dir.exported(), [""; 0]);
 }
 
+/// One sound is missing from the start, which the user agreed to, and another goes away while the
+/// export gets ready: it fails and names the second (#449).
+#[test]
+fn a_sound_that_goes_away_beside_one_left_out_is_named() {
+    let dir = Dir::new("agreed-and-gone");
+    let (kept, second) = (dir.join("kept.wav"), dir.join("second.wav"));
+    write_tones(&kept);
+    write_tones(&second);
+    let mut project = beside_a_normalized_sound(&kept, &dir.join("agreed.wav"));
+    add_sound(&mut project, &second, 0, 0..1_000_000, &Speed::default());
+    let result = export_held(&dir, &project, |_| std::fs::remove_file(&second).unwrap());
+    assert_unreadable(&second, "gone beside an agreed one", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
 /// A sound that is missing when the export starts is left out, as the user agreed to (#449).
 #[test]
 fn a_sound_that_is_missing_from_the_start_is_left_out() {
