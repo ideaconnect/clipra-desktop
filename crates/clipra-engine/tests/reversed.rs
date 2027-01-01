@@ -1,17 +1,22 @@
 //! Reversed clips (#22) frame by frame (#229) and their sound, ported from the mobile
 //! `ReversedFramesTest` and `ReversedSoundsTest`. Back to front, read from the media or from the
-//! copy the preview plays, a reversed clip shows at each moment the frame the media has there:
-//! the last one at or before it, as playing forwards does. Read from the media, each frame is
-//! decoded about once, where seeking back for every frame decoded half a group of pictures for
-//! each frame shown. Its sound plays back to front, made for the preview and the export.
+//! copy the preview plays, a reversed clip shows at each moment of its media the frame that shows
+//! up to it: the last one that begins before it, where playing forwards shows the one that begins
+//! there (#446). So it plays the frames of its part and no other, from the last to the first. A
+//! source itself, asked for a time, shows the last frame at or before it whichever way it reads
+//! (`expected_frame`); `video_time_us` asks it for the time that gives the frame due
+//! (`due_backwards`). Read from the media, each frame is decoded about once, where seeking back for
+//! every frame decoded half a group of pictures for each frame shown. Its sound plays back to
+//! front, made for the preview and the export.
 //!
 //! Where the port differs: the desktop sources show the last frame at or before a time with no
 //! tolerance (mobile allows half a project frame), so the expected frames are counted the same
-//! way here; and scrubbing seeks, as the player does, where mobile's frame source refills on
-//! its own.
+//! way here; mobile starts a part with the frame after it; and scrubbing seeks, as the player
+//! does, where mobile's frame source refills on its own.
 //!
-//! At 24 fps the times asked for never fall on one of the media's 60 frames a second, so a frame
-//! either side of the right one shows as wrong; at 30 fps every one does, as in most projects.
+//! At 24 fps the moments of a clip hardly ever fall where one of the media's 60 frames a second
+//! begins, so a frame either side of the right one shows as wrong; at 30 fps every one does, as in
+//! most projects.
 //!
 //! `golden/frame-numbers.mp4` (from mobile) writes each frame's number in eight bars, the
 //! highest bit on the left, light for 1 and dark for 0: 160x96, 60 fps, 3 s, H.264 High with
@@ -50,7 +55,7 @@ use std::time::{Duration, Instant};
 use clipra_engine::audio_mix::PreviewMixer;
 use clipra_engine::cache::MediaCache;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
-use clipra_engine::frame_builder::clip_read;
+use clipra_engine::frame_builder::{clip_read, video_time_us};
 use clipra_engine::import::{file_uri, inspect};
 use clipra_engine::jobs::{Jobs, Priority};
 use clipra_engine::render::project_render::{MediaResolver, ProjectRender};
@@ -68,8 +73,8 @@ use clipra_media::{AudioDecoder, Demuxer, MediaError, StreamKind, VideoDecoder, 
 use clipra_model::export::VideoCodec;
 use clipra_model::shared;
 use clipra_model::{
-    Clip, ClipType, Format, FrameRate, Layer, MediaAsset, MediaKind, MediaRef, Project, Speed,
-    TextSpec,
+    Clip, ClipType, EditCommand, Format, FrameRate, FreezeFrame, Layer, MediaAsset, MediaKind,
+    MediaRef, Project, Speed, TextSpec,
 };
 use common::*;
 
@@ -124,10 +129,14 @@ fn expected_frame(times: &[i64], source_us: i64) -> i64 {
         .unwrap_or(times[0])
 }
 
-/// Where a compositor at `fps` reads `clip`'s media at `time_us`.
-fn source_time_at(clip: &RenderClip, time_us: i64, fps: i64) -> i64 {
-    clip.source_offset_at(time_us)
-        .clamp(0, DURATION_US - 1_000_000 / fps)
+/// The frame a reversed clip shows when it gets to `source_us`: the last one that begins before it.
+/// One within half a millisecond of it begins there, as both are rounded.
+fn due_backwards(times: &[i64], source_us: i64) -> i64 {
+    times
+        .iter()
+        .copied()
+        .rfind(|&t| t < source_us - 500)
+        .unwrap_or(times[0])
 }
 
 fn backwards(gpu: &Gpu, path: &Path, start_us: i64, kept: Kept) -> VideoSource {
@@ -300,7 +309,7 @@ fn the_compositor_draws_a_reversed_clips_frames() {
     assert!(matches!(read.playback, Playback::Backwards(_)), "{read:?}");
     let timeline = timeline_of(clip.clone(), 24);
     for (time_us, number) in drawn_frames(gpu, &timeline) {
-        let frame = expected_frame(&times, source_time_at(&clip, time_us, 24));
+        let frame = due_backwards(&times, clip.source_offset_at(time_us));
         let expected = times.iter().position(|&t| t == frame).unwrap() as i64;
         assert_eq!(number, expected, "at {time_us} us");
     }
@@ -454,14 +463,14 @@ fn the_preview_plays_the_copy_laid_out_back_to_front() {
     let exported = ProjectRender::timeline_with(&project, &export, WIDTH as i32, HEIGHT as i32, 30);
     assert_eq!(exported.layers[0].clips[0].reversed_video_path, None);
 
-    // The copy is encoded once more, at the media's frame rate: the same frames, also where a
-    // time falls on one of them. The media itself goes first, so that the frames can only come
+    // The copy is encoded once more, each frame at its own time: the same frames, also where a
+    // moment falls on one of them. The media itself goes first, so that the frames can only come
     // from the copy.
     std::fs::remove_file(&video).unwrap();
     let timeline = timeline_of(played.clone(), 30);
     let shown = drawn_frames(gpu, &timeline);
     let expected_at = |time_us| {
-        let frame = expected_frame(&times, source_time_at(&played, time_us, 30));
+        let frame = due_backwards(&times, played.source_offset_at(time_us));
         times.iter().position(|&t| t == frame).unwrap() as i64
     };
     let off = shown.iter().filter(|(t, n)| *n != expected_at(*t)).count();
@@ -470,6 +479,287 @@ fn the_preview_plays_the_copy_laid_out_back_to_front() {
         assert_eq!(number, expected_at(time_us), "at {time_us} us");
     }
     drop(copies);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A part of `frame-numbers.mp4` played back to front, and the numbers its frames have to show.
+struct Part {
+    from_us: i64,
+    to_us: i64,
+    rate: f64,
+    fps: i32,
+    due: Vec<i64>,
+}
+
+/// None starts at 0: a black picture reads as number 0.
+fn parts() -> Vec<Part> {
+    let part = |from_us, to_us, rate, fps, due: Vec<i64>| Part {
+        from_us,
+        to_us,
+        rate,
+        fps,
+        due,
+    };
+    let back = |from: i64, to: i64| (from..=to).rev();
+    vec![
+        part(500_000, 1_500_000, 1.0, 60, back(30, 89).collect()),
+        part(
+            500_000,
+            1_500_000,
+            1.0,
+            30,
+            back(30, 89).step_by(2).collect(),
+        ),
+        // To the end of the file.
+        part(2_000_000, 3_000_000, 1.0, 60, back(120, 179).collect()),
+        // Every other moment lies between two pictures.
+        part(
+            500_000,
+            1_500_000,
+            0.5,
+            60,
+            back(30, 89).flat_map(|n| [n, n]).collect(),
+        ),
+        // One picture and two, longer by as much as rounding can leave.
+        part(1_000_000, 1_016_669, 1.0, 60, vec![60, 60]),
+        part(1_000_000, 1_033_334, 1.0, 30, vec![61, 60]),
+        // Cut between two pictures.
+        part(508_000, 1_492_000, 1.0, 60, back(30, 89).collect()),
+        part(
+            508_000,
+            1_492_000,
+            1.0,
+            30,
+            back(30, 89).step_by(2).collect(),
+        ),
+        part(1_000_000, 1_060_000, 1.0, 60, back(60, 63).collect()),
+    ]
+}
+
+impl Part {
+    /// The clip that plays it, read from the original and from the copy, which goes into `dir`.
+    fn both_ways(&self, gpu: &Gpu, dir: &Path) -> [(String, RenderClip); 2] {
+        let span_us = self.to_us - self.from_us;
+        let original = RenderClip {
+            speed: Speed {
+                reverse: true,
+                rate: self.rate,
+                ..Speed::default()
+            },
+            source_span_us: span_us,
+            ..RenderClip::new(
+                "reversed",
+                0,
+                (span_us as f64 / self.rate).round() as i64,
+                RenderSource::Video {
+                    path: frame_numbers(),
+                    in_point_us: self.from_us,
+                    duration_us: DURATION_US,
+                    has_audio: false,
+                },
+            )
+        };
+        let out = dir.join(format!("{}-{}.mp4", self.from_us, self.to_us));
+        copy_of(gpu, &frame_numbers(), (self.from_us, self.to_us), &out);
+        let copy = RenderClip {
+            reversed_video_path: Some(out),
+            ..original.clone()
+        };
+        let Self {
+            from_us,
+            to_us,
+            rate,
+            fps,
+            ..
+        } = self;
+        let name = format!("{from_us} to {to_us} at {rate}x and {fps} fps");
+        [
+            (format!("{name}, the original"), original),
+            (format!("{name}, the copy"), copy),
+        ]
+    }
+
+    /// The time on the timeline of each frame of the project.
+    fn times(&self) -> impl Iterator<Item = i64> {
+        let fps = i64::from(self.fps);
+        (0..self.due.len() as i64).map(move |k| k * 1_000_000 / fps)
+    }
+}
+
+/// Makes the copy of `part` of `source` at `out`.
+fn copy_of(gpu: &Gpu, source: &Path, part: (i64, i64), out: &Path) {
+    make_reversed_video(
+        &gpu.shared,
+        gpu.hw.as_ref(),
+        &gpu.importer,
+        source,
+        part,
+        inspect(source).unwrap().duration_us,
+        out,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+}
+
+/// A reversed clip begins with the last picture of its part, not with the one after it, and ends
+/// with its first (#446), read from the original, as the export does, and from the preview's copy.
+#[test]
+fn a_reversed_clip_shows_its_part_back_to_front() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("part");
+    let mut wrong = Vec::new();
+    for part in parts() {
+        for (name, clip) in part.both_ways(gpu, &dir) {
+            let timeline = RenderTimeline {
+                duration_us: clip.duration_us,
+                ..timeline_of(clip, part.fps)
+            };
+            let mut offscreen = Offscreen::new(gpu);
+            let shown: Vec<i64> = part
+                .times()
+                .map(|time_us| number(&offscreen.render(&timeline, time_us), BAR))
+                .collect();
+            if shown != part.due {
+                wrong.push(format!("{name}: {shown:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Stabilization and person masks go by the time a picture comes with. The copy's can be a little
+/// after the picture's beginning, as its file rounds them, but never before it, where the picture
+/// before has its mask.
+#[test]
+fn a_reversed_clips_pictures_come_with_their_own_times() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("own-times");
+    let times = frame_times(&frame_numbers());
+    let mut wrong = Vec::new();
+    for part in parts() {
+        for (name, clip) in part.both_ways(gpu, &dir) {
+            let read = clip_read(&clip, WIDTH).unwrap();
+            let asked: Vec<i64> = part
+                .times()
+                .map(|time_us| video_time_us(&clip, part.fps, time_us).unwrap())
+                .collect();
+            let source = VideoSource::open_read(
+                &read,
+                asked[0],
+                gpu.shared.clone(),
+                gpu.hw.clone(),
+                gpu.importer.clone(),
+            )
+            .unwrap();
+            for (&asked_us, &due) in asked.iter().zip(&part.due) {
+                let begins_us = times[due as usize];
+                let time_us = shown(&source, asked_us);
+                if !(begins_us..=begins_us + 200).contains(&time_us) {
+                    wrong.push(format!(
+                        "{name}, asked for {asked_us}: {time_us}, picture {due} begins at {begins_us}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A slide show has a picture every 8 s, and says it has 60 a second: its copy holds each picture
+/// once, for as long as the slide show does.
+#[test]
+fn a_copy_holds_each_picture_once_where_it_begins() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("slides");
+    let out = dir.join("copy.mp4");
+    let slides = workspace().join("tests/media/slides.mkv");
+    copy_of(gpu, &slides, (4_000_000, 36_000_000), &out);
+    let times = frame_times(&out);
+    // The picture at the out point, then those from 32 s back to the one that shows at 4 s.
+    let due = [0, 4_000_000, 12_000_000, 20_000_000, 28_000_000, 36_000_000];
+    assert_eq!(times.len(), due.len(), "{times:?}");
+    for (time_us, due_us) in times.iter().zip(due) {
+        assert!((due_us - 100..=due_us).contains(time_us), "{times:?}");
+    }
+    // Played, each stands as long as it does in the slide show: one after another, then by jumps.
+    let played = [
+        (35_999_000, 32_000_000),
+        (32_000_000, 32_000_000),
+        (31_999_000, 24_000_000),
+        (4_000_000, 0),
+    ];
+    let jumped = [
+        (20_000_000, 16_000_000),
+        (33_000_000, 32_000_000),
+        (5_000_000, 0),
+    ];
+    let read = Playback::Mirrored {
+        mirror_us: 36_000_000,
+    };
+    let source = VideoSource::open_as(
+        out,
+        read,
+        played[0].0,
+        gpu.shared.clone(),
+        gpu.hw.clone(),
+        gpu.importer.clone(),
+    )
+    .unwrap();
+    let assert_shown = |asked_us: i64, begins_us: i64| {
+        let time_us = shown(&source, asked_us);
+        assert!(
+            (begins_us..=begins_us + 100).contains(&time_us),
+            "asked for {asked_us}: {time_us}"
+        );
+    };
+    for (asked_us, begins_us) in played {
+        assert_shown(asked_us, begins_us);
+    }
+    for (asked_us, begins_us) in jumped {
+        source.seek(asked_us);
+        assert_shown(asked_us, begins_us);
+    }
+    // Windows keeps a file that is open.
+    drop(source);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The still of a reversed clip holds the picture at the playhead, which is the one the clip goes on
+/// with after it (#446).
+#[test]
+fn a_freeze_frame_of_a_reversed_clip_holds_the_picture_at_the_playhead() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("freeze");
+    let asset = inspect(&frame_numbers()).unwrap();
+    let media = DesktopResolver::new(
+        MediaCache::new(dir.join("cache")),
+        dir.join("luts"),
+        Purpose::Export,
+    );
+    let shown = |project: &Project, times: &[i64]| -> Vec<i64> {
+        let timeline =
+            ProjectRender::timeline_with(project, &media, WIDTH as i32, HEIGHT as i32, 30);
+        let mut offscreen = Offscreen::new(gpu);
+        times
+            .iter()
+            .map(|&time_us| number(&offscreen.render(&timeline, time_us), BAR))
+            .collect()
+    };
+    let clip = reversed_clip("clip", ClipType::Video, &asset, 500_000, 1_500_000);
+    let project = project_of(vec![asset], vec![vec![clip]]);
+    // Where picture 66 begins in the media, and in the middle of picture 65.
+    for at_us in [400_000, 408_000] {
+        assert_eq!(shown(&project, &[at_us]), [65], "at {at_us} us");
+        let freeze = FreezeFrame::new("clip", at_us);
+        let still_us = freeze.duration_us;
+        let frozen = freeze.apply(&project).unwrap();
+        // The still's first and last moment, and the first one after it.
+        let times = [at_us, at_us + still_us - 1, at_us + still_us];
+        assert_eq!(shown(&frozen, &times), [65, 65, 65], "frozen at {at_us} us");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -915,7 +1205,7 @@ fn a_copy_made_while_another_is_made_leaves_both_whole() {
     let dir = folder("copy-twice");
     let out = dir.join("copy.mp4");
     let stop = AtomicBool::new(false);
-    // Half a second of the media: 30 frames.
+    // Half a second of the media: 30 frames, and the one at its out point.
     let make = |progress: &mut dyn FnMut(f32)| {
         make_reversed_video(
             &gpu.shared,
@@ -935,7 +1225,7 @@ fn a_copy_made_while_another_is_made_leaves_both_whole() {
     })
     .unwrap();
     second.expect("progress").unwrap();
-    assert_eq!(frame_times(&out).len(), 30);
+    assert_eq!(frame_times(&out).len(), 31);
     let names: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -1120,11 +1410,10 @@ fn a_reversed_clip_plays_and_exports_back_to_front_with_its_sound() {
         vec![vec![picture.clone()], vec![voice]],
     );
     let times = frame_times(&frame_numbers());
-    // At 30 fps, frame k of the timeline shows the media at 2.5 s less k thirtieths: frame
-    // 150 - 2k of the 60 fps media.
+    // At 30 fps, frame k of the timeline shows what the media shows up to 2.5 s less k thirtieths:
+    // frame 149 - 2k of the 60 fps media.
     let expected = |time_us: i64| {
-        let media_us = (to - time_us).clamp(0, DURATION_US - 1_000_000 / 30);
-        let frame = expected_frame(&times, media_us);
+        let frame = due_backwards(&times, to - time_us);
         times.iter().position(|&t| t == frame).unwrap() as i64
     };
     let frames = (to - from) * 30 / 1_000_000;

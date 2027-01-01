@@ -40,9 +40,9 @@ const DECODE_ON_US: i64 = 500_000;
 /// landed: the export waits for this picture, so the search can't take the whole file (#325).
 const LOOK_BACK_US: i64 = 10_000_000;
 
-/// The frame times of a copy laid out back to front are whole microseconds of its own frame
-/// rate and its muxer's time scale, a few off the media's, which would miss a frame that the
-/// media has exactly at the time (mobile `VideoFrameSource.MIRROR_ROUNDING_US`).
+/// The frame times of a copy laid out back to front are whole ticks of its file, rounded down, so
+/// the media times they give are up to 100 us late, which would miss a frame that the media has
+/// exactly at the time (mobile `VideoFrameSource.MIRROR_ROUNDING_US`).
 pub const MIRROR_ROUNDING_US: i64 = 200;
 
 /// How a source reads its file.

@@ -3,7 +3,8 @@
 //! but for the `-2` in some names: 1.1.0 and older wrote those files without it and wrong, so
 //! theirs are made again. Thumbnails, filmstrip frames and the pickers' stills of HDR videos had
 //! no tone mapping (#270); waveforms, speech and beats were early where a file's sound starts
-//! after its picture (#303). A voice mix's waveform was right and keeps its name.
+//! after its picture (#303). A voice mix's waveform was right and keeps its name. The copies of
+//! reversed clips are at `-3` ([`MediaCache::reversed_video`]).
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -106,11 +107,13 @@ impl MediaCache {
     }
 
     /// A reversed clip's picture for the preview (#229): `media_id` from `from_us` to `to_us` at
-    /// proxy size, laid out back to front (`reversed::ReversedVideos`).
+    /// proxy size, laid out back to front (`reversed::ReversedVideos`). `-2` was the name of copies
+    /// on a clock of whole frames (#446), which no release made: where a part is cut between two
+    /// pictures, they would show each one too early.
     pub fn reversed_video(&self, media_id: &str, from_us: i64, to_us: i64) -> PathBuf {
         self.root
             .join("reversed")
-            .join(format!("{media_id}-{from_us}-{to_us}-2.mp4"))
+            .join(format!("{media_id}-{from_us}-{to_us}-3.mp4"))
     }
 
     /// Where 1.1.0 kept [`reversed_video`](Self::reversed_video), which is never played: where

@@ -1011,8 +1011,30 @@ impl Muxer {
         Ok(())
     }
 
-    /// Writes a packet of stream `stream` (as returned by `add_*`).
+    /// Writes a packet of stream `stream` (as returned by `add_*`), at the encoder's own times.
     pub fn write(&mut self, stream: usize, packet: Packet) -> Result<(), MediaError> {
+        self.put(stream, packet, None)
+    }
+
+    /// [`write`](Self::write) for pictures that don't come at a steady rate (#446): the encoder
+    /// counts them, and picture `n` shows at `times_us[n]`, rounded down to the file's ticks (at
+    /// most 100 us each). The times start at 0, rise by more than a tick from one to the next, and
+    /// hold every picture the encoder was sent.
+    pub fn write_at(
+        &mut self,
+        stream: usize,
+        packet: Packet,
+        times_us: &[i64],
+    ) -> Result<(), MediaError> {
+        self.put(stream, packet, Some(times_us))
+    }
+
+    fn put(
+        &mut self,
+        stream: usize,
+        packet: Packet,
+        times_us: Option<&[i64]>,
+    ) -> Result<(), MediaError> {
         let (index, tb, duration) = self.streams[stream];
         unsafe {
             let pkt = packet.ptr;
@@ -1021,7 +1043,29 @@ impl Muxer {
                 (*pkt).duration = duration;
             }
             let st = *(*self.ctx).streams.add(index as usize);
+            let (shown, decoded) = ((*pkt).pts, (*pkt).dts);
             sys::av_packet_rescale_ts(pkt, tb, (*st).time_base);
+            if let Some(times_us) = times_us {
+                // Decoding times from before the first picture (B-frames) stay whole frames before
+                // it.
+                let ticks = |number: i64, whole: i64| -> Result<i64, MediaError> {
+                    let Ok(number) = usize::try_from(number) else {
+                        return Ok(whole);
+                    };
+                    let us = *times_us.get(number).ok_or_else(|| {
+                        MediaError::Unsupported("a picture without a time".into())
+                    })?;
+                    let down = sys::AVRounding::AV_ROUND_DOWN;
+                    Ok(sys::av_rescale_q_rnd(
+                        us,
+                        sys::AV_TIME_BASE_Q,
+                        (*st).time_base,
+                        down,
+                    ))
+                };
+                (*pkt).pts = ticks(shown, (*pkt).pts)?;
+                (*pkt).dts = ticks(decoded, (*pkt).dts)?;
+            }
             check("write", sys::av_interleaved_write_frame(self.ctx, pkt))?;
         }
         Ok(())
