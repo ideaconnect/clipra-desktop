@@ -342,6 +342,15 @@ fn a_freeze_frame_holds_the_frame_on_screen_at_any_speed() {
         4 * SEC - 1_000,
         clip(&again, "again").source.as_ref().unwrap().in_point_us
     );
+
+    // Not before the file's start, where a project file has a clip longer than its media.
+    let project = at_speed(reversed());
+    let long = Clip {
+        source: Some(MediaRef::new("v", 0, SEC)),
+        ..clip(&project, "a").clone()
+    };
+    let held = freeze().apply(&project.replace_clip(&long)).unwrap();
+    assert_eq!(0, in_point(&held));
 }
 
 #[test]

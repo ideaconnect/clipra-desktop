@@ -984,11 +984,11 @@ mod tests {
             laid_out(&fast, (0, 100_000)),
             fast.iter().map(|b| 100_000 - b).rev().collect::<Vec<_>>()
         );
-        // 250 a second: every second one, and the one at the in point.
+        // 250 a second: every second one, and the one at the in point, not one before it.
         let faster: Vec<i64> = (0..11).map(|n| n * 4_000).collect();
         assert_eq!(
-            laid_out(&faster, (0, 40_000)),
-            [0, 4_000, 12_000, 20_000, 28_000, 36_000, 40_000]
+            laid_out(&faster, (8_000, 40_000)),
+            [0, 4_000, 12_000, 20_000, 28_000, 32_000]
         );
         // Two that no source can tell apart are one.
         assert_eq!(laid_out(&[0, 100, 40_000], (0, 40_000)), [0, 39_900]);
