@@ -395,7 +395,9 @@ impl Demuxer {
         }
     }
 
-    /// The main stream of `kind`.
+    /// The main stream of `kind`, as FFmpeg picks it: a sound among those it has a decoder for, if
+    /// there are any. Some iPhone videos have a spatial sound that it can't decode (`apac`) before
+    /// the stereo one, marked as the default (#435).
     pub fn best_stream(&self, kind: StreamKind) -> Option<usize> {
         let media = match kind {
             StreamKind::Video => sys::AVMediaType::AVMEDIA_TYPE_VIDEO,
@@ -403,8 +405,46 @@ impl Demuxer {
             StreamKind::Subtitle => sys::AVMediaType::AVMEDIA_TYPE_SUBTITLE,
             StreamKind::Other => return None,
         };
+        // Not for a picture: a video without a decoder would give way to its cover.
+        if kind == StreamKind::Audio {
+            // FFmpeg passes over streams without a decoder when it can say which one it found.
+            let mut decoder = ptr::null();
+            // SAFETY: the context is open, and `decoder` outlives the call.
+            let i = unsafe { sys::av_find_best_stream(self.ctx, media, -1, -1, &mut decoder, 0) };
+            if i >= 0 {
+                return Some(i as usize);
+            }
+        }
         let i = unsafe { sys::av_find_best_stream(self.ctx, media, -1, -1, ptr::null_mut(), 0) };
         (i >= 0).then_some(i as usize)
+    }
+
+    /// An error that names the stream's codec when FFmpeg has no decoder for it: nothing of the
+    /// stream is ever shown or heard then (#435).
+    pub fn check_decoder(&self, stream: usize) -> Result<(), MediaError> {
+        self.decoder(stream).map(|_| ())
+    }
+
+    /// FFmpeg's default decoder for `stream`.
+    pub(crate) fn decoder(&self, stream: usize) -> Result<*const sys::AVCodec, MediaError> {
+        // SAFETY: the stream and its parameters live as long as the demuxer.
+        let (id, tag) = unsafe {
+            let par = (*self.stream(stream)).codecpar;
+            ((*par).codec_id, (*par).codec_tag)
+        };
+        // SAFETY: only looks the codec up in FFmpeg's list.
+        let decoder = unsafe { sys::avcodec_find_decoder(id) };
+        if !decoder.is_null() {
+            return Ok(decoder);
+        }
+        // A codec that FFmpeg doesn't know has the file's own four letters, if any.
+        let codec = match (id, tag) {
+            (sys::AVCodecID::AV_CODEC_ID_NONE, 0) => "an unknown codec".into(),
+            (sys::AVCodecID::AV_CODEC_ID_NONE, tag) => tag.to_le_bytes().escape_ascii().to_string(),
+            // SAFETY: the name is a string of FFmpeg's own.
+            _ => cstr(unsafe { sys::avcodec_get_name(id) }),
+        };
+        Err(MediaError::Unsupported(format!("no decoder for {codec}")))
     }
 
     /// The tile grid that is the file's main picture (a HEIF grid image whose item is the

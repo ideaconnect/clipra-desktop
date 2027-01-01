@@ -8,7 +8,8 @@ mod wrong_time;
 use std::path::{Path, PathBuf};
 
 use clipra_media::{
-    AudioChunk, AudioDecoder, CHANNELS, Demuxer, MediaError, SAMPLE_RATE, StreamKind, VideoDecoder,
+    AudioChunk, AudioDecoder, AudioEncoder, CHANNELS, Demuxer, MediaError, Muxer, SAMPLE_RATE,
+    StreamKind, VideoDecoder,
 };
 use wrong_time::{
     CLUSTER_MS, LATE_CLUSTERS, late_inside, late_packet, late_stretch, said_length, written,
@@ -56,6 +57,71 @@ fn chunks((mut demuxer, stream): (Demuxer, usize)) -> Vec<AudioChunk> {
             Err(e) => panic!("{e}"),
         }
     }
+}
+
+/// A file with a sound of each of `bitrates`, the first of which says that its codec is `codec`.
+fn sounds_of<const N: usize>(bitrates: [i64; N], codec: &[u8; 4]) -> PathBuf {
+    let name = format!("clipra-{N}-sounds-{}.m4a", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut sounds = bitrates.map(|bitrate| AudioEncoder::open(bitrate).unwrap());
+    let mut muxer = Muxer::create(&path).unwrap();
+    let tracks = sounds
+        .each_ref()
+        .map(|sound| muxer.add_audio(sound).unwrap());
+    muxer.start().unwrap();
+    // A second of noise, so that each encoder needs the bits it was given.
+    let mut seed = 435u32;
+    let noise: Vec<f32> = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as f32 / 65_536.0 - 0.5
+    })
+    .take(SAMPLE_RATE as usize * CHANNELS)
+    .collect();
+    for (sound, track) in sounds.iter_mut().zip(tracks) {
+        sound.push(&noise).unwrap();
+        sound.finish().unwrap();
+        while let Ok(Some(packet)) = sound.receive() {
+            muxer.write(track, packet).unwrap();
+        }
+    }
+    muxer.finish().unwrap();
+    assert_eq!(open_at(&path).1, 0, "the first sound is the main one");
+
+    // `esds` would say AAC again.
+    let mut bytes = std::fs::read(&path).unwrap();
+    for (name, other) in [(b"mp4a", codec), (b"esds", b"free")] {
+        let at = bytes.windows(4).position(|w| w == name).unwrap();
+        bytes[at..at + 4].copy_from_slice(other);
+    }
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Where the main sound has no decoder, the best of the file's others is taken, wherever it is
+/// among them (#435). Some iPhone videos are like that: a spatial sound that FFmpeg can't decode,
+/// then a stereo one. No FFmpeg knows the codec `zzzz`.
+#[test]
+fn a_sound_without_a_decoder_gives_way_to_the_best_one_with_it() {
+    let path = sounds_of([192_000, 64_000, 160_000, 96_000], b"zzzz");
+    let opened = open_at(&path);
+    assert_eq!(opened.1, 2);
+    let frames: usize = chunks(opened).iter().map(AudioChunk::frames).sum();
+    assert!(frames >= SAMPLE_RATE as usize, "{frames}");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A codec that FFmpeg knows but can't decode is named as FFmpeg names it, not by the file's four
+/// letters (#435): `apac` is Apple's spatial sound, and FFmpeg has another codec of that name. A
+/// file's only sound is its main one all the same.
+#[test]
+fn a_known_codec_without_a_decoder_has_ffmpegs_name() {
+    let path = sounds_of([64_000], b"apac");
+    let (demuxer, stream) = open_at(&path);
+    let refused = demuxer.check_decoder(stream).unwrap_err();
+    assert_eq!(refused.to_string(), "no decoder for apple_apac");
+    // Windows doesn't delete an open file.
+    drop(demuxer);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

@@ -46,6 +46,16 @@ pub fn inspect(path: &Path) -> Result<MediaAsset, MediaError> {
         .map(|i| demuxer.stream_info(i));
     let audio = demuxer.best_stream(StreamKind::Audio);
     let kind = kind_of(&demuxer)?;
+    // Without a decoder the clip would be empty or silent, and nothing would say why (#435). A
+    // photo's is asked for with its size.
+    let main = match kind {
+        MediaKind::Video => video.as_ref().map(|v| v.index),
+        MediaKind::Audio => audio,
+        MediaKind::Photo => None,
+    };
+    if let Some(stream) = main {
+        demuxer.check_decoder(stream)?;
+    }
     let mut asset = MediaAsset::new(id, file_uri(path), kind);
     asset.display_name = path
         .file_name()

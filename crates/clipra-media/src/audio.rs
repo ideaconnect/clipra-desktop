@@ -58,13 +58,7 @@ impl AudioDecoder {
         unsafe {
             let st = demuxer.stream(stream);
             let par = (*st).codecpar;
-            let codec = sys::avcodec_find_decoder((*par).codec_id);
-            if codec.is_null() {
-                return Err(MediaError::Unsupported(format!(
-                    "no decoder for {}",
-                    crate::demux::cstr(sys::avcodec_get_name((*par).codec_id))
-                )));
-            }
+            let codec = demuxer.decoder(stream)?;
             let ctx = sys::avcodec_alloc_context3(codec);
             if ctx.is_null() {
                 return Err(MediaError::Unsupported("out of memory".into()));
