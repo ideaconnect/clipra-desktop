@@ -37,8 +37,8 @@ use clipra_gpu::passes::GpuLut;
 use clipra_model::cube_lut::CubeLut;
 use clipra_model::kotlin::round_to_int_f32;
 use clipra_model::{
-    BlendMode, CellRect, Cells, ClipGeometry, ColorGrade, Cutout, Effect, Mask, Size, Transform,
-    Transitions,
+    BlendMode, CellRect, Cells, ClipGeometry, ColorGrade, Cutout, Effect, Mask, Size, SpeedCurve,
+    Transform, Transitions,
 };
 
 use crate::render::live_edits::LiveEdits;
@@ -670,6 +670,13 @@ pub fn media_time_at(clip: &RenderClip, time_us: i64) -> i64 {
 /// The media time of the video frame `clip` shows at `time_us` (timeline time), for its decoder:
 /// in a transition the clip runs on past its end or starts early, and outside the file the
 /// nearest frame holds (the mobile `videoFrame`). `None` for a clip that isn't a video.
+///
+/// A source shows the last frame at or before the time asked for. Forwards that is the frame due.
+/// Played back to front, the frame due at a moment of the media is the one that shows up to it,
+/// not the one that begins there (#446), so this asks [`SpeedCurve::BACKWARDS_US`] earlier: a part
+/// starts with its own last frame, not with the one after it, and ends with its first. While the
+/// clip plays, the time is never before its in point, where a frame from before the part would
+/// show.
 pub fn video_time_us(clip: &RenderClip, frame_rate: i32, time_us: i64) -> Option<i64> {
     let RenderSource::Video {
         in_point_us,
@@ -679,15 +686,23 @@ pub fn video_time_us(clip: &RenderClip, frame_rate: i32, time_us: i64) -> Option
     else {
         return None;
     };
+    let moment = in_point_us + clip.source_offset_at(time_us);
+    if plays_backwards(clip) {
+        let mut asked = moment - SpeedCurve::BACKWARDS_US;
+        if time_us < clip.end_us() {
+            asked = asked.max(*in_point_us);
+        }
+        return Some(asked.clamp(0, (*duration_us).max(0)));
+    }
     let frame_us = 1_000_000 / frame_rate.max(1) as i64;
     let last = duration_us.saturating_sub(frame_us).max(0);
-    Some((in_point_us + clip.source_offset_at(time_us)).clamp(0, last))
+    Some(moment.clamp(0, last))
 }
 
 /// Whether `clip` plays its media back to front (#22): reversed, at a speed or on a ramp (a
 /// held frame holds its frame whichever way).
 pub fn plays_backwards(clip: &RenderClip) -> bool {
-    clip.speed.reverse && (clip.speed.rate > 0.0 || clip.speed.ramp.is_some())
+    clip.speed.plays_backwards()
 }
 
 /// Where `clip`'s frames come from and how they are read, for a frame `frame_side` on its long
@@ -1084,6 +1099,37 @@ mod tests {
         slow.source_span_us = 2_000_000;
         assert_eq!(video_time_us(&slow, 30, 1_500_000), Some(966_667));
         assert_eq!(video_time_us(&photo("p", 0, 1), 30, 0), None);
+    }
+
+    /// #446: back to front, the frame due is the one that shows up to the moment.
+    #[test]
+    fn a_reversed_video_asks_for_the_frame_that_shows_up_to_the_moment() {
+        // 1 to 2 s on the timeline: the last second of a file of 1.5 s.
+        let mut clip = video("v", 1_000_000, 1_000_000, 1_500_000);
+        let RenderSource::Video { in_point_us, .. } = &mut clip.source else {
+            unreachable!()
+        };
+        *in_point_us = 500_000;
+        clip.speed.reverse = true;
+        // Its first moment: the file's last frame, whatever the project's frame rate.
+        assert_eq!(video_time_us(&clip, 30, 1_000_000), Some(1_499_000));
+        assert_eq!(video_time_us(&clip, 30, 1_500_000), Some(999_000));
+        // Its last one: not the frame before its in point.
+        assert_eq!(video_time_us(&clip, 30, 1_999_999), Some(500_000));
+        // In a transition it starts early, where the file's last frame holds, and runs on past its
+        // end, down to the file's first.
+        assert_eq!(video_time_us(&clip, 30, 900_000), Some(1_500_000));
+        assert_eq!(video_time_us(&clip, 30, 2_000_000), Some(499_000));
+        assert_eq!(video_time_us(&clip, 30, 2_600_000), Some(0));
+        // So slow that its last microsecond is at the in point already.
+        let mut slow = clip.clone();
+        slow.speed.rate = 0.25;
+        slow.duration_us = 4_000_000;
+        assert_eq!(media_time_at(&slow, 4_999_999), 500_000);
+        assert_eq!(video_time_us(&slow, 30, 4_999_999), Some(500_000));
+        // A held frame is asked for as forwards.
+        clip.speed.rate = 0.0;
+        assert_eq!(video_time_us(&clip, 30, 1_500_000), Some(1_466_667));
     }
 
     #[test]
