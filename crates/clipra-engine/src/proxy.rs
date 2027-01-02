@@ -1,6 +1,9 @@
 //! Proxies (ADR 0004, point 8): a smaller H.264 copy of a source the GPU cannot decode in real
-//! time, 1080p on the short side with a key frame every second, sound included (the preview
-//! reads a clip's sound from the same file as its picture). Export always reads originals.
+//! time, 1080p on the short side with a key frame for every second's worth of pictures, sound
+//! included (the preview reads a clip's sound from the same file as its picture). Each picture
+//! shows exactly when it does in the source (#452), so the proxy can stand in for it at any time:
+//! the preview plays it, and masks, camera motion and faces are found in it and looked up by the
+//! source's times. Export always reads originals.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +35,10 @@ pub enum ProxyMode {
 /// Proxies are 1080 pixels on the short side.
 pub const PROXY_SHORT_SIDE: u32 = 1080;
 
+/// The rate a proxy's encoder is told when the file doesn't say, and the most it is told.
+const DEFAULT_FPS: i32 = 30;
+const MAX_FPS: i32 = 240;
+
 /// Whether a source with `video` needs a proxy under `mode` on a GPU that decodes what `support`
 /// says (`HwDevice::decode_support`: Vulkan Video, and VA-API on the same GPU).
 pub fn needs_proxy(mode: ProxyMode, video: &StreamInfo, support: &DecodeSupport) -> bool {
@@ -62,9 +69,22 @@ pub fn proxy_size(width: u32, height: u32, short: u32) -> (u32, u32) {
     (w, h)
 }
 
+/// The steady rate that the encoder of a proxy is told, for a file that names `frame_rate`. The
+/// encoder shares out its bits by it and makes each `encoder_fps`-th picture a key frame; when a
+/// picture shows, it doesn't say. A rate above [`MAX_FPS`] is none, but how fine the file's times
+/// are: Matroska and WebM count in milliseconds, and some files name 1000 for that (#452).
+fn encoder_fps((num, den): (i32, i32)) -> i32 {
+    let fps = (f64::from(num) / f64::from(den.max(1))).round() as i32;
+    if num <= 0 || fps > MAX_FPS {
+        return DEFAULT_FPS;
+    }
+    fps.max(1)
+}
+
 /// Makes the proxy of `source` at `out` (`short` pixels on the short side). Stops early when
 /// `cancel` is set. Returns the encoder used. The file appears only when it is complete; a
-/// failed or stopped proxy leaves nothing behind.
+/// failed or stopped proxy leaves nothing behind. A source of which no picture comes fails too,
+/// with a sound or without one: every reader takes a proxy in place of its source (#479).
 pub fn make_proxy(
     gpu: &Arc<SharedDevice>,
     hw: Option<&HwDevice>,
@@ -79,11 +99,7 @@ pub fn make_proxy(
         .ok_or_else(|| MediaError::Unsupported("no picture".into()))?;
     let audio_stream = demuxer.best_stream(StreamKind::Audio);
     let info = demuxer.stream_info(vs);
-    let fps = if info.frame_rate.0 > 0 {
-        (info.frame_rate.0 as f64 / info.frame_rate.1 as f64).round() as i32
-    } else {
-        30
-    };
+    let fps = encoder_fps(info.frame_rate);
     let (w, h) = proxy_size(info.width as u32, info.height as u32, short);
 
     let mut decoder = VideoDecoder::new(&demuxer, vs, hw)?;
@@ -107,7 +123,7 @@ pub fn make_proxy(
     // Declared above the muxer, so that the muxer closes the file before it is deleted.
     let partial = PartialFile::beside(out)?;
     let mut muxer = Muxer::create(partial.path())?;
-    let v_index = muxer.add_video(&video_out)?;
+    let v_index = muxer.add_video_in_us(&video_out)?;
     let a_index = match &audio_out {
         Some(a) => Some(muxer.add_audio(a)?),
         None => None,
@@ -138,7 +154,8 @@ pub fn make_proxy(
     let mut gaps = Gaps::new(0);
     let mut damage = Damage::new(source);
     let mut eof = false;
-    let mut next_index = 0i64;
+    // When each picture shows, in the encoder's count.
+    let mut times_us: Vec<i64> = Vec::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(MediaError::Unsupported("cancelled".into()));
@@ -170,12 +187,10 @@ pub fn make_proxy(
             Err(MediaError::Eof) => break,
             Err(e) => return Err(e),
         };
-        // Constant frame rate: the frame's place by its time.
-        let index = frame
-            .pts_us()
-            .map(|p| (p as f64 * fps as f64 / 1e6).round() as i64)
-            .unwrap_or(next_index)
-            .max(next_index);
+        // A picture without a time, or with one that isn't after the last one's, goes just behind
+        // that.
+        let next_us = times_us.last().map_or(0, |last| last + 1);
+        let time_us = frame.pts_us().map_or(next_us, |t| t.max(next_us));
         let mut gpu_frame = importer
             .import(frame)
             .map_err(|e| MediaError::Unsupported(e.to_string()))?;
@@ -193,20 +208,29 @@ pub fn make_proxy(
         gpu.queue
             .submit(transition.into_iter().chain([encoder.finish()]));
         gpu_frame.release_after(&gpu.queue);
-        let input = video_out.input_frame()?;
-        bridge
-            .fill(&view, (w, h), &input)
-            .map_err(|e| MediaError::Unsupported(e.to_string()))?;
-        video_out.send(Some((&input, index)))?;
-        next_index = index + 1;
-        while let Ok(Some(packet)) = video_out.receive() {
-            muxer.write(v_index, packet)?;
+        // A file without sound counts from its first picture. One that starts late, as in an AVI
+        // with B-frames, is there from 0 on as well, where the source shows it too: else every
+        // picture would be early.
+        let from_0 = times_us.is_empty() && audio_out.is_none() && time_us > 0;
+        for time_us in from_0.then_some(0).into_iter().chain([time_us]) {
+            let input = video_out.input_frame()?;
+            bridge
+                .fill(&view, (w, h), &input)
+                .map_err(|e| MediaError::Unsupported(e.to_string()))?;
+            video_out.send(Some((&input, times_us.len() as i64)))?;
+            times_us.push(time_us);
+            while let Ok(Some(packet)) = video_out.receive() {
+                muxer.write_at(v_index, packet, &times_us)?;
+            }
         }
+    }
+    if times_us.is_empty() {
+        return Err(MediaError::Damaged);
     }
     video_out.send(None)?;
     loop {
         match video_out.receive() {
-            Ok(Some(p)) => muxer.write(v_index, p)?,
+            Ok(Some(p)) => muxer.write_at(v_index, p, &times_us)?,
             Ok(None) => continue,
             Err(MediaError::Eof) => break,
             Err(e) => return Err(e),
@@ -264,5 +288,27 @@ mod tests {
         assert_eq!(proxy_size(2160, 3840, 1080), (1080, 1920));
         assert_eq!(proxy_size(1280, 720, 1080), (1280, 720));
         assert_eq!(proxy_size(5040, 2160, 1080), (2520, 1080));
+    }
+
+    #[test]
+    fn the_encoder_is_told_a_rate_that_pictures_can_have() {
+        for (named, told) in [
+            // None: what a browser records.
+            ((0, 1), 30),
+            ((0, 0), 30),
+            // Times in milliseconds, not pictures.
+            ((1000, 1), 30),
+            ((90_000, 1), 30),
+            ((241, 1), 30),
+            ((240, 1), 240),
+            ((60_000, 1001), 60),
+            ((30_000, 1001), 30),
+            ((24_000, 1001), 24),
+            ((5, 1), 5),
+            // A picture every 4 s.
+            ((1, 4), 1),
+        ] {
+            assert_eq!(encoder_fps(named), told, "{named:?}");
+        }
     }
 }

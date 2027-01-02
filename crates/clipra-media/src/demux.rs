@@ -15,6 +15,11 @@ const KEY_FRAME_BACK_US: [i64; 7] = [
     0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000,
 ];
 
+/// How far back in the file, in bytes, a seek starts to read where FFmpeg's search for a time
+/// fails ([`Demuxer::read_from_before`]): from each of these on, until something is due. No
+/// further, as what is read from a key frame on is kept in memory.
+const BACK_BYTES: [i64; 5] = [4 << 20, 16 << 20, 64 << 20, 256 << 20, 1 << 30];
+
 /// A file whose times start this late may count its length from 0 ([`Demuxer::length_us`]).
 const LATE_US: i64 = 100_000;
 
@@ -60,6 +65,10 @@ pub struct StreamInfo {
     pub height: i32,
     /// Clockwise rotation to show the picture upright (0, 90, 180, 270).
     pub rotation: i32,
+    /// When it starts, from the file's start: a picture can start after its sound. 0 when the
+    /// file doesn't say.
+    pub start_us: i64,
+    /// Its own length, from its start; 0 when the file doesn't say.
     pub duration_us: i64,
     pub time_base: (i32, i32),
     /// Average frame rate as a fraction; (0, 1) when unknown.
@@ -345,6 +354,11 @@ impl Demuxer {
                 }
             };
             let tb = (*stream).time_base;
+            let start_us = if (*stream).start_time != sys::AV_NOPTS_VALUE {
+                sys::av_rescale_q((*stream).start_time, tb, sys::AV_TIME_BASE_Q) - self.origin_us
+            } else {
+                0
+            };
             let duration_us = if (*stream).duration > 0 && (*stream).duration != sys::AV_NOPTS_VALUE
             {
                 sys::av_rescale_q((*stream).duration, tb, sys::AV_TIME_BASE_Q)
@@ -377,6 +391,7 @@ impl Demuxer {
                 width: (*par).width - crop[2] - crop[3],
                 height: (*par).height - crop[0] - crop[1],
                 rotation,
+                start_us,
                 duration_us,
                 time_base: (tb.num, tb.den),
                 frame_rate: (fr.num, fr.den.max(1)),
@@ -718,7 +733,24 @@ impl Demuxer {
     fn read_file(&mut self) -> Result<Option<Packet>, MediaError> {
         let pkt = unsafe { sys::av_packet_alloc() };
         let packet = Packet::new(pkt);
-        let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
+        // Where the reader was in the file at the error before.
+        let mut before = None;
+        let r = loop {
+            let r = unsafe { sys::av_read_frame(self.ctx, pkt) };
+            // These two are not always the end of what can be read: asked again, FFmpeg's reader
+            // can go on, as after a broken header or among zeros (#442). A failed read stays an
+            // error: FFmpeg then answers with it. A failed call leaves the packet blank.
+            if r != sys::AVERROR_INVALIDDATA && r != sys::AVERROR_EAGAIN {
+                break r;
+            }
+            // SAFETY: the context is open; asking where it is (1 is `SEEK_CUR`) moves nothing.
+            let at = unsafe { sys::avio_seek((*self.ctx).pb, 0, 1) };
+            // No further on: the reader would give the same answer for ever.
+            if before.is_some_and(|before| at <= before) {
+                break r;
+            }
+            before = Some(at);
+        };
         if r == sys::AVERROR_EOF {
             return Ok(None);
         }
@@ -793,13 +825,23 @@ impl Demuxer {
         // A transport or program stream has no list of its key frames: FFmpeg lands on whatever
         // packet is there, and a decoder shows nothing before the next key frame (#306).
         let listed = !matches!(self.format_name().as_str(), "mpegts" | "mpeg");
-        if listed || self.stream_info(stream).kind != StreamKind::Video {
+        if listed {
             return self.land(stream, time_us);
+        }
+        // Only the search for what comes before the time: where that fails, among zeros, the one
+        // for what comes after it can get through, and the sound began late (#463).
+        let before = sys::AVSEEK_FLAG_BACKWARD;
+        if self.stream_info(stream).kind != StreamKind::Video {
+            return self
+                .search(stream, time_us, before)
+                .or_else(|error| self.read_from_before(stream, time_us, error));
         }
         let mut from_us = time_us;
         for back_us in KEY_FRAME_BACK_US {
             from_us = time_us - back_us;
-            self.land(stream, from_us)?;
+            if let Err(error) = self.search(stream, from_us, before) {
+                return self.read_from_before(stream, time_us, error);
+            }
             if self.read_to(stream, time_us)? {
                 return Ok(());
             }
@@ -809,21 +851,27 @@ impl Demuxer {
                 break;
             }
         }
-        self.land(stream, from_us)
+        self.search(stream, from_us, before)
     }
 
-    /// FFmpeg's own seek: to a key frame at or before `time_us` where the file has a list of
-    /// them, else to the last packet of `stream` decoded by then.
+    /// Goes to the key frame at or before `time_us` in a file with a list of them.
     fn land(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
-        let ts = self.in_stream(stream, time_us) + self.in_stream(stream, self.origin_us);
-        // SAFETY: the context is open.
-        let seek = |flags| unsafe { sys::av_seek_frame(self.ctx, stream as i32, ts, flags) };
         // An AVI or MP4 cut out of a longer one can start with pictures that need a key frame
         // before them: FFmpeg then finds none before the time, and the file's first one is it
         // (#323).
-        if seek(sys::AVSEEK_FLAG_BACKWARD) < 0 {
-            check("seek", seek(0))?;
-        }
+        self.search(stream, time_us, sys::AVSEEK_FLAG_BACKWARD)
+            .or_else(|_| self.search(stream, time_us, 0))
+    }
+
+    /// FFmpeg's own seek. With `AVSEEK_FLAG_BACKWARD` in `flags` it goes to a key frame at or
+    /// before `time_us` where the file has a list of them, else to the last packet of `stream`
+    /// decoded by then. Without it, to the first one from the time on.
+    fn search(&mut self, stream: usize, time_us: i64, flags: i32) -> Result<(), MediaError> {
+        let ts = self.in_stream(stream, time_us) + self.in_stream(stream, self.origin_us);
+        // SAFETY: the context is open.
+        check("seek", unsafe {
+            sys::av_seek_frame(self.ctx, stream as i32, ts, flags)
+        })?;
         Ok(())
     }
 
@@ -852,6 +900,41 @@ impl Demuxer {
         }
         self.ahead = ahead;
         Ok(!self.ahead.is_empty())
+    }
+
+    /// The way to `time_us` where FFmpeg's search for a time failed with `error`, as it does in a
+    /// transport or program stream when it reads in a stretch of zeros, also for times well before
+    /// or behind it (#463). The reader is then where the search gave up: this goes back in the file
+    /// from there and reads on to the time, which gets through zeros. Where that reaches the start
+    /// of the file and nothing of `stream` is due by then, it is read from its start.
+    fn read_from_before(
+        &mut self,
+        stream: usize,
+        time_us: i64,
+        error: MediaError,
+    ) -> Result<(), MediaError> {
+        // SAFETY: the context is open; asking where it is (1 is `SEEK_CUR`) moves nothing.
+        let gave_up = unsafe { sys::avio_seek((*self.ctx).pb, 0, 1) };
+        for back in BACK_BYTES {
+            let from = (gave_up - back).max(0);
+            self.land_at_byte(stream, from)?;
+            if self.read_to(stream, time_us)? {
+                return Ok(());
+            }
+            if from == 0 {
+                return self.land_at_byte(stream, 0);
+            }
+        }
+        Err(error)
+    }
+
+    /// Goes to the byte `at` of the file.
+    fn land_at_byte(&mut self, stream: usize, at: i64) -> Result<(), MediaError> {
+        // SAFETY: the context is open.
+        check("seek", unsafe {
+            sys::av_seek_frame(self.ctx, stream as i32, at, sys::AVSEEK_FLAG_BYTE)
+        })?;
+        Ok(())
     }
 
     /// `us` in the time base of `stream`.
@@ -918,7 +1001,8 @@ mod wrong_time;
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::ffi::{c_int, c_void};
+    use std::path::{Path, PathBuf};
 
     use super::wrong_time::{CLUSTER_MS, late_inside, slower, unfinished, written};
     use super::*;
@@ -1023,6 +1107,7 @@ mod tests {
             "bursts-gap.mkv",
             "bursts-gap.mka",
             "frame-numbers.mkv",
+            "frame-numbers-mpeg2.mkv",
             "late-100s.mkv",
         ] {
             let file = written(unfinished(&media(name)));
@@ -1034,6 +1119,119 @@ mod tests {
             let three_s = 2_998_000..=3_002_000;
             assert!(three_s.contains(&length_us), "{name}: {length_us} us");
         }
+    }
+
+    /// `bytes` in a file of their own, whose name ends in `name`.
+    fn copy(name: &str, bytes: &[u8]) -> PathBuf {
+        let name = format!("clipra-demux-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// How many packets of the stream of `kind` the file at `path` gives, up to its end.
+    fn packets_of(path: &Path, kind: StreamKind) -> usize {
+        let mut demuxer = Demuxer::open(path).unwrap();
+        let stream = demuxer.best_stream(kind);
+        let mut packets = 0;
+        while let Some(packet) = demuxer.read().unwrap() {
+            packets += usize::from(Some(packet.stream_index()) == stream);
+        }
+        packets
+    }
+
+    /// A recording that ends in zeros, as a camera that lost its power might leave it: FFmpeg
+    /// answers "try again" for them, with the last picture before them still to come, and with
+    /// many of them that answer comes long before the end (#442).
+    #[test]
+    fn a_recording_that_ends_in_zeros_is_read_to_its_end() {
+        let mut bytes = std::fs::read(media("frame-numbers.mts")).unwrap();
+        let tail = bytes.len() - bytes.len() / 10;
+        bytes[tail..].fill(0);
+        for more in [0, 3_000_000] {
+            bytes.resize(bytes.len() + more, 0);
+            let file = copy("zeros.mts", &bytes);
+            let pictures = packets_of(&file, StreamKind::Video);
+            std::fs::remove_file(file).ok();
+            assert_eq!(pictures, 160, "{more} zeros more");
+        }
+    }
+
+    /// A raw AAC file that ends inside a packet's header is "invalid data" to FFmpeg there, and
+    /// its end all the same. A read that failed stays an error (#442).
+    #[test]
+    fn a_sound_that_ends_inside_a_header_is_read_to_its_end() {
+        let mut bytes = std::fs::read(media("tone.aac")).unwrap();
+        bytes.extend_from_within(..3);
+        let file = copy("stray.aac", &bytes);
+        let whole = packets_of(&media("tone.aac"), StreamKind::Audio);
+        assert_eq!(packets_of(&file, StreamKind::Audio), whole);
+
+        let mut demuxer = Demuxer::open(&file).unwrap();
+        // SAFETY: the context is open, and so is its file. -5 is `AVERROR(EIO)`.
+        unsafe { (*(*demuxer.ctx).pb).error = -5 };
+        let error = loop {
+            match demuxer.read() {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the failed read is taken for the end"),
+                Err(error) => break error,
+            }
+        };
+        drop(demuxer);
+        std::fs::remove_file(file).ok();
+        assert!(error.unreadable(), "{error}");
+    }
+
+    /// Where FFmpeg's search for a time fails, a seek goes back in the file. A read that fails on
+    /// the way is an error, not the sign that there is nothing to find (#463).
+    #[test]
+    fn a_seek_fails_where_the_file_cant_be_read() {
+        /// Every read fails with -5, `AVERROR(EIO)`.
+        unsafe extern "C" fn fails(_: *mut c_void, _: *mut u8, _: c_int) -> c_int {
+            -5
+        }
+        for kind in [StreamKind::Video, StreamKind::Audio] {
+            let mut demuxer = Demuxer::open(&media("frame-numbers.mts")).unwrap();
+            let stream = demuxer.best_stream(kind).unwrap();
+            // SAFETY: the context is open, and so is its file.
+            unsafe { (*(*demuxer.ctx).pb).read_packet = Some(fails) };
+            let error = demuxer.seek(stream, 2_000_000).unwrap_err();
+            assert!(error.unreadable(), "{kind:?}: {error}");
+        }
+    }
+
+    /// A header in the middle that says its packet has no bytes: only that packet is lost, and
+    /// the sound goes on after it (#442).
+    #[test]
+    fn a_broken_header_loses_only_its_packet() {
+        let mut bytes = std::fs::read(media("tone.aac")).unwrap();
+        // Where each packet starts: its header says how many bytes it has, in 13 bits.
+        let mut starts = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            starts.push(at);
+            let [a, b, c] = [bytes[at + 3], bytes[at + 4], bytes[at + 5]].map(usize::from);
+            at += (a & 3) << 11 | b << 3 | c >> 5;
+        }
+        // One in the last fifth: opening the file reads its beginning.
+        let at = starts[starts.len() * 9 / 10];
+        bytes[at + 3] &= !3;
+        bytes[at + 4] = 0;
+        bytes[at + 5] &= 0x1f;
+        let file = copy("broken-header.aac", &bytes);
+        let whole = packets_of(&media("tone.aac"), StreamKind::Audio);
+        let read = packets_of(&file, StreamKind::Audio);
+        std::fs::remove_file(file).ok();
+        assert_eq!(read, whole - 1);
+    }
+
+    /// A file that names its length is not read for it, so an import takes no longer than it has
+    /// to (#448).
+    #[test]
+    fn a_file_that_names_its_length_is_not_read() {
+        let mut demuxer = Demuxer::open(&media("bursts-gap.mkv")).unwrap();
+        demuxer.length_us();
+        assert!(demuxer.read().unwrap().is_some());
     }
 
     /// The length of a file that starts late is read from its last packets. One that is late is

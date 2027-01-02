@@ -57,9 +57,14 @@ const FILES: [(&str, i64, i64); 2] = [
     ("frame-numbers-wrap.mts", 0, 678_667),
 ];
 
+fn media(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/media")
+        .join(name)
+}
+
 fn open(name: &str) -> Demuxer {
-    let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
-    Demuxer::open(&media.join(name)).unwrap()
+    Demuxer::open(&media(name)).unwrap()
 }
 
 /// The times of a file's pictures, decoded from where `demuxer` is, in order.
@@ -166,6 +171,65 @@ fn a_seek_lands_on_the_key_frame_before_the_time() {
         demuxer.seek(stream, 1_500_000).unwrap();
         // Nothing of the key frame's group is missing.
         assert_eq!(pictures(demuxer).len(), 120, "{name}: from 1 s on");
+    }
+}
+
+/// A copy of `name`, whose packets have `packet` bytes, with `zeros` more bytes between two in the
+/// middle.
+fn with_zeros(name: &str, packet: usize, zeros: usize) -> PathBuf {
+    let mut bytes = std::fs::read(media(name)).unwrap();
+    let middle = bytes.len() / 2 / packet * packet;
+    bytes.splice(middle..middle, std::iter::repeat_n(0, zeros));
+    let copy = format!("clipra-start-time-{}-{zeros}-{name}", std::process::id());
+    let path = std::env::temp_dir().join(copy);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Seeks to `at` in `stream`: whether the next packet of it is a key frame, and its time.
+fn seek_to(mut demuxer: Demuxer, stream: usize, at: i64, what: &str) -> (bool, Option<i64>) {
+    demuxer
+        .seek(stream, at)
+        .unwrap_or_else(|error| panic!("{what}: {error}"));
+    next_packet(&mut demuxer, stream)
+}
+
+/// A recording can have a stretch of zeros in it, from a damaged card or an unfinished download.
+/// FFmpeg's search for a time gives up there, also for times well behind it (#463). Nothing of
+/// the file is lost here, so a seek has to find what it finds in the whole one. Among 70,000 zeros
+/// a second search can succeed where the first failed, and land on the sound after the time.
+#[test]
+fn a_seek_gets_past_a_stretch_of_zeros() {
+    use StreamKind::{Audio, Video};
+    // The program stream has no sound.
+    for (name, packet, kinds) in [
+        ("frame-numbers.mts", 188, &[Video, Audio][..]),
+        ("frame-numbers-wrap.mts", 188, &[Video, Audio][..]),
+        ("small-mpeg2.vob", 2048, &[Video][..]),
+    ] {
+        let length_us = open(name).duration_us();
+        for zeros in [70_000, 300_000, 10_000_000] {
+            let file = with_zeros(name, packet, zeros);
+            for &kind in kinds {
+                let stream = open(name).best_stream(kind).unwrap();
+                for k in 0..20 {
+                    let at = length_us * k / 20;
+                    let what = format!("{name} with {zeros} zeros, {kind:?} at {at} us");
+                    let whole_us = seek_to(open(name), stream, at, &what).1.unwrap();
+                    let (key, got_us) = seek_to(Demuxer::open(&file).unwrap(), stream, at, &what);
+                    assert!(key, "{what}: not a key frame");
+                    let got_us = got_us.expect("its time");
+                    // The first picture shows after 0: a seek there finds it in both. A sound
+                    // can be found closer to the time than in the whole file.
+                    let want = whole_us..=whole_us.max(at);
+                    assert!(
+                        want.contains(&got_us),
+                        "{what}: from {got_us} us on, not {want:?}"
+                    );
+                }
+            }
+            std::fs::remove_file(file).ok();
+        }
     }
 }
 

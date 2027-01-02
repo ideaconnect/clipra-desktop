@@ -11,6 +11,7 @@
 //! The portrait comes from the dev cache (`mediapipe/portrait.jpg`, where `cargo xtask models`
 //! and the `clipra-ml` vision test with `CLIPRA_FETCH_MODELS=1` put it). Without it, ONNX
 //! Runtime (`cargo xtask onnxruntime`), a GPU or an H.264 encoder the tests skip with a message.
+//! The test of a video with no picture uses the repo's test videos and needs ONNX Runtime alone.
 
 mod common;
 
@@ -23,18 +24,23 @@ use clipra_engine::cache::MediaCache;
 use clipra_engine::cutouts::Cutouts;
 use clipra_engine::export::{ExportControl, ExportError, ExportRequest, export};
 use clipra_engine::face_tracks::{FaceOutcome, FaceQuery, FaceTracks};
+use clipra_engine::frame_builder::video_time_us;
 use clipra_engine::import::inspect;
 use clipra_engine::jobs::Jobs;
 use clipra_engine::reframer::Reframer;
+use clipra_engine::render::CameraMotion;
 use clipra_engine::render::project_render::ProjectRender;
 use clipra_engine::resolver::{DesktopResolver, Purpose};
+use clipra_engine::stabilize;
 use clipra_ml::onnx::{ModelOptions, OnnxRuntime, dev_caches};
 use clipra_ml::vision::{DEFAULT_DEVICE, Range};
 use clipra_model::export::VideoCodec;
 use clipra_model::reframe::{Follow, Reframe};
+use clipra_model::stabilizing::{CameraStep, Stabilizing};
 use clipra_model::{
     AspectRatio, Clip, ClipGeometry, ClipType, Easing, FaceBox, FaceTracking, Fit, Format,
-    Keyframe, Keyframed, Layer, Mask, MediaAsset, MediaRef, Project, Size, Transform,
+    Keyframe, Keyframed, Layer, Mask, MediaAsset, MediaRef, Project, Size, Speed, Stabilization,
+    Transform,
 };
 
 /// The face in the portrait, as the detector finds it on the still.
@@ -367,6 +373,101 @@ fn a_face_job_reports_progress_and_can_be_cancelled() {
     assert_eq!(None, fresh.progress("v"));
 }
 
+/// On a steadied clip each face is moved by the correction of the picture the timeline draws
+/// then, the one it was found in: cut on a frame or between two, forwards and reversed.
+#[test]
+fn a_steadied_face_moves_with_the_picture_it_was_found_in() {
+    let _one = one_at_a_time();
+    let Some(portrait) = ready() else { return };
+    let photo = photo_clip(walk(moved(-0.12, 0.05, 1.0), moved(0.12, 0.15, 1.25)));
+    let Some(video) = exported(&portrait, &photo, Format::default(), "moving") else {
+        return;
+    };
+    let (asset, whole) = video_clip(&video);
+    // A made-up shaking camera: a step into each of the video's 90 frames, 30 a second.
+    let motion = CameraMotion {
+        aspect: 9.0 / 16.0,
+        steps: (0..90i64)
+            .map(|i| {
+                let dx = 0.02 * (0.9 * i as f32).sin();
+                let dy = 0.01 * (1.3 * i as f32).cos();
+                CameraStep::new((i * 1_000_000 + 15) / 30, dx, dy, 0.0, 1.0)
+            })
+            .collect(),
+    };
+    let cache = TestCache::new("cache-steadied");
+    stabilize::write(&cache.cache().stabilize(&asset.id), &motion).unwrap();
+    let tracks = tracks(&cache);
+    let found = |clip: &Clip| {
+        tracks
+            .find(
+                &FaceQuery::new(asset.clone(), clip.clone()),
+                &mut |_| {},
+                &|| false,
+            )
+            .unwrap()
+            .expect("not stopped")
+    };
+
+    let cut = |in_us: i64, reverse: bool| Clip {
+        source: Some(MediaRef::new(asset.id.clone(), in_us, in_us + 2_000_000)),
+        speed: Speed {
+            reverse,
+            ..Speed::default()
+        },
+        duration_us: 2_000_000,
+        ..whole.clone()
+    };
+
+    // Cut between two pictures, a forwards clip draws the same ones as cut on the first of them,
+    // so the face is found where it is in those.
+    assert_eq!(found(&cut(500_000, false)), found(&cut(517_000, false)));
+
+    // On the video's frame 15, and between it and the next.
+    for (in_us, reverse) in [
+        (500_000, false),
+        (517_000, false),
+        (500_000, true),
+        (517_000, true),
+    ] {
+        let mut clip = cut(in_us, reverse);
+        let as_shot = found(&clip);
+        clip.stabilize = Some(Stabilization::default());
+        let steadied = found(&clip);
+
+        let project = Project {
+            media: vec![asset.clone()],
+            layers: vec![Layer {
+                clips: vec![Arc::new(clip)],
+                ..Layer::new("L1")
+            }],
+            ..Project::new("steadied", "Steadied")
+        };
+        let resolver = DesktopResolver::new(cache.cache(), root().join("luts"), Purpose::Export);
+        let timeline = ProjectRender::timeline(&project, &resolver);
+        let drawn = &timeline.layers[0].clips[0];
+        let stabilized = drawn.stabilized.as_ref().expect("steadied");
+        assert_eq!(20, steadied.len());
+        for (shot, sample) in as_shot.iter().zip(&steadied) {
+            let media_us = video_time_us(drawn, shot.time_us).unwrap();
+            let frame = motion.steps.partition_point(|s| s.time_us <= media_us) - 1;
+            let expected = Stabilizing::steady(
+                &shot.r#box.expect("a face as shot"),
+                &stabilized.at(motion.steps[frame].time_us),
+                stabilized.zoom,
+                motion.aspect,
+            );
+            let face = sample.r#box.expect("a face on the steadied clip");
+            let (dx, dy) = (face.x - expected.x, face.y - expected.y);
+            assert!(
+                dx.abs() < 1e-5 && dy.abs() < 1e-5,
+                "in {in_us}, reversed {reverse}, at {}: off by {dx}, {dy}",
+                shot.time_us
+            );
+        }
+    }
+}
+
 /// Mobile `ReframerTest`: the portrait walking from the left of a 16:9 frame to the right over
 /// three seconds, reframed to 9:16, following the face and following the person: the face stays
 /// inside the new frame, near its middle, all the way.
@@ -467,6 +568,53 @@ fn check_reframe(follow: Follow) {
         );
     }
     println!("{follow:?}: the face strays at most {worst} of the frame from its middle");
+}
+
+/// #474: a clip no picture of which can be decoded is left out, and the copy is made for the
+/// others.
+#[test]
+fn a_clip_with_no_picture_is_left_out_of_the_reframing() {
+    let _one = one_at_a_time();
+    // It needs neither the portrait nor a GPU.
+    if let Err(e) = OnnxRuntime::get() {
+        println!("Skipped: {e}");
+        return;
+    }
+    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+    let (none, without) = video_clip(&media.join("frame-numbers-refresh-none.mp4"));
+    let (numbered, with) = video_clip(&media.join("frame-numbers-long.mp4"));
+    let without = Clip {
+        id: "none".into(),
+        ..without
+    };
+    let with = Clip {
+        id: "numbered".into(),
+        start_us: without.duration_us,
+        ..with
+    };
+    // The clip with no picture comes first: the other is still tracked after it.
+    let project = Project {
+        media: vec![none, numbered],
+        layers: vec![Layer {
+            clips: vec![Arc::new(without), Arc::new(with)],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("no-picture", "No picture")
+    };
+    let test_cache = TestCache::new("cache-no-picture");
+    let cache = test_cache.cache();
+    let options = ModelOptions::new(DEFAULT_DEVICE);
+    let reframer = Reframer::new(
+        cache.clone(),
+        Arc::new(FaceTracks::new(cache.clone(), options)),
+        Arc::new(Cutouts::new(cache, options)),
+        options,
+    );
+    let samples = reframer
+        .track(&project, Follow::Face, &|_| {}, &|| false)
+        .unwrap()
+        .expect("not stopped");
+    assert_eq!(vec!["numbered"], samples.keys().collect::<Vec<_>>());
 }
 
 /// Full range finds the portrait too, as Reframe's Face mode looks with it.

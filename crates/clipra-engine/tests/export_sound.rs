@@ -28,7 +28,7 @@ use clipra_ml::ModelStore;
 use clipra_model::export::{ExportExtra, ExportSettings, SoundFormat};
 use clipra_model::speed_curve::SpeedCurve;
 use clipra_model::{
-    Clip, ClipType, Layer, MediaAsset, MediaKind, MediaRef, Project, Speed, shared,
+    Clip, ClipType, Layer, LoudnessTargets, MediaAsset, MediaKind, MediaRef, Project, Speed, shared,
 };
 use unreadable::unreadable_from_1s;
 
@@ -567,6 +567,48 @@ fn a_sound_that_cant_be_read_to_where_its_clip_needs_it_fails_the_export() {
     }
 }
 
+/// A raw AAC file that ends inside a packet's header has all of its sound: it exports like the
+/// whole file, however the clip reads it, also where the clip is longer than the sound (#442).
+#[test]
+fn a_sound_that_ends_inside_a_header_exports_like_the_whole_one() {
+    let dir = Dir::new("inside-a-header");
+    let whole = media("tone.aac");
+    let mut bytes = std::fs::read(&whole).unwrap();
+    bytes.extend_from_within(..3);
+    let stray = dir.join("stray.aac");
+    std::fs::write(&stray, bytes).unwrap();
+    for (way, speed) in ways() {
+        let exported = |file: &Path| {
+            let project = alone(file, 0..3_000_000, &speed);
+            let done = export(&dir, &project, &at_rate(48_000));
+            let done = done.unwrap_or_else(|e| panic!("{way}: {e}"));
+            read_wav(&done.path).left
+        };
+        let sound = exported(&whole);
+        // FFmpeg's sine is at an eighth of full scale.
+        assert!(sound.iter().any(|s| *s > 0.1), "{way}: silent");
+        assert!(exported(&stray) == sound, "{way}: not the same sound");
+    }
+}
+
+/// Every reversed clip's sound is made before the export renders, not only the first one's: with
+/// the second clip's file unreadable the export fails and names it.
+#[test]
+fn a_second_reversed_sound_that_cant_be_read_fails_the_export() {
+    let dir = Dir::new("unreadable-second");
+    let broken = unreadable_from_1s(&dir.0, "tone-fragments.m4a");
+    write_tones(&dir.join("tones.wav"));
+    let reversed = Speed {
+        reverse: true,
+        ..Speed::default()
+    };
+    let mut project = alone(&dir.join("tones.wav"), 0..3_000_000, &reversed);
+    add_sound(&mut project, &broken, 3_000_000, 0..3_000_000, &reversed);
+    let result = export(&dir, &project, &at_rate(48_000));
+    assert_unreadable(&broken, "reversed", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
 /// Only what a clip needs counts (#432): the same file exports its first half second and its
 /// first 0.9 s, before what can't be read, and from 2.4 s on, past it. A sound is decoded from
 /// 0.2 s before its clip, so a clip from 2 s would start inside it.
@@ -649,6 +691,96 @@ fn a_sound_that_is_gone_before_its_clip_starts_fails_the_export() {
         },
     );
     assert_unreadable(&second, "gone", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
+/// Long enough for an export to reach the pause in its preparation.
+const HOLD: Duration = Duration::from_millis(400);
+
+/// Two sounds at once: `kept`, normalized, so that the preparation asks for the pause before it
+/// measures it, and `second`.
+fn beside_a_normalized_sound(kept: &Path, second: &Path) -> Project {
+    let mut project = alone(kept, 0..1_000_000, &Speed::default());
+    let first = project.layers.last_mut().unwrap();
+    Arc::make_mut(&mut first.clips[0]).audio.loudness_target = Some(LoudnessTargets::SOCIAL);
+    add_sound(&mut project, second, 0, 0..1_000_000, &Speed::default());
+    project
+}
+
+/// Exports `project` paused from the start, so that its preparation holds, and does `meanwhile`
+/// before it goes on.
+fn export_held(
+    dir: &Dir,
+    project: &Project,
+    meanwhile: impl FnOnce(&ExportControl) + Send,
+) -> Result<ExportResult, ExportError> {
+    let control = ExportControl::default();
+    control.pause();
+    std::thread::scope(|scope| {
+        let control = &control;
+        scope.spawn(move || {
+            std::thread::sleep(HOLD);
+            meanwhile(control);
+            control.resume();
+        });
+        let out = dir.join("videos").join("trip.wav");
+        export_to(dir, project, &at_rate(48_000), out, control, &mut |_, _| {})
+    })
+}
+
+/// A sound whose file goes away while the export gets ready fails it, which names the file and
+/// writes nothing (#449).
+#[test]
+fn a_sound_that_goes_away_while_the_export_gets_ready_fails_it() {
+    let dir = Dir::new("went-away");
+    let (kept, second) = (dir.join("kept.wav"), dir.join("second.wav"));
+    write_tones(&kept);
+    write_tones(&second);
+    let project = beside_a_normalized_sound(&kept, &second);
+    let result = export_held(&dir, &project, |_| std::fs::remove_file(&second).unwrap());
+    assert_unreadable(&second, "gone while held", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
+/// One sound is missing from the start, which the user agreed to, and another goes away while the
+/// export gets ready: it fails and names the second (#449).
+#[test]
+fn a_sound_that_goes_away_beside_one_left_out_is_named() {
+    let dir = Dir::new("agreed-and-gone");
+    let (kept, second) = (dir.join("kept.wav"), dir.join("second.wav"));
+    write_tones(&kept);
+    write_tones(&second);
+    let mut project = beside_a_normalized_sound(&kept, &dir.join("agreed.wav"));
+    add_sound(&mut project, &second, 0, 0..1_000_000, &Speed::default());
+    let result = export_held(&dir, &project, |_| std::fs::remove_file(&second).unwrap());
+    assert_unreadable(&second, "gone beside an agreed one", &result);
+    assert_eq!(dir.exported(), [""; 0]);
+}
+
+/// A sound that is missing when the export starts is left out, as the user agreed to (#449).
+#[test]
+fn a_sound_that_is_missing_from_the_start_is_left_out() {
+    let dir = Dir::new("missing-from-start");
+    let kept = dir.join("kept.wav");
+    write_tones(&kept);
+    let project = beside_a_normalized_sound(&kept, &dir.join("second.wav"));
+    export(&dir, &project, &at_rate(48_000)).unwrap();
+    assert_eq!(dir.exported(), ["trip.wav"]);
+}
+
+/// A cancel during the hold is a cancel, also when a file went away (#449).
+#[test]
+fn a_cancel_comes_before_a_sound_that_went_away() {
+    let dir = Dir::new("went-away-cancel");
+    let (kept, second) = (dir.join("kept.wav"), dir.join("second.wav"));
+    write_tones(&kept);
+    write_tones(&second);
+    let project = beside_a_normalized_sound(&kept, &second);
+    let result = export_held(&dir, &project, |control| {
+        std::fs::remove_file(&second).unwrap();
+        control.cancel();
+    });
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
     assert_eq!(dir.exported(), [""; 0]);
 }
 

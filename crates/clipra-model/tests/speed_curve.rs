@@ -323,12 +323,34 @@ fn a_freeze_frame_holds_the_frame_on_screen_at_any_speed() {
     assert_eq!(3 * SEC, in_point(&edited));
     assert_eq!(Some(3 * SEC), clip(&edited, "a2").media_time_at(0));
 
+    // Backwards it is the one that shows up to the cut, looked up 1 ms before it (#446).
     let held = freeze().apply(&at_speed(reversed())).unwrap();
-    assert_eq!(4 * SEC, in_point(&held));
+    assert_eq!(4 * SEC - 1_000, in_point(&held));
     // The rest goes on backwards from there.
     let a2 = clip(&held, "a2");
     assert_eq!(Some(4 * SEC), a2.media_time_at(0));
     assert_eq!(Some(SEC), a2.media_time_at(a2.duration_us));
+
+    // A still holds its frame whichever way, also frozen again.
+    let mut still = clip(&held, "still").clone();
+    still.speed.reverse = true;
+    let again = FreezeFrame::new("still", still.start_us + SEC / 2)
+        .ids(ids(&["still2", "again"]))
+        .apply(&held.replace_clip(&still))
+        .unwrap();
+    assert_eq!(
+        4 * SEC - 1_000,
+        clip(&again, "again").source.as_ref().unwrap().in_point_us
+    );
+
+    // Not before the file's start, where a project file has a clip longer than its media.
+    let project = at_speed(reversed());
+    let long = Clip {
+        source: Some(MediaRef::new("v", 0, SEC)),
+        ..clip(&project, "a").clone()
+    };
+    let held = freeze().apply(&project.replace_clip(&long)).unwrap();
+    assert_eq!(0, in_point(&held));
 }
 
 #[test]

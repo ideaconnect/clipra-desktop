@@ -36,6 +36,12 @@ impl SpeedCurve {
     pub const MIN_SPEED: f32 = 0.1;
     pub const MAX_SPEED: f32 = 4.0;
 
+    /// Played backwards, the picture due at a moment of the media is the one that shows up to it,
+    /// not the one that begins there (#446): it is looked up this long before the moment. That is
+    /// more than files round their pictures' times by (Matroska to whole milliseconds), and less
+    /// than a picture lasts at 240 a second.
+    pub const BACKWARDS_US: i64 = 1_000;
+
     /// About a tenth of a second of media per step, between these counts.
     const STEP_US: i64 = 100_000;
     const MIN_STEPS: i32 = 4;
@@ -346,6 +352,12 @@ fn timeline_of(steps: &[Step], media_us: f64) -> f64 {
 }
 
 impl Speed {
+    /// Whether media plays back to front at it (#22): reversed, at a speed or on a ramp (a held
+    /// frame holds its frame whichever way).
+    pub fn plays_backwards(&self) -> bool {
+        self.reverse && (self.rate > 0.0 || self.ramp.is_some())
+    }
+
     /// Brings the speeds a project file has within [`SpeedCurve::MIN_SPEED`] and
     /// [`SpeedCurve::MAX_SPEED`] (#389): a rate near 0 fills the mixer's memory, and one too
     /// large for a number stops it. An empty custom ramp counts as a missing one. A rate of 0 or
@@ -373,6 +385,16 @@ impl Clip {
         let media = self.source.as_ref()?;
         let span = media.out_point_us - media.in_point_us;
         Some(media.in_point_us + SpeedCurve::source_offset(&self.speed, span, offset_us))
+    }
+
+    /// The media time the clip's picture is looked up at: it shows the last one at or before that.
+    pub fn picture_time_at(&self, offset_us: i64) -> Option<i64> {
+        let moment = self.media_time_at(offset_us)?;
+        if !self.speed.plays_backwards() {
+            return Some(moment);
+        }
+        let from = self.source.as_ref()?.in_point_us;
+        Some((moment - SpeedCurve::BACKWARDS_US).max(from))
     }
 
     /// When `media_us` of the clip's media asset plays on the timeline (#22), or `None` when the

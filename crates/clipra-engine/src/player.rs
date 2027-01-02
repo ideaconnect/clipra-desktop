@@ -9,6 +9,7 @@
 //! clock falls back to wall time.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -39,6 +40,12 @@ const MIX_FRAMES: usize = 480;
 /// visible video clip that has one ready.
 pub trait Compositor {
     fn draw(&mut self, request: &FrameRequest<'_>, frames: &mut [(&RenderClip, GpuFrameRef<'_>)]);
+
+    /// A photo that the last frame drawn is missing, as it can't be read: its file, and why
+    /// (#444). For the export; the preview goes on without it.
+    fn unread_photo(&self) -> Option<(PathBuf, String)> {
+        None
+    }
 }
 
 /// What one preview frame is drawn from and into.
@@ -233,7 +240,7 @@ impl Player {
         let timeline = self.timeline.clone();
         for clip in video_clips_at(&timeline, at) {
             if let Some((_, source)) = self.sources.get(&clip.id)
-                && let Some(time) = video_time_us(clip, timeline.frame_rate, at)
+                && let Some(time) = video_time_us(clip, at)
             {
                 source.seek(time);
             }
@@ -270,7 +277,7 @@ impl Player {
                 complete = false;
                 continue;
             };
-            let Some(time) = video_time_us(clip, timeline.frame_rate, t) else {
+            let Some(time) = video_time_us(clip, t) else {
                 continue;
             };
             let (frame, is_final) = source.frame_and_final(time);
@@ -308,12 +315,7 @@ impl Player {
                 continue;
             }
             // From where it first shows: now, or its start or its transition's ahead.
-            let start = video_time_us(
-                clip,
-                timeline.frame_rate,
-                t.max(first_shown_us(timeline, clip)),
-            )
-            .unwrap_or(0);
+            let start = video_time_us(clip, t.max(first_shown_us(timeline, clip))).unwrap_or(0);
             match VideoSource::open_read(
                 &read,
                 start,

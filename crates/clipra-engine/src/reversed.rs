@@ -10,6 +10,8 @@
 //!   sound in (mobile keeps the source's channels and rate).
 //! - A copy is made at most at the desktop's proxy size, 1080 on the short side (mobile's
 //!   proxies are 720).
+//! - A copy holds the media's pictures, each where it begins, not one for each tick of a clock of
+//!   whole frames a second (#446).
 //! - A copy that failed is made once there is another file to read, or once its file is back
 //!   if it was gone by then (mobile leaves it until the app is started again).
 
@@ -40,7 +42,7 @@ use crate::render::project_render::MediaResolver;
 use crate::render::timeline::{RenderClip, RenderLayer, RenderSource, RenderTimeline};
 use crate::resolver::DesktopResolver;
 use crate::sound_reader::{Gaps, SoundReader};
-use crate::source::{GpuFrameRef, VideoSource};
+use crate::source::{MIRROR_ROUNDING_US, VideoSource};
 use crate::timeline_compositor::TimelineCompositor;
 use crate::video_import::FrameImporter;
 
@@ -50,6 +52,10 @@ const BLOCK_FRAMES: usize = 16 * 1024;
 /// A copy's frame rate when the file doesn't say, and the most it is made at.
 const DEFAULT_FPS: i32 = 30;
 const MAX_FPS: i32 = 120;
+
+/// How far apart the pictures of a copy are at least: [`MAX_FPS`], with a millisecond to spare, so
+/// that a file of 120 a second with rounded times keeps them all.
+const CLOSEST_US: i64 = 1_000_000 / MAX_FPS as i64 - 1_000;
 
 /// Bits per second of a copy, as proxies have.
 const COPY_BITRATE: i64 = 8_000_000;
@@ -80,7 +86,7 @@ fn clips(project: &Project) -> impl Iterator<Item = &Clip> {
 /// Whether `clip` plays its media back to front: reversed, at a speed or on a ramp (a held
 /// frame plays none of it).
 fn plays_backwards(clip: &Clip) -> bool {
-    clip.speed.reverse && (clip.speed.rate > 0.0 || clip.speed.ramp.is_some())
+    clip.speed.plays_backwards()
 }
 
 /// The sound of reversed clips (#22), played back to front: the stretch of media a clip plays,
@@ -402,10 +408,11 @@ pub fn wav_header(sample_rate: u32, channels: u16, frames: usize) -> [u8; 44] {
 /// forwards (`backwards`); the copy costs the same.
 ///
 /// Each copy is made from the proxy (or from the original when it needs none) at proxy size at
-/// most and the media's own frame rate, so speeds and ramps keep every frame: the timeline
-/// compositor draws the media read back to front, and the encoder (Vulkan Video first) writes it
-/// as H.264 with a key frame every second, as proxies are. One is made at a time, in the
-/// background; [`MediaCache::voice_version`] changes when it is ready. The export reads the
+/// most, with the media's own pictures at their own times ([`CopyPictures`]), so speeds and ramps
+/// keep every frame and the preview shows what the export does (#446): the timeline compositor
+/// draws the media read back to front, and the encoder (Vulkan Video first) writes it as H.264
+/// with a key frame for every second's worth of pictures, as proxies are. One is made at a time,
+/// in the background; [`MediaCache::voice_version`] changes when it is ready. The export reads the
 /// original instead.
 pub struct ReversedVideos {
     maker: Arc<Maker>,
@@ -622,9 +629,11 @@ fn shape_of(path: &Path) -> Result<(u32, u32, i32), MediaError> {
 }
 
 /// Makes the copy of `source` from `from_us` to `to_us` laid out back to front at `out`
-/// (`media_us`: how long the media is, 0 when unknown): every frame of the stretch, the first
-/// at `to_us`, drawn upright by the timeline compositor from the media read back to front and
-/// encoded as H.264 (Vulkan Video first) with a key frame every second, without sound.
+/// (`media_us`: how long the media is, 0 when unknown): the picture at `to_us`, then every picture
+/// of the stretch, last first, each as long after the start as it begins before `to_us`
+/// ([`CopyPictures`]), drawn upright by the timeline compositor from the media read back to front
+/// and encoded as H.264 (Vulkan Video first) with a key frame for every second's worth of pictures,
+/// without sound.
 /// `progress` hears how far it is (0 to 1); it stops early when `cancel` is set. Returns the
 /// encoder used. The file appears only when it is complete; a failed or stopped copy leaves
 /// nothing behind.
@@ -696,6 +705,70 @@ pub fn make_reversed_video(
     Ok(encoder.name)
 }
 
+/// Which pictures a copy of a part holds, and when each shows (#446). It goes back over the part by
+/// the media's own pictures: on a clock, a file of 29.97 a second or a part cut between two pictures
+/// would show others than the export, and a slow file each one many times.
+///
+/// At 0 stands the picture at the out point. It isn't the part's, and no clip asks for it while it
+/// plays, but a file counts from its first picture, so without it every time would be off. Then come
+/// the part's pictures, last first, each at the out point less the time it begins. So a source that
+/// plays the copy forwards gives each picture its own media time, by which stabilization and person
+/// masks go, and shows it exactly as long as the media read back to front would. The last one is
+/// the picture that shows at the in point, which can begin before it.
+struct CopyPictures {
+    in_us: i64,
+    out_us: i64,
+    /// The media time to ask for the next picture; `None` once the in point is reached.
+    ask_us: Option<i64>,
+    /// The media time to ask for the part's last picture.
+    part_us: i64,
+    /// When the last picture of the part taken begins; `None` before the one at the out point.
+    last_us: Option<i64>,
+}
+
+impl CopyPictures {
+    /// The pictures of a copy of `clip`, a video played back to front at its own speed.
+    fn of(clip: &RenderClip) -> Option<Self> {
+        let RenderSource::Video {
+            in_point_us,
+            duration_us,
+            ..
+        } = clip.source
+        else {
+            return None;
+        };
+        let out_us = in_point_us + clip.source_span_us;
+        Some(Self {
+            in_us: in_point_us,
+            out_us,
+            ask_us: Some(out_us.min(duration_us)),
+            part_us: video_time_us(clip, clip.start_us)?,
+            last_us: None,
+        })
+    }
+
+    /// Takes the picture the media shows at `ask_us`, which begins at `begins_us`: when it shows
+    /// in the copy, or `None` where it is passed over. Then `ask_us` is the time for the next one.
+    fn take(&mut self, begins_us: i64) -> Option<i64> {
+        let asked_us = self.ask_us?;
+        let Some(last_us) = self.last_us else {
+            self.last_us = Some(self.out_us);
+            self.ask_us = Some(self.part_us);
+            return Some(0);
+        };
+        // The same picture can come again, or a later one: the media has none so early, or none
+        // came in time. Going on from the time asked for, this ends there too.
+        let reached_us = begins_us.min(asked_us);
+        self.ask_us = (reached_us > self.in_us).then(|| (reached_us - CLOSEST_US).max(self.in_us));
+        // A source takes times this close for one.
+        if last_us - begins_us <= MIRROR_ROUNDING_US {
+            return None;
+        }
+        self.last_us = Some(begins_us);
+        Some(self.out_us - begins_us)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_copy(
     gpu: &Arc<SharedDevice>,
@@ -709,11 +782,8 @@ fn write_copy(
 ) -> Result<(), MediaError> {
     let gpu_error = |e: String| MediaError::Unsupported(e);
     let (width, height) = (timeline.width as u32, timeline.height as u32);
-    let fps = timeline.frame_rate;
     let clip = &timeline.layers[0].clips[0];
-    let total = ((timeline.duration_us as f64 * fps as f64) / 1e6)
-        .ceil()
-        .max(1.0) as i64;
+    let mut pictures = CopyPictures::of(clip).expect("a video clip");
     let mut muxer = Muxer::create(partial)?;
     let stream = muxer.add_video(encoder)?;
     muxer.start()?;
@@ -735,39 +805,43 @@ fn write_copy(
     let view = target.create_view(&Default::default());
     let mut compositor = TimelineCompositor::new(width.max(height));
     let read = clip_read(clip, width.max(height)).expect("a video clip");
-    let start = video_time_us(clip, fps, 0).unwrap_or(0);
+    let start = pictures.ask_us.unwrap_or(0);
     let video = VideoSource::open_read(&read, start, gpu.clone(), hw.cloned(), importer.clone())?;
-    for i in 0..total {
+    // When each picture of the copy shows, in the encoder's count.
+    let mut times_us: Vec<i64> = Vec::new();
+    while let Some(ask_us) = pictures.ask_us {
         if cancel.load(Ordering::Relaxed) {
             return Err(MediaError::Unsupported("cancelled".into()));
         }
-        let t = (i as f64 * 1e6 / fps as f64).round() as i64;
-        let time = video_time_us(clip, fps, t).unwrap_or(0);
-        let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = video
-            .frame_for(time, FRAME_WAIT)
-            .map(|frame| (clip, frame))
-            .into_iter()
-            .collect();
+        let Some(frame) = video.frame_for(ask_us, FRAME_WAIT) else {
+            let error = video.error().unwrap_or_else(|| "no picture came".into());
+            return Err(MediaError::Unsupported(error));
+        };
+        let Some(time_us) = pictures.take(frame.pts_us.unwrap_or(ask_us)) else {
+            continue;
+        };
         let request = FrameRequest {
             gpu,
             importer,
             timeline,
-            time_us: t,
+            // The clip looks the same all along, and past its end nothing is on screen: the picture
+            // at the in point can begin before it.
+            time_us: 0,
             live: None,
             target: &view,
             size: (width, height),
         };
-        compositor.draw(&request, &mut frames);
-        drop(frames);
+        compositor.draw(&request, &mut [(clip, frame)]);
         let input = encoder.input_frame()?;
         bridge
             .fill(&view, (width, height), &input)
             .map_err(|e| gpu_error(e.to_string()))?;
-        encoder.send(Some((&input, i)))?;
+        encoder.send(Some((&input, times_us.len() as i64)))?;
+        times_us.push(time_us);
         while let Ok(Some(packet)) = encoder.receive() {
-            muxer.write(stream, packet)?;
+            muxer.write_at(stream, packet, &times_us)?;
         }
-        progress((i + 1) as f32 / total as f32);
+        progress((time_us as f32 / timeline.duration_us as f32).min(1.0));
     }
     if let Some(e) = video.error() {
         return Err(MediaError::Unsupported(e));
@@ -775,7 +849,7 @@ fn write_copy(
     encoder.send(None)?;
     loop {
         match encoder.receive() {
-            Ok(Some(packet)) => muxer.write(stream, packet)?,
+            Ok(Some(packet)) => muxer.write_at(stream, packet, &times_us)?,
             Ok(None) => continue,
             Err(MediaError::Eof) => break,
             Err(e) => return Err(e),
@@ -845,6 +919,89 @@ mod tests {
         std::fs::remove_file(damaged).ok();
     }
 
+    /// When each picture of a copy of `in_us` to `out_us` shows, where the media's pictures begin
+    /// at `begins_us`.
+    fn laid_out(begins_us: &[i64], (in_us, out_us): (i64, i64)) -> Vec<i64> {
+        let speed = Speed {
+            reverse: true,
+            ..Speed::default()
+        };
+        let source = RenderSource::Video {
+            path: PathBuf::new(),
+            in_point_us: in_us,
+            duration_us: i64::MAX,
+            has_audio: false,
+        };
+        let clip = RenderClip {
+            speed,
+            ..RenderClip::new("reversed", 0, out_us - in_us, source)
+        };
+        let mut pictures = CopyPictures::of(&clip).unwrap();
+        let mut times_us = Vec::new();
+        let mut asked = 0;
+        while let Some(ask_us) = pictures.ask_us {
+            // As a source gives them: the last at or before the time, or the file's first.
+            let begins = begins_us.iter().rfind(|&&b| b <= ask_us);
+            times_us.extend(pictures.take(*begins.unwrap_or(&begins_us[0])));
+            asked += 1;
+            assert!(asked < 1_000, "it never ends");
+        }
+        times_us
+    }
+
+    /// A part's pictures, last first, each at the out point less its beginning, after the picture at
+    /// the out point (#446).
+    #[test]
+    fn a_copy_goes_by_the_medias_pictures() {
+        // 25 a second, cut where pictures begin: the one at the out point isn't the part's.
+        let steady: Vec<i64> = (0..10).map(|n| n * 40_000).collect();
+        assert_eq!(
+            laid_out(&steady, (80_000, 200_000)),
+            [0, 40_000, 80_000, 120_000]
+        );
+        // Cut between two: the last picture of the part is the one at the out point, and the first
+        // begins before the in point.
+        assert_eq!(
+            laid_out(&steady, (90_000, 190_000)),
+            [0, 30_000, 70_000, 110_000]
+        );
+        // Inside one picture.
+        assert_eq!(laid_out(&steady, (90_000, 110_000)), [0, 30_000]);
+        // One that stands for a second is there once.
+        assert_eq!(
+            laid_out(&[0, 40_000, 1_040_000, 1_080_000], (40_000, 1_080_000)),
+            [0, 40_000, 1_040_000]
+        );
+    }
+
+    /// At most 120 a second, but the clip's own first picture is always there.
+    #[test]
+    fn a_copy_passes_pictures_over_that_come_too_fast() {
+        // 120 a second in whole milliseconds, as Matroska has them: all.
+        let fast: Vec<i64> = (0..13).map(|n| (n * 25 + 1) / 3 * 1_000).collect();
+        assert_eq!(
+            laid_out(&fast, (0, 100_000)),
+            fast.iter().map(|b| 100_000 - b).rev().collect::<Vec<_>>()
+        );
+        // 250 a second: every second one, and the one at the in point, not one before it.
+        let faster: Vec<i64> = (0..11).map(|n| n * 4_000).collect();
+        assert_eq!(
+            laid_out(&faster, (8_000, 40_000)),
+            [0, 4_000, 12_000, 20_000, 28_000, 32_000]
+        );
+        // Two that no source can tell apart are one.
+        assert_eq!(laid_out(&[0, 100, 40_000], (0, 40_000)), [0, 39_900]);
+    }
+
+    /// The copy ends where the media has no picture so early: its first one goes on.
+    #[test]
+    fn a_copy_ends_where_its_media_has_no_earlier_picture() {
+        let late = [500_000, 540_000, 580_000];
+        assert_eq!(laid_out(&late, (200_000, 580_000)), [0, 40_000, 80_000]);
+        // None of the part at all: the picture that holds there.
+        assert_eq!(laid_out(&late, (200_000, 400_000)), [0]);
+    }
+
     #[test]
     fn a_reversed_sound_is_named_after_its_cleaned_voice_or_its_media() {
         let asset = MediaAsset::new("m", "file:///m.mp4", clipra_model::MediaKind::Video);
@@ -865,7 +1022,7 @@ mod tests {
             cache.reversed_video("m", 0, 3_000_000),
             Path::new("cache")
                 .join("reversed")
-                .join("m-0-3000000-2.mp4")
+                .join("m-0-3000000-3.mp4")
         );
     }
 

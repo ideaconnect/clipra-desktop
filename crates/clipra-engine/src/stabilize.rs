@@ -38,6 +38,7 @@ use crate::jobs::{Jobs, Priority};
 use crate::motion::{Gray, Motion, MotionEstimator, Prepared};
 use crate::motion_gpu::GpuMotionEstimator;
 use crate::partial_file::PartialFile;
+use crate::progress_length::ProgressLength;
 use crate::render::media::CameraMotion;
 use crate::resolver::DesktopResolver;
 use crate::video_import::FrameImporter;
@@ -224,7 +225,7 @@ struct Run<'a> {
     height: usize,
     rotation: i32,
     frame_us: i64,
-    duration_us: i64,
+    length: ProgressLength,
     next_us: i64,
     progress: &'a mut dyn FnMut(f32),
     stopped: &'a dyn Fn() -> bool,
@@ -239,18 +240,18 @@ impl Run<'_> {
     }
 
     fn report(&mut self, last_us: i64) {
-        if self.duration_us > 0 {
-            (self.progress)((last_us as f32 / self.duration_us as f32).clamp(0.0, 1.0));
-        }
+        (self.progress)(self.length.share(last_us));
     }
 }
 
 /// Analyses the video at `path` on `device`: the camera's step into each frame. `progress`
-/// hears how far along it is (0 to 1) after each batch; `stopped` is asked before each batch,
-/// and `Ok(None)` comes back when it said so. An error when the video can't be read or has
-/// fewer than two frames.
+/// hears how far along it is (0 to 1) after each batch; it is measured against `asset_us`, the
+/// length the import measured (0 without one), when the picture stream says none, and stays 0
+/// when no length is known. `stopped` is asked before each batch, and `Ok(None)` comes back
+/// when it said so. An error when the video can't be read or has fewer than two frames.
 pub fn analyse(
     path: &Path,
+    asset_us: i64,
     device: Device<'_>,
     progress: &mut dyn FnMut(f32),
     stopped: &dyn Fn() -> bool,
@@ -273,11 +274,7 @@ pub fn analyse(
     } else {
         33_333
     };
-    let duration_us = if info.duration_us > 0 {
-        info.duration_us
-    } else {
-        demuxer.duration_us()
-    };
+    let length = ProgressLength::of(&demuxer, stream, asset_us);
     let hw = match device {
         Device::Gpu { hw, .. } => hw,
         Device::Cpu => None,
@@ -294,7 +291,7 @@ pub fn analyse(
         height,
         rotation,
         frame_us,
-        duration_us,
+        length,
         next_us: 0,
         progress,
         stopped,
@@ -744,17 +741,19 @@ impl Stabilizer {
     ) -> Result<Option<Analysis>, MediaError> {
         let source = source.ok_or_else(|| unsupported("the media is missing"))?;
         let mut progress = |p: f32| self.set_progress(&asset.id, Some(p));
+        let mut on =
+            |device: Device<'_>| analyse(source, asset.duration_us, device, &mut progress, stopped);
         if let Some(gpu) = &self.gpu {
             let device = Device::Gpu {
                 gpu,
                 hw: self.hw.as_deref(),
             };
-            match analyse(source, device, &mut progress, stopped) {
+            match on(device) {
                 Ok(done) => return Ok(done),
                 Err(e) => log::warn!("stabilize {} on the GPU: {e}; on the CPU", asset.id),
             }
         }
-        analyse(source, Device::Cpu, &mut progress, stopped)
+        on(Device::Cpu)
     }
 }
 

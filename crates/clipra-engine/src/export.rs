@@ -18,15 +18,17 @@ use clipra_media::{
 };
 use std::collections::BTreeSet;
 
+use clipra_model::export::left_out::{LeftOut, LeftOutClip};
 use clipra_model::export::otio::Otio;
 use clipra_model::export::{ExportExtra, ExportSettings, VideoCodec};
-use clipra_model::{Project, Srt};
+use clipra_model::{ClipType, Project, Srt};
 
 use crate::TimelineCompositor;
 use crate::audio_mix::PreviewMixer;
 use crate::cache::{MediaCache, encode_jpeg};
 use crate::encode_frame::EncodeBridge;
 use crate::frame_builder::{clip_read, video_clips_at, video_time_us};
+use crate::import::uri_path;
 use crate::player::{Compositor, FrameRequest};
 use crate::render::project_render::ProjectRender;
 use crate::render::timeline::{RenderClip, RenderTimeline};
@@ -65,6 +67,9 @@ pub enum ExportError {
     /// (#423, #432).
     #[error("{}: {error}", file.display())]
     Clip { file: PathBuf, error: String },
+    /// A frame needs a photo that can't be read: the file, and why (#444).
+    #[error("{}: {error}", file.display())]
+    Photo { file: PathBuf, error: String },
 }
 
 /// Pause, resume and cancel, shared with the export thread.
@@ -262,25 +267,26 @@ pub fn export(
             sources.retain(|id, _| on_screen.iter().any(|c| &c.id == id));
             for clip in &on_screen {
                 if let Some(read) = clip_read(clip, w.max(h))
-                    && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                    && let Some(time) = video_time_us(clip, t)
                 {
                     let open =
                         |hw| VideoSource::open_read(&read, time, gpu.clone(), hw, importer.clone());
+                    let unread = |error| ExportError::Clip {
+                        file: read.path.clone(),
+                        error,
+                    };
                     let source = match sources.remove(&clip.id) {
                         Some(source) => source,
-                        None => open(hw.cloned())?,
+                        None => open(hw.cloned()).map_err(|e| unread(e.to_string()))?,
                     };
-                    let source = certain(source, time, || open(None)).map_err(|error| {
-                        let file = read.path.clone();
-                        ExportError::Clip { file, error }
-                    })?;
+                    let source = certain(source, time, || open(None)).map_err(unread)?;
                     sources.insert(clip.id.clone(), source);
                 }
             }
             let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = Vec::new();
             for clip in &on_screen {
                 if let Some(source) = sources.get(&clip.id)
-                    && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                    && let Some(time) = video_time_us(clip, t)
                     // Waited for above.
                     && let Some(frame) = source.frame_at(time)
                 {
@@ -297,6 +303,9 @@ pub fn export(
                 size: (w, h),
             };
             compositor.draw(&frame_request, &mut frames);
+            if let Some((file, error)) = compositor.unread_photo() {
+                return Err(ExportError::Photo { file, error });
+            }
             if wants_cover
                 && cover.is_none()
                 && t + (1_000_000 / fps as i64) > request.cover_us.min(timeline.duration_us - 1)
@@ -543,6 +552,31 @@ fn write_cover(path: &Path, image: &clipra_media::RgbaImage) -> Result<(), Strin
     encode_jpeg(file, image, 92).map_err(|e| e.to_string())
 }
 
+/// The clips of `project` that the export leaves out, as their file isn't there: what the Export
+/// screen asks about ("Some media is missing").
+fn left_out(project: &Project) -> Vec<LeftOutClip> {
+    LeftOut::clips(project, |asset| !DesktopResolver::is_missing(asset))
+}
+
+/// Fails when the file of a clip went away while the export got ready (#449), and names the first
+/// one in the project. `before` is what was left out when the export started: the user agreed to
+/// that, or an agent's export would have refused it.
+fn nothing_went_away(project: &Project, before: &[LeftOutClip]) -> Result<(), ExportError> {
+    let gone = left_out(project)
+        .into_iter()
+        .find(|clip| !before.iter().any(|b| b.media_id == clip.media_id));
+    let Some(gone) = gone else {
+        return Ok(());
+    };
+    let asset = project.asset(&gone.media_id);
+    let file = asset.and_then(|a| uri_path(&a.uri)).unwrap_or_default();
+    let error = "the file is missing".to_string();
+    Err(match gone.r#type {
+        ClipType::Photo => ExportError::Photo { file, error },
+        _ => ExportError::Clip { file, error },
+    })
+}
+
 /// What [`export_project`] needs besides the project: the GPU, the caches, and the background
 /// work it finishes first (the sound, the stabilization analysis).
 pub struct ExportServices<'a> {
@@ -591,6 +625,7 @@ pub fn export_project(
     }
     let resolver = DesktopResolver::new(services.cache.clone(), services.luts, Purpose::Export);
     let drawn = settings.drawn(project);
+    let before = left_out(&drawn);
     // The timeline reads the camera motion from the cache only: a stabilized clip whose media
     // is not analysed yet would be drawn unsteadied (#156).
     services
@@ -609,6 +644,9 @@ pub fn export_project(
     let size = settings.output_size(project);
     let fps = settings.frame_rate.fps();
     let timeline = ProjectRender::timeline_with(&drawn, &resolver, size.width, size.height, fps);
+    // Not before the timeline is made: it is what leaves a clip out, so a file that went away in
+    // between would be missed.
+    nothing_went_away(&drawn, &before)?;
     let request = ExportRequest {
         timeline: Arc::new(timeline),
         codec: settings.codec,

@@ -936,9 +936,20 @@ impl Drop for AudioEncoder {
 /// Writes encoded streams into an MP4 file.
 pub struct Muxer {
     ctx: *mut sys::AVFormatContext,
-    /// (stream index, encoder time base, default packet duration) per added stream.
-    streams: Vec<(i32, sys::AVRational, i64)>,
+    streams: Vec<MuxStream>,
     started: bool,
+}
+
+/// A stream added to a [`Muxer`].
+struct MuxStream {
+    index: i32,
+    /// The encoder's.
+    time_base: sys::AVRational,
+    /// How long a packet lasts that doesn't say.
+    duration: i64,
+    /// How long after its decoding time the first picture shows, once it is written at its own
+    /// time ([`Muxer::write_at`]).
+    first_waits: Option<i64>,
 }
 
 unsafe impl Send for Muxer {}
@@ -971,7 +982,13 @@ impl Muxer {
         }
     }
 
-    fn add(&mut self, enc: *mut sys::AVCodecContext, duration: i64) -> Result<usize, MediaError> {
+    /// Adds a stream of `enc`'s, whose times the file counts in `ticks` or finer.
+    fn add(
+        &mut self,
+        enc: *mut sys::AVCodecContext,
+        ticks: sys::AVRational,
+        duration: i64,
+    ) -> Result<usize, MediaError> {
         unsafe {
             let st = sys::avformat_new_stream(self.ctx, ptr::null());
             if st.is_null() {
@@ -982,8 +999,13 @@ impl Muxer {
                 sys::avcodec_parameters_from_context((*st).codecpar, enc),
             )?;
             crop_coded_padding((*st).codecpar);
-            (*st).time_base = (*enc).time_base;
-            self.streams.push(((*st).index, (*enc).time_base, duration));
+            (*st).time_base = ticks;
+            self.streams.push(MuxStream {
+                index: (*st).index,
+                time_base: (*enc).time_base,
+                duration,
+                first_waits: None,
+            });
             Ok(self.streams.len() - 1)
         }
     }
@@ -991,11 +1013,22 @@ impl Muxer {
     /// Adds the encoder's stream. Video packets last one frame (the encoder's time base is
     /// one frame): without durations, the MP4 edit list would end a frame early with B-frames.
     pub fn add_video(&mut self, enc: &VideoEncoder) -> Result<usize, MediaError> {
-        self.add(enc.ctx(), 1)
+        // SAFETY: the encoder's context is open as long as the encoder is there.
+        let frame = unsafe { (*enc.ctx()).time_base };
+        self.add(enc.ctx(), frame, 1)
+    }
+
+    /// [`add_video`](Self::add_video) for pictures that [`write_at`](Self::write_at) puts at their
+    /// own times: the file counts this stream in microseconds, so each keeps its time exactly
+    /// (#452).
+    pub fn add_video_in_us(&mut self, enc: &VideoEncoder) -> Result<usize, MediaError> {
+        self.add(enc.ctx(), sys::AV_TIME_BASE_Q, 1)
     }
 
     pub fn add_audio(&mut self, enc: &AudioEncoder) -> Result<usize, MediaError> {
-        self.add(enc.ctx(), 0)
+        // SAFETY: as above.
+        let sample = unsafe { (*enc.ctx()).time_base };
+        self.add(enc.ctx(), sample, 0)
     }
 
     /// Writes the header; call after adding every stream.
@@ -1011,17 +1044,78 @@ impl Muxer {
         Ok(())
     }
 
-    /// Writes a packet of stream `stream` (as returned by `add_*`).
+    /// Writes a packet of stream `stream` (as returned by `add_*`), at the encoder's own times.
     pub fn write(&mut self, stream: usize, packet: Packet) -> Result<(), MediaError> {
-        let (index, tb, duration) = self.streams[stream];
+        self.put(stream, packet, None)
+    }
+
+    /// [`write`](Self::write) for pictures that don't come at a steady rate (#446): the encoder
+    /// counts them, and picture `n` shows at `times_us[n]`, rounded down to the file's ticks: of a
+    /// microsecond in a stream of [`add_video_in_us`](Self::add_video_in_us), else at most 100 us
+    /// each. The times start at 0 or later, rise by a tick or more from one to the next, and hold
+    /// every picture the encoder was sent. An error where two are further apart than MP4 can say,
+    /// 2^31 ticks: 35 minutes in microseconds.
+    pub fn write_at(
+        &mut self,
+        stream: usize,
+        packet: Packet,
+        times_us: &[i64],
+    ) -> Result<(), MediaError> {
+        self.put(stream, packet, Some(times_us))
+    }
+
+    fn put(
+        &mut self,
+        stream: usize,
+        packet: Packet,
+        times_us: Option<&[i64]>,
+    ) -> Result<(), MediaError> {
+        let stream = &mut self.streams[stream];
         unsafe {
             let pkt = packet.ptr;
-            (*pkt).stream_index = index;
-            if (*pkt).duration <= 0 && duration > 0 {
-                (*pkt).duration = duration;
+            (*pkt).stream_index = stream.index;
+            if (*pkt).duration <= 0 && stream.duration > 0 {
+                (*pkt).duration = stream.duration;
             }
-            let st = *(*self.ctx).streams.add(index as usize);
-            sys::av_packet_rescale_ts(pkt, tb, (*st).time_base);
+            let st = *(*self.ctx).streams.add(stream.index as usize);
+            let (shown, decoded) = ((*pkt).pts, (*pkt).dts);
+            sys::av_packet_rescale_ts(pkt, stream.time_base, (*st).time_base);
+            if let Some(times_us) = times_us {
+                let own = |us: i64| {
+                    let down = sys::AVRounding::AV_ROUND_DOWN;
+                    sys::av_rescale_q_rnd(us, sys::AV_TIME_BASE_Q, (*st).time_base, down)
+                };
+                // Decoding times from before the first picture (B-frames) stay whole frames before
+                // it, also where it shows after 0.
+                let ticks = |number: i64, whole: i64| -> Result<i64, MediaError> {
+                    let us = match usize::try_from(number) {
+                        Ok(number) => times_us.get(number),
+                        Err(_) => return Ok(whole + times_us.first().map_or(0, |&us| own(us))),
+                    };
+                    us.map(|&us| own(us))
+                        .ok_or_else(|| MediaError::Unsupported("a picture without a time".into()))
+                };
+                // MP4 has 31 bits for the time from one decoding to the next, and for the time from
+                // there until the picture shows. FFmpeg only warns, and puts this picture and all
+                // after it right behind the last one.
+                let before = ticks(decoded - 1, (*pkt).dts - (*pkt).duration)?;
+                (*pkt).pts = ticks(shown, (*pkt).pts)?;
+                (*pkt).dts = ticks(decoded, (*pkt).dts)?;
+                if (*pkt).pts - before >= i64::from(i32::MAX) {
+                    return Err(MediaError::Unsupported(
+                        "a picture that stands for too long for an MP4".into(),
+                    ));
+                }
+                // The file says that it ends with what was decoded last. With B-frames the last
+                // picture can be decoded long before it shows, and a time after the end isn't
+                // believed (`VideoDecoder::shows_at`): a still at the end showed seconds early. So
+                // a packet lasts until the last picture there is has shown; of all but the last
+                // one, FFmpeg goes by when the next is decoded.
+                let waits = *stream.first_waits.get_or_insert((*pkt).pts - (*pkt).dts);
+                let last = ticks(times_us.len() as i64 - 1, (*pkt).pts)?;
+                let until_shown = last + (*pkt).duration - waits - (*pkt).dts;
+                (*pkt).duration = (*pkt).duration.max(until_shown).min(i64::from(i32::MAX));
+            }
             check("write", sys::av_interleaved_write_frame(self.ctx, pkt))?;
         }
         Ok(())
@@ -1083,9 +1177,12 @@ pub fn copy_sound(input: &Path, output: &Path) -> Result<bool, MediaError> {
         )?;
         (*(*out_stream).codecpar).codec_tag = 0;
         (*out_stream).time_base = (*in_stream).time_base;
-        muxer
-            .streams
-            .push(((*out_stream).index, (*in_stream).time_base, 0));
+        muxer.streams.push(MuxStream {
+            index: (*out_stream).index,
+            time_base: (*in_stream).time_base,
+            duration: 0,
+            first_waits: None,
+        });
         check(
             "open the file",
             sys::avio_open(&mut (*ctx).pb, c_path.as_ptr(), sys::AVIO_FLAG_WRITE as i32),
@@ -1151,6 +1248,110 @@ unsafe fn crop_coded_padding(par: *mut sys::AVCodecParameters) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Demuxer, StreamKind};
+
+    /// An MP4 of pictures at `times_us`, written at their own times as a GPU's encoder gives them:
+    /// with a B-frame between every two others, so decoded from one picture before the first. No
+    /// software encoder here makes those, so OpenH264's packets take their numbers. `None`, with a
+    /// message, without it.
+    fn with_b_frames(name: &str, times_us: &[i64]) -> Option<std::path::PathBuf> {
+        let config = VideoEncoderConfig {
+            codec: VideoCodecKind::H264,
+            width: 64,
+            height: 64,
+            fps: 30,
+            bitrate: 1_000_000,
+            gop: 30,
+        };
+        let mut encoder = match VideoEncoder::open(config, None) {
+            Ok(encoder) => encoder,
+            Err(e) => {
+                eprintln!("no H.264 encoder here: {e}");
+                return None;
+            }
+        };
+        let count = times_us.len() as i64;
+        let mut packets = Vec::new();
+        for number in 0..count {
+            let picture = encoder.input_frame().unwrap();
+            // Grey, as it comes with whatever was in its memory, and OpenH264 refuses some of that.
+            // SAFETY: a picture in memory of three planes, the chroma's of half the height.
+            unsafe {
+                let frame = &*picture.ptr;
+                for (plane, rows) in [(0, 64), (1, 32), (2, 32)] {
+                    let bytes = frame.linesize[plane] as usize * rows;
+                    ptr::write_bytes(frame.data[plane], 128, bytes);
+                }
+            }
+            encoder.send(Some((&picture, number))).unwrap();
+            while let Ok(Some(packet)) = encoder.receive() {
+                packets.push(packet);
+            }
+        }
+        encoder.send(None).unwrap();
+        while let Ok(Some(packet)) = encoder.receive() {
+            packets.push(packet);
+        }
+        assert_eq!(packets.len() as i64, count);
+
+        let out = std::env::temp_dir().join(format!("clipra-{name}-{}.mp4", std::process::id()));
+        let mut muxer = Muxer::create(&out).unwrap();
+        let stream = muxer.add_video_in_us(&encoder).unwrap();
+        muxer.start().unwrap();
+        for (packet, at) in packets.into_iter().zip(0..) {
+            // Decoded: 0, 2, 1, 4, 3 and so on.
+            let shown = match at {
+                0 => 0,
+                _ if at % 2 == 1 => (at + 1).min(count - 1),
+                _ => at - 1,
+            };
+            // SAFETY: the packet is ours.
+            unsafe {
+                (*packet.ptr).pts = shown;
+                (*packet.ptr).dts = at - 1;
+            }
+            // Those that the encoder was sent by then.
+            let sent = (at + 2).min(count) as usize;
+            muxer.write_at(stream, packet, &times_us[..sent]).unwrap();
+        }
+        muxer.finish().unwrap();
+        Some(out)
+    }
+
+    /// The last picture of a recording of a still screen shows long after the one before it, and
+    /// with B-frames it can be decoded long before. The file still says that it ends after that
+    /// picture (#452): a time after the end isn't believed, so it showed seconds early.
+    #[test]
+    fn a_file_ends_after_its_last_picture() {
+        let steady: Vec<i64> = (0..30).map(|n| n * 1_000_000 / 30).collect();
+        let then = |more: &[i64]| [&steady[..], more].concat();
+        let later = |by: i64| steady.iter().map(|t| t + by).collect();
+        for (name, times_us, end_us) in [
+            ("steady", steady.clone(), 1_000_000),
+            ("one-still", then(&[9_000_000]), 9_033_333),
+            ("two-stills", then(&[5_000_000, 9_000_000]), 9_033_333),
+            // The first one shows after 0, as a picture that starts after its sound does: also by
+            // more than the 35 minutes that MP4 has from one decoding to the next.
+            ("late", later(3_000_000), 4_000_000),
+            ("very-late", later(2_400_000_000), 2_401_000_000),
+        ] {
+            let Some(file) = with_b_frames(name, &times_us) else {
+                return;
+            };
+            let mut demuxer = Demuxer::open(&file).unwrap();
+            let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+            let long_us = demuxer.stream_info(stream).duration_us;
+            let off = long_us.abs_diff(end_us - times_us[0]);
+            assert!(off <= 1, "{name}: says {long_us} us");
+            let mut shown = Vec::new();
+            while let Some(packet) = demuxer.read().unwrap() {
+                shown.push(demuxer.packet_time_us(&packet).unwrap() + times_us[0]);
+            }
+            shown.sort_unstable();
+            assert_eq!(shown, times_us, "{name}");
+            std::fs::remove_file(file).ok();
+        }
+    }
 
     /// The software encoders' limits (#21): OpenH264 counts macroblocks, so 4K in 16:9 and 9:16
     /// fit and 21:9 4K (42525 macroblocks) doesn't; SVT-AV1 takes every export size.

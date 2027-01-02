@@ -3,7 +3,9 @@
 //! but for the `-2` in some names: 1.1.0 and older wrote those files without it and wrong, so
 //! theirs are made again. Thumbnails, filmstrip frames and the pickers' stills of HDR videos had
 //! no tone mapping (#270); waveforms, speech and beats were early where a file's sound starts
-//! after its picture (#303). A voice mix's waveform was right and keeps its name.
+//! after its picture (#303); proxies showed many pictures early or late (#452). A voice mix's
+//! waveform was right and keeps its name. The copies of reversed clips are at `-3`
+//! ([`MediaCache::reversed_video`]).
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use clipra_model::{
 };
 
 use crate::partial_file::{ENDINGS, PartialFile};
+use crate::resolver::DesktopResolver;
 use crate::sound_reader::SoundReader;
 use crate::video_import::yuv_color;
 
@@ -106,11 +109,13 @@ impl MediaCache {
     }
 
     /// A reversed clip's picture for the preview (#229): `media_id` from `from_us` to `to_us` at
-    /// proxy size, laid out back to front (`reversed::ReversedVideos`).
+    /// proxy size, laid out back to front (`reversed::ReversedVideos`). `-2` was the name of copies
+    /// on a clock of whole frames (#446), which no release made: where a part is cut between two
+    /// pictures, they would show each one too early.
     pub fn reversed_video(&self, media_id: &str, from_us: i64, to_us: i64) -> PathBuf {
         self.root
             .join("reversed")
-            .join(format!("{media_id}-{from_us}-{to_us}-2.mp4"))
+            .join(format!("{media_id}-{from_us}-{to_us}-3.mp4"))
     }
 
     /// Where 1.1.0 kept [`reversed_video`](Self::reversed_video), which is never played: where
@@ -133,15 +138,36 @@ impl MediaCache {
     /// Where `media_id`'s proxy is written, for the code that makes one (and tests). Whatever
     /// reads a proxy asks [`proxy_of`](Self::proxy_of), as only a video has one.
     pub fn proxy(&self, media_id: &str) -> PathBuf {
+        self.root.join("proxies").join(format!("{media_id}-2.mp4"))
+    }
+
+    /// Where 1.1.0 and older kept [`proxy`](Self::proxy). Many of its pictures show early or late
+    /// (#452), so it is read only where nothing else is left ([`proxy_of`](Self::proxy_of)).
+    fn old_proxy(&self, media_id: &str) -> PathBuf {
         self.root.join("proxies").join(format!("{media_id}.mp4"))
     }
 
-    /// The proxy of `asset`, once it is made. Only a video has one: a photo can have an old one,
-    /// as 1.1.0 took some photos for videos (#398), and that isn't its picture (#418).
+    /// Deletes the proxy that 1.1.0 or older made of `media_id`, if it is there: once the new one
+    /// is, whichever Clipra made that.
+    pub fn remove_old_proxy(&self, media_id: &str) {
+        remove_old(&self.old_proxy(media_id));
+    }
+
+    /// The proxy of `asset`, once it is made. Until then an old one stands in only while the
+    /// original is gone: masks, camera motion and faces are made from what this gives, and would
+    /// stay in the cache as wrong as the old one's times. Only a video has a proxy: a photo can
+    /// have an old one, as 1.1.0 took some photos for videos (#398), and that isn't its picture
+    /// (#418).
     pub fn proxy_of(&self, asset: &MediaAsset) -> Option<PathBuf> {
-        (asset.kind == MediaKind::Video)
-            .then(|| self.proxy(&asset.id))
-            .filter(|p| p.is_file())
+        if asset.kind != MediaKind::Video {
+            return None;
+        }
+        let proxy = self.proxy(&asset.id);
+        if proxy.is_file() {
+            return Some(proxy);
+        }
+        let old = self.old_proxy(&asset.id);
+        (old.is_file() && DesktopResolver::is_missing(asset)).then_some(old)
     }
 
     pub fn thumbnail(&self, media_id: &str) -> PathBuf {

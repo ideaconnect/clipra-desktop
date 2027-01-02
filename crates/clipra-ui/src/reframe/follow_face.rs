@@ -178,7 +178,6 @@ impl FollowState {
                         self.no_face.insert(clip_id);
                     }
                 },
-                FaceOutcome::Stopped => {}
                 FaceOutcome::Failed(why) => {
                     log::warn!("Follow face: {why}");
                     self.failed.insert(clip_id);

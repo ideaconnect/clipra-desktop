@@ -660,12 +660,15 @@ impl EditCommand for FreezeFrame {
             return rejected(Reason::OutOfRange);
         }
         let cut = at_us - clip.start_us;
-        // The frame on screen at the cut, at any speed, forwards or reversed (#22).
+        // The frame on screen at the cut, at any speed, forwards or reversed (#22): backwards it is
+        // the one that shows up to there (#446).
         let before = clip.played(0, cut).source;
         let frame = before
             .as_ref()
             .map(|b| {
-                if clip.speed.reverse {
+                if clip.speed.plays_backwards() {
+                    (b.in_point_us - SpeedCurve::BACKWARDS_US).max(0)
+                } else if clip.speed.reverse {
                     b.in_point_us
                 } else {
                     b.out_point_us

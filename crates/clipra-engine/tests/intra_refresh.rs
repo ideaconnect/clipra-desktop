@@ -303,18 +303,18 @@ fn a_file_that_starts_at_a_refreshed_picture_gets_its_proxy() {
         let (hw, stop) = (gpu.hw.as_deref(), AtomicBool::new(false));
         let result = make_proxy(&gpu.shared, hw, &cut, &proxy, 1080, &stop);
         result.unwrap_or_else(|e| panic!("{on:?}: {e}"));
-        // It starts at picture 94, and shows the first one that the decoder has all of. The next I
-        // picture is 128.
-        let proxied = clip_of(&proxy, (0, 1_000_000), 60, false);
-        let mut played = Offscreen::new(gpu);
-        let numbers: Vec<i64> = (0..60)
-            .map(|k| number(&played.render(&proxied, middle(k, 60)), 20))
-            .collect();
-        let first = numbers[0];
-        assert!((94..128).contains(&first), "{on:?}: {numbers:?}");
-        assert!(
-            numbers.iter().copied().eq(first..first + 60),
-            "{on:?}: {numbers:?}"
-        );
+        let shown = |path: &Path| -> Vec<i64> {
+            let clip = clip_of(path, (0, 1_000_000), 60, false);
+            let mut played = Offscreen::new(gpu);
+            (0..60)
+                .map(|k| number(&played.render(&clip, middle(k, 60)), 20))
+                .collect()
+        };
+        // It starts at picture 94, and the first one that shows is one that the decoder has all of:
+        // on a GPU a later one, which then stays until its own time (#452). The next I picture is
+        // 128.
+        let numbers = shown(&proxy);
+        assert!((94..128).contains(&numbers[0]), "{on:?}: {numbers:?}");
+        assert_eq!(numbers, shown(&cut), "{on:?}");
     }
 }

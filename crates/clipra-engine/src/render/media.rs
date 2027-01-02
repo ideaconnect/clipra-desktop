@@ -10,7 +10,7 @@ use std::fmt::Debug;
 
 use clipra_model::cutout_math::CutoutMath;
 use clipra_model::stabilizing::{CameraStep, Stabilized, Stabilizing};
-use clipra_model::{Clip, ClipType};
+use clipra_model::{Clip, ClipType, Transitions};
 
 /// The side of a person mask, in cells.
 pub const MASK_SIZE: usize = CutoutMath::MASK_SIZE as usize;
@@ -74,6 +74,46 @@ impl CameraMotion {
         ))
     }
 
+    /// `clip` steadied for drawing: as [`Self::over`] does it, and also the frames beyond its in
+    /// and out points that a transition can show, as far as the clip's zoom covers them (#445).
+    /// A freeze frame's still holds one frame, of the part it was frozen from or, when that plays
+    /// backwards, the one before it (#446).
+    pub fn shown(&self, clip: &Clip) -> Option<Stabilized> {
+        let settings = clip.stabilize.filter(|_| clip.r#type == ClipType::Video)?;
+        let source = clip.source.as_ref()?;
+        let part = clip.frozen_from.as_ref().unwrap_or(source);
+        let from = part.in_point_us.min(part.out_point_us);
+        let to = part.in_point_us.max(part.out_point_us);
+        let around = if clip.frozen_from.is_some() {
+            let held = self
+                .steps
+                .iter()
+                .rfind(|step| step.time_us <= source.in_point_us);
+            let held = held.map_or(source.in_point_us, |step| step.time_us);
+            held..=held
+        } else {
+            // The media a transition of the longest kind shows before the clip and after it.
+            let reach = Transitions::MAX_DURATION_US / 2;
+            clip.media_range_of(-reach, clip.duration_us + reach)?
+        };
+        let steps = self.between(from.min(*around.start()), to.max(*around.end()));
+        let played = steps.partition_point(|step| step.time_us < from)
+            ..steps.partition_point(|step| step.time_us <= to);
+        Some(Stabilizing::stabilize_around(
+            &steps,
+            played,
+            settings.strength,
+            self.aspect,
+        ))
+    }
+
+    /// When the frame showing at `media_us` begins: the time of the last step at or before it,
+    /// or of the first one.
+    pub fn frame_at(&self, media_us: i64) -> i64 {
+        let after = self.steps.partition_point(|step| step.time_us <= media_us);
+        (self.steps.get(after.saturating_sub(1))).map_or(media_us, |step| step.time_us)
+    }
+
     /// The steps into the frames `clip` plays, or, for a freeze frame's still, those of the part
     /// it was frozen from (#143).
     pub fn played_by(&self, clip: &Clip) -> Vec<CameraStep> {
@@ -82,6 +122,11 @@ impl CameraMotion {
         };
         let from = source.in_point_us.min(source.out_point_us);
         let to = source.in_point_us.max(source.out_point_us);
+        self.between(from, to)
+    }
+
+    /// The steps into the frames from `from` to `to` of the media.
+    fn between(&self, from: i64, to: i64) -> Vec<CameraStep> {
         self.steps
             .iter()
             .filter(|step| step.time_us >= from && step.time_us <= to)
@@ -189,10 +234,14 @@ mod tests {
 
     /// walk frozen at 1 s for 2 s: the left part is "walk", the still "still".
     fn frozen(speed: Speed) -> Project {
+        frozen_at(SEC, speed)
+    }
+
+    fn frozen_at(at_us: i64, speed: Speed) -> Project {
         let ids = Mutex::new(VecDeque::from(["walk-2", "still"]));
         FreezeFrame {
             duration_us: 2 * SEC,
-            ..FreezeFrame::new("walk", SEC)
+            ..FreezeFrame::new("walk", at_us)
         }
         .ids(move || ids.lock().unwrap().pop_front().unwrap().to_string())
         .apply(&walk(speed))
@@ -222,6 +271,45 @@ mod tests {
             assert!(steadied.zoom > 1.05, "zoom {}", steadied.zoom);
             let held = still.source.as_ref().unwrap().in_point_us;
             assert_ne!(Correction::NONE, steadied.at(held));
+        }
+    }
+
+    /// A reversed clip's still holds the picture that comes after the last one of the part it was
+    /// frozen from (#446): it is drawn where that part leaves off, not a shake beside it.
+    #[test]
+    fn a_reversed_still_goes_on_from_the_part_it_was_frozen_from() {
+        let motion = shaking();
+        let mut across = 0.0;
+        let places: Vec<f32> = (motion.steps.iter())
+            .map(|step| {
+                across += step.dx;
+                across
+            })
+            .collect();
+        let reversed = Speed {
+            reverse: true,
+            ..Speed::default()
+        };
+        // Cut where a picture of the media begins, and between two.
+        for at_us in [SEC, SEC + 10_000] {
+            let edited = frozen_at(at_us, reversed.clone());
+            let (left, still) = (clip(&edited, "walk"), clip(&edited, "still"));
+            // Where a clip draws the picture that shows at `media_us`.
+            let drawn = |clip: &Clip, media_us: i64| {
+                let steadied = motion.shown(clip).unwrap();
+                let i = motion.steps.partition_point(|s| s.time_us <= media_us) - 1;
+                (i, places[i] + steadied.at(motion.steps[i].time_us).dx)
+            };
+            let (last, from) = drawn(left, left.source.as_ref().unwrap().in_point_us + 32_000);
+            let (held, to) = drawn(still, still.source.as_ref().unwrap().in_point_us);
+            assert_eq!(held + 1, last, "frozen at {at_us}");
+            let (moved, camera) = ((to - from).abs(), (places[held] - places[last]).abs());
+            assert!(
+                moved < camera / 3.0,
+                "frozen at {at_us}: {moved} of the camera's {camera}"
+            );
+            let zoom = |steadied: Option<Stabilized>| steadied.unwrap().zoom;
+            assert_eq!(zoom(motion.over(left)), zoom(motion.shown(still)));
         }
     }
 
@@ -269,5 +357,44 @@ mod tests {
             .collect();
         assert_eq!(first, steps);
         assert_eq!(61, steps.len());
+    }
+
+    // For drawing, a clip is also steadied where a transition shows it (#445).
+
+    /// A stabilized clip of `duration_us` that plays media 3-5 s at `rate`.
+    fn playing(rate: f64, duration_us: i64) -> Clip {
+        let mut clip = Clip::new("walk", ClipType::Video, 0, duration_us);
+        clip.source = Some(MediaRef::new("walk", 3 * SEC, 5 * SEC));
+        clip.speed = Speed {
+            rate,
+            ..Speed::default()
+        };
+        clip.stabilize = Some(Stabilization::default());
+        clip
+    }
+
+    #[test]
+    fn a_clip_is_steadied_as_far_as_the_longest_transition_shows_it() {
+        let motion = shaking();
+        let reach = |clip: &Clip| {
+            let times = motion.shown(clip).unwrap().times_us;
+            (times[0], times[times.len() - 1])
+        };
+        // The longest transition shows 1 s of the timeline before the clip and after it: 1 s of
+        // media at 1x, 2 s at 2x.
+        assert_eq!((2 * SEC, 6 * SEC), reach(&playing(1.0, 2 * SEC)));
+        assert_eq!((SEC, 7 * SEC), reach(&playing(2.0, SEC)));
+        // Only video is steadied.
+        let mut photo = playing(1.0, 2 * SEC);
+        photo.r#type = ClipType::Photo;
+        assert_eq!(None, motion.shown(&photo));
+    }
+
+    #[test]
+    fn a_clip_that_holds_a_frame_is_steadied_over_all_of_its_part() {
+        // It shows one moment of its media, so nothing is beyond its part.
+        let motion = shaking();
+        let held = playing(0.0, 2 * SEC);
+        assert_eq!(motion.over(&held), motion.shown(&held));
     }
 }

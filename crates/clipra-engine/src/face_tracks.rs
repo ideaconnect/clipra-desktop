@@ -33,9 +33,11 @@ use clipra_model::stabilizing::Stabilizing;
 use clipra_model::{Clip, FaceBox, FaceSample, FaceTracking, MediaAsset, MediaKind};
 use thiserror::Error;
 
+use crate::backwards::further_back;
 use crate::cache::MediaCache;
 use crate::jobs::{Jobs, Priority, Turn};
 use crate::partial_file::PartialFile;
+use crate::render::CameraMotion;
 use crate::resolver::DesktopResolver;
 
 /// The whole picture is looked at no larger than this; the detector sees 128 or 192 px of it
@@ -43,15 +45,18 @@ use crate::resolver::DesktopResolver;
 const FRAME_SIDE: u32 = 480;
 /// Photos are decoded no larger than this (mobile `PHOTO_SIDE`).
 const PHOTO_SIDE: u32 = 1024;
-/// The first line of a face file.
-const FILE_HEADER: &str = "clipra-faces 1";
+/// The first line of a face file. Its number goes up when what a line means changes, so that an
+/// older file counts as none: 2 holds the faces of the picture showing at each time, 1 held those
+/// of the nearest one (#460).
+const FILE_HEADER: &str = "clipra-faces 2";
 /// How often a run waiting for its media looks whether it was stopped.
 const WAIT_LOOK: Duration = Duration::from_millis(50);
 
 /// The faces in a frame: in all of it, and with those found in tiles too.
 type Seen = (Vec<Face>, Vec<Face>);
 
-/// The answer of a tracking ([`FaceTracks::find`]): the samples, `None` when stopped.
+/// The answer of a tracking ([`FaceTracks::find`]): the samples, `None` when stopped or when no
+/// picture came.
 type Found = Result<Option<Vec<FaceSample>>, FaceTrackError>;
 
 /// Why the faces of a clip could not be found.
@@ -98,8 +103,6 @@ impl FaceQuery {
 pub enum FaceOutcome {
     /// Where the face is, sample by sample ([`FaceTracks::find`]).
     Found(Vec<FaceSample>),
-    /// It was cancelled.
-    Stopped,
     /// It could not run; the reason, for the log and the message.
     Failed(String),
 }
@@ -206,7 +209,14 @@ impl FaceTracks {
             let stopped = || stop.load(Ordering::Relaxed);
             let outcome = match find(&mut progress, &stopped) {
                 Ok(Some(samples)) => FaceOutcome::Found(samples),
-                Ok(None) => FaceOutcome::Stopped,
+                // Cancelled or replaced: the job is gone, and nobody waits for its answer.
+                Ok(None) if stopped() => return,
+                // Not stopped, so no picture came.
+                Ok(None) => {
+                    let why = "no picture could be decoded";
+                    log::warn!("faces of {media_id}: {why}");
+                    FaceOutcome::Failed(why.into())
+                }
                 Err(e) => {
                     log::warn!("faces of {media_id}: {e}");
                     FaceOutcome::Failed(e.to_string())
@@ -279,7 +289,8 @@ impl FaceTracks {
     /// Where the face is along `query.clip` (clip time), sample by sample ten times a second;
     /// `None` in a sample where none was seen ([`FaceQuery`] says which face). `on_progress`
     /// gets 0 to 1; `stopped` ends it early (`Ok(None)` comes back), also while it waits for
-    /// another run on the same media to end.
+    /// another run on the same media to end. `Ok(None)` comes back too when no picture of the
+    /// media can be decoded.
     pub fn find(
         &self,
         query: &FaceQuery,
@@ -305,14 +316,7 @@ impl FaceTracks {
             return Ok(Some(vec![FaceSample::new(0, box_)]));
         }
         let clip = &query.clip;
-        // The frame each sample shows (any speed, forwards or reversed).
-        let times: Vec<i64> = (0..clip.duration_us.max(0))
-            .step_by(FaceTracking::SAMPLE_US as usize)
-            .collect();
-        let wanted: Vec<i64> = times
-            .iter()
-            .map(|&t| clip.media_time_at(t).unwrap_or(0).max(0))
-            .collect();
+        let (times, wanted) = samples(clip);
         let found = self.faces_at(
             &file,
             asset,
@@ -336,30 +340,18 @@ impl FaceTracks {
             .collect();
         let picked = FaceTracking::follow(&seen, anchor, query.near);
         let motion = crate::stabilize::cached(&self.cache.stabilize(&asset.id));
-        let steadied = motion.as_ref().and_then(|m| m.over(clip));
-        let samples = times
-            .iter()
-            .zip(&wanted)
-            .zip(picked)
-            .map(|((&time, &media_us), box_)| {
-                let shown = match (box_, &steadied, &motion) {
-                    (Some(b), Some(steadied), Some(motion)) => Some(Stabilizing::steady(
-                        &b,
-                        &steadied.at(media_us),
-                        steadied.zoom,
-                        motion.aspect,
-                    )),
-                    _ => box_,
-                };
-                FaceSample::new(time, shown)
-            })
-            .collect();
-        Ok(Some(samples))
+        Ok(Some(placed(
+            clip,
+            motion.as_deref(),
+            &times,
+            &wanted,
+            picked,
+        )))
     }
 
     /// The faces in the frames of `file` showing at each of `wanted` (media times), the surest
     /// first: from the face file where it has them and no tiles are needed, else decoded in
-    /// order (far quicker than seeking each). `None` when `stopped`.
+    /// order (far quicker than seeking each). `None` when `stopped`, or when no picture came.
     #[allow(clippy::too_many_arguments)]
     fn faces_at(
         &self,
@@ -426,10 +418,55 @@ impl FaceTracks {
     }
 }
 
+/// The samples along `clip`: their clip times, ten a second, and the media time each one's
+/// picture is looked up at, as the clip draws it (any speed, forwards or reversed).
+fn samples(clip: &Clip) -> (Vec<i64>, Vec<i64>) {
+    let times: Vec<i64> = (0..clip.duration_us.max(0))
+        .step_by(FaceTracking::SAMPLE_US as usize)
+        .collect();
+    let wanted = times
+        .iter()
+        .map(|&t| clip.picture_time_at(t).unwrap_or(0).max(0))
+        .collect();
+    (times, wanted)
+}
+
+/// The samples at `times` of the faces `picked` in the pictures at `wanted`, where `clip` shows
+/// them: on a steadied clip (#54, `motion`) each is moved by the correction its picture is drawn
+/// with, not one between that picture's and the next one's.
+fn placed(
+    clip: &Clip,
+    motion: Option<&CameraMotion>,
+    times: &[i64],
+    wanted: &[i64],
+    picked: Vec<Option<FaceBox>>,
+) -> Vec<FaceSample> {
+    let steadied = motion.and_then(|m| Some((m, m.shown(clip)?)));
+    times
+        .iter()
+        .zip(wanted)
+        .zip(picked)
+        .map(|((&time, &media_us), box_)| {
+            let shown = match (box_, &steadied) {
+                (Some(b), Some((motion, steadied))) => Some(Stabilizing::steady(
+                    &b,
+                    &steadied.at(motion.frame_at(media_us)),
+                    steadied.zoom,
+                    motion.aspect,
+                )),
+                _ => box_,
+            };
+            FaceSample::new(time, shown)
+        })
+        .collect()
+}
+
 /// Decodes `stream` from just before `needed[0]` to `needed`'s end, and for each of `needed`
-/// (in order) looks at the frame nearest it with `look`, which gives the faces in the whole
-/// picture and those with tiles too: the first are kept in `known`, the second in `found`.
-/// `false` when `stopped`.
+/// (in order) looks at the frame showing then, the last one at or before it, with `look`, which
+/// gives the faces in the whole picture and those with tiles too: the first are kept in `known`,
+/// the second in `found`. Where the key frame found gives no frame showing at `needed[0]`,
+/// decoding starts again further back, as the preview's does.
+/// `false` when `stopped`, or when no picture came.
 #[allow(clippy::too_many_arguments)]
 fn decode_at(
     demuxer: &mut Demuxer,
@@ -441,11 +478,14 @@ fn decode_at(
     found: &mut BTreeMap<i64, Vec<Face>>,
     known: &mut BTreeMap<i64, Vec<Face>>,
 ) -> Result<bool, FaceTrackError> {
-    // A file that can't seek is decoded from its start, which reaches every frame too.
-    if needed[0] > 0
-        && let Err(e) = demuxer.seek(stream, needed[0])
+    // Where decoding began. A file that can't seek is decoded from its start, which reaches every
+    // frame too.
+    let mut from = needed[0];
+    if from > 0
+        && let Err(e) = demuxer.seek(stream, from)
     {
         log::info!("faces: decoding from the start ({e})");
+        from = 0;
     }
     let mut decoder = VideoDecoder::new(demuxer, stream, None)?;
     let mut next = 0;
@@ -484,12 +524,20 @@ fn decode_at(
                 }
             }
         }
-        loop {
+        // Left only when decoding from `from` gives no frame showing at `needed[0]`, with the
+        // time to go back by: the first picture's, or `needed[0]` when none came.
+        let shows = loop {
             let frame = match decoder.receive() {
                 Ok(Some(frame)) => frame,
-                Ok(None) if eof => break 'decoding,
-                Ok(None) => break,
-                Err(MediaError::Eof) => break 'decoding,
+                Ok(None) if !eof => continue 'decoding,
+                // No picture came at all: the file ends before the decoder has recovered, or is
+                // damaged there.
+                Ok(None) | Err(MediaError::Eof | MediaError::Damaged)
+                    if before.is_none() && from > 0 =>
+                {
+                    break needed[0];
+                }
+                Ok(None) | Err(MediaError::Eof) => break 'decoding,
                 Err(e) => return Err(e.into()),
             };
             let last = before.as_ref().map(|(t, _)| *t);
@@ -497,11 +545,16 @@ fn decode_at(
             if last.is_some_and(|t| time <= t) {
                 continue;
             }
+            // The key frame found can show after the time: the frame showing then comes from an
+            // earlier one.
+            if before.is_none() && time > needed[0] && from > 0 {
+                break time;
+            }
             while next < needed.len() && needed[next] <= time {
                 let target = needed[next];
                 match &before {
-                    // The nearer of the frame before and this one.
-                    Some((at, earlier)) if target - at < time - target => {
+                    // The frame before shows until this one begins.
+                    Some((at, earlier)) if target < time => {
                         take(*at, earlier, target, &mut looked)?;
                     }
                     _ => take(time, &frame, target, &mut looked)?,
@@ -516,7 +569,11 @@ fn decode_at(
                 return Ok(true);
             }
             before = Some((time, frame));
-        }
+        };
+        from = further_back(from, shows);
+        demuxer.seek(stream, from)?;
+        decoder.flush();
+        eof = false;
     }
     // Past the last frame: the times left show it.
     if let Some((at, frame)) = &before {
@@ -743,9 +800,22 @@ fn write_faces(path: &Path, faces: &BTreeMap<i64, Vec<Face>>) -> std::io::Result
 }
 
 #[cfg(test)]
+#[path = "../../clipra-media/tests/common/damage.rs"]
+mod damage;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_builder::video_time_us;
     use crate::partial_file::tests::names_in;
+    use crate::render::{MediaResolver, ProjectRender};
+    use clipra_model::stabilizing::CameraStep;
+    use clipra_model::{
+        ClipType, EditCommand, FreezeFrame, Layer, MediaRef, Project, Speed, SpeedCurve,
+        Stabilization, TextSpec,
+    };
+    use std::cell::Cell;
+    use std::path::PathBuf;
     use std::sync::mpsc;
 
     fn face(score: f32, left: f32, top: f32, right: f32, bottom: f32) -> Face {
@@ -758,6 +828,318 @@ mod tests {
                 bottom,
             },
         }
+    }
+
+    /// Numbered pictures, 60 a second, a key frame every second.
+    fn numbered_pictures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media/frame-numbers-long.mp4")
+    }
+
+    /// The media time of its picture `n`.
+    fn picture_us(n: i64) -> i64 {
+        (n * 1_000_000 + 30) / 60
+    }
+
+    /// What the stand-in detector sees in picture `n`: a face whose place says which it is.
+    fn face_of(n: i64) -> Face {
+        let left = 0.1 + n as f32 * 0.0008;
+        face(0.9, left, 0.4, left + 0.1, 0.5)
+    }
+
+    /// [`decode_at`] on the numbered pictures with [`face_of`] as the detector: the faces it
+    /// finds for `needed`.
+    fn decoded(needed: &[i64]) -> BTreeMap<i64, Vec<Face>> {
+        let mut demuxer = Demuxer::open(&numbered_pictures()).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        let mut look = |frame: &Frame| {
+            let n = (frame.pts_us().unwrap() * 60 + 500_000) / 1_000_000;
+            Ok((vec![face_of(n)], vec![face_of(n)]))
+        };
+        let (mut found, mut known) = (BTreeMap::new(), BTreeMap::new());
+        let done = decode_at(
+            &mut demuxer,
+            stream,
+            needed,
+            &mut look,
+            &mut |_| {},
+            &|| false,
+            &mut found,
+            &mut known,
+        );
+        assert!(done.unwrap());
+        found
+    }
+
+    #[test]
+    fn each_time_is_looked_at_in_the_picture_showing_then() {
+        let needed = [
+            // On a picture, just before the next one, nearer to the next one, past the last.
+            picture_us(90),
+            picture_us(92) - 1,
+            picture_us(100) + 12_000,
+            picture_us(899) + 1_000_000,
+        ];
+        let shown = [90, 91, 100, 899].map(|n| vec![face_of(n)]);
+        assert_eq!(
+            BTreeMap::from_iter(needed.into_iter().zip(shown)),
+            decoded(&needed)
+        );
+    }
+
+    /// The time of the picture [`decode_at`] looks at in `file` for `at`, if any, and how often
+    /// it asks whether to stop: once a packet, and once more after the picture.
+    fn looked_at(file: &Path, at: i64) -> (Option<i64>, u32) {
+        let mut demuxer = Demuxer::open(file).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        let mut looked = None;
+        let mut look = |frame: &Frame| {
+            looked = frame.pts_us();
+            Ok((Vec::new(), Vec::new()))
+        };
+        let asked = Cell::new(0);
+        // It stops in the end, so that a run going back for ever fails instead of hanging.
+        let stopped = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 10_000
+        };
+        decode_at(
+            &mut demuxer,
+            stream,
+            &[at],
+            &mut look,
+            &mut |_| {},
+            &stopped,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        (looked, asked.get())
+    }
+
+    /// #469: the seek can land on a key frame that shows after the time, or on one from which no
+    /// picture comes at all.
+    #[test]
+    fn the_picture_showing_then_is_looked_at_also_before_the_key_frame_found() {
+        let shows = [
+            // The file's clock is too coarse for the microsecond and rounds up to a key frame.
+            ("frame-numbers-long.mp4", 1_999_999, Some(1_983_333)),
+            ("frame-numbers.avi", 1_999_999, Some(1_983_333)),
+            // B-frames: a key frame is decoded before it shows.
+            ("frame-numbers.avi", 1_008_333, Some(1_000_000)),
+            // Intra refresh: one step back is not enough.
+            (
+                "frame-numbers-refresh-30fps.mp4",
+                3_340_000,
+                Some(3_333_333),
+            ),
+            // The file ends before the decoder has recovered.
+            ("frame-numbers-refresh-end.mp4", 2_655_000, Some(2_650_000)),
+            // Before the first picture: that one.
+            ("frame-numbers.avi", 1_000, Some(33_333)),
+            // No picture comes, from the file's start either.
+            ("frame-numbers-refresh-none.mp4", 20_000, None),
+        ];
+        let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+        let looked = shows.map(|(name, at, _)| (name, at, looked_at(&media.join(name), at).0));
+        assert_eq!(shows, looked);
+    }
+
+    /// #469: where nothing can be decoded, the file being damaged, the last picture before shows,
+    /// as in the preview.
+    #[test]
+    fn a_time_in_a_damaged_stretch_is_looked_at_in_the_last_good_picture() {
+        let path = std::env::temp_dir().join(format!(
+            "clipra-faces-damaged-{}.mp4",
+            crate::library::new_id()
+        ));
+        std::fs::write(
+            &path,
+            super::damage::damaged(&numbered_pictures(), 840..900),
+        )
+        .unwrap();
+        let (looked, _) = looked_at(&path, 14_500_000);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(Some(13_983_333), looked);
+    }
+
+    /// #469: going back decodes little more than it has to.
+    #[test]
+    fn going_back_decodes_little_more() {
+        // Picture 890 is 50 after its key frame: decoded once, from there.
+        let (_, packets) = looked_at(&numbered_pictures(), picture_us(890));
+        assert!(packets <= 120, "{packets} packets");
+        // Just before the key frame 840: from the one before, not from the file's start.
+        let (_, packets) = looked_at(&numbered_pictures(), picture_us(840) - 1);
+        assert!(packets <= 200, "{packets} packets");
+    }
+
+    const SEC: i64 = 1_000_000;
+
+    /// How long T2's clips play: a sample then falls just before their end.
+    const CLIP_US: i64 = 90 * 33_334;
+
+    /// The numbered pictures, filmed by a camera that shakes differently into each of them.
+    struct Filmed(Arc<CameraMotion>);
+
+    impl Filmed {
+        fn shaking() -> Self {
+            let steps = (0..900i64)
+                .map(|n| {
+                    let dx = 0.02 * (0.9 * n as f32).sin();
+                    let dy = 0.01 * (1.3 * n as f32).cos();
+                    CameraStep::new(picture_us(n), dx, dy, 0.0, 1.0)
+                })
+                .collect();
+            Self(Arc::new(CameraMotion {
+                aspect: 160.0 / 96.0,
+                steps,
+            }))
+        }
+    }
+
+    impl MediaResolver for Filmed {
+        fn source(&self, _asset: &MediaAsset) -> Option<PathBuf> {
+            Some(numbered_pictures())
+        }
+
+        fn image(&self, _asset: &MediaAsset) -> Option<crate::render::Picture> {
+            None
+        }
+
+        fn text(
+            &self,
+            _spec: &Arc<TextSpec>,
+            _card: bool,
+            _width: i32,
+            _height: i32,
+        ) -> Option<crate::render::Picture> {
+            None
+        }
+
+        fn camera_motion(&self, _asset: &MediaAsset) -> Option<Arc<CameraMotion>> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// The least media that plays for [`CLIP_US`] at `speed`.
+    fn span_of(speed: &Speed) -> i64 {
+        let (mut short, mut long) = (0, 12 * SEC);
+        while long - short > 1 {
+            let middle = (short + long) / 2;
+            if SpeedCurve::timeline_duration(speed, middle) < CLIP_US {
+                short = middle;
+            } else {
+                long = middle;
+            }
+        }
+        long
+    }
+
+    /// A stabilized clip of the numbered pictures from `in_us` at `speed`, frozen half a second
+    /// in: its left part, the still and its right part.
+    fn frozen_clip(in_us: i64, speed: &Speed) -> Project {
+        let mut media = MediaAsset::new("m", "content://media/1", MediaKind::Video);
+        media.duration_us = 15 * SEC;
+        let mut clip = Clip::new("left", ClipType::Video, 0, CLIP_US);
+        clip.source = Some(MediaRef::new("m", in_us, in_us + span_of(speed)));
+        clip.speed = speed.clone();
+        clip.stabilize = Some(Stabilization::default());
+        let mut layer = Layer::new("L1");
+        layer.clips.push(Arc::new(clip));
+        let project = Project {
+            media: vec![media],
+            layers: vec![layer],
+            ..Project::new("p", "Numbered")
+        };
+        let ids = Mutex::new(vec!["still", "right"]);
+        FreezeFrame {
+            duration_us: SEC / 2,
+            ..FreezeFrame::new("left", SEC / 2)
+        }
+        .ids(move || ids.lock().unwrap().pop().unwrap().to_string())
+        .apply(&project)
+        .unwrap()
+    }
+
+    /// At every sample the mask is where the timeline draws the face: over the picture it draws
+    /// then, moved by that picture's correction.
+    #[test]
+    fn the_mask_is_where_the_timeline_draws_the_face() {
+        let constant = |rate: f64, reverse: bool| Speed {
+            rate,
+            reverse,
+            ..Speed::default()
+        };
+        let ramp = |reverse: bool| Speed {
+            reverse,
+            ramp: Some(SpeedCurve::CUSTOM.to_string()),
+            custom: Some(vec![0.5, 2.0, 4.0]),
+            ramp_steps: SpeedCurve::steps_for(4 * SEC),
+            ..Speed::default()
+        };
+        let speeds = [
+            ("1x", constant(1.0, false)),
+            ("2x", constant(2.0, false)),
+            ("0.5x", constant(0.5, false)),
+            ("reversed", constant(1.0, true)),
+            ("reversed 2x", constant(2.0, true)),
+            ("ramp", ramp(false)),
+            ("reversed ramp", ramp(true)),
+        ];
+        let filmed = Filmed::shaking();
+        let motion = filmed.0.as_ref();
+        let (mut checked, mut beside) = (0, Vec::new());
+        for (speed_name, speed) in &speeds {
+            // Picture 120 begins at 2 s.
+            for past_us in [0, 5_000, 12_000] {
+                let project = frozen_clip(2 * SEC + past_us, speed);
+                let timeline = ProjectRender::timeline(&project, &filmed);
+                for clip in &project.layers[0].clips {
+                    let render = timeline.layers[0]
+                        .clips
+                        .iter()
+                        .find(|c| c.clip_id == clip.id)
+                        .unwrap();
+                    let stabilized = render.stabilized.as_ref().expect("steadied");
+                    let (times, wanted) = samples(clip);
+                    let mut needed = wanted.clone();
+                    needed.sort_unstable();
+                    needed.dedup();
+                    let found = decoded(&needed);
+                    let picked = wanted
+                        .iter()
+                        .map(|t| boxes(&found[t]).first().copied())
+                        .collect();
+                    let mask = placed(clip, Some(motion), &times, &wanted, picked);
+                    let off = mask
+                        .iter()
+                        .filter(|sample| {
+                            let at = clip.start_us + sample.time_us;
+                            let media_us = video_time_us(render, at).unwrap();
+                            let n = motion.steps.partition_point(|s| s.time_us <= media_us) - 1;
+                            let drawn = Stabilizing::steady(
+                                &boxes(&[face_of(n as i64)])[0],
+                                &stabilized.at(motion.steps[n].time_us),
+                                stabilized.zoom,
+                                motion.aspect,
+                            );
+                            let face = sample.r#box.unwrap();
+                            (face.x - drawn.x).abs().max((face.y - drawn.y).abs()) > 1e-5
+                        })
+                        .count();
+                    checked += 1;
+                    if off > 0 {
+                        beside.push(format!(
+                            "{speed_name}, {past_us} us past a picture, {}: {off} of {}",
+                            clip.id,
+                            mask.len()
+                        ));
+                    }
+                }
+            }
+        }
+        assert_eq!(63, checked);
+        assert!(beside.is_empty(), "{} clips: {beside:#?}", beside.len());
     }
 
     #[test]
@@ -773,12 +1155,12 @@ mod tests {
             ],
         );
         let text = format_faces(&faces);
-        assert!(text.starts_with("clipra-faces 1\n0 0.93 0.41"), "{text}");
+        assert!(text.starts_with("clipra-faces 2\n0 0.93 0.41"), "{text}");
         assert_eq!(Some(faces.clone()), parse_faces(&text));
         // Another version, or a damaged line, is no file at all.
-        assert_eq!(None, parse_faces("clipra-faces 2\n0\n"));
-        assert_eq!(None, parse_faces("clipra-faces 1\n0 0.5 0.1\n"));
-        assert_eq!(None, parse_faces("clipra-faces 1\nzero\n"));
+        assert_eq!(None, parse_faces("clipra-faces 1\n0\n"));
+        assert_eq!(None, parse_faces("clipra-faces 2\n0 0.5 0.1\n"));
+        assert_eq!(None, parse_faces("clipra-faces 2\nzero\n"));
 
         let path = std::env::temp_dir()
             .join(format!("clipra-faces-{}", crate::library::new_id()))
@@ -884,6 +1266,37 @@ mod tests {
                 Some(FaceBox::new(0.5, 0.5, 0.2, 0.2)),
             )]))
         }
+    }
+
+    /// #474: a job that no picture came to has failed, as it was not stopped.
+    #[test]
+    fn a_job_no_picture_comes_to_fails() {
+        let jobs = Jobs::new(2);
+        let tracks = stub_tracks();
+        tracks.track(&jobs, "a", "m", |on_progress, stopped| {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/media/frame-numbers-refresh-none.mp4");
+            let mut demuxer = Demuxer::open(&file)?;
+            let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+            let done = decode_at(
+                &mut demuxer,
+                stream,
+                &[0],
+                &mut |_| Ok((Vec::new(), Vec::new())),
+                on_progress,
+                stopped,
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+            )?;
+            // As `find` answers then.
+            Ok(done.then(Vec::new))
+        });
+        jobs.wait_idle();
+        let outcome = tracks.take("a");
+        assert!(
+            matches!(outcome, Some(FaceOutcome::Failed(_))),
+            "{outcome:?}"
+        );
     }
 
     /// #89, mobile has no such case: with two workers, clip A of media M tracking and clip B of M
