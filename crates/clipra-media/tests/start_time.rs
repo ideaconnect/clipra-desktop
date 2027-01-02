@@ -187,8 +187,10 @@ fn with_zeros(name: &str, packet: usize, zeros: usize) -> PathBuf {
 }
 
 /// Seeks to `at` in `stream`: whether the next packet of it is a key frame, and its time.
-fn seek_to(mut demuxer: Demuxer, stream: usize, at: i64) -> (bool, Option<i64>) {
-    demuxer.seek(stream, at).unwrap();
+fn seek_to(mut demuxer: Demuxer, stream: usize, at: i64, what: &str) -> (bool, Option<i64>) {
+    demuxer
+        .seek(stream, at)
+        .unwrap_or_else(|error| panic!("{what}: {error}"));
     next_packet(&mut demuxer, stream)
 }
 
@@ -211,8 +213,8 @@ fn a_seek_gets_past_a_stretch_of_zeros() {
                 for k in 0..20 {
                     let at = length_us * k / 20;
                     let what = format!("{name} with {zeros} zeros, {kind:?} at {at} us");
-                    let whole_us = seek_to(open(name), stream, at).1.unwrap();
-                    let (key, got_us) = seek_to(Demuxer::open(&file).unwrap(), stream, at);
+                    let whole_us = seek_to(open(name), stream, at, &what).1.unwrap();
+                    let (key, got_us) = seek_to(Demuxer::open(&file).unwrap(), stream, at, &what);
                     assert!(key, "{what}: not a key frame");
                     let got_us = got_us.expect("its time");
                     // The first picture shows after 0: a seek there finds it in both. A sound
