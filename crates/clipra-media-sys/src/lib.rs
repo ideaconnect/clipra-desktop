@@ -35,6 +35,9 @@ pub const AV_NOPTS_VALUE: i64 = i64::MIN;
 /// `AVSEEK_FLAG_BACKWARD`: seek to the key frame at or before the time.
 pub const AVSEEK_FLAG_BACKWARD: i32 = 1;
 
+/// `AVSEEK_FLAG_BYTE`: seek to a place in the file, given in bytes instead of a time.
+pub const AVSEEK_FLAG_BYTE: i32 = 2;
+
 /// `AV_TIME_BASE_Q`: FFmpeg's microsecond time base.
 pub const AV_TIME_BASE_Q: AVRational = AVRational {
     num: 1,

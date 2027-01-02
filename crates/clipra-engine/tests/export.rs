@@ -1017,6 +1017,36 @@ fn a_clip_of_a_recording_that_ends_in_zeros_exports() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A recording with a stretch of zeros in it: FFmpeg's search for a time gives up there, also for
+/// times behind it, and a clip that starts at one still exports, forwards and back to front
+/// (#463). In software, as above (#369).
+#[test]
+fn a_clip_from_behind_a_stretch_of_zeros_exports() {
+    let Some((gpu, _, importer)) = gpu_and_importer() else {
+        return;
+    };
+    let setup = (gpu, None, importer);
+    if !has_h264_encoder(setup.1.as_ref()) {
+        return eprintln!("no H.264 encoder here");
+    }
+    let dir = export_dir("zeros-inside");
+    let path = dir.join("zeros.mts");
+    let mut bytes = std::fs::read(media("frame-numbers.mts")).unwrap();
+    // Between two of its packets of 188 bytes, in the middle.
+    let middle = bytes.len() / 2 / 188 * 188;
+    bytes.splice(middle..middle, std::iter::repeat_n(0, 300_000));
+    std::fs::write(&path, bytes).unwrap();
+    for reverse in [false, true] {
+        let clip = numbers_clip(&path, 0, 1_800_000, 1_000_000, reverse);
+        let result = export_clips(&setup, vec![clip], &dir.join("video.mp4"));
+        assert!(
+            matches!(&result, Ok(done) if done.frames == 30),
+            "reversed {reverse}: {result:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A video that is gone when its clip starts fails the export, which names it (#444).
 #[test]
 fn a_video_gone_when_its_clip_starts_is_named() {
