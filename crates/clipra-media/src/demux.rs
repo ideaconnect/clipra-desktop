@@ -894,10 +894,10 @@ impl Demuxer {
     }
 
     /// The way to `time_us` where FFmpeg's search for a time failed with `error`, as it does in a
-    /// transport or program stream when it reads in a stretch of zeros, also for times well behind
-    /// it (#463). The reader is then where the search gave up: this goes back in the file from
-    /// there and reads on to the time, which gets through zeros. Where that reaches the start of
-    /// the file and nothing of `stream` is due by then, it is read from its start.
+    /// transport or program stream when it reads in a stretch of zeros, also for times well before
+    /// or behind it (#463). The reader is then where the search gave up: this goes back in the file
+    /// from there and reads on to the time, which gets through zeros. Where that reaches the start
+    /// of the file and nothing of `stream` is due by then, it is read from its start.
     fn read_from_before(
         &mut self,
         stream: usize,
