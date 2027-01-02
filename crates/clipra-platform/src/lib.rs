@@ -29,9 +29,14 @@ pub use uri::{file_uri, uri_path};
 /// the app's name and icon for its window and its notifications.
 pub const APP_ID: &str = "tech.idct.Clipra";
 
-/// Opens a file with the system's default app (Saved screen: "Open").
-pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {
-    open::that_detached(path)
+/// Opens a file with the system's default app (Saved screen: "Open"), bringing that app to the
+/// front with `activation_token` where the system has such tokens
+/// ([`request_activation_token`]). On Linux this goes through the OpenURI portal's `OpenFile`, in
+/// the Flatpak and outside it, with `xdg-open` when the portal fails. The portal asks which app to
+/// use unless only one app opens the file's type or the user picked the same one three times
+/// before. The app starts in the background, so a failure after the start is only logged.
+pub fn open_file(path: &std::path::Path, activation_token: Option<&str>) -> std::io::Result<()> {
+    about::open_file(path, activation_token)
 }
 
 /// Makes the names in `folder` durable: a file renamed into it is still there after a power
@@ -49,13 +54,14 @@ pub fn sync_folder(folder: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-/// Shows a file or folder in the file manager ("Show in folder", "Show in file manager"). The
-/// folder opens; selecting the file in it is not portable, so the folder is enough.
-pub fn show_in_folder(path: &std::path::Path) -> std::io::Result<()> {
-    let folder = if path.is_dir() {
-        path
-    } else {
-        path.parent().unwrap_or(path)
-    };
-    open::that_detached(folder)
+/// Shows a file or folder in the file manager ("Show in folder", "Show in file manager"),
+/// bringing it to the front with `activation_token` as [`open_file`] does. A folder opens
+/// itself; a file opens its folder. On Linux the OpenURI portal also selects the file there
+/// (`OpenDirectory`) where the file manager can; `xdg-open`, when the portal fails, and the other
+/// systems open the folder only.
+pub fn show_in_folder(
+    path: &std::path::Path,
+    activation_token: Option<&str>,
+) -> std::io::Result<()> {
+    about::show_in_folder(path, activation_token)
 }

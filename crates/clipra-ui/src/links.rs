@@ -1,15 +1,19 @@
-//! The buttons that open a web page or the mail program: the support buttons, "Visit
-//! idct.tech", Privacy policy, the release pages (with the licenses' source code offer) and
-//! "Report a feature/bug".
+//! The buttons that open something in another app: a web page or the mail program (the support
+//! buttons, "Visit idct.tech", Privacy policy, the release pages with the licenses' source code
+//! offer, and "Report a feature/bug"), a saved video ("Open" on the Saved screen) and the file
+//! manager ("Show in folder", and "Show in file manager" on Home, in Settings and in the editor's
+//! media).
 //!
-//! The page opens in the browser that is already running, and on Wayland its window comes to
-//! the front only with an activation token the compositor gives the window that was clicked:
-//! without one the page opens in a tab behind Clipra and the click seems to do nothing. So a
-//! click asks the window for a token, and the link opens when it arrives
-//! (`WindowEvent::ActivationTokenDone`). Where there is no token to ask for (Windows, macOS, the
-//! tests' backend) the link opens at once.
+//! The other app is often running already, and on Wayland its window comes to the front only
+//! with an activation token the compositor gives the window that was clicked: without one the
+//! page opens in a tab behind Clipra, or the folder in a file manager window behind it, and the
+//! click seems to do nothing. So a click asks the window for a token, and the link opens when it
+//! arrives (`WindowEvent::ActivationTokenDone`). Where there is no token to ask for (Windows,
+//! macOS, the tests' backend) the link opens at once.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -31,6 +35,10 @@ enum Link {
     Page(String),
     /// A `mailto:` link, in the mail program.
     Mail(String),
+    /// A local file, in its default app (a saved video in the player).
+    File(PathBuf),
+    /// A file or folder to show in the file manager: a folder itself, a file in its folder.
+    Folder(PathBuf),
 }
 
 /// A link to open now, with the token that brings its app to the front.
@@ -93,6 +101,16 @@ pub fn open_mail(ui: &Rc<Ui>, link: &str) {
     open(ui, Link::Mail(link.to_owned()));
 }
 
+/// Opens a local file in its default app and brings it to the front.
+pub fn open_file(ui: &Rc<Ui>, path: &Path) {
+    open(ui, Link::File(path.to_owned()));
+}
+
+/// Shows a file or folder in the file manager and brings it to the front.
+pub fn show_in_folder(ui: &Rc<Ui>, path: &Path) {
+    open(ui, Link::Folder(path.to_owned()));
+}
+
 fn open(ui: &Rc<Ui>, link: Link) {
     let serial = ui
         .window
@@ -123,14 +141,20 @@ pub fn window_event(event: &WindowEvent) {
 }
 
 fn launch(job: &Launch) {
-    let (opened, what) = match &job.link {
-        Link::Page(url) => (
-            clipra_platform::open_url(url, job.token.as_deref()),
-            url.as_str(),
-        ),
+    let token = job.token.as_deref();
+    let (opened, what): (_, Cow<str>) = match &job.link {
+        Link::Page(url) => (clipra_platform::open_url(url, token), url.into()),
         Link::Mail(link) => (
-            clipra_platform::open_mailto(link, job.token.as_deref()),
-            "the mail program",
+            clipra_platform::open_mailto(link, token),
+            "the mail program".into(),
+        ),
+        Link::File(path) => (
+            clipra_platform::open_file(path, token),
+            path.to_string_lossy(),
+        ),
+        Link::Folder(path) => (
+            clipra_platform::show_in_folder(path, token),
+            path.to_string_lossy(),
         ),
     };
     if let Err(e) = opened {
@@ -218,6 +242,20 @@ mod tests {
             Some(Launch {
                 link: link("c"),
                 token: Some("tok-c".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn l5_a_folder_to_show_waits_for_its_token_like_a_link() {
+        let mut waiting: Waiting<u32> = Waiting::new();
+        waiting.wait(1, Link::Folder(PathBuf::from("Exports")));
+
+        assert_eq!(
+            waiting.arrived(1, "tok".to_owned()),
+            Some(Launch {
+                link: Link::Folder(PathBuf::from("Exports")),
+                token: Some("tok".to_owned()),
             })
         );
     }

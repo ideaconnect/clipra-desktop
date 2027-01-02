@@ -367,10 +367,8 @@ pub fn bind(ui: &Rc<Ui>) {
     });
     state.on_show_in_file_manager(|index| {
         with_ui(|ui| {
-            if let Some(entry) = shown(ui, index)
-                && let Err(e) = clipra_platform::show_in_folder(&entry.path)
-            {
-                log::warn!("can't show {}: {e}", entry.path.display());
+            if let Some(entry) = shown(ui, index) {
+                crate::links::show_in_folder(ui, &entry.path);
             }
         })
     });
