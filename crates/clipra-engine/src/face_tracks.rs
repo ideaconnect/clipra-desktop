@@ -33,6 +33,7 @@ use clipra_model::stabilizing::Stabilizing;
 use clipra_model::{Clip, FaceBox, FaceSample, FaceTracking, MediaAsset, MediaKind};
 use thiserror::Error;
 
+use crate::backwards::further_back;
 use crate::cache::MediaCache;
 use crate::jobs::{Jobs, Priority, Turn};
 use crate::partial_file::PartialFile;
@@ -456,7 +457,8 @@ fn placed(
 /// Decodes `stream` from just before `needed[0]` to `needed`'s end, and for each of `needed`
 /// (in order) looks at the frame showing then, the last one at or before it, with `look`, which
 /// gives the faces in the whole picture and those with tiles too: the first are kept in `known`,
-/// the second in `found`.
+/// the second in `found`. Where the key frame found gives no frame showing at `needed[0]`,
+/// decoding starts again further back, as the preview's does.
 /// `false` when `stopped`.
 #[allow(clippy::too_many_arguments)]
 fn decode_at(
@@ -469,11 +471,14 @@ fn decode_at(
     found: &mut BTreeMap<i64, Vec<Face>>,
     known: &mut BTreeMap<i64, Vec<Face>>,
 ) -> Result<bool, FaceTrackError> {
-    // A file that can't seek is decoded from its start, which reaches every frame too.
-    if needed[0] > 0
-        && let Err(e) = demuxer.seek(stream, needed[0])
+    // Where decoding began. A file that can't seek is decoded from its start, which reaches every
+    // frame too.
+    let mut from = needed[0];
+    if from > 0
+        && let Err(e) = demuxer.seek(stream, from)
     {
         log::info!("faces: decoding from the start ({e})");
+        from = 0;
     }
     let mut decoder = VideoDecoder::new(demuxer, stream, None)?;
     let mut next = 0;
@@ -512,18 +517,31 @@ fn decode_at(
                 }
             }
         }
-        loop {
+        // Left only when decoding from `from` gives no frame showing at `needed[0]`, with the
+        // time to go back by: the first picture's, or `needed[0]` when none came.
+        let shows = loop {
             let frame = match decoder.receive() {
                 Ok(Some(frame)) => frame,
-                Ok(None) if eof => break 'decoding,
-                Ok(None) => break,
-                Err(MediaError::Eof) => break 'decoding,
+                Ok(None) if !eof => continue 'decoding,
+                // No picture came at all: the file ends before the decoder has recovered, or is
+                // damaged there.
+                Ok(None) | Err(MediaError::Eof | MediaError::Damaged)
+                    if before.is_none() && from > 0 =>
+                {
+                    break needed[0];
+                }
+                Ok(None) | Err(MediaError::Eof) => break 'decoding,
                 Err(e) => return Err(e.into()),
             };
             let last = before.as_ref().map(|(t, _)| *t);
             let time = frame.pts_us().unwrap_or_else(|| last.map_or(0, |t| t + 1));
             if last.is_some_and(|t| time <= t) {
                 continue;
+            }
+            // The key frame found can show after the time: the frame showing then comes from an
+            // earlier one.
+            if before.is_none() && time > needed[0] && from > 0 {
+                break time;
             }
             while next < needed.len() && needed[next] <= time {
                 let target = needed[next];
@@ -544,7 +562,11 @@ fn decode_at(
                 return Ok(true);
             }
             before = Some((time, frame));
-        }
+        };
+        from = further_back(from, shows);
+        demuxer.seek(stream, from)?;
+        decoder.flush();
+        eof = false;
     }
     // Past the last frame: the times left show it.
     if let Some((at, frame)) = &before {
@@ -771,6 +793,10 @@ fn write_faces(path: &Path, faces: &BTreeMap<i64, Vec<Face>>) -> std::io::Result
 }
 
 #[cfg(test)]
+#[path = "../../clipra-media/tests/common/damage.rs"]
+mod damage;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame_builder::video_time_us;
@@ -781,6 +807,7 @@ mod tests {
         ClipType, EditCommand, FreezeFrame, Layer, MediaRef, Project, Speed, SpeedCurve,
         Stabilization, TextSpec,
     };
+    use std::cell::Cell;
     use std::path::PathBuf;
     use std::sync::mpsc;
 
@@ -850,6 +877,91 @@ mod tests {
             BTreeMap::from_iter(needed.into_iter().zip(shown)),
             decoded(&needed)
         );
+    }
+
+    /// The time of the picture [`decode_at`] looks at in `file` for `at`, if any, and how often
+    /// it asks whether to stop: once a packet, and once more after the picture.
+    fn looked_at(file: &Path, at: i64) -> (Option<i64>, u32) {
+        let mut demuxer = Demuxer::open(file).unwrap();
+        let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+        let mut looked = None;
+        let mut look = |frame: &Frame| {
+            looked = frame.pts_us();
+            Ok((Vec::new(), Vec::new()))
+        };
+        let asked = Cell::new(0);
+        // It stops in the end, so that a run going back for ever fails instead of hanging.
+        let stopped = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 10_000
+        };
+        decode_at(
+            &mut demuxer,
+            stream,
+            &[at],
+            &mut look,
+            &mut |_| {},
+            &stopped,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        (looked, asked.get())
+    }
+
+    /// #469: the seek can land on a key frame that shows after the time, or on one from which no
+    /// picture comes at all.
+    #[test]
+    fn the_picture_showing_then_is_looked_at_also_before_the_key_frame_found() {
+        let shows = [
+            // The file's clock is too coarse for the microsecond and rounds up to a key frame.
+            ("frame-numbers-long.mp4", 1_999_999, Some(1_983_333)),
+            ("frame-numbers.avi", 1_999_999, Some(1_983_333)),
+            // B-frames: a key frame is decoded before it shows.
+            ("frame-numbers.avi", 1_008_333, Some(1_000_000)),
+            // Intra refresh: one step back is not enough.
+            (
+                "frame-numbers-refresh-30fps.mp4",
+                3_340_000,
+                Some(3_333_333),
+            ),
+            // The file ends before the decoder has recovered.
+            ("frame-numbers-refresh-end.mp4", 2_655_000, Some(2_650_000)),
+            // Before the first picture: that one.
+            ("frame-numbers.avi", 1_000, Some(33_333)),
+        ];
+        let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+        let looked = shows.map(|(name, at, _)| (name, at, looked_at(&media.join(name), at).0));
+        assert_eq!(shows, looked);
+    }
+
+    /// #469: where nothing can be decoded, the file being damaged, the last picture before shows,
+    /// as in the preview.
+    #[test]
+    fn a_time_in_a_damaged_stretch_is_looked_at_in_the_last_good_picture() {
+        let path = std::env::temp_dir().join(format!(
+            "clipra-faces-damaged-{}.mp4",
+            crate::library::new_id()
+        ));
+        std::fs::write(
+            &path,
+            super::damage::damaged(&numbered_pictures(), 840..900),
+        )
+        .unwrap();
+        let (looked, _) = looked_at(&path, 14_500_000);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(Some(13_983_333), looked);
+    }
+
+    /// #469: going back decodes little more than it has to.
+    #[test]
+    fn going_back_decodes_little_more() {
+        // Picture 890 is 50 after its key frame: decoded once, from there.
+        let (_, packets) = looked_at(&numbered_pictures(), picture_us(890));
+        assert!(packets <= 120, "{packets} packets");
+        // Just before the key frame 840: from the one before, not from the file's start.
+        let (_, packets) = looked_at(&numbered_pictures(), picture_us(840) - 1);
+        assert!(packets <= 200, "{packets} packets");
     }
 
     const SEC: i64 = 1_000_000;
