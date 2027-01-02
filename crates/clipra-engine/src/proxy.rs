@@ -83,7 +83,8 @@ fn encoder_fps((num, den): (i32, i32)) -> i32 {
 
 /// Makes the proxy of `source` at `out` (`short` pixels on the short side). Stops early when
 /// `cancel` is set. Returns the encoder used. The file appears only when it is complete; a
-/// failed or stopped proxy leaves nothing behind.
+/// failed or stopped proxy leaves nothing behind. A source of which no picture comes fails too,
+/// with a sound or without one: every reader takes a proxy in place of its source (#479).
 pub fn make_proxy(
     gpu: &Arc<SharedDevice>,
     hw: Option<&HwDevice>,
@@ -222,6 +223,9 @@ pub fn make_proxy(
                 muxer.write_at(v_index, packet, &times_us)?;
             }
         }
+    }
+    if times_us.is_empty() {
+        return Err(MediaError::Damaged);
     }
     video_out.send(None)?;
     loop {
