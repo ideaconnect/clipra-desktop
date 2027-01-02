@@ -55,7 +55,8 @@ const WAIT_LOOK: Duration = Duration::from_millis(50);
 /// The faces in a frame: in all of it, and with those found in tiles too.
 type Seen = (Vec<Face>, Vec<Face>);
 
-/// The answer of a tracking ([`FaceTracks::find`]): the samples, `None` when stopped.
+/// The answer of a tracking ([`FaceTracks::find`]): the samples, `None` when stopped or when no
+/// picture came.
 type Found = Result<Option<Vec<FaceSample>>, FaceTrackError>;
 
 /// Why the faces of a clip could not be found.
@@ -102,8 +103,6 @@ impl FaceQuery {
 pub enum FaceOutcome {
     /// Where the face is, sample by sample ([`FaceTracks::find`]).
     Found(Vec<FaceSample>),
-    /// It was cancelled.
-    Stopped,
     /// It could not run; the reason, for the log and the message.
     Failed(String),
 }
@@ -210,7 +209,14 @@ impl FaceTracks {
             let stopped = || stop.load(Ordering::Relaxed);
             let outcome = match find(&mut progress, &stopped) {
                 Ok(Some(samples)) => FaceOutcome::Found(samples),
-                Ok(None) => FaceOutcome::Stopped,
+                // Cancelled or replaced: the job is gone, and nobody waits for its answer.
+                Ok(None) if stopped() => return,
+                // Not stopped, so no picture came.
+                Ok(None) => {
+                    let why = "no picture could be decoded";
+                    log::warn!("faces of {media_id}: {why}");
+                    FaceOutcome::Failed(why.into())
+                }
                 Err(e) => {
                     log::warn!("faces of {media_id}: {e}");
                     FaceOutcome::Failed(e.to_string())
@@ -283,7 +289,8 @@ impl FaceTracks {
     /// Where the face is along `query.clip` (clip time), sample by sample ten times a second;
     /// `None` in a sample where none was seen ([`FaceQuery`] says which face). `on_progress`
     /// gets 0 to 1; `stopped` ends it early (`Ok(None)` comes back), also while it waits for
-    /// another run on the same media to end.
+    /// another run on the same media to end. `Ok(None)` comes back too when no picture of the
+    /// media can be decoded.
     pub fn find(
         &self,
         query: &FaceQuery,
@@ -344,7 +351,7 @@ impl FaceTracks {
 
     /// The faces in the frames of `file` showing at each of `wanted` (media times), the surest
     /// first: from the face file where it has them and no tiles are needed, else decoded in
-    /// order (far quicker than seeking each). `None` when `stopped`.
+    /// order (far quicker than seeking each). `None` when `stopped`, or when no picture came.
     #[allow(clippy::too_many_arguments)]
     fn faces_at(
         &self,
@@ -459,7 +466,7 @@ fn placed(
 /// gives the faces in the whole picture and those with tiles too: the first are kept in `known`,
 /// the second in `found`. Where the key frame found gives no frame showing at `needed[0]`,
 /// decoding starts again further back, as the preview's does.
-/// `false` when `stopped`.
+/// `false` when `stopped`, or when no picture came.
 #[allow(clippy::too_many_arguments)]
 fn decode_at(
     demuxer: &mut Demuxer,
@@ -929,6 +936,8 @@ mod tests {
             ("frame-numbers-refresh-end.mp4", 2_655_000, Some(2_650_000)),
             // Before the first picture: that one.
             ("frame-numbers.avi", 1_000, Some(33_333)),
+            // No picture comes, from the file's start either.
+            ("frame-numbers-refresh-none.mp4", 20_000, None),
         ];
         let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
         let looked = shows.map(|(name, at, _)| (name, at, looked_at(&media.join(name), at).0));
@@ -1257,6 +1266,37 @@ mod tests {
                 Some(FaceBox::new(0.5, 0.5, 0.2, 0.2)),
             )]))
         }
+    }
+
+    /// #474: a job that no picture came to has failed, as it was not stopped.
+    #[test]
+    fn a_job_no_picture_comes_to_fails() {
+        let jobs = Jobs::new(2);
+        let tracks = stub_tracks();
+        tracks.track(&jobs, "a", "m", |on_progress, stopped| {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/media/frame-numbers-refresh-none.mp4");
+            let mut demuxer = Demuxer::open(&file)?;
+            let stream = demuxer.best_stream(StreamKind::Video).unwrap();
+            let done = decode_at(
+                &mut demuxer,
+                stream,
+                &[0],
+                &mut |_| Ok((Vec::new(), Vec::new())),
+                on_progress,
+                stopped,
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+            )?;
+            // As `find` answers then.
+            Ok(done.then(Vec::new))
+        });
+        jobs.wait_idle();
+        let outcome = tracks.take("a");
+        assert!(
+            matches!(outcome, Some(FaceOutcome::Failed(_))),
+            "{outcome:?}"
+        );
     }
 
     /// #89, mobile has no such case: with two workers, clip A of media M tracking and clip B of M

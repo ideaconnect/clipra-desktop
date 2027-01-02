@@ -11,6 +11,7 @@
 //! The portrait comes from the dev cache (`mediapipe/portrait.jpg`, where `cargo xtask models`
 //! and the `clipra-ml` vision test with `CLIPRA_FETCH_MODELS=1` put it). Without it, ONNX
 //! Runtime (`cargo xtask onnxruntime`), a GPU or an H.264 encoder the tests skip with a message.
+//! The test of a video with no picture uses the repo's test videos and needs ONNX Runtime alone.
 
 mod common;
 
@@ -567,6 +568,53 @@ fn check_reframe(follow: Follow) {
         );
     }
     println!("{follow:?}: the face strays at most {worst} of the frame from its middle");
+}
+
+/// #474: a clip no picture of which can be decoded is left out, and the copy is made for the
+/// others.
+#[test]
+fn a_clip_with_no_picture_is_left_out_of_the_reframing() {
+    let _one = one_at_a_time();
+    // It needs neither the portrait nor a GPU.
+    if let Err(e) = OnnxRuntime::get() {
+        println!("Skipped: {e}");
+        return;
+    }
+    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/media");
+    let (none, without) = video_clip(&media.join("frame-numbers-refresh-none.mp4"));
+    let (numbered, with) = video_clip(&media.join("frame-numbers-long.mp4"));
+    let without = Clip {
+        id: "none".into(),
+        ..without
+    };
+    let with = Clip {
+        id: "numbered".into(),
+        start_us: without.duration_us,
+        ..with
+    };
+    // The clip with no picture comes first: the other is still tracked after it.
+    let project = Project {
+        media: vec![none, numbered],
+        layers: vec![Layer {
+            clips: vec![Arc::new(without), Arc::new(with)],
+            ..Layer::new("L1")
+        }],
+        ..Project::new("no-picture", "No picture")
+    };
+    let test_cache = TestCache::new("cache-no-picture");
+    let cache = test_cache.cache();
+    let options = ModelOptions::new(DEFAULT_DEVICE);
+    let reframer = Reframer::new(
+        cache.clone(),
+        Arc::new(FaceTracks::new(cache.clone(), options)),
+        Arc::new(Cutouts::new(cache, options)),
+        options,
+    );
+    let samples = reframer
+        .track(&project, Follow::Face, &|_| {}, &|| false)
+        .unwrap()
+        .expect("not stopped");
+    assert_eq!(vec!["numbered"], samples.keys().collect::<Vec<_>>());
 }
 
 /// Full range finds the portrait too, as Reframe's Face mode looks with it.
