@@ -15,6 +15,11 @@ const KEY_FRAME_BACK_US: [i64; 7] = [
     0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000,
 ];
 
+/// How far back in the file, in bytes, a seek starts to read where FFmpeg's search for a time
+/// fails ([`Demuxer::read_from_before`]): from each of these on, until something is due. No
+/// further, as what is read from a key frame on is kept in memory.
+const BACK_BYTES: [i64; 5] = [4 << 20, 16 << 20, 64 << 20, 256 << 20, 1 << 30];
+
 /// A file whose times start this late may count its length from 0 ([`Demuxer::length_us`]).
 const LATE_US: i64 = 100_000;
 
@@ -820,13 +825,20 @@ impl Demuxer {
         // A transport or program stream has no list of its key frames: FFmpeg lands on whatever
         // packet is there, and a decoder shows nothing before the next key frame (#306).
         let listed = !matches!(self.format_name().as_str(), "mpegts" | "mpeg");
-        if listed || self.stream_info(stream).kind != StreamKind::Video {
+        if listed {
             return self.land(stream, time_us);
+        }
+        if self.stream_info(stream).kind != StreamKind::Video {
+            return self
+                .land(stream, time_us)
+                .or_else(|error| self.read_from_before(stream, time_us, error));
         }
         let mut from_us = time_us;
         for back_us in KEY_FRAME_BACK_US {
             from_us = time_us - back_us;
-            self.land(stream, from_us)?;
+            if let Err(error) = self.land(stream, from_us) {
+                return self.read_from_before(stream, time_us, error);
+            }
             if self.read_to(stream, time_us)? {
                 return Ok(());
             }
@@ -879,6 +891,41 @@ impl Demuxer {
         }
         self.ahead = ahead;
         Ok(!self.ahead.is_empty())
+    }
+
+    /// The way to `time_us` where FFmpeg's search for a time failed with `error`, as it does in a
+    /// transport or program stream when it reads in a stretch of zeros, also for times well behind
+    /// it (#463). The reader is then where the search gave up: this goes back in the file from
+    /// there and reads on to the time, which gets through zeros. Where that reaches the start of
+    /// the file and nothing of `stream` is due by then, it is read from its start.
+    fn read_from_before(
+        &mut self,
+        stream: usize,
+        time_us: i64,
+        error: MediaError,
+    ) -> Result<(), MediaError> {
+        // SAFETY: the context is open; asking where it is (1 is `SEEK_CUR`) moves nothing.
+        let gave_up = unsafe { sys::avio_seek((*self.ctx).pb, 0, 1) };
+        for back in BACK_BYTES {
+            let from = (gave_up - back).max(0);
+            self.land_at_byte(stream, from)?;
+            if self.read_to(stream, time_us)? {
+                return Ok(());
+            }
+            if from == 0 {
+                return self.land_at_byte(stream, 0);
+            }
+        }
+        Err(error)
+    }
+
+    /// Goes to the byte `at` of the file.
+    fn land_at_byte(&mut self, stream: usize, at: i64) -> Result<(), MediaError> {
+        // SAFETY: the context is open.
+        check("seek", unsafe {
+            sys::av_seek_frame(self.ctx, stream as i32, at, sys::AVSEEK_FLAG_BYTE)
+        })?;
+        Ok(())
     }
 
     /// `us` in the time base of `stream`.
@@ -945,6 +992,7 @@ mod wrong_time;
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::{c_int, c_void};
     use std::path::{Path, PathBuf};
 
     use super::wrong_time::{CLUSTER_MS, late_inside, slower, unfinished, written};
@@ -1123,6 +1171,24 @@ mod tests {
         drop(demuxer);
         std::fs::remove_file(file).ok();
         assert!(error.unreadable(), "{error}");
+    }
+
+    /// Where FFmpeg's search for a time fails, a seek goes back in the file. A read that fails on
+    /// the way is an error, not the sign that there is nothing to find (#463).
+    #[test]
+    fn a_seek_fails_where_the_file_cant_be_read() {
+        /// Every read fails with -5, `AVERROR(EIO)`.
+        unsafe extern "C" fn fails(_: *mut c_void, _: *mut u8, _: c_int) -> c_int {
+            -5
+        }
+        for kind in [StreamKind::Video, StreamKind::Audio] {
+            let mut demuxer = Demuxer::open(&media("frame-numbers.mts")).unwrap();
+            let stream = demuxer.best_stream(kind).unwrap();
+            // SAFETY: the context is open, and so is its file.
+            unsafe { (*(*demuxer.ctx).pb).read_packet = Some(fails) };
+            let error = demuxer.seek(stream, 2_000_000).unwrap_err();
+            assert!(error.unreadable(), "{kind:?}: {error}");
+        }
     }
 
     /// A header in the middle that says its packet has no bytes: only that packet is lost, and
