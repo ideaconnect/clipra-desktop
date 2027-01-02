@@ -643,7 +643,7 @@ fn a_reversed_clips_pictures_come_with_their_own_times() {
             let read = clip_read(&clip, WIDTH).unwrap();
             let asked: Vec<i64> = part
                 .times()
-                .map(|time_us| video_time_us(&clip, part.fps, time_us).unwrap())
+                .map(|time_us| video_time_us(&clip, time_us).unwrap())
                 .collect();
             let source = VideoSource::open_read(
                 &read,
@@ -760,6 +760,74 @@ fn a_freeze_frame_of_a_reversed_clip_holds_the_picture_at_the_playhead() {
         let times = [at_us, at_us + still_us - 1, at_us + still_us];
         assert_eq!(shown(&frozen, &times), [65, 65, 65], "frozen at {at_us} us");
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #464: in the file's last tenth of a second too, the still is the picture that the clip shows at
+/// that moment when it isn't frozen, whichever way it plays.
+#[test]
+fn a_freeze_frame_at_the_files_end_holds_the_picture_the_clip_shows_there() {
+    let Some(gpu) = gpu() else { return };
+    let dir = folder("freeze-end");
+    let asset = inspect(&frame_numbers()).unwrap();
+    let media = DesktopResolver::new(
+        MediaCache::new(dir.join("cache")),
+        dir.join("luts"),
+        Purpose::Export,
+    );
+    let shown = |project: &Project, time_us: i64| -> i64 {
+        let timeline = ProjectRender::timeline_with(
+            project,
+            &media,
+            WIDTH as i32,
+            HEIGHT as i32,
+            project.format.frame_rate.fps(),
+        );
+        number(&Offscreen::new(gpu).render(&timeline, time_us), BAR)
+    };
+    let mut wrong = Vec::new();
+    // A tenth of a second of the file, played for as long as the speed makes it.
+    for (rate, duration_us, frame_rate) in [
+        (0.25, 400_000, FrameRate::Fps24),
+        (0.1, 1_000_000, FrameRate::Fps30),
+    ] {
+        for reverse in [true, false] {
+            let clip = Clip {
+                speed: Speed {
+                    rate,
+                    reverse,
+                    ..Speed::default()
+                },
+                source: Some(MediaRef::new(
+                    asset.id.clone(),
+                    DURATION_US - 100_000,
+                    DURATION_US,
+                )),
+                ..Clip::new("clip", ClipType::Video, 0, duration_us)
+            };
+            let mut project = project_of(vec![asset.clone()], vec![vec![clip]]);
+            project.format.frame_rate = frame_rate;
+            // Frames 2 to 6 of the project, counted from where the clip shows the file's end.
+            for frame in 2..=6 {
+                let from_end_us =
+                    (f64::from(frame) * 1e6 / f64::from(frame_rate.fps())).round() as i64;
+                let at_us = if reverse {
+                    from_end_us
+                } else {
+                    duration_us - from_end_us
+                };
+                let playing = shown(&project, at_us);
+                let frozen = FreezeFrame::new("clip", at_us).apply(&project).unwrap();
+                let still = shown(&frozen, at_us);
+                if still != playing {
+                    wrong.push(format!(
+                        "{rate}x, reverse {reverse}, at {at_us} us: {playing} plays, {still} holds"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

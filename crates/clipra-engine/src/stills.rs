@@ -91,7 +91,7 @@ pub fn draw_stills(
             // As the preview plays it: a reversed clip from its reversed copy once made, its
             // media back to front until then (#22).
             if let Some(read) = clip_read(clip, w.max(h))
-                && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                && let Some(time) = video_time_us(clip, t)
             {
                 match VideoSource::open_read(
                     &read,

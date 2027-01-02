@@ -671,13 +671,16 @@ pub fn media_time_at(clip: &RenderClip, time_us: i64) -> i64 {
 /// in a transition the clip runs on past its end or starts early, and outside the file the
 /// nearest frame holds (the mobile `videoFrame`). `None` for a clip that isn't a video.
 ///
-/// A source shows the last frame at or before the time asked for. Forwards that is the frame due.
-/// Played back to front, the frame due at a moment of the media is the one that shows up to it,
-/// not the one that begins there (#446), so this asks [`SpeedCurve::BACKWARDS_US`] earlier: a part
-/// starts with its own last frame, not with the one after it, and ends with its first. While the
-/// clip plays, the time is never before its in point, where a frame from before the part would
-/// show.
-pub fn video_time_us(clip: &RenderClip, frame_rate: i32, time_us: i64) -> Option<i64> {
+/// A source shows the last frame at or before the time asked for, so the time goes up to the
+/// file's length: the last frame holds from where it begins. Mobile stops one frame of the project
+/// earlier, which leaves out the last frames of a slow clip or a fast file (#464).
+///
+/// Forwards the frame shown is the frame due. Played back to front, the frame due at a moment of
+/// the media is the one that shows up to it, not the one that begins there (#446), so this asks
+/// [`SpeedCurve::BACKWARDS_US`] earlier: a part starts with its own last frame, not with the one
+/// after it, and ends with its first. While the clip plays, the time is never before its in point,
+/// where a frame from before the part would show.
+pub fn video_time_us(clip: &RenderClip, time_us: i64) -> Option<i64> {
     let RenderSource::Video {
         in_point_us,
         duration_us,
@@ -694,9 +697,7 @@ pub fn video_time_us(clip: &RenderClip, frame_rate: i32, time_us: i64) -> Option
         }
         return Some(asked.clamp(0, (*duration_us).max(0)));
     }
-    let frame_us = 1_000_000 / frame_rate.max(1) as i64;
-    let last = duration_us.saturating_sub(frame_us).max(0);
-    Some(moment.clamp(0, last))
+    Some(moment.clamp(0, (*duration_us).max(0)))
 }
 
 /// Whether `clip` plays its media back to front (#22): reversed, at a speed or on a ramp (a
@@ -1083,13 +1084,13 @@ mod tests {
 
     #[test]
     fn a_video_holds_its_edge_frames_outside_the_file() {
-        // 30 fps: one frame is 33 333 us. The file is 1 s long.
+        // The file is 1 s long.
         let clip = video("v", 1_000_000, 1_000_000, 1_000_000);
-        assert_eq!(video_time_us(&clip, 30, 1_500_000), Some(500_000));
+        assert_eq!(video_time_us(&clip, 1_500_000), Some(500_000));
         // Before its start (an incoming clip in a transition): its first frame.
-        assert_eq!(video_time_us(&clip, 30, 600_000), Some(0));
+        assert_eq!(video_time_us(&clip, 600_000), Some(0));
         // Past its end: the file's last frame.
-        assert_eq!(video_time_us(&clip, 30, 2_400_000), Some(966_667));
+        assert_eq!(video_time_us(&clip, 2_400_000), Some(1_000_000));
         // A slowed clip runs out of media before its end and holds the last frame too.
         let mut slow = video("v", 0, 2_000_000, 1_000_000);
         slow.speed = Speed {
@@ -1097,8 +1098,8 @@ mod tests {
             ..Speed::default()
         };
         slow.source_span_us = 2_000_000;
-        assert_eq!(video_time_us(&slow, 30, 1_500_000), Some(966_667));
-        assert_eq!(video_time_us(&photo("p", 0, 1), 30, 0), None);
+        assert_eq!(video_time_us(&slow, 1_500_000), Some(1_000_000));
+        assert_eq!(video_time_us(&photo("p", 0, 1), 0), None);
     }
 
     /// #446: back to front, the frame due is the one that shows up to the moment.
@@ -1112,24 +1113,24 @@ mod tests {
         *in_point_us = 500_000;
         clip.speed.reverse = true;
         // Its first moment: the file's last frame, whatever the project's frame rate.
-        assert_eq!(video_time_us(&clip, 30, 1_000_000), Some(1_499_000));
-        assert_eq!(video_time_us(&clip, 30, 1_500_000), Some(999_000));
+        assert_eq!(video_time_us(&clip, 1_000_000), Some(1_499_000));
+        assert_eq!(video_time_us(&clip, 1_500_000), Some(999_000));
         // Its last one: not the frame before its in point.
-        assert_eq!(video_time_us(&clip, 30, 1_999_999), Some(500_000));
+        assert_eq!(video_time_us(&clip, 1_999_999), Some(500_000));
         // In a transition it starts early, where the file's last frame holds, and runs on past its
         // end, down to the file's first.
-        assert_eq!(video_time_us(&clip, 30, 900_000), Some(1_500_000));
-        assert_eq!(video_time_us(&clip, 30, 2_000_000), Some(499_000));
-        assert_eq!(video_time_us(&clip, 30, 2_600_000), Some(0));
+        assert_eq!(video_time_us(&clip, 900_000), Some(1_500_000));
+        assert_eq!(video_time_us(&clip, 2_000_000), Some(499_000));
+        assert_eq!(video_time_us(&clip, 2_600_000), Some(0));
         // So slow that its last microsecond is at the in point already.
         let mut slow = clip.clone();
         slow.speed.rate = 0.25;
         slow.duration_us = 4_000_000;
         assert_eq!(media_time_at(&slow, 4_999_999), 500_000);
-        assert_eq!(video_time_us(&slow, 30, 4_999_999), Some(500_000));
+        assert_eq!(video_time_us(&slow, 4_999_999), Some(500_000));
         // A held frame is asked for as forwards.
         clip.speed.rate = 0.0;
-        assert_eq!(video_time_us(&clip, 30, 1_500_000), Some(1_466_667));
+        assert_eq!(video_time_us(&clip, 1_500_000), Some(1_500_000));
     }
 
     #[test]

@@ -728,7 +728,7 @@ struct CopyPictures {
 
 impl CopyPictures {
     /// The pictures of a copy of `clip`, a video played back to front at its own speed.
-    fn of(clip: &RenderClip, fps: i32) -> Option<Self> {
+    fn of(clip: &RenderClip) -> Option<Self> {
         let RenderSource::Video {
             in_point_us,
             duration_us,
@@ -742,7 +742,7 @@ impl CopyPictures {
             in_us: in_point_us,
             out_us,
             ask_us: Some(out_us.min(duration_us)),
-            part_us: video_time_us(clip, fps, clip.start_us)?,
+            part_us: video_time_us(clip, clip.start_us)?,
             last_us: None,
         })
     }
@@ -782,9 +782,8 @@ fn write_copy(
 ) -> Result<(), MediaError> {
     let gpu_error = |e: String| MediaError::Unsupported(e);
     let (width, height) = (timeline.width as u32, timeline.height as u32);
-    let fps = timeline.frame_rate;
     let clip = &timeline.layers[0].clips[0];
-    let mut pictures = CopyPictures::of(clip, fps).expect("a video clip");
+    let mut pictures = CopyPictures::of(clip).expect("a video clip");
     let mut muxer = Muxer::create(partial)?;
     let stream = muxer.add_video(encoder)?;
     muxer.start()?;
@@ -937,7 +936,7 @@ mod tests {
             speed,
             ..RenderClip::new("reversed", 0, out_us - in_us, source)
         };
-        let mut pictures = CopyPictures::of(&clip, 30).unwrap();
+        let mut pictures = CopyPictures::of(&clip).unwrap();
         let mut times_us = Vec::new();
         let mut asked = 0;
         while let Some(ask_us) = pictures.ask_us {

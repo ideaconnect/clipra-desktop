@@ -379,6 +379,57 @@ fn a_jump_past_the_files_end_is_complete_with_its_last_picture() {
     assert_eq!(preview.numbers(3), [179]);
 }
 
+/// #464: a clip that plays to its file's end, or on past it, shows the file's pictures up to the
+/// last one, at every frame of the project.
+#[test]
+fn a_clip_at_its_files_end_shows_the_picture_due() {
+    let Some(gpu) = gpu() else { return };
+    // From 2.9 s of a file of 3 s, 60 pictures a second: its last tenth of a second at a quarter
+    // of the speed, and two tenths at its own speed, the second one past the end.
+    for (rate, duration_us, fps, due) in [
+        (
+            0.25,
+            400_000,
+            24,
+            &[174, 174, 175, 175, 176, 177, 177, 178, 179, 179][..],
+        ),
+        (
+            0.25,
+            400_000,
+            30,
+            &[174, 174, 175, 175, 176, 176, 177, 177, 178, 178, 179, 179],
+        ),
+        (1.0, 200_000, 24, &[174, 176, 179, 179, 179]),
+        (1.0, 200_000, 30, &[174, 176, 178, 179, 179, 179]),
+    ] {
+        let source = RenderSource::Video {
+            path: common::media("frame-numbers.mp4"),
+            in_point_us: 2_900_000,
+            duration_us: 3_000_000,
+            has_audio: false,
+        };
+        let mut clip = RenderClip::new("v", 0, duration_us, source);
+        clip.speed.rate = rate;
+        clip.source_span_us = (duration_us as f64 * rate) as i64;
+        let layers = vec![RenderLayer::new(vec![clip])];
+        let mut preview = Paused::new(
+            gpu,
+            RenderTimeline {
+                frame_rate: fps,
+                ..timeline(160, 96, duration_us, layers)
+            },
+        );
+        let shown: Vec<i64> = (0..due.len())
+            .flat_map(|frame| {
+                // The frame's time, as the export rounds it.
+                preview.jump((frame as f64 * 1e6 / f64::from(fps)).round() as i64);
+                preview.numbers(60)
+            })
+            .collect();
+        assert_eq!(shown, due, "{rate}x at {fps} fps");
+    }
+}
+
 #[test]
 fn a_jump_in_a_reversed_clip_is_complete_with_the_picture_due() {
     let Some(gpu) = gpu() else { return };

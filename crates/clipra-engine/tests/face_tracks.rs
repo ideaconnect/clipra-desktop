@@ -448,7 +448,7 @@ fn a_steadied_face_moves_with_the_picture_it_was_found_in() {
         let stabilized = drawn.stabilized.as_ref().expect("steadied");
         assert_eq!(20, steadied.len());
         for (shot, sample) in as_shot.iter().zip(&steadied) {
-            let media_us = video_time_us(drawn, timeline.frame_rate, shot.time_us).unwrap();
+            let media_us = video_time_us(drawn, shot.time_us).unwrap();
             let frame = motion.steps.partition_point(|s| s.time_us <= media_us) - 1;
             let expected = Stabilizing::steady(
                 &shot.r#box.expect("a face as shot"),
