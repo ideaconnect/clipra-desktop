@@ -11,13 +11,14 @@
 
 use std::sync::Arc;
 
-use clipra_engine::face_tracks::FaceQuery;
+use clipra_engine::face_tracks::{FaceQuery, FaceTrackError};
 use clipra_engine::library::new_id;
 use clipra_engine::reframer::title_boxes;
 use clipra_ml::onnx::OnnxRuntime;
 use clipra_model::reframe::{Follow, Reframe};
 use clipra_model::{
-    AspectRatio, FaceBox, FaceTracking, Filters, FollowFace, FollowFaceIfItFits, MaskShape, Project,
+    AspectRatio, FaceBox, FaceSample, FaceTracking, Filters, FollowFace, FollowFaceIfItFits,
+    MaskShape, Project,
 };
 use serde_json::json;
 
@@ -128,6 +129,25 @@ fn no_vision() -> Option<String> {
     OnnxRuntime::get().err().map(|e| e.to_string())
 }
 
+/// The samples in `find`'s answer, or how the job ends without them.
+fn samples_found(
+    found: Result<Option<Vec<FaceSample>>, FaceTrackError>,
+    cancelled: bool,
+) -> Result<Vec<FaceSample>, JobEnd> {
+    match found {
+        Ok(Some(samples)) => Ok(samples),
+        // `find` answers no samples when it was stopped, and also when no picture came.
+        Ok(None) if cancelled => Err(JobEnd::Cancelled),
+        Ok(None) => Err(JobEnd::Failed(
+            "The face couldn't be tracked (no picture could be decoded). The clip is unchanged."
+                .into(),
+        )),
+        Err(e) => Err(JobEnd::Failed(format!(
+            "The face couldn't be tracked ({e}). The clip is unchanged."
+        ))),
+    }
+}
+
 fn follow_face(call: &Call<'_>, args: &Args<'_>) -> Outcome {
     let project = call.project()?;
     let id = args.str("clip_id")?.to_string();
@@ -207,14 +227,9 @@ fn follow_face(call: &Call<'_>, args: &Args<'_>) -> Outcome {
             &mut |p| job.progress(Some(f64::from(p)), NOTE),
             &|| job.cancelled(),
         );
-        let samples = match found {
-            Ok(Some(samples)) => samples,
-            Ok(None) => return JobEnd::Cancelled,
-            Err(e) => {
-                return JobEnd::Failed(format!(
-                    "The face couldn't be tracked ({e}). The clip is unchanged."
-                ));
-            }
+        let samples = match samples_found(found, job.cancelled()) {
+            Ok(samples) => samples,
+            Err(end) => return end,
         };
         let Some(path) = FaceTracking::track(&samples) else {
             return JobEnd::Failed("No face was found in this clip. It is unchanged.".into());
@@ -379,4 +394,37 @@ fn auto_reframe(call: &Call<'_>, args: &Args<'_>) -> Outcome {
         JobEnd::Done(result)
     });
     Ok(call.wait_for(&job, wait_seconds(args)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #476: `find` answers no samples both when it was stopped and when no picture of the video
+    /// could be decoded. Only a cancelled job ends as cancelled.
+    #[test]
+    fn no_samples_fail_the_job_unless_it_was_cancelled() {
+        let Err(JobEnd::Failed(why)) = samples_found(Ok(None), false) else {
+            panic!("a job nobody cancelled must fail");
+        };
+        assert_eq!(
+            why,
+            "The face couldn't be tracked (no picture could be decoded). The clip is unchanged."
+        );
+        assert!(matches!(
+            samples_found(Ok(None), true),
+            Err(JobEnd::Cancelled)
+        ));
+        let samples = vec![FaceSample::new(0, None)];
+        assert!(matches!(
+            samples_found(Ok(Some(samples.clone())), false),
+            Ok(found) if found == samples
+        ));
+        let broken = FaceTrackError::Picture("no picture".into());
+        assert!(matches!(
+            samples_found(Err(broken), false),
+            Err(JobEnd::Failed(why))
+                if why.starts_with("The face couldn't be tracked (") && why.contains("no picture")
+        ));
+    }
 }

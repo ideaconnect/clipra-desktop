@@ -604,6 +604,44 @@ fn follow_face_is_checked_and_update_clip_leaves_it_to_its_tool() {
     assert!(locked.contains("locked"), "{locked}");
 }
 
+/// #476: on a video from which no picture can be decoded, `follow_face` fails and says why, and
+/// a job that is cancelled still ends as cancelled. Skips without ONNX Runtime.
+#[test]
+fn follow_face_fails_without_a_picture_and_still_ends_cancelled() {
+    if let Err(e) = clipra_ml::OnnxRuntime::get() {
+        eprintln!("skipped: {e}");
+        return;
+    }
+    let agent = Agent::new("follow-face-no-picture");
+    let open = |name: &str| {
+        let created = agent.ok(
+            "create_project",
+            json!({"name": name, "files": [test_file("media", name)]}),
+        );
+        created["imported"][0]["clip_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let clip = open("frame-numbers-refresh-none.mp4");
+    let why = agent.refused("follow_face", json!({"clip_id": clip}));
+    assert!(
+        why.ends_with(
+            "failed: The face couldn't be tracked (no picture could be decoded). \
+             The clip is unchanged."
+        ),
+        "{why}"
+    );
+
+    let clip = open("frame-numbers-long.mp4");
+    let started = agent.call("follow_face", json!({"clip_id": clip, "wait_seconds": 0}));
+    assert!(!started.is_error, "{}", started.first_text());
+    let job_id = job_json(&started)["job_id"].clone();
+    let ended = agent.ok("job_cancel", json!({"job_id": job_id}));
+    assert_eq!(ended["state"], "cancelled", "{ended}");
+}
+
 /// #97: Auto-reframe with Fixed, which needs no AI: a 9:16 copy named after its format is saved
 /// and opened, its video cropped in the middle, and the project stays as it was. The project's
 /// own ratio is refused, and with `open` false the project stays open.
