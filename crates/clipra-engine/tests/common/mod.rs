@@ -140,7 +140,7 @@ impl Offscreen {
         for clip in &clips {
             // As the preview and the export read it: a reversed clip back to front (#22).
             let read = clip_read(clip, side).expect("only video clips");
-            let time = video_time_us(clip, timeline.frame_rate, time_us).expect("a video");
+            let time = video_time_us(clip, time_us).expect("a video");
             let reusable = self.sources.get(&clip.id).is_some_and(|s| s.read == read);
             if !reusable {
                 let source = VideoSource::open_read(
@@ -180,7 +180,7 @@ impl Offscreen {
         let mut held: Vec<(&RenderClip, GpuFrameRef<'_>)> = clips
             .iter()
             .filter_map(|clip| {
-                let time = video_time_us(clip, timeline.frame_rate, time_us)?;
+                let time = video_time_us(clip, time_us)?;
                 let frame = self.sources.get(&clip.id)?.source.frame_at(time)?;
                 Some((*clip, frame))
             })

@@ -240,7 +240,7 @@ impl Player {
         let timeline = self.timeline.clone();
         for clip in video_clips_at(&timeline, at) {
             if let Some((_, source)) = self.sources.get(&clip.id)
-                && let Some(time) = video_time_us(clip, timeline.frame_rate, at)
+                && let Some(time) = video_time_us(clip, at)
             {
                 source.seek(time);
             }
@@ -277,7 +277,7 @@ impl Player {
                 complete = false;
                 continue;
             };
-            let Some(time) = video_time_us(clip, timeline.frame_rate, t) else {
+            let Some(time) = video_time_us(clip, t) else {
                 continue;
             };
             let (frame, is_final) = source.frame_and_final(time);
@@ -315,12 +315,7 @@ impl Player {
                 continue;
             }
             // From where it first shows: now, or its start or its transition's ahead.
-            let start = video_time_us(
-                clip,
-                timeline.frame_rate,
-                t.max(first_shown_us(timeline, clip)),
-            )
-            .unwrap_or(0);
+            let start = video_time_us(clip, t.max(first_shown_us(timeline, clip))).unwrap_or(0);
             match VideoSource::open_read(
                 &read,
                 start,

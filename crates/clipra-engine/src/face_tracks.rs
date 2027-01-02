@@ -994,7 +994,7 @@ mod tests {
                         .iter()
                         .filter(|sample| {
                             let at = clip.start_us + sample.time_us;
-                            let media_us = video_time_us(render, timeline.frame_rate, at).unwrap();
+                            let media_us = video_time_us(render, at).unwrap();
                             let n = motion.steps.partition_point(|s| s.time_us <= media_us) - 1;
                             let drawn = Stabilizing::steady(
                                 &boxes(&[face_of(n as i64)])[0],

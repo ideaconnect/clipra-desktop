@@ -121,7 +121,7 @@ impl Compositor for Recorder {
         let mut settled = true;
         let mut complete = true;
         for clip in &on_screen {
-            let due = video_time_us(clip, timeline.frame_rate, request.time_us);
+            let due = video_time_us(clip, request.time_us);
             // The picture that stands in from before a jump is none of the new place's.
             let shown = frames
                 .iter()

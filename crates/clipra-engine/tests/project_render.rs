@@ -1312,7 +1312,7 @@ fn frames_in(range: Range<i64>) -> Vec<i64> {
 /// The camera's frame `clip` shows at `time_us`: as the decoder gives it, the last at or before
 /// the media time asked for.
 fn camera_frame(motion: &CameraMotion, clip: &RenderClip, time_us: i64) -> usize {
-    let media_us = video_time_us(clip, FPS as i32, time_us).expect("a video");
+    let media_us = video_time_us(clip, time_us).expect("a video");
     motion.steps.partition_point(|s| s.time_us <= media_us) - 1
 }
 

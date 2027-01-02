@@ -267,7 +267,7 @@ pub fn export(
             sources.retain(|id, _| on_screen.iter().any(|c| &c.id == id));
             for clip in &on_screen {
                 if let Some(read) = clip_read(clip, w.max(h))
-                    && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                    && let Some(time) = video_time_us(clip, t)
                 {
                     let open =
                         |hw| VideoSource::open_read(&read, time, gpu.clone(), hw, importer.clone());
@@ -286,7 +286,7 @@ pub fn export(
             let mut frames: Vec<(&RenderClip, GpuFrameRef<'_>)> = Vec::new();
             for clip in &on_screen {
                 if let Some(source) = sources.get(&clip.id)
-                    && let Some(time) = video_time_us(clip, timeline.frame_rate, t)
+                    && let Some(time) = video_time_us(clip, t)
                     // Waited for above.
                     && let Some(frame) = source.frame_at(time)
                 {
