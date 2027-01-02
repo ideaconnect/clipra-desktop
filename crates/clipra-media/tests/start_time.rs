@@ -196,17 +196,19 @@ fn seek_to(mut demuxer: Demuxer, stream: usize, at: i64, what: &str) -> (bool, O
 
 /// A recording can have a stretch of zeros in it, from a damaged card or an unfinished download.
 /// FFmpeg's search for a time gives up there, also for times well behind it (#463). Nothing of
-/// the file is lost here, so a seek has to find what it finds in the whole one.
+/// the file is lost here, so a seek has to find what it finds in the whole one. Among 70,000 zeros
+/// a second search can succeed where the first failed, and land on the sound after the time.
 #[test]
 fn a_seek_gets_past_a_stretch_of_zeros() {
     use StreamKind::{Audio, Video};
     // The program stream has no sound.
     for (name, packet, kinds) in [
         ("frame-numbers.mts", 188, &[Video, Audio][..]),
+        ("frame-numbers-wrap.mts", 188, &[Video, Audio][..]),
         ("small-mpeg2.vob", 2048, &[Video][..]),
     ] {
         let length_us = open(name).duration_us();
-        for zeros in [300_000, 10_000_000] {
+        for zeros in [70_000, 300_000, 10_000_000] {
             let file = with_zeros(name, packet, zeros);
             for &kind in kinds {
                 let stream = open(name).best_stream(kind).unwrap();

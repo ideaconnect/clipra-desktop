@@ -828,15 +828,18 @@ impl Demuxer {
         if listed {
             return self.land(stream, time_us);
         }
+        // Only the search for what comes before the time: where that fails, among zeros, the one
+        // for what comes after it can get through, and the sound began late (#463).
+        let before = sys::AVSEEK_FLAG_BACKWARD;
         if self.stream_info(stream).kind != StreamKind::Video {
             return self
-                .land(stream, time_us)
+                .search(stream, time_us, before)
                 .or_else(|error| self.read_from_before(stream, time_us, error));
         }
         let mut from_us = time_us;
         for back_us in KEY_FRAME_BACK_US {
             from_us = time_us - back_us;
-            if let Err(error) = self.land(stream, from_us) {
+            if let Err(error) = self.search(stream, from_us, before) {
                 return self.read_from_before(stream, time_us, error);
             }
             if self.read_to(stream, time_us)? {
@@ -848,21 +851,27 @@ impl Demuxer {
                 break;
             }
         }
-        self.land(stream, from_us)
+        self.search(stream, from_us, before)
     }
 
-    /// FFmpeg's own seek: to a key frame at or before `time_us` where the file has a list of
-    /// them, else to the last packet of `stream` decoded by then.
+    /// Goes to the key frame at or before `time_us` in a file with a list of them.
     fn land(&mut self, stream: usize, time_us: i64) -> Result<(), MediaError> {
-        let ts = self.in_stream(stream, time_us) + self.in_stream(stream, self.origin_us);
-        // SAFETY: the context is open.
-        let seek = |flags| unsafe { sys::av_seek_frame(self.ctx, stream as i32, ts, flags) };
         // An AVI or MP4 cut out of a longer one can start with pictures that need a key frame
         // before them: FFmpeg then finds none before the time, and the file's first one is it
         // (#323).
-        if seek(sys::AVSEEK_FLAG_BACKWARD) < 0 {
-            check("seek", seek(0))?;
-        }
+        self.search(stream, time_us, sys::AVSEEK_FLAG_BACKWARD)
+            .or_else(|_| self.search(stream, time_us, 0))
+    }
+
+    /// FFmpeg's own seek. With `AVSEEK_FLAG_BACKWARD` in `flags` it goes to a key frame at or
+    /// before `time_us` where the file has a list of them, else to the last packet of `stream`
+    /// decoded by then. Without it, to the first one from the time on.
+    fn search(&mut self, stream: usize, time_us: i64, flags: i32) -> Result<(), MediaError> {
+        let ts = self.in_stream(stream, time_us) + self.in_stream(stream, self.origin_us);
+        // SAFETY: the context is open.
+        check("seek", unsafe {
+            sys::av_seek_frame(self.ctx, stream as i32, ts, flags)
+        })?;
         Ok(())
     }
 
