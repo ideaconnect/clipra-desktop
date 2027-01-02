@@ -499,6 +499,43 @@ fn a_damaged_picture_still_gets_a_proxy_of_its_full_length() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A file of which no picture comes, with a sound or without one, gets no proxy: every reader
+/// would take it in place of the file (#479).
+#[test]
+fn a_video_of_which_no_picture_comes_gets_no_proxy() {
+    let Some((gpu, hw)) = proxy_maker() else {
+        return;
+    };
+    // Cut from a recording with an intra refresh: its decoder recovers no picture before the end.
+    let silent = media("frame-numbers-refresh-none.mp4");
+    // The picture's track gets another number, so that no block of the file belongs to it.
+    let mut bytes = std::fs::read(media("bursts-gap.mkv")).unwrap();
+    let track_number = [0xd7, 0x81, 0x01];
+    let at = bytes.windows(3).position(|w| w == track_number).unwrap() + 2;
+    bytes[at] = 5;
+    let sounding = written(bytes);
+    let dir = folder();
+    let out = dir.join("proxy.mp4");
+    let stop = AtomicBool::new(false);
+    for (source, sound) in [(&silent, false), (&sounding, true)] {
+        let name = source.display();
+        let demuxer = Demuxer::open(source).unwrap();
+        assert_eq!(
+            demuxer.best_stream(StreamKind::Audio).is_some(),
+            sound,
+            "{name}"
+        );
+        // It has a video stream, which gives no picture.
+        assert_eq!(pictures_in(source), 0, "{name}");
+        let made = make_proxy(&gpu, hw.as_ref(), source, &out, 120, &stop);
+        let error = made.expect_err(&name.to_string()).to_string();
+        assert!(error.contains("no picture"), "{name}: {error}");
+        assert_eq!(names(&dir), [""; 0], "{name}");
+    }
+    std::fs::remove_file(sounding).ok();
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// AV1 has packets that dav1d takes only once a picture is out, and none is lost (#325).
 #[test]
 fn a_proxy_of_av1_has_every_picture() {
